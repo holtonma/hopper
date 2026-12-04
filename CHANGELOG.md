@@ -11,7 +11,7 @@
   that needs a human, and chaining to the next one.
 - `install.sh`, bats test suite with a mock `gh`, CI on macOS (bash 3.2) and Ubuntu.
 
-### Not yet verified
+### Verified live
 
-- Against the live GitHub API: keeping existing values when adding Status/Priority
-  options, and position ordering (see README, "GitHub API notes").
+- Adding Status options keeps existing values; position order follows moves; the full
+  CLI flow works against a real project (see README, "GitHub API notes").

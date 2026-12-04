@@ -75,7 +75,7 @@ from other repos in a fresh session with `rex-pair open "$(hopper where owner/re
 
 ## GitHub API notes
 
-Two behaviors this relies on are checked against a real throwaway project before release:
+Two behaviors this relies on, checked against a real throwaway project (2026-12-04):
 
 - Adding options to the built-in `Status` field (and to an existing `Priority`) with
   `updateProjectV2Field`, passing the existing options with their IDs, keeps the values
@@ -83,7 +83,11 @@ Two behaviors this relies on are checked against a real throwaway project before
 - Reading items with `orderBy: {field: POSITION}` gives the board's manual order, and
   `updateProjectV2ItemPosition` changes it.
 
-Status: **not yet verified** (see CHANGELOG).
+Both hold: after adding "Needs you" and "In review" to a Status field whose items were
+Todo, In Progress and Done, every item kept its value and option ID; and position order
+followed every `updateProjectV2ItemPosition` (top, and after a given item). The full CLI
+flow (`init` twice, `add`, `set`, `move`, `list` filters, `queue`, `next`, `claim`,
+`status --comment`, `brief`, `done`, `where`, `doctor`) was then run against a live project.
 
 ## Development
 
