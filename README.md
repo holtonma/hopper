@@ -87,7 +87,9 @@ Both hold: after adding "Needs you" and "In review" to a Status field whose item
 Todo, In Progress and Done, every item kept its value and option ID; and position order
 followed every `updateProjectV2ItemPosition` (top, and after a given item). The full CLI
 flow (`init` twice, `add`, `set`, `move`, `list` filters, `queue`, `next`, `claim`,
-`status --comment`, `brief`, `done`, `where`, `doctor`) was then run against a live project.
+`status --comment`, `brief`, `done`, `where`, `doctor`) was then run against a live project,
+and the skill was run in a fresh rex-pair session: `/hopper`, "next 2 features", pick one,
+claim, plan from the brief, one review round under the ID `hopper-hopper-2`.
 
 ## Development
 
