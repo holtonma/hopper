@@ -1,0 +1,197 @@
+# shellcheck shell=bash disable=SC2016 # GraphQL $variables are single-quoted on purpose
+# Sourced by bin/hopper. Every call to gh lives here. Project reads and writes go through
+# GitHub's GraphQL API with named operations (query HopperX / mutation HopperX), so the
+# mock gh in tests can answer each one by name. Values always travel as gh -f/-F fields,
+# never pasted into the query text.
+
+GH="${HOPPER_GH:-gh}"
+
+gql() { # QUERY [gh -f/-F args...]  -> JSON on stdout
+  local q="$1"
+  shift
+  "$GH" api graphql -f query="$q" "$@"
+}
+
+current_repo() {
+  "$GH" repo view --json nameWithOwner -q .nameWithOwner 2>/dev/null
+}
+
+# 0 when gh is logged in and the token can use Projects. Prints a reason when not.
+check_auth() {
+  local out scopes
+  if ! out="$("$GH" auth status 2>&1)"; then
+    printf 'gh is not logged in. Run: gh auth login'
+    return 1
+  fi
+  scopes="$(printf '%s\n' "$out" | grep -i 'token scopes:' | head -n 1)"
+  # No scopes line (GH_TOKEN, an app token): let the API decide.
+  [ -n "$scopes" ] || return 0
+  case "$scopes" in
+    *"'project'"*) return 0 ;;
+  esac
+  printf "gh's token lacks the project scope. Run: gh auth refresh -s project"
+  return 1
+}
+
+Q_VIEWER='query HopperViewer { viewer { login } }'
+
+Q_OWNER='query HopperOwner($owner: String!) {
+  repositoryOwner(login: $owner) {
+    id
+    ... on User { projectsV2(first: 100) { nodes { id number title } } }
+    ... on Organization { projectsV2(first: 100) { nodes { id number title } } }
+  }
+}'
+
+Q_PROJECT='query HopperProject($owner: String!, $number: Int!, $cursor: String) {
+  repositoryOwner(login: $owner) {
+    ... on ProjectV2Owner {
+      projectV2(number: $number) {
+        id title url
+        fields(first: 50) {
+          nodes {
+            ... on ProjectV2FieldCommon { id name dataType }
+            ... on ProjectV2SingleSelectField { options { id name color description } }
+          }
+        }
+        items(first: 100, after: $cursor, orderBy: {field: POSITION, direction: ASC}) {
+          pageInfo { hasNextPage endCursor }
+          nodes {
+            id isArchived
+            content {
+              __typename
+              ... on Issue {
+                number title url state
+                repository { nameWithOwner }
+                labels(first: 30) { nodes { name } }
+              }
+            }
+            fieldValues(first: 30) {
+              nodes {
+                ... on ProjectV2ItemFieldSingleSelectValue {
+                  name optionId field { ... on ProjectV2FieldCommon { name } }
+                }
+                ... on ProjectV2ItemFieldNumberValue {
+                  number field { ... on ProjectV2FieldCommon { name } }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}'
+
+Q_ISSUE_ID='query HopperIssueId($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) { issue(number: $number) { id } }
+}'
+
+M_CREATE_PROJECT='mutation HopperCreateProject($ownerId: ID!, $title: String!) {
+  createProjectV2(input: {ownerId: $ownerId, title: $title}) { projectV2 { id number } }
+}'
+
+M_ADD='mutation HopperAdd($project: ID!, $content: ID!) {
+  addProjectV2ItemById(input: {projectId: $project, contentId: $content}) { item { id } }
+}'
+
+M_SET_OPTION='mutation HopperSetOption($project: ID!, $item: ID!, $field: ID!, $option: String!) {
+  updateProjectV2ItemFieldValue(input: {projectId: $project, itemId: $item, fieldId: $field,
+    value: {singleSelectOptionId: $option}}) { projectV2Item { id } }
+}'
+
+M_SET_NUMBER='mutation HopperSetNumber($project: ID!, $item: ID!, $field: ID!, $number: Float!) {
+  updateProjectV2ItemFieldValue(input: {projectId: $project, itemId: $item, fieldId: $field,
+    value: {number: $number}}) { projectV2Item { id } }
+}'
+
+M_CLEAR='mutation HopperClear($project: ID!, $item: ID!, $field: ID!) {
+  clearProjectV2ItemFieldValue(input: {projectId: $project, itemId: $item, fieldId: $field}) {
+    projectV2Item { id }
+  }
+}'
+
+M_MOVE='mutation HopperMove($project: ID!, $item: ID!, $after: ID) {
+  updateProjectV2ItemPosition(input: {projectId: $project, itemId: $item, afterId: $after}) {
+    items(first: 1) { nodes { id } }
+  }
+}'
+
+# These two take a list of option objects, so they are sent whole with gql_json.
+M_CREATE_FIELD='mutation HopperCreateField($project: ID!, $name: String!, $type: ProjectV2CustomFieldType!, $options: [ProjectV2SingleSelectFieldOptionInput!]) {
+  createProjectV2Field(input: {projectId: $project, name: $name, dataType: $type,
+    singleSelectOptions: $options}) { projectV2Field { ... on ProjectV2FieldCommon { id } } }
+}'
+
+M_UPDATE_OPTIONS='mutation HopperUpdateOptions($field: ID!, $options: [ProjectV2SingleSelectFieldOptionInput!]) {
+  updateProjectV2Field(input: {fieldId: $field, singleSelectOptions: $options}) {
+    projectV2Field { ... on ProjectV2FieldCommon { id } }
+  }
+}'
+
+# A GraphQL request whose variables include JSON values: built with jq, sent on stdin.
+gql_json() { # QUERY VARIABLES-JSON
+  jq -n --arg q "$1" --argjson v "$2" '{query: $q, variables: $v}' |
+    "$GH" api graphql --input -
+}
+
+gh_viewer_login() { gql "$Q_VIEWER" --jq .data.viewer.login; }
+gh_owner() { gql "$Q_OWNER" -f owner="$1"; }
+
+# Every page of the project, as a JSON array of responses.
+gh_project_pages() { # OWNER NUMBER
+  local cursor="" page pages="[]" more
+  while :; do
+    if [ -n "$cursor" ]; then
+      page="$(gql "$Q_PROJECT" -f owner="$1" -F number="$2" -f cursor="$cursor")" || return 1
+    else
+      page="$(gql "$Q_PROJECT" -f owner="$1" -F number="$2")" || return 1
+    fi
+    pages="$(jq -c --argjson p "$page" '. + [$p]' <<<"$pages")" || return 1
+    more="$(jq -r '.data.repositoryOwner.projectV2.items.pageInfo | "\(.hasNextPage) \(.endCursor)"' <<<"$page")" || return 1
+    case "$more" in
+      'true '?*) cursor="${more#true }" ;;
+      *) break ;;
+    esac
+  done
+  printf '%s\n' "$pages"
+}
+
+gh_issue_id() { # owner/repo NUMBER
+  gql "$Q_ISSUE_ID" -f owner="${1%%/*}" -f name="${1#*/}" -F number="$2" \
+    --jq '.data.repository.issue.id'
+}
+
+gh_create_project() { gql "$M_CREATE_PROJECT" -f ownerId="$1" -f title="$2"; }
+gh_add_item() { gql "$M_ADD" -f project="$1" -f content="$2" --jq '.data.addProjectV2ItemById.item.id'; }
+gh_set_option() { gql "$M_SET_OPTION" -f project="$1" -f item="$2" -f field="$3" -f option="$4" >/dev/null; }
+gh_set_number() { gql "$M_SET_NUMBER" -f project="$1" -f item="$2" -f field="$3" -F number="$4" >/dev/null; }
+gh_clear() { gql "$M_CLEAR" -f project="$1" -f item="$2" -f field="$3" >/dev/null; }
+
+gh_move() { # PROJECT ITEM [AFTER]  (no AFTER: to the top)
+  if [ -n "${3:-}" ]; then
+    gql "$M_MOVE" -f project="$1" -f item="$2" -f after="$3" >/dev/null
+  else
+    gql "$M_MOVE" -f project="$1" -f item="$2" >/dev/null
+  fi
+}
+
+gh_create_field() { # PROJECT NAME TYPE OPTIONS-JSON|null
+  gql_json "$M_CREATE_FIELD" "$(jq -n --arg p "$1" --arg n "$2" --arg t "$3" --argjson o "$4" \
+    '{project: $p, name: $n, type: $t, options: $o}')" >/dev/null
+}
+
+gh_update_options() { # FIELD OPTIONS-JSON
+  gql_json "$M_UPDATE_OPTIONS" "$(jq -n --arg f "$1" --argjson o "$2" '{field: $f, options: $o}')" >/dev/null
+}
+
+gh_assign_me() { "$GH" issue edit "$2" -R "$1" --add-assignee @me >/dev/null; }
+gh_comment() { "$GH" issue comment "$2" -R "$1" --body "$3" >/dev/null; }
+
+gh_issue_view() { # owner/repo NUMBER
+  "$GH" issue view "$2" -R "$1" --json number,title,url,state,body,labels,author,createdAt,comments
+}
+
+gh_open_issues() { # owner/repo -> numbers, one per line
+  "$GH" issue list -R "$1" --state open --limit 1000 --json number --jq '.[].number'
+}

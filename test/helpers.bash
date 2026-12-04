@@ -1,0 +1,111 @@
+# Shared setup for every bats file: `load '../helpers'`.
+# Every test gets its own HOME, config and mock gh answers under BATS_TEST_TMPDIR, so
+# nothing a test does can touch the developer's real ~/.config, ~/.claude or GitHub.
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+export REPO_ROOT
+
+load "$REPO_ROOT/.deps/bats-support/load"
+load "$REPO_ROOT/.deps/bats-assert/load"
+
+# shellcheck disable=SC2034 # used by the test files
+HOPPER="$REPO_ROOT/bin/hopper"
+
+# A private, empty HOME for this test.
+use_temp_home() {
+  export HOME="$BATS_TEST_TMPDIR/home"
+  export XDG_CONFIG_HOME="$HOME/.config"
+  unset CLAUDE_CONFIG_DIR HOPPER_OWNER HOPPER_PROJECT
+  mkdir -p "$HOME"
+}
+
+# The mock gh on PATH, answering from $MOCK_GH_DIR, logging to $MOCK_GH_LOG. The current
+# repo is o/app, and gh is logged in with the project scope.
+use_mock_gh() {
+  export MOCK_GH_DIR="$BATS_TEST_TMPDIR/gh"
+  export MOCK_GH_LOG="$BATS_TEST_TMPDIR/gh.log"
+  mkdir -p "$MOCK_GH_DIR"
+  : >"$MOCK_GH_LOG"
+  export PATH="$REPO_ROOT/test/fixtures/bin:$PATH"
+  answer repo-view '{"nameWithOwner":"o/app"}'
+  answer auth-status "github.com
+  ✓ Logged in to github.com account o (keyring)
+  - Token scopes: 'gist', 'project', 'read:org', 'repo'"
+}
+
+answer() { # ROUTE TEXT  (or ROUTE.N TEXT for the n-th call only)
+  printf '%s\n' "$2" >"$MOCK_GH_DIR/$1.out"
+}
+answer_exit() { # ROUTE CODE [STDERR]
+  printf '%s\n' "$2" >"$MOCK_GH_DIR/$1.exit"
+  [ -z "${3:-}" ] || printf '%s\n' "$3" >"$MOCK_GH_DIR/$1.err"
+}
+
+write_config() { # LINES...
+  mkdir -p "$XDG_CONFIG_HOME/hopper"
+  printf '%s\n' "$@" >"$XDG_CONFIG_HOME/hopper/config"
+}
+
+# The standard fields: Priority P0-P3, Status (GitHub's three plus Hopper's two), Queue.
+STD_FIELDS='[
+  {"id": "F_PRI", "name": "Priority", "dataType": "SINGLE_SELECT", "options": [
+    {"id": "o_p0", "name": "P0", "color": "RED", "description": ""},
+    {"id": "o_p1", "name": "P1", "color": "ORANGE", "description": ""},
+    {"id": "o_p2", "name": "P2", "color": "YELLOW", "description": ""},
+    {"id": "o_p3", "name": "P3", "color": "GRAY", "description": ""}]},
+  {"id": "F_ST", "name": "Status", "dataType": "SINGLE_SELECT", "options": [
+    {"id": "o_todo", "name": "Todo", "color": "GRAY", "description": ""},
+    {"id": "o_prog", "name": "In Progress", "color": "YELLOW", "description": ""},
+    {"id": "o_need", "name": "Needs you", "color": "RED", "description": ""},
+    {"id": "o_rev", "name": "In review", "color": "BLUE", "description": ""},
+    {"id": "o_done", "name": "Done", "color": "GREEN", "description": ""}]},
+  {"id": "F_Q", "name": "Queue", "dataType": "NUMBER"},
+  {"id": "F_TITLE", "name": "Title", "dataType": "TITLE"}
+]'
+
+# One HopperProject page from a compact item list, in board order:
+#   [{"id": "I1", "ref": "o/app#1", "title": "...", "labels": ["bug"], "priority": "P1",
+#     "status": "Todo", "queue": 2, "state": "OPEN"}, ...]
+# Optional: FIELDS (default STD_FIELDS), HAS_NEXT/CURSOR for pagination.
+project_page() { # ITEMS [FIELDS] [HAS_NEXT] [CURSOR]
+  jq -n --argjson items "$1" --argjson fields "${2:-$STD_FIELDS}" \
+    --argjson next "${3:-false}" --arg cursor "${4:-}" '
+    def fv($name; $key; $v):
+      if $v == null then empty else {($key): $v, field: {name: $name}} end;
+    {data: {repositoryOwner: {projectV2: {
+      id: "PROJ", title: "Hopper", url: "https://github.com/users/o/projects/1",
+      fields: {nodes: ($fields + [{}])},
+      items: {
+        pageInfo: {hasNextPage: $next, endCursor: (if $cursor == "" then null else $cursor end)},
+        nodes: [$items[] | {
+          id, isArchived: (.archived // false),
+          content: (if .draft then {__typename: "DraftIssue"} else {
+            __typename: "Issue",
+            number: (.ref | split("#")[1] | tonumber),
+            title: (.title // "Issue \(.ref)"),
+            url: "https://github.com/\(.ref | split("#")[0])/issues/\(.ref | split("#")[1])",
+            state: (.state // "OPEN"),
+            repository: {nameWithOwner: (.ref | split("#")[0])},
+            labels: {nodes: [(.labels // [])[] | {name: .}]}
+          } end),
+          fieldValues: {nodes: ([
+            {},
+            fv("Priority"; "name"; .priority),
+            fv("Status"; "name"; .status),
+            fv("Queue"; "number"; .queue)
+          ])}
+        }]
+      }
+    }}}}'
+}
+
+# Standard setup for a test against a configured project with ITEMS.
+with_project() { # ITEMS [FIELDS]
+  answer HopperProject "$(project_page "$1" "${2:-$STD_FIELDS}")"
+}
+
+# The logged calls whose route (first GraphQL op or gh subcommand) matches, as text.
+calls() { cat "$MOCK_GH_LOG"; }
+
+# Count of logged calls to a GraphQL operation.
+count_op() { grep -c "^arg=query=$1\$" "$MOCK_GH_LOG" || true; }

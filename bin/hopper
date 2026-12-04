@@ -1,0 +1,118 @@
+#!/bin/bash
+# hopper: a queue of GitHub issues, across repos, that feeds coding agents. State lives on
+# one GitHub Project (v2): Priority, Status and Queue fields plus the board's own order.
+# Works with bash 3.2 (macOS) and later. Needs gh and jq.
+set -u
+
+HOPPER_VERSION=0.1.0
+
+# Find the install folder through links (~/.local/bin/hopper -> <repo>/bin/hopper).
+_p="$0"
+while [ -L "$_p" ]; do
+  _t="$(readlink "$_p")"
+  case "$_t" in /*) _p="$_t" ;; *) _p="$(dirname "$_p")/$_t" ;; esac
+done
+HOPPER_HOME="$(cd -P "$(dirname "$_p")/.." && pwd -P)"
+LIB_DIR="$HOPPER_HOME/lib/hopper"
+unset _p _t
+
+# shellcheck source=../lib/hopper/common.sh
+. "$LIB_DIR/common.sh"
+# shellcheck source=../lib/hopper/gh.sh
+. "$LIB_DIR/gh.sh"
+# shellcheck source=../lib/hopper/items.sh
+. "$LIB_DIR/items.sh"
+# shellcheck source=../lib/hopper/cmd_read.sh
+. "$LIB_DIR/cmd_read.sh"
+# shellcheck source=../lib/hopper/cmd_edit.sh
+. "$LIB_DIR/cmd_edit.sh"
+# shellcheck source=../lib/hopper/cmd_setup.sh
+. "$LIB_DIR/cmd_setup.sh"
+
+usage() {
+  cat <<'USAGE'
+hopper: a queue of GitHub issues, across your repos, that feeds your coding agents.
+
+Usage:
+  hopper init [--owner LOGIN] [--title TITLE]   find or create the project and its fields
+  hopper doctor                                 check gh, auth, config and the project
+  hopper install-skill [--copy]                 put the /hopper skill in ~/.claude/skills
+
+  hopper list [--label L]... [--repo O/R] [--status S] [--limit N] [--all] [--json]
+                                                the backlog: priority, then board order
+  hopper next [--label L]... [--repo O/R] [--json]
+                                                the next item: queue first, then the backlog
+  hopper queue [--json]                         the queue, in the order you chose
+  hopper queue add REF... | rm REF... | clear   change the queue
+  hopper brief REF                              the issue and its comments, to plan from
+  hopper where REF|OWNER/REPO                   the local checkout of that repo
+
+  hopper add REF... [--priority P0..P3]         add issues (new ones start as Todo)
+  hopper add --repo OWNER/REPO --open           add every open issue of a repo
+  hopper set REF --priority P0..P3              set the priority
+  hopper move REF (--before REF2 | --after REF2 | --top)
+                                                reorder; takes REF2's priority
+  hopper claim REF                              In progress, and assign it to you
+  hopper status REF STATUS [--comment TEXT]     todo, in-progress, needs-you, in-review, done
+  hopper done REF [--pr N|URL]                  In review, off the queue, PR noted on the issue
+
+  hopper --version | --help | COMMAND --help
+
+REF is 12 or #12 (in the current repo) or owner/repo#12.
+Exit codes: 0 ok, 1 error, 2 usage, 3 nothing to do.
+
+Config: ~/.config/hopper/config (owner=, project=, root=DIR, checkout.OWNER/REPO=DIR).
+HOPPER_OWNER and HOPPER_PROJECT override owner and project.
+USAGE
+}
+
+# COMMAND --help: the usage lines for that command.
+cmd_help() { # COMMAND
+  local lines
+  lines="$(usage | awk -v c="hopper $1" '
+    index($0, "  " c) == 1 { show = 1; print; next }
+    show && /^      / { print; next }
+    { show = 0 }')"
+  if [ -n "$lines" ]; then printf 'Usage:\n%s\n' "$lines"; else usage; fi
+  exit 0
+}
+
+main() {
+  local cmd="${1:-}"
+  [ $# -eq 0 ] || shift
+  case " $* " in *' --help '* | *' -h '*) [ -n "$cmd" ] && cmd_help "$cmd" ;; esac
+  case "$cmd" in
+    '' | --help | -h | help)
+      usage
+      return 0
+      ;;
+    --version | version)
+      printf 'hopper %s\n' "$HOPPER_VERSION"
+      return 0
+      ;;
+    review-id) cmd_review_id "$@" ;; # for the skill; not in --help
+    where) cmd_where "$@" ;;
+    install-skill) cmd_install_skill "$@" ;;
+  esac
+  case "$cmd" in
+    review-id | where | install-skill) return 0 ;;
+  esac
+  need_basics
+  case "$cmd" in
+    init) cmd_init "$@" ;;
+    doctor) cmd_doctor "$@" ;;
+    list) cmd_list "$@" ;;
+    next) cmd_next "$@" ;;
+    queue) cmd_queue "$@" ;;
+    brief) cmd_brief "$@" ;;
+    add) cmd_add "$@" ;;
+    set) cmd_set "$@" ;;
+    move) cmd_move "$@" ;;
+    claim) cmd_claim "$@" ;;
+    status) cmd_status "$@" ;;
+    done) cmd_done "$@" ;;
+    *) usage_error "unknown command: $cmd (see hopper --help)" ;;
+  esac
+}
+
+main "$@"

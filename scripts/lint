@@ -1,0 +1,66 @@
+#!/bin/bash
+# Lint everything that runs: shellcheck, shfmt, no personal home paths, no secrets.
+# Used by `make lint`, the pre-commit hook, and CI. Exits non-zero on any problem.
+set -uo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
+cd "$root" || exit 2
+
+SHFMT_FLAGS=(-i 2 -ci)
+fail=0
+problem() {
+  printf 'lint: %s\n' "$*" >&2
+  fail=1
+}
+
+# Tracked files plus new files not ignored. The pre-commit hook runs this inside a
+# snapshot of the index, so there it checks exactly what is being committed.
+files=()
+while IFS= read -r f; do
+  [[ -f "$f" ]] && files+=("$f")
+done < <(git ls-files -co --exclude-standard)
+
+# Shell files: by extension, or by a sh/bash/bats shebang.
+shell=()
+for f in "${files[@]}"; do
+  case "$f" in
+    *.sh | *.bash | *.bats) shell+=("$f") ;;
+    *)
+      first="$(head -n 1 "$f" 2>/dev/null)" || continue
+      case "$first" in '#!'*sh | '#!'*bats) shell+=("$f") ;; esac # sh, bash, env bash, bats
+      ;;
+  esac
+done
+
+if ! command -v shellcheck >/dev/null 2>&1; then
+  problem 'shellcheck is not installed (brew install shellcheck, or apt install shellcheck).'
+elif [[ ${#shell[@]} -gt 0 ]]; then
+  shellcheck -x -S style "${shell[@]}" || problem 'shellcheck found problems (above).'
+fi
+
+if ! command -v shfmt >/dev/null 2>&1; then
+  problem 'shfmt is not installed (brew install shfmt).'
+elif [[ ${#shell[@]} -gt 0 ]]; then
+  shfmt -d "${SHFMT_FLAGS[@]}" "${shell[@]}" || problem "shfmt would reformat the files above (run: shfmt -w ${SHFMT_FLAGS[*]} <file>)."
+fi
+
+# No personal home paths in anything we publish. Placeholders like /Users/<name> are fine.
+# Only this file is exempt, because it contains the pattern itself.
+home_re='/(Users|home)/[A-Za-z0-9._-]+'
+if [[ ${#files[@]} -gt 0 ]]; then
+  hits="$(grep -nIE "$home_re" -- "${files[@]}" 2>/dev/null | grep -v 'scripts/lint:' || true)"
+  if [[ -n "$hits" ]]; then
+    printf '%s\n' "$hits" >&2
+    problem "personal home paths found (above); use \$HOME, ~ or a placeholder."
+  fi
+fi
+
+# Secrets: gitleaks when available (CI always runs it on the full history).
+if command -v gitleaks >/dev/null 2>&1; then
+  gitleaks dir --no-banner --redact --log-level warn . || problem 'gitleaks found possible secrets (above).'
+else
+  printf 'lint: gitleaks not installed; skipping the local secret scan (CI runs it).\n' >&2
+fi
+
+[[ "$fail" -eq 0 ]] && printf 'lint: ok (%d shell files)\n' "${#shell[@]}"
+exit "$fail"

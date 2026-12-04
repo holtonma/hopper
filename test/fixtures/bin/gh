@@ -1,0 +1,92 @@
+#!/bin/bash
+# A stand-in for gh. Records every call and answers from files.
+#
+#   MOCK_GH_LOG  append each call: "--- call", then one "arg=..." line per argument. A
+#                GraphQL query argument is logged as "arg=query=<OperationName>", and a
+#                request sent with --input - as "input=<compact JSON>" with the query
+#                replaced by its operation name.
+#   MOCK_GH_DIR  the answers. A call's route is its GraphQL operation name (HopperProject,
+#                HopperAdd, ...) or "<command>-<subcommand>" (repo-view, issue-comment, ...).
+#                The n-th call of a route prints <route>.<n>.out if it exists, else
+#                <route>.out (GraphQL default: {"data":{}}); exits with <route>[.<n>].exit
+#                (default 0) and prints <route>[.<n>].err to stderr.
+#   --jq / -q    applied with the real jq, like gh does.
+set -u
+
+dir="${MOCK_GH_DIR:?MOCK_GH_DIR is not set}"
+args=("$@")
+route="$1-${2:-}"
+graphql=false
+input=""
+jqexpr=""
+opname_of() { printf '%s\n' "$1" | sed -nE '1s/^[[:space:]]*(query|mutation)[[:space:]]+([A-Za-z0-9_]+).*/\2/p'; }
+
+if [ "${1:-}" = api ] && [ "${2:-}" = graphql ]; then
+  graphql=true
+fi
+i=0
+logged=()
+while [ "$i" -lt "${#args[@]}" ]; do
+  a="${args[$i]}"
+  case "$a" in
+    query=*)
+      route="$(opname_of "${a#query=}")"
+      logged+=("query=$route")
+      ;;
+    --jq | -q)
+      jqexpr="${args[$((i + 1))]}"
+      logged+=("$a" "$jqexpr")
+      i=$((i + 1))
+      ;;
+    --input)
+      input="$(cat)"
+      route="$(opname_of "$(jq -r .query <<<"$input")")"
+      logged+=("$a" "${args[$((i + 1))]}")
+      i=$((i + 1))
+      ;;
+    *) logged+=("$a") ;;
+  esac
+  i=$((i + 1))
+done
+
+if [ -n "${MOCK_GH_LOG:-}" ]; then
+  {
+    printf -- '--- call\n'
+    for a in "${logged[@]}"; do printf 'arg=%s\n' "$a"; done
+    if [ -n "$input" ]; then
+      printf 'input=%s\n' "$(jq -c --arg op "$route" '.query = $op' <<<"$input")"
+    fi
+  } >>"$MOCK_GH_LOG"
+fi
+
+countf="$dir/.count.$route"
+n=$(($(cat "$countf" 2>/dev/null || echo 0) + 1))
+printf '%s\n' "$n" >"$countf"
+
+pick() { # EXT
+  if [ -f "$dir/$route.$n.$1" ]; then
+    printf '%s' "$dir/$route.$n.$1"
+  elif [ -f "$dir/$route.$1" ]; then
+    printf '%s' "$dir/$route.$1"
+  fi
+}
+
+code=0
+f="$(pick exit)"
+[ -z "$f" ] || code="$(cat "$f")"
+f="$(pick err)"
+[ -z "$f" ] || cat "$f" >&2
+f="$(pick out)"
+if [ -n "$f" ]; then
+  out="$(cat "$f")"
+elif [ "$graphql" = true ]; then
+  out='{"data":{}}'
+else
+  out=""
+fi
+if [ "$code" = 0 ] && [ -n "$jqexpr" ]; then
+  printf '%s\n' "$out" | jq -r "$jqexpr"
+elif [ -n "$out" ]; then
+  printf '%s\n' "$out"
+fi
+exit "$code"

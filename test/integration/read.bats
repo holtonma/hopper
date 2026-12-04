@@ -1,0 +1,187 @@
+#!/usr/bin/env bats
+# list, next, queue (show), brief: ordering and filtering through the mock gh.
+
+load '../helpers'
+
+setup() {
+  use_temp_home
+  use_mock_gh
+  write_config owner=o project=1
+}
+
+# Board order: I1..I7. Priorities and queue deliberately disagree.
+ITEMS='[
+  {"id": "I1", "ref": "o/app#1", "title": "Low thing", "priority": "P3", "status": "Todo", "queue": 1},
+  {"id": "I2", "ref": "o/app#2", "title": "Urgent", "priority": "P0", "status": "Todo", "labels": ["security"]},
+  {"id": "I3", "ref": "o/web#3", "title": "No priority", "status": "Todo", "labels": ["feature"]},
+  {"id": "I4", "ref": "o/app#4", "title": "Also P0", "priority": "P0", "status": "In Progress", "queue": 2},
+  {"id": "I5", "ref": "o/app#5", "title": "Old scheme", "priority": "High", "labels": ["Security", "feature"]},
+  {"id": "I6", "ref": "o/app#6", "title": "Finished", "priority": "P0", "status": "Done"},
+  {"id": "I7", "ref": "o/app#7", "title": "Closed", "priority": "P1", "status": "Todo", "state": "CLOSED"},
+  {"id": "D1", "ref": "o/app#99", "draft": true},
+  {"id": "I8", "ref": "o/app#8", "title": "Archived", "priority": "P0", "archived": true}
+]'
+
+@test "list: priority then board order; Done, closed, drafts and archived left out" {
+  with_project "$ITEMS"
+  run "$HOPPER" list
+  assert_success
+  assert_output 'P0  o/app#2  Urgent  [security]  (Todo)
+P0  o/app#4  Also P0  (In Progress)
+P3  o/app#1  Low thing  (Todo)
+-  o/web#3  No priority  [feature]  (Todo)
+High  o/app#5  Old scheme  [Security, feature]  (Todo)'
+}
+
+@test "list --all includes Done and closed" {
+  with_project "$ITEMS"
+  run "$HOPPER" list --all --json
+  assert_success
+  assert_equal "$(jq -r 'map(.ref) | join(" ")' <<<"$output")" \
+    "o/app#2 o/app#4 o/app#6 o/app#7 o/app#1 o/web#3 o/app#5"
+}
+
+@test "list filters: labels (all must match, any case), repo, status, limit" {
+  with_project "$ITEMS"
+  run "$HOPPER" list --label security --json
+  assert_equal "$(jq -r 'map(.ref) | join(" ")' <<<"$output")" "o/app#2 o/app#5"
+  run "$HOPPER" list --label security --label FEATURE --json
+  assert_equal "$(jq -r 'map(.ref) | join(" ")' <<<"$output")" "o/app#5"
+  run "$HOPPER" list --repo O/Web --json
+  assert_equal "$(jq -r 'map(.ref) | join(" ")' <<<"$output")" "o/web#3"
+  run "$HOPPER" list --status in-progress --json
+  assert_equal "$(jq -r 'map(.ref) | join(" ")' <<<"$output")" "o/app#4"
+  run "$HOPPER" list --limit 2 --json
+  assert_equal "$(jq -r 'map(.ref) | join(" ")' <<<"$output")" "o/app#2 o/app#4"
+}
+
+@test "list --json has the stable public shape" {
+  with_project "$ITEMS"
+  run "$HOPPER" list --limit 1 --json
+  assert_success
+  assert_equal "$(jq -c '.[0] | keys' <<<"$output")" \
+    '["labels","number","position","priority","queue","ref","repo","status","title","url"]'
+  assert_equal "$(jq -c '.[0] | [.ref, .number, .url]' <<<"$output")" \
+    '["o/app#2",2,"https://github.com/o/app/issues/2"]'
+}
+
+@test "list: bad options are usage errors" {
+  with_project "$ITEMS"
+  run "$HOPPER" list --status nope
+  assert_failure 2
+  run "$HOPPER" list --limit x
+  assert_failure 2
+  run "$HOPPER" list --frob
+  assert_failure 2
+  run "$HOPPER" list --label
+  assert_failure 2
+}
+
+@test "list without config says run init" {
+  rm -f "$XDG_CONFIG_HOME/hopper/config"
+  run "$HOPPER" list
+  assert_failure 1
+  assert_output --partial 'hopper init'
+}
+
+@test "list: a missing project says so" {
+  answer HopperProject '{"data":{"repositoryOwner":{"projectV2":null}}}'
+  run "$HOPPER" list
+  assert_failure 1
+  assert_output --partial 'was not found'
+}
+
+@test "list reads every page" {
+  answer HopperProject.1 "$(project_page '[{"id": "I1", "ref": "o/app#1", "priority": "P2"}]' "$STD_FIELDS" true CUR1)"
+  answer HopperProject.2 "$(project_page '[{"id": "I2", "ref": "o/app#2", "priority": "P1"}]')"
+  run "$HOPPER" list --json
+  assert_success
+  assert_equal "$(jq -r 'map(.ref) | join(" ")' <<<"$output")" "o/app#2 o/app#1"
+  assert_equal "$(count_op HopperProject)" 2
+  grep -q '^arg=cursor=CUR1$' "$MOCK_GH_LOG"
+}
+
+@test "queue shows the chosen order, not priority order" {
+  with_project "$ITEMS"
+  run "$HOPPER" queue
+  assert_success
+  assert_output '1. P3  o/app#1  Low thing  (Todo)
+2. P0  o/app#4  Also P0  (In Progress)'
+  run "$HOPPER" queue --json
+  assert_equal "$(jq -r 'map("\(.ref)@\(.queue)") | join(" ")' <<<"$output")" "o/app#1@1 o/app#4@2"
+}
+
+@test "next: the first queued Todo item beats a higher priority" {
+  with_project "$ITEMS"
+  run "$HOPPER" next
+  assert_success
+  assert_output 'P3  o/app#1  Low thing  (Todo)'
+  run "$HOPPER" next --json
+  assert_equal "$(jq -r .ref <<<"$output")" "o/app#1"
+}
+
+@test "next: with nothing queued in Todo, the top Todo of the backlog" {
+  with_project '[
+    {"id": "I4", "ref": "o/app#4", "priority": "P0", "status": "In Progress", "queue": 1},
+    {"id": "I3", "ref": "o/app#3", "priority": "P2", "status": "Needs you"},
+    {"id": "I2", "ref": "o/app#2", "priority": "P1"},
+    {"id": "I1", "ref": "o/app#1", "priority": "P1", "status": "Todo"}
+  ]'
+  run "$HOPPER" next --json
+  assert_success
+  assert_equal "$(jq -r .ref <<<"$output")" "o/app#2"
+}
+
+@test "next: filters apply; nothing left exits 3" {
+  with_project "$ITEMS"
+  run "$HOPPER" next --label security --json
+  assert_equal "$(jq -r .ref <<<"$output")" "o/app#2"
+  run "$HOPPER" next --label nothing-has-this
+  assert_failure 3
+  assert_output --partial 'nothing to do'
+  run "$HOPPER" next --status todo
+  assert_failure 2
+}
+
+@test "brief: issue, Hopper fields and comments as plain text" {
+  with_project "$ITEMS"
+  answer issue-view '{"number": 2, "title": "Urgent", "url": "https://github.com/o/app/issues/2",
+    "state": "OPEN", "body": "Fix the thing.\nCarefully.", "labels": [{"name": "security"}],
+    "author": {"login": "alice"}, "createdAt": "2026-12-01T10:00:00Z",
+    "comments": [{"author": {"login": "bob"}, "createdAt": "2026-12-02T10:00:00Z", "body": "Seen it."}]}'
+  run "$HOPPER" brief 2
+  assert_success
+  assert_output 'o/app#2: Urgent
+URL: https://github.com/o/app/issues/2
+State: OPEN   Priority: P0   Status: Todo
+Labels: security
+Opened by alice on 2026-12-01T10:00:00Z
+
+Fix the thing.
+Carefully.
+
+--- Comments (1)
+
+@bob, 2026-12-02T10:00:00Z:
+Seen it.'
+  grep -q '^arg=-R$' "$MOCK_GH_LOG"
+  grep -q '^arg=o/app$' "$MOCK_GH_LOG"
+}
+
+@test "brief: works for an issue outside Hopper and without config" {
+  rm -f "$XDG_CONFIG_HOME/hopper/config"
+  answer issue-view '{"number": 9, "title": "T", "url": "u", "state": "OPEN", "body": "",
+    "labels": [], "author": {"login": "a"}, "createdAt": "d", "comments": []}'
+  run "$HOPPER" brief o/x#9
+  assert_success
+  assert_line 'State: OPEN   Priority: -   Status: not in Hopper'
+  assert_line '(no description)'
+  assert_equal "$(count_op HopperProject)" 0
+}
+
+@test "brief: an unreadable issue is an error" {
+  answer_exit issue-view 1 'not found'
+  run "$HOPPER" brief o/x#9
+  assert_failure 1
+  assert_output --partial "can't read o/x#9"
+}

@@ -1,0 +1,6 @@
+# Follow `source` statements so lib/ functions are checked where they are used.
+external-sources=true
+# Opt-in checks that catch real bugs in this codebase's style.
+enable=avoid-nullary-conditions,deprecate-which,quote-safe-variables
+# Resolve `source=` directives relative to the file that contains them.
+source-path=SCRIPTDIR

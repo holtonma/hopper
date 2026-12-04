@@ -1,0 +1,168 @@
+# shellcheck shell=bash disable=SC2016 # jq programs are single-quoted on purpose
+# Sourced by bin/hopper. Loads the project once per run and answers questions about it
+# with jq: order, filters, lookups. PROJECT is the normalized document:
+#   {project_id, title, url, fields: [{id, name, type, options}],
+#    items: [{item_id, ref, repo, number, title, url, state, labels, priority, status,
+#             queue, position}]}
+
+PROJECT=""
+
+# Turn the raw pages from gh_project_pages into PROJECT's shape. Position is the item's
+# index in GitHub's manual order, counted before any filtering.
+normalize_project() {
+  jq -c '
+    (.[0].data.repositoryOwner.projectV2) as $p
+    | if $p == null then error("no project") else . end
+    | def val($fv; $name; $key): ($fv | map(select(.field.name == $name)) | .[0][$key]) // null;
+    {
+      project_id: $p.id, title: $p.title, url: $p.url,
+      fields: [$p.fields.nodes[] | select(.id != null)
+               | {id, name, type: .dataType, options: (.options // null)}],
+      items: [[.[].data.repositoryOwner.projectV2.items.nodes[]] | to_entries[]
+              | .key as $i | .value
+              | select((.isArchived // false) | not)
+              | select(.content.__typename == "Issue")
+              | (.fieldValues.nodes | map(select(.field.name != null))) as $fv
+              | {
+                  item_id: .id,
+                  repo: .content.repository.nameWithOwner,
+                  number: .content.number,
+                  ref: "\(.content.repository.nameWithOwner)#\(.content.number)",
+                  title: .content.title,
+                  url: .content.url,
+                  state: .content.state,
+                  labels: [.content.labels.nodes[].name],
+                  priority: val($fv; "Priority"; "name"),
+                  status: val($fv; "Status"; "name"),
+                  queue: val($fv; "Queue"; "number"),
+                  position: $i
+                }]
+    }'
+}
+
+load_project() {
+  [ -n "$PROJECT" ] && return 0
+  load_project_config
+  local pages
+  pages="$(gh_project_pages "$CFG_OWNER" "$CFG_PROJECT")" ||
+    die "can't read project $CFG_PROJECT of $CFG_OWNER. Check: hopper doctor"
+  PROJECT="$(normalize_project <<<"$pages" 2>/dev/null)" ||
+    die "project $CFG_PROJECT of $CFG_OWNER was not found. Check: hopper doctor"
+}
+
+# Forget the loaded project, so the next question reads it again (after writes).
+reload_project() { PROJECT=""; }
+
+# jq over PROJECT with the shared definitions.
+pj() { # JQ-PROGRAM [jq args...]
+  local prog="$1"
+  shift
+  jq -c "$@" '
+    def prank: {"P0": 0, "P1": 1, "P2": 2, "P3": 3}[.priority // ""] // 4;
+    def isdone: ((.status // "") | ascii_downcase) == "done" or .state == "CLOSED";
+    def statusname: (.status // "Todo") | ascii_downcase;
+    def hopper_order: sort_by([prank, .position]);
+    def queue_order: map(select(.queue != null)) | sort_by(.queue);
+    def find($ref): .items | map(select((.ref | ascii_downcase) == ($ref | ascii_downcase))) | .[0];
+    def field($name): .fields | map(select(.name == $name)) | .[0];
+    def option($field; $name):
+      field($field).options // [] | map(select((.name | ascii_downcase) == ($name | ascii_downcase)))
+      | .[0].id;
+    '"$prog" <<<"$PROJECT"
+}
+
+# The items of a view, as JSON. MODE is list or queue. Filters come from the globals the
+# argument parser sets: F_LABELS (JSON array), F_REPO, F_STATUS (status name), F_ALL
+# (true/false), F_LIMIT (0 = all).
+view_items() { # MODE
+  pj '
+    .items
+    | map(select($all or (isdone | not)))
+    | map(select($repo == "" or ((.repo | ascii_downcase) == ($repo | ascii_downcase))))
+    | map(select(. as $it | all($labels[];
+        . as $l | ($it.labels | map(ascii_downcase) | index($l | ascii_downcase)) != null)))
+    | map(select($status == "" or statusname == ($status | ascii_downcase)))
+    | if $mode == "queue" then queue_order else hopper_order end
+    | if $limit > 0 then .[:$limit] else . end
+  ' --arg mode "$1" --argjson all "${F_ALL:-false}" --arg repo "${F_REPO:-}" \
+    --argjson labels "${F_LABELS:-[]}" --arg status "${F_STATUS:-}" \
+    --argjson limit "${F_LIMIT:-0}"
+}
+
+# The public JSON shape for --json output.
+public_json() {
+  jq '[.[] | {ref, repo, number, title, url, labels, priority, status, queue, position}]'
+}
+
+# One line per item: "P1  owner/repo#12  Title  [a, b]  (Todo)", with "3. " in front for
+# the queue.
+text_lines() { # MODE
+  jq -r --arg mode "$1" '.[]
+    | (if $mode == "queue" then "\(.queue | floor). " else "" end)
+      + "\(.priority // "-")  \(.ref)  \(.title)"
+      + (if (.labels | length) > 0 then "  [\(.labels | join(", "))]" else "" end)
+      + "  (\(.status // "Todo"))"'
+}
+
+# The item for REF as JSON, or nothing (exit 1) when it isn't in the project.
+item_json() { # REF
+  local out
+  parse_ref "$1"
+  out="$(pj 'find($r)' --arg r "$REF")"
+  [ "$out" != null ] || return 1
+  printf '%s\n' "$out"
+}
+
+# Like item_json, but dies with a helpful message. In $(), follow it with || exit.
+need_item() { # REF
+  item_json "$1" || die "$REF is not in the Hopper project. Add it: hopper add $REF"
+}
+
+field_id() { pj 'field($n).id // empty' -r --arg n "$1"; }
+option_id() { pj 'option($f; $o) // empty' -r --arg f "$1" --arg o "$2"; }
+
+need_field() { # NAME
+  local id
+  id="$(field_id "$1")"
+  [ -n "$id" ] || die "the project has no $1 field. Run: hopper init"
+  printf '%s' "$id"
+}
+
+need_option() { # FIELD NAME
+  local id
+  id="$(option_id "$1" "$2")"
+  [ -n "$id" ] || die "the $1 field has no option \"$2\". Run: hopper init"
+  printf '%s' "$id"
+}
+
+# Status slugs accepted on the command line -> the option names on the project.
+status_name() { # SLUG
+  case "$(lower "$1")" in
+    todo) printf 'Todo' ;;
+    in-progress | 'in progress') printf 'In progress' ;;
+    needs-you | 'needs you') printf 'Needs you' ;;
+    in-review | 'in review') printf 'In review' ;;
+    done) printf 'Done' ;;
+    *) usage_error "unknown status: $1 (todo, in-progress, needs-you, in-review, done)" ;;
+  esac
+}
+
+project_id() { pj '.project_id' -r; }
+
+set_option() { # ITEM-ID FIELD OPTION-NAME
+  local pid fid oid
+  pid="$(project_id)" && fid="$(need_field "$2")" && oid="$(need_option "$2" "$3")" || exit
+  gh_set_option "$pid" "$1" "$fid" "$oid" || die "couldn't set $2 to $3."
+}
+set_status() { set_option "$1" Status "$2"; }     # ITEM-ID STATUS-NAME
+set_priority() { set_option "$1" Priority "$2"; } # ITEM-ID P0..P3
+
+set_queue() { # ITEM-ID NUMBER|""  ("" clears it)
+  local pid fid
+  pid="$(project_id)" && fid="$(need_field Queue)" || exit
+  if [ -n "$2" ]; then
+    gh_set_number "$pid" "$1" "$fid" "$2" || die "couldn't set Queue."
+  else
+    gh_clear "$pid" "$1" "$fid" || die "couldn't clear Queue."
+  fi
+}
