@@ -223,11 +223,13 @@ Seen it.'
   assert_output --partial 'o/app#1 has more than 100 labels'
 }
 
-@test "the project query reads Hopper's fields by name, not from a capped list" {
+@test "the project query reads fields by name and includes archived items" {
   with_project '[]'
   run "$HOPPER" list
   assert_success
   # The mock logs the operation name; check the real query text in gh.sh instead.
   grep -q 'fieldValueByName(name: "Status")' "$REPO_ROOT/lib/hopper/gh.sh"
+  # GitHub leaves archived items out unless asked; add needs them to keep their Status.
+  grep -q 'archivedStates: \[ARCHIVED, NOT_ARCHIVED\]' "$REPO_ROOT/lib/hopper/gh.sh"
   run ! grep -q "fieldValues(first" "$REPO_ROOT/lib/hopper/gh.sh"
 }

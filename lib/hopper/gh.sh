@@ -54,7 +54,8 @@ Q_PROJECT='query HopperProject($owner: String!, $number: Int!, $cursor: String) 
             ... on ProjectV2SingleSelectField { options { id name color description } }
           }
         }
-        items(first: 100, after: $cursor, orderBy: {field: POSITION, direction: ASC}) {
+        items(first: 100, after: $cursor, orderBy: {field: POSITION, direction: ASC},
+          archivedStates: [ARCHIVED, NOT_ARCHIVED]) {
           pageInfo { hasNextPage endCursor }
           nodes {
             id isArchived
