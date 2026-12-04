@@ -70,8 +70,6 @@ STD_FIELDS='[
 project_page() { # ITEMS [FIELDS] [HAS_NEXT] [CURSOR]
   jq -n --argjson items "$1" --argjson fields "${2:-$STD_FIELDS}" \
     --argjson next "${3:-false}" --arg cursor "${4:-}" '
-    def fv($name; $key; $v):
-      if $v == null then empty else {($key): $v, field: {name: $name}} end;
     {data: {repositoryOwner: {projectV2: {
       id: "PROJ", title: "Hopper", url: "https://github.com/users/o/projects/1",
       fields: {nodes: ($fields + [{}])},
@@ -86,14 +84,12 @@ project_page() { # ITEMS [FIELDS] [HAS_NEXT] [CURSOR]
             url: "https://github.com/\(.ref | split("#")[0])/issues/\(.ref | split("#")[1])",
             state: (.state // "OPEN"),
             repository: {nameWithOwner: (.ref | split("#")[0])},
-            labels: {nodes: [(.labels // [])[] | {name: .}]}
+            labels: {totalCount: (.label_count // (.labels // [] | length)),
+                     nodes: [(.labels // [])[] | {name: .}]}
           } end),
-          fieldValues: {nodes: ([
-            {},
-            fv("Priority"; "name"; .priority),
-            fv("Status"; "name"; .status),
-            fv("Queue"; "number"; .queue)
-          ])}
+          priority: (if .priority then {name: .priority} else null end),
+          status: (if .status then {name: .status} else null end),
+          queue: (if .queue != null then {number: .queue} else null end)
         }]
       }
     }}}}'

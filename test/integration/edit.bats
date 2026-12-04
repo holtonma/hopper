@@ -88,7 +88,8 @@ already present: o/app#3'
 
 @test "add --repo --open adds only the open issues not already there" {
   with_project '[{"id": "I1", "ref": "o/web#1"}]'
-  answer issue-list '[{"number":1},{"number":2},{"number":5}]'
+  # gh api --paginate with --jq: one number per line, pull requests already left out.
+  answer api-rest '[{"number":1},{"number":2},{"number":3,"pull_request":{}},{"number":5}]'
   answer HopperIssueId '{"data":{"repository":{"issue":{"id":"ISS"}}}}'
   answer HopperAdd.1 '{"data":{"addProjectV2ItemById":{"item":{"id":"N2"}}}}'
   answer HopperAdd.2 '{"data":{"addProjectV2ItemById":{"item":{"id":"N5"}}}}'
@@ -98,6 +99,17 @@ already present: o/app#3'
   assert_output --partial 'added: o/web#5'
   assert_output --partial '2 added from o/web.'
   assert_equal "$(count_op HopperAdd)" 2
+  grep -q '^arg=--paginate$' "$MOCK_GH_LOG"
+  grep -q '^arg=repos/o/web/issues?state=open&per_page=100$' "$MOCK_GH_LOG"
+}
+
+@test "add: an archived item counts as present; its Status is kept" {
+  with_project '[{"id": "I1", "ref": "o/app#1", "status": "In Progress", "archived": true}]'
+  run "$HOPPER" add 1
+  assert_success
+  assert_output --partial 'already present, archived: o/app#1'
+  assert_equal "$(count_op HopperAdd)" 0
+  assert_equal "$(count_op HopperSetOption)" 0
 }
 
 @test "add: --open needs --repo and no refs" {

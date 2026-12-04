@@ -6,7 +6,8 @@
 #                request sent with --input - as "input=<compact JSON>" with the query
 #                replaced by its operation name.
 #   MOCK_GH_DIR  the answers. A call's route is its GraphQL operation name (HopperProject,
-#                HopperAdd, ...) or "<command>-<subcommand>" (repo-view, issue-comment, ...).
+#                HopperAdd, ...), "api-rest" for any other gh api call, or
+#                "<command>-<subcommand>" (repo-view, issue-comment, ...).
 #                The n-th call of a route prints <route>.<n>.out if it exists, else
 #                <route>.out (GraphQL default: {"data":{}}); exits with <route>[.<n>].exit
 #                (default 0) and prints <route>[.<n>].err to stderr.
@@ -23,6 +24,8 @@ opname_of() { printf '%s\n' "$1" | sed -nE '1s/^[[:space:]]*(query|mutation)[[:s
 
 if [ "${1:-}" = api ] && [ "${2:-}" = graphql ]; then
   graphql=true
+elif [ "${1:-}" = api ]; then
+  route=api-rest # gh api [--paginate] PATH
 fi
 i=0
 logged=()

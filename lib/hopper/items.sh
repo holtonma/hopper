@@ -13,16 +13,14 @@ normalize_project() {
   jq -c '
     (.[0].data.repositoryOwner.projectV2) as $p
     | if $p == null then error("no project") else . end
-    | def val($fv; $name; $key): ($fv | map(select(.field.name == $name)) | .[0][$key]) // null;
-    {
+    | {
       project_id: $p.id, title: $p.title, url: $p.url,
       fields: [$p.fields.nodes[] | select(.id != null)
                | {id, name, type: .dataType, options: (.options // null)}],
       items: [[.[].data.repositoryOwner.projectV2.items.nodes[]] | to_entries[]
               | .key as $i | .value
-              | select((.isArchived // false) | not)
               | select(.content.__typename == "Issue")
-              | (.fieldValues.nodes | map(select(.field.name != null))) as $fv
+              | (.status.name // null) as $board
               | {
                   item_id: .id,
                   repo: .content.repository.nameWithOwner,
@@ -32,9 +30,12 @@ normalize_project() {
                   url: .content.url,
                   state: .content.state,
                   labels: [.content.labels.nodes[].name],
-                  priority: val($fv; "Priority"; "name"),
-                  status: val($fv; "Status"; "name"),
-                  queue: val($fv; "Queue"; "number"),
+                  labels_cut: ((.content.labels.totalCount // 0) > (.content.labels.nodes | length)),
+                  priority: (.priority.name // null),
+                  # A closed issue counts as Done, whatever the board says.
+                  status: (if .content.state == "CLOSED" then "Done" else $board end),
+                  queue: (.queue.number // null),
+                  archived: (.isArchived // false),
                   position: $i
                 }]
     }'
@@ -48,6 +49,9 @@ load_project() {
     die "can't read project $CFG_PROJECT of $CFG_OWNER. Check: hopper doctor"
   PROJECT="$(normalize_project <<<"$pages" 2>/dev/null)" ||
     die "project $CFG_PROJECT of $CFG_OWNER was not found. Check: hopper doctor"
+  pj '.items[] | select(.labels_cut) | .ref' -r | while IFS= read -r r; do
+    printf 'hopper: %s has more than 100 labels; only the first 100 are used.\n' "$r" >&2
+  done
 }
 
 # Forget the loaded project, so the next question reads it again (after writes).
@@ -58,7 +62,7 @@ pj() { # JQ-PROGRAM [jq args...]
   local prog="$1"
   shift
   jq -c "$@" '
-    def prank: {"P0": 0, "P1": 1, "P2": 2, "P3": 3}[.priority // ""] // 4;
+    def prank: {"P0": 0, "P1": 1, "P2": 2, "P3": 3}[.priority // "" | ascii_upcase] // 4;
     def isdone: ((.status // "") | ascii_downcase) == "done" or .state == "CLOSED";
     def statusname: (.status // "Todo") | ascii_downcase;
     def hopper_order: sort_by([prank, .position]);
@@ -77,6 +81,7 @@ pj() { # JQ-PROGRAM [jq args...]
 view_items() { # MODE
   pj '
     .items
+    | map(select(.archived | not))
     | map(select($all or (isdone | not)))
     | map(select($repo == "" or ((.repo | ascii_downcase) == ($repo | ascii_downcase))))
     | map(select(. as $it | all($labels[];
@@ -91,7 +96,7 @@ view_items() { # MODE
 
 # The public JSON shape for --json output.
 public_json() {
-  jq '[.[] | {ref, repo, number, title, url, labels, priority, status, queue, position}]'
+  jq '[.[] | {ref, repo, number, title, url, state, labels, priority, status, queue, position}]'
 }
 
 # One line per item: "P1  owner/repo#12  Title  [a, b]  (Todo)", with "3. " in front for
@@ -104,7 +109,8 @@ text_lines() { # MODE
       + "  (\(.status // "Todo"))"'
 }
 
-# The item for REF as JSON, or nothing (exit 1) when it isn't in the project.
+# The item for REF as JSON, or nothing (exit 1) when it isn't in the project. Archived
+# items count: they are still on the project, just hidden from the views.
 item_json() { # REF
   local out
   parse_ref "$1"

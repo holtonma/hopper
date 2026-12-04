@@ -43,6 +43,13 @@ mkrepo() { # DIR ORIGIN-URL
   assert_output "$(cd -P "$HOME/elsewhere/app2" && pwd -P)"
 }
 
+@test "where: an owner that starts with a digit is a repo, not an issue number" {
+  mkrepo "$HOME/git/app" git@github.com:123team/app.git
+  run "$HOPPER" where 123team/app
+  assert_success
+  assert_output "$(cd -P "$HOME/git/app" && pwd -P)"
+}
+
 @test "where: no match exits 3 and says how to fix it" {
   mkrepo "$HOME/git/app" git@github.com:o/app-fork.git
   mkrepo "$HOME/git/gl" git@gitlab.com:o/app.git

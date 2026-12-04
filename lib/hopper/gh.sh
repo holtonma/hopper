@@ -63,18 +63,17 @@ Q_PROJECT='query HopperProject($owner: String!, $number: Int!, $cursor: String) 
               ... on Issue {
                 number title url state
                 repository { nameWithOwner }
-                labels(first: 30) { nodes { name } }
+                labels(first: 100) { totalCount nodes { name } }
               }
             }
-            fieldValues(first: 30) {
-              nodes {
-                ... on ProjectV2ItemFieldSingleSelectValue {
-                  name optionId field { ... on ProjectV2FieldCommon { name } }
-                }
-                ... on ProjectV2ItemFieldNumberValue {
-                  number field { ... on ProjectV2FieldCommon { name } }
-                }
-              }
+            priority: fieldValueByName(name: "Priority") {
+              ... on ProjectV2ItemFieldSingleSelectValue { name }
+            }
+            status: fieldValueByName(name: "Status") {
+              ... on ProjectV2ItemFieldSingleSelectValue { name }
+            }
+            queue: fieldValueByName(name: "Queue") {
+              ... on ProjectV2ItemFieldNumberValue { number }
             }
           }
         }
@@ -192,6 +191,7 @@ gh_issue_view() { # owner/repo NUMBER
   "$GH" issue view "$2" -R "$1" --json number,title,url,state,body,labels,author,createdAt,comments
 }
 
-gh_open_issues() { # owner/repo -> numbers, one per line
-  "$GH" issue list -R "$1" --state open --limit 1000 --json number --jq '.[].number'
+gh_open_issues() { # owner/repo -> numbers, one per line (every page; pull requests left out)
+  "$GH" api --paginate "repos/$1/issues?state=open&per_page=100" \
+    --jq '.[] | select(.pull_request == null) | .number'
 }

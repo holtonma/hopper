@@ -147,16 +147,13 @@ origin_repo() { # URL
 cmd_where() {
   [ $# -eq 1 ] || usage_error "where takes one issue ref or owner/repo (see hopper where --help)"
   local repo override root d url found
-  case "$1" in
-    *'#'* | [0-9]*)
-      parse_ref "$1"
-      repo="$REF_REPO"
-      ;;
-    *)
-      valid_repo "$1" || usage_error "not a repo: $1 (use owner/repo)"
-      repo="$1"
-      ;;
-  esac
+  if [[ "$1" == *'#'* ]] || [[ "$1" =~ ^[0-9]+$ ]]; then
+    parse_ref "$1" # an issue ref; all digits means an issue in the current repo
+    repo="$REF_REPO"
+  else
+    valid_repo "$1" || usage_error "not a repo: $1 (use owner/repo or an issue ref)"
+    repo="$1"
+  fi
   override="$(config_get "checkout.$repo" || true)"
   if [ -n "$override" ]; then
     override="$(expand_tilde "$override")"

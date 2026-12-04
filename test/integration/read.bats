@@ -2,6 +2,7 @@
 # list, next, queue (show), brief: ordering and filtering through the mock gh.
 
 load '../helpers'
+bats_require_minimum_version 1.5.0
 
 setup() {
   use_temp_home
@@ -60,7 +61,7 @@ High  o/app#5  Old scheme  [Security, feature]  (Todo)'
   run "$HOPPER" list --limit 1 --json
   assert_success
   assert_equal "$(jq -c '.[0] | keys' <<<"$output")" \
-    '["labels","number","position","priority","queue","ref","repo","status","title","url"]'
+    '["labels","number","position","priority","queue","ref","repo","state","status","title","url"]'
   assert_equal "$(jq -c '.[0] | [.ref, .number, .url]' <<<"$output")" \
     '["o/app#2",2,"https://github.com/o/app/issues/2"]'
 }
@@ -184,4 +185,49 @@ Seen it.'
   run "$HOPPER" brief o/x#9
   assert_failure 1
   assert_output --partial "can't read o/x#9"
+}
+
+@test "list: lower-case priority options rank like upper-case" {
+  with_project '[
+    {"id": "I1", "ref": "o/app#1", "priority": "P3"},
+    {"id": "I2", "ref": "o/app#2", "priority": "p0"},
+    {"id": "I3", "ref": "o/app#3", "priority": "p2"}
+  ]'
+  run "$HOPPER" list --json
+  assert_equal "$(jq -r 'map("\(.ref)=\(.priority)") | join(" ")' <<<"$output")" "o/app#2=p0 o/app#3=p2 o/app#1=P3"
+  run "$HOPPER" next --json
+  assert_equal "$(jq -r .ref <<<"$output")" "o/app#2"
+}
+
+@test "a closed issue is Done everywhere, whatever the board says" {
+  with_project '[
+    {"id": "I1", "ref": "o/app#1", "status": "Todo", "state": "CLOSED"},
+    {"id": "I2", "ref": "o/app#2", "status": "Todo"}
+  ]'
+  run "$HOPPER" list --all --status "done" --json
+  assert_equal "$(jq -c 'map([.ref, .status, .state])' <<<"$output")" '[["o/app#1","Done","CLOSED"]]'
+  run "$HOPPER" list --json
+  assert_equal "$(jq -r 'map(.ref) | join(" ")' <<<"$output")" "o/app#2"
+}
+
+@test "list: archived items are hidden" {
+  with_project '[{"id": "I1", "ref": "o/app#1", "archived": true}, {"id": "I2", "ref": "o/app#2"}]'
+  run "$HOPPER" list --all --json
+  assert_equal "$(jq -r 'map(.ref) | join(" ")' <<<"$output")" "o/app#2"
+}
+
+@test "list: more than 100 labels on an issue is a warning, not silent" {
+  with_project '[{"id": "I1", "ref": "o/app#1", "labels": ["a"], "label_count": 150}]'
+  run "$HOPPER" list
+  assert_success
+  assert_output --partial 'o/app#1 has more than 100 labels'
+}
+
+@test "the project query reads Hopper's fields by name, not from a capped list" {
+  with_project '[]'
+  run "$HOPPER" list
+  assert_success
+  # The mock logs the operation name; check the real query text in gh.sh instead.
+  grep -q 'fieldValueByName(name: "Status")' "$REPO_ROOT/lib/hopper/gh.sh"
+  run ! grep -q "fieldValues(first" "$REPO_ROOT/lib/hopper/gh.sh"
 }

@@ -72,7 +72,11 @@ add_one() { # CANONICAL-REF PRIORITY|""
   if [ -n "$item" ]; then
     iid="$(jget .item_id "$item")"
     [ -z "$2" ] || set_priority "$iid" "$2"
-    say "already present: $ref${2:+ (priority $2)}"
+    if [ "$(jget .archived "$item")" = true ]; then
+      say "already present, archived: $ref${2:+ (priority $2)}. Unarchive it on the board to see it here."
+    else
+      say "already present: $ref${2:+ (priority $2)}"
+    fi
     return 0
   fi
   pid="$(project_id)" || exit
