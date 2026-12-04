@@ -1,0 +1,39 @@
+#!/bin/bash
+# Installed by `make hooks` (core.hooksPath=scripts/git-hooks). Runs on every commit:
+# lint plus the fast unit tests, against exactly what is being committed.
+#
+# Git commits the index, not the working tree, so the checks run on a snapshot of the
+# index in a temporary repo. A file staged with a problem and then "fixed" only in the
+# working copy is still caught, and partial staging (git add -p) keeps working.
+# Bypassing it (--no-verify) is for emergencies only; CI runs the same checks and more.
+set -euo pipefail
+
+root="$(git rev-parse --show-toplevel)"
+cd "$root"
+
+if [[ ! -x .deps/bats-core/bin/bats ]]; then
+  printf 'pre-commit: test dependencies missing; run: make deps\n' >&2
+  exit 1
+fi
+
+snap="$(mktemp -d "${TMPDIR:-/tmp}/hopper-precommit.XXXXXX")"
+trap 'rm -rf "$snap"' EXIT
+
+# Exactly the content being committed, file modes included. This runs with git's own
+# environment: for `git commit <path>` git points GIT_INDEX_FILE at a temporary index,
+# and that index is what will be committed.
+git checkout-index --all --prefix="$snap/"
+
+# Everything below works on the snapshot, a different repository. Clear the variables
+# git sets for this hook (GIT_DIR, GIT_INDEX_FILE, GIT_WORK_TREE, ...) so nothing below
+# can read or write the real repository's index (see githooks(5)).
+# shellcheck disable=SC2046 # one variable name per word, by design
+unset $(git rev-parse --local-env-vars)
+
+# lint and the tests list files with git, so give the snapshot its own index.
+git -C "$snap" init -q
+git -C "$snap" add -A
+ln -s "$root/.deps" "$snap/.deps"
+
+printf 'pre-commit: checking the staged snapshot\n'
+make --no-print-directory -C "$snap" lint test-unit

@@ -1,0 +1,5 @@
+# Pinned test dependencies fetched by `make deps`.
+/.deps
+# Scratch output from tests and local runs.
+/.tmp/
+.DS_Store

@@ -1,0 +1,132 @@
+#!/usr/bin/env bats
+# Pure helpers from common.sh: refs, config, review IDs.
+
+load '../helpers'
+
+setup() {
+  use_temp_home
+  # shellcheck source=../../lib/hopper/common.sh
+  . "$REPO_ROOT/lib/hopper/common.sh"
+  # shellcheck disable=SC2329 # called by parse_ref
+  current_repo() { printf 'o/app'; }
+}
+
+@test "parse_ref: bare number, #number and owner/repo#number" {
+  parse_ref 12
+  assert_equal "$REF" "o/app#12"
+  parse_ref '#7'
+  assert_equal "$REF" "o/app#7"
+  parse_ref 'Other-Org/some.repo#3'
+  assert_equal "$REF_REPO" "Other-Org/some.repo"
+  assert_equal "$REF_NUM" "3"
+}
+
+@test "parse_ref: asks for the current repo only once" {
+  # shellcheck disable=SC2329 # called by parse_ref
+  current_repo() {
+    printf 'x\n' >>"$BATS_TEST_TMPDIR/calls"
+    printf 'o/app'
+  }
+  parse_ref 1
+  parse_ref 2
+  assert_equal "$(wc -l <"$BATS_TEST_TMPDIR/calls" | tr -d ' ')" 1
+}
+
+@test "parse_ref: rejects anything else with exit 2" {
+  for bad in '' abc '#' '#0' '012' 'o/app#x' 'o#3' 'o/a/b#3' '/x#3' 'o/app#3#4' 'o/a b#1'; do
+    run parse_ref "$bad"
+    assert_failure 2
+    assert_output --partial 'use 12, #12 or owner/repo#12'
+  done
+}
+
+@test "parse_ref: a bare number outside a repo says to use owner/repo#N" {
+  # shellcheck disable=SC2329 # called by parse_ref
+  current_repo() { return 1; }
+  run parse_ref 5
+  assert_failure 2
+  assert_output --partial 'use owner/repo#5'
+}
+
+@test "config: get, roots default and list, tilde" {
+  run config_get owner
+  assert_failure
+  run config_roots
+  assert_output "$HOME/git"
+  write_config 'owner=o' '# comment' 'project=4' 'root=~/src' 'root=/abs/dir' 'owner=o2'
+  run config_get owner
+  assert_output o2
+  run config_roots
+  assert_output "$HOME/src
+/abs/dir"
+}
+
+@test "config_write_project keeps other lines and replaces owner/project" {
+  write_config 'owner=old' 'root=~/src' 'project=1' 'checkout.o/app=/x'
+  config_write_project new 9
+  run cat "$XDG_CONFIG_HOME/hopper/config"
+  assert_output 'root=~/src
+checkout.o/app=/x
+owner=new
+project=9'
+}
+
+@test "load_project_config: env wins; missing config says run init" {
+  run load_project_config
+  assert_failure 1
+  assert_output --partial 'hopper init'
+  write_config owner=o project=3
+  HOPPER_PROJECT=8 load_project_config
+  assert_equal "$CFG_OWNER" o
+  assert_equal "$CFG_PROJECT" 8
+}
+
+@test "load_project_config: a non-number project is an error" {
+  write_config owner=o project=x
+  run load_project_config
+  assert_failure 1
+  assert_output --partial 'not a number'
+}
+
+valid_id() { [[ "$1" =~ ^[a-z0-9-]{8,64}$ ]]; }
+
+@test "review_id: short and odd names" {
+  run review_id o/hopper 12
+  assert_output hopper-hopper-12
+  run review_id o/a 1
+  assert_output hopper-a-1
+  run review_id O/Some_Weird..Repo- 3 2
+  assert_output hopper-some-weird-repo-3-2
+  run review_id o/___ 4
+  assert_output hopper-repo-4
+}
+
+@test "review_id: at the 64-char cap, every K gives a distinct valid ID" {
+  long="o/$(printf 'abcdefghij%.0s' 1 2 3 4 5 6 7 8)"
+  seen=""
+  for n in 1 12345; do
+    for k in 1 2 10 20; do
+      id="$(review_id "$long" "$n" "$k")"
+      valid_id "$id" || fail "invalid: $id (${#id} chars)"
+      case " $seen " in *" $id "*) fail "duplicate: $id" ;; esac
+      seen="$seen $id"
+    done
+  done
+  run review_id "$long" 7 20
+  assert_output --regexp '-7-20$'
+}
+
+@test "review_id: a truncation that lands on a dash drops it" {
+  # 55 a's then '-b': the cut at 55 chars (64 - 7 - 2) would end in '-'.
+  repo="o/$(printf 'a%.0s' $(seq 1 55))-bbbb"
+  id="$(review_id "$repo" 1)"
+  valid_id "$id" || fail "invalid: $id"
+  [[ "$id" != *--* ]] || fail "double dash: $id"
+}
+
+@test "review_id: N and K must be positive numbers" {
+  run review_id o/a 0
+  assert_failure 2
+  run review_id o/a 3 x
+  assert_failure 2
+}

@@ -1,0 +1,130 @@
+# Hopper
+
+**A queue of GitHub issues, across all your repos, that keeps feeding your coding agents.**
+
+Ideas for agent work tend to live inside Claude sessions and get lost when the session ends.
+Hopper keeps them as GitHub issues on one GitHub Project, in priority order. Every new
+session starts from the top of the queue, and when one issue is done, the next is ready.
+
+```
+  issues from any repo ──▶  Hopper Project  ──▶  hopper next  ──▶  plan ▸ build ▸ PR
+                           (priority, status,                          │
+                            queue, board order)  ◀── hopper done ──────┘
+```
+
+Hopper has two parts:
+
+- **`hopper`**: a small CLI (bash, `gh`, `jq`) that reads and changes the queue on GitHub.
+  It works the same way for you in a terminal, for Claude, and for scripts.
+- **`/hopper`**: a Claude Code skill that drives the CLI in conversation. It summarizes the
+  backlog, offers a picker, reprioritizes, works an issue from claim to PR, and offers the
+  next one.
+
+## Quick start
+
+You need [`gh`](https://cli.github.com) (logged in) and `jq`. Any bash from 3.2 up works,
+including the one macOS ships.
+
+```sh
+git clone https://github.com/holtonma/hopper ~/git/hopper
+cd ~/git/hopper && ./install.sh   # links ~/.local/bin/hopper and ~/.claude/skills/hopper
+gh auth refresh -h github.com -s project   # in a normal terminal: GitHub Projects need this scope
+hopper init                       # finds or creates your "Hopper" project and its fields
+hopper doctor                     # checks everything; says how to fix what isn't right
+```
+
+Then fill it:
+
+```sh
+hopper add 12 14 --priority P1            # issues in the current repo
+hopper add owner/other-repo#7             # or any repo
+hopper add --repo owner/repo --open       # or every open issue of a repo
+```
+
+## Using it with Claude
+
+Ask in plain words in any Claude Code session:
+
+| You say | Claude does |
+|---|---|
+| `/hopper` or "what's next?" | Shows the next item and why it matters |
+| "Show me the next 5 security items" | Lists the top 5 issues labeled `security`, one line each |
+| "Let's tackle the next 3 features" | Offers a picker, then queues your picks in that order |
+| "Bump the Gemini one above notifications" | Resolves both, confirms, then reorders |
+| `/hopper work owner/repo#12` | Checks it's in the right repo, claims it, plans from the issue, builds it, opens a PR with `Closes owner/repo#12` |
+| "Park this, I'll answer later" | Posts the open question on the issue and marks it **Needs you** |
+
+When an issue is done, Claude offers the next one in a fresh session (recommended), in
+this one, or not at all. It never starts the next issue without your OK.
+
+## Using it from the terminal
+
+```sh
+hopper list                         # the backlog: P0 first, then board order
+hopper list --label security --limit 5
+hopper queue                        # what you chose to do next, in your order
+hopper queue add 9 12 14            # append to the queue
+hopper next                         # the next item: the queue first, then the backlog
+
+hopper move 12 --before 9           # reorder (12 takes 9's priority)
+hopper set 12 --priority P0
+
+hopper claim 12                     # In progress, assigned to you
+hopper brief 12                     # the issue and its comments, ready to plan from
+hopper status 12 needs-you --comment "Which API version?"
+hopper done 12 --pr 34              # In review, off the queue, PR noted on the issue
+```
+
+Issue refs are `12` or `#12` in the current repo, or `owner/repo#12` anywhere. Add `--json`
+to `list`, `queue` and `next` for scripts. Run `hopper --help` or `hopper COMMAND --help`
+for every option.
+
+## Where the state lives
+
+Everything is on GitHub, so it carries over between sessions and machines, and you can
+see and edit it on the project board too:
+
+| What | Stored as |
+|---|---|
+| The backlog | Items on one GitHub Project (it can hold issues from any repo) |
+| Priority | `Priority` field: P0, P1, P2, P3 |
+| Order within a priority | The board's own order (drag on GitHub, or `hopper move`) |
+| Status | `Status` field: Todo, In progress, Needs you, In review, Done |
+| The queue | `Queue` number field: 1, 2, 3, ... |
+| Kind (security, feature, ...) | Your usual issue labels |
+
+Closed issues count as Done. Archived items are hidden from lists.
+
+The only local file is `~/.config/hopper/config`:
+
+```ini
+owner=your-login               # written by hopper init
+project=3                      # written by hopper init
+root=~/git                     # where to look for local checkouts (repeatable)
+checkout.owner/repo=~/work/x   # an exact path for one repo
+```
+
+## With rex-pair
+
+Hopper works on its own. If you use [rex-pair](https://github.com/holtonma/rex-pair), the
+skill names each plan review after its issue (`hopper-<repo>-<N>`). It also opens issues
+from other repos in a fresh session there, so Claude and the reviewer both work in the
+right checkout.
+
+## Development
+
+```sh
+make deps     # fetch pinned test tools (once)
+make hooks    # lint + unit tests on every commit
+make check    # lint and the full test suite
+```
+
+The tests never call GitHub. A mock `gh` answers each request and records it, so tests
+check exactly what would be sent. The two GitHub API behaviors Hopper relies on were
+verified against a live project: adding Status options keeps existing values, and item
+position follows the board's manual order. See [CLAUDE.md](CLAUDE.md) for code rules
+and [CHANGELOG.md](CHANGELOG.md) for changes.
+
+## License
+
+[MIT](LICENSE)
