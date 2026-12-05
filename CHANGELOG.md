@@ -13,6 +13,11 @@
 - `hopper name REF`: a short session name from the issue title (`<repo>-<keywords>` within
   40 characters, else `<repo>-<N>`; always a valid `rex-pair open --name`); the skill names
   fresh sessions with it (#9).
+- `hopper checkout-state [DIR]` (is a folder a clean place to start: default branch,
+  nothing uncommitted or unpushed) and `hopper worktree REF` (a fresh worktree for an issue,
+  on its own untracked branch from origin's default, the issue recorded). The skill checks
+  the folder before claiming and offers a worktree instead of working on top of someone
+  else's changes (#13).
 - `hopper shipped REF [--commit SHA] [--comment TEXT]`: it's live. Done, off the queue,
   "Shipped in SHA" on the issue, issue closed. Each step is skipped when already done, so
   it is safe to run again (#10).

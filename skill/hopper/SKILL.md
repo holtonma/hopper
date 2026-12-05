@@ -92,6 +92,26 @@ the user. If it exits 3, say nothing is left in this repo and offer `hopper next
    - Not found (exit 3): say so. Offer `gh repo clone owner/repo <root>/<repo>` (the root
      is the first `root=` in `~/.config/hopper/config`, default `~/git`) and run it only
      on the user's yes, or offer to pick a different issue.
+
+   **Same repo: is this folder a clean place to start?** Run `hopper checkout-state --json`.
+   - `ok` is true: continue.
+   - `issue` equals the issue's canonical `owner/repo#N` (the form `hopper` prints, not what
+     the user typed) and `clean` is true: this is the worktree `hopper worktree` made for it.
+     Continue.
+   - Otherwise show the one-line `hopper checkout-state` and offer:
+     1. **A fresh worktree** (recommended when the changes or the branch aren't this task's):
+        `hopper worktree owner/repo#N --dir "<path from checkout-state>"` prints the new
+        folder. With rex-pair, offer to open it (see "Opening a fresh session"):
+        `rex-pair open --name "<name>" "<new folder>" -- "/hopper work owner/repo#N"`, and
+        this session stops there without claiming. Without rex-pair, give the folder and tell
+        the user to start Claude Code there.
+     2. **Work here anyway**: right when the changes or the branch are this task's own, for
+        example when resuming it.
+     3. **Pick another issue.**
+   - Never stash, switch, reset or discard anything to make the folder clean.
+   - `issue` naming a different issue counts as not ok: say which issue the folder was made
+     for. With no origin (`default_branch` null) the check always warns: say "default branch
+     unknown" once and let the user choose.
 2. `hopper claim REF`, then `hopper brief REF`. The brief is the task.
 3. Enter plan mode and plan from the brief.
 4. **In a rex-pair session** (`REX_PAIR` is exactly `1`), use this review ID instead of

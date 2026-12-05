@@ -54,6 +54,11 @@ Ask in plain words in any Claude Code session:
 | `/hopper work owner/repo#12` | Checks it's in the right repo, claims it, plans from the issue, builds it, opens a PR with `Closes owner/repo#12` |
 | "Park this, I'll answer later" | Posts the open question on the issue and marks it **Needs you** |
 
+Before working an issue in a folder that isn't a clean starting point (uncommitted changes,
+unpushed commits, or another branch), Claude says so and offers a fresh worktree for it
+beside the checkout, on its own branch from origin's default branch. It never stashes,
+switches or discards anyone's work.
+
 When an issue is done, Claude offers the next one in a fresh session (recommended), in
 this one, or not at all. It never starts the next issue without your OK.
 
@@ -73,6 +78,8 @@ hopper set 12 --priority P0
 hopper claim 12                     # In progress, assigned to you
 hopper brief 12                     # the issue and its comments, ready to plan from
 hopper name 12                      # a short session name: repo-keywords
+hopper checkout-state               # is this folder clean, on the default branch, pushed?
+hopper worktree 12                  # a fresh worktree for #12 beside the checkout
 hopper status 12 needs-you --comment "Which API version?"
 hopper done 12 --pr 34              # In review, off the queue, PR noted on the issue
 hopper shipped 12 --commit abc1234  # it's live: Done, off the queue, SHA noted, issue closed
