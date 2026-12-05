@@ -147,7 +147,7 @@ cmd_brief() {
 }
 
 # ---- name ------------------------------------------------------------------------------
-# A short session name for an issue: <repo>-<keywords>, at most 40 characters, or <repo>-<N>
+# A short session name for an issue: <repo>-<keywords> within 40 characters, or <repo>-<N>
 # when the title gives no usable word. Always a valid rex-pair open --name.
 NAME_MAX=40
 NAME_REPO_MAX=24

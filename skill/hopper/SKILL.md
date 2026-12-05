@@ -126,10 +126,10 @@ not done: `status done` and `shipped` close the issue.
 
 Name it after the issue, in two steps, so a failure in one doesn't look like the other:
 
-1. `hopper name owner/repo#N` prints a short name like `golfmajors-searchindexing`.
+1. `hopper name owner/repo#N` prints a short name like `golfmajors-searchindexingsitemap`.
 2. Pass `--name "<that name>"` to `rex-pair open` only if step 1 succeeded and
-   `rex-pair open --help` mentions `--name`. Otherwise open it without `--name`; if rex-pair
-   is just too old for it, say that upgrading rex-pair names sessions.
+   `rex-pair --help` shows `--name` on its `rex-pair open` line. Otherwise open it without
+   `--name`; if rex-pair is just too old for it, say that upgrading rex-pair names sessions.
 
 ## Chain to the next issue
 
