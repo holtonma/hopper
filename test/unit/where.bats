@@ -2,6 +2,7 @@
 # hopper where: finding a local checkout from git remotes and config.
 
 load '../helpers'
+bats_require_minimum_version 1.5.0
 
 setup() {
   use_temp_home
@@ -12,6 +13,69 @@ mkrepo() { # DIR ORIGIN-URL
   mkdir -p "$1"
   git -C "$1" init -q
   git -C "$1" remote add origin "$2"
+}
+
+gitc() { git -c user.name=t -c user.email=t@example.com "$@"; }
+
+mkworktree() { # MAIN DIR BRANCH
+  gitc -C "$1" commit -q --allow-empty -m init
+  git -C "$1" worktree add -q "$2" -b "$3"
+}
+
+real() { (cd -P "$1" && pwd -P); }
+
+@test "where: the main checkout wins over a worktree that sorts first (#6)" {
+  mkrepo "$HOME/git/app" git@github.com:o/app.git
+  mkworktree "$HOME/git/app" "$HOME/git/app-changelog" changelog
+  run --separate-stderr "$HOPPER" where o/app
+  assert_success
+  assert_output "$(real "$HOME/git/app")"
+  [ -z "$stderr" ]
+}
+
+@test "where: a main checkout in a later root wins over a worktree in an earlier one" {
+  mkrepo "$HOME/b/app" git@github.com:o/app.git
+  mkworktree "$HOME/b/app" "$HOME/a/app" feat
+  write_config 'root=~/a' 'root=~/b'
+  run "$HOPPER" where o/app
+  assert_success
+  assert_output "$(real "$HOME/b/app")"
+}
+
+@test "where: falls back to a worktree when there is no main checkout, and says so" {
+  mkrepo "$HOME/elsewhere/app" git@github.com:o/app.git
+  mkworktree "$HOME/elsewhere/app" "$HOME/git/app-wt" feat
+  run --separate-stderr "$HOPPER" where o/app
+  assert_success
+  assert_output "$(real "$HOME/git/app-wt")"
+  [[ "$stderr" == *"no main checkout of o/app found; using the worktree at"* ]]
+}
+
+@test "where: a main checkout with a separate git dir still wins" {
+  mkdir -p "$HOME/git/app" "$HOME/gitdirs"
+  git -C "$HOME/git/app" init -q --separate-git-dir "$HOME/gitdirs/app"
+  git -C "$HOME/git/app" remote add origin git@github.com:o/app.git
+  [ -f "$HOME/git/app/.git" ]
+  mkworktree "$HOME/git/app" "$HOME/git/app-changelog" changelog
+  run "$HOPPER" where o/app
+  assert_success
+  assert_output "$(real "$HOME/git/app")"
+}
+
+@test "where: unusable rev-parse output (old git) counts as a worktree, not a crash" {
+  mkrepo "$HOME/git/app" git@github.com:o/app.git
+  mkworktree "$HOME/git/app" "$HOME/git/app-changelog" changelog
+  local realgit wrap="$BATS_TEST_TMPDIR/oldgit"
+  realgit="$(command -v git)"
+  mkdir -p "$wrap"
+  # Like git before 2.5: echoes the options it doesn't know and exits 0.
+  # shellcheck disable=SC2016 # the wrapper's own $@, written literally
+  printf '#!/bin/bash\nfor a in "$@"; do [ "$a" = rev-parse ] && { for b in "$@"; do case "$b" in --*) echo "$b" ;; esac; done; exit 0; }; done\nexec %q "$@"\n' "$realgit" >"$wrap/git"
+  chmod +x "$wrap/git"
+  PATH="$wrap:$PATH" run --separate-stderr "$HOPPER" where o/app
+  assert_success
+  assert_output "$(real "$HOME/git/app-changelog")" # first in scan order
+  [[ "$stderr" == *"using the worktree at"* ]]
 }
 
 @test "where: finds ssh and https checkouts under the default root" {

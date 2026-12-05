@@ -104,6 +104,10 @@ root=~/git                     # where to look for local checkouts (repeatable)
 checkout.owner/repo=~/work/x   # an exact path for one repo
 ```
 
+`hopper where` looks one level deep in each root for a folder whose `origin` is the repo.
+A main checkout wins over a linked worktree of it; a worktree is used only when there is no
+main checkout, and `where` says so.
+
 ## With rex-pair
 
 Hopper works on its own. If you use [rex-pair](https://github.com/holtonma/rex-pair), the

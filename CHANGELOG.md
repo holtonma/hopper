@@ -11,6 +11,10 @@
   that needs a human, and chaining to the next one.
 - `install.sh`, bats test suite with a mock `gh`, CI on macOS (bash 3.2) and Ubuntu.
 
+### Fixed
+
+- `where` prefers a repo's main checkout over its linked worktrees (#6).
+
 ### Verified live
 
 - Adding Status options keeps existing values; position order follows moves; the full

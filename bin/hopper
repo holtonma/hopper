@@ -45,7 +45,7 @@ Usage:
   hopper queue [--json]                         the queue, in the order you chose
   hopper queue add REF... | rm REF... | clear   change the queue
   hopper brief REF                              the issue and its comments, to plan from
-  hopper where REF|OWNER/REPO                   the local checkout of that repo
+  hopper where REF|OWNER/REPO                   the local checkout (main checkout over worktrees)
 
   hopper add REF... [--priority P0..P3]         add issues (new ones start as Todo)
   hopper add --repo OWNER/REPO --open           add every open issue of a repo
