@@ -143,10 +143,28 @@ origin_repo() { # URL
   printf '%s' "$rest"
 }
 
-# The absolute path of a local checkout of owner/repo, or exit 3.
+# 0 when DIR is a repo's main checkout, 1 when it is a linked worktree or git can't say.
+# Main means its git dir is the common git dir (true for --separate-git-dir checkouts too).
+is_main_checkout() { # DIR
+  local out git_dir common extra
+  out="$(git -C "$1" rev-parse --git-dir --git-common-dir 2>/dev/null)" || return 1
+  {
+    IFS= read -r git_dir || return 1
+    IFS= read -r common || return 1
+    ! IFS= read -r extra || return 1
+  } <<<"$out"
+  [ -n "$git_dir" ] && [ -n "$common" ] || return 1
+  git_dir="$(cd "$1" && cd -P "$git_dir" 2>/dev/null && pwd -P)" || return 1
+  common="$(cd "$1" && cd -P "$common" 2>/dev/null && pwd -P)" || return 1
+  [ "$git_dir" = "$common" ]
+}
+
+# The absolute path of a local checkout of owner/repo, or exit 3. A main checkout wins over
+# a linked worktree of the same repo; within each kind, the first in scan order wins.
 cmd_where() {
   [ $# -eq 1 ] || usage_error "where takes one issue ref or owner/repo (see hopper where --help)"
-  local repo override root d url found
+  local LC_ALL=C # bytewise glob order, whatever the user's locale
+  local repo override root d url found worktree=""
   if [[ "$1" == *'#'* ]] || [[ "$1" =~ ^[0-9]+$ ]]; then
     parse_ref "$1" # an issue ref; all digits means an issue in the current repo
     repo="$REF_REPO"
@@ -167,12 +185,19 @@ cmd_where() {
       [ -e "$d.git" ] || continue
       url="$(git -C "$d" remote get-url origin 2>/dev/null)" || continue
       found="$(origin_repo "$url")" || continue
-      if [ "$(lower "$found")" = "$(lower "$repo")" ]; then
+      [ "$(lower "$found")" = "$(lower "$repo")" ] || continue
+      if is_main_checkout "$d"; then
         (cd -P "$d" && pwd -P)
         return 0
       fi
+      [ -n "$worktree" ] || worktree="$(cd -P "$d" && pwd -P)"
     done
   done < <(config_roots)
+  if [ -n "$worktree" ]; then
+    printf 'hopper: no main checkout of %s found; using the worktree at %s\n' "$repo" "$worktree" >&2
+    printf '%s\n' "$worktree"
+    return 0
+  fi
   nothing "no local checkout of $repo found under: $(config_roots | paste -sd, -). Clone it, or set checkout.$repo=<dir> in $(config_file)."
 }
 
