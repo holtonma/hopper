@@ -9,6 +9,7 @@ setup() {
   use_mock_gh
   export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com
   export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
+  unset GIT_SSH_COMMAND # the developer's own would hide core.sshCommand in the tests
 }
 
 # A bare origin with two commits on main, cloned to $HOME/git/app (origin/HEAD set).
@@ -65,7 +66,7 @@ real() { (cd -P "$1" && pwd -P); }
   mkorigin
   git -C "$HOME/git/app" switch -q -c feature-x
   run "$HOPPER" checkout-state "$HOME/git/app"
-  assert_output "not clean: $(real "$HOME/git/app") is on feature-x; default main"
+  assert_output "not ok: $(real "$HOME/git/app") is on feature-x; default main"
   assert_equal "$(field on_default)" false
   git -C "$HOME/git/app" switch -q --detach main
   run state
@@ -213,4 +214,32 @@ title() { answer issue-view "$(jq -nc --arg t "$1" '{title: $t}')"; }
   assert_failure 3
   assert_output --partial "no local checkout of o/app"
   [ -z "$(ls "$HOME/git" 2>/dev/null)" ]
+}
+
+@test "checkout-state: a status git can't read is an error, never clean" {
+  mkorigin
+  printf 'garbage' >"$HOME/git/app/.git/index"
+  run "$HOPPER" checkout-state "$HOME/git/app"
+  assert_failure 1
+  assert_output --partial "can't read the git status"
+}
+
+@test "worktree: a checkout override that points inside a repo uses the repo's top" {
+  mkorigin
+  title "Invite links open the app"
+  mkdir -p "$HOME/git/app/web"
+  write_config "checkout.o/app=$HOME/git/app/web"
+  run --separate-stderr "$HOPPER" worktree o/app#5
+  assert_success
+  assert_equal "$(dirname "$output")" "$(real "$HOME/git")"
+}
+
+@test "worktree: git's reason is shown when it can't add the worktree" {
+  mkorigin
+  title "Invite links open the app"
+  chmod 555 "$HOME/git" # the new folder can't be made beside the checkout
+  run "$HOPPER" worktree o/app#5 --dir "$HOME/git/app"
+  chmod 755 "$HOME/git"
+  assert_failure 1
+  assert_output --regexp "couldn't create the worktree .*: .+"
 }

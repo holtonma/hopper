@@ -45,7 +45,14 @@ cmd_checkout_state() {
   }
   def="$(default_branch "$top")" || def=""
 
-  # One entry per path: "XY path". A rename or copy has its old path as the next field.
+  # One entry per path: "XY path". A rename or copy has its old path as the next field. The
+  # output goes through a file: a failed status must not read as clean, and $() drops NULs.
+  local st
+  st="$(mktemp "${TMPDIR:-/tmp}/hopper-status.XXXXXX")" || die "can't make a temp file."
+  if ! git -C "$top" status --porcelain=v1 -z --untracked-files=normal >"$st" 2>/dev/null; then
+    rm -f "$st"
+    die "can't read the git status of $top."
+  fi
   while IFS= read -r -d '' entry; do
     xy="${entry:0:2}"
     case "$xy" in
@@ -56,7 +63,8 @@ cmd_checkout_state() {
         case "$xy" in R* | C*) IFS= read -r -d '' entry || true ;; esac
         ;;
     esac
-  done < <(git -C "$top" status --porcelain=v1 -z --untracked-files=normal 2>/dev/null)
+  done <"$st"
+  rm -f "$st"
 
   # rev-list prints "<behind> <ahead>": the upstream is on the left.
   if counts="$(git -C "$top" rev-list --left-right --count '@{u}...HEAD' 2>/dev/null)"; then
@@ -94,7 +102,7 @@ cmd_checkout_state() {
         (if (.ahead // 0) > 0 then "\(.ahead) ahead" else empty end),
         (if (.behind // 0) > 0 then "\(.behind) behind" else empty end)];
     (if .ok then "ok: \(.path) is clean on \(.branch)"
-     else "not clean: \(.path) is \(where)"
+     else "not ok: \(.path) is \(where)"
        + (parts | if length > 0 then "; " + join(", ") else "" end) end)
     + (if .issue then " (made for \(.issue))" else "" end)' <<<"$state"
 }
@@ -126,7 +134,10 @@ cmd_worktree() {
       die "not a git checkout: $dir"
     base="$(cd -P "$base" && pwd -P)"
   else
-    base="$(find_checkout "$REF_REPO")" || exit $?
+    dir="$(find_checkout "$REF_REPO")" || exit $?
+    base="$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)" && [ -n "$base" ] ||
+      die "not a git checkout: $dir"
+    base="$(cd -P "$base" && pwd -P)"
   fi
   name="$(issue_name "$REF_REPO" "$REF_NUM")" || exit $?
   def="$(default_branch "$base")" ||
@@ -149,8 +160,9 @@ cmd_worktree() {
   start="origin/$def"
   git -C "$base" rev-parse -q --verify "refs/remotes/$start" >/dev/null 2>&1 ||
     die "$base has no $start to start from. Fetch it, then try again."
-  git -C "$base" worktree add -q --no-track -b "$name" "$path" "$start" >/dev/null 2>&1 ||
-    die "git couldn't create the worktree $path."
+  local err
+  err="$(git -C "$base" worktree add -q --no-track -b "$name" "$path" "$start" 2>&1 >/dev/null)" ||
+    die "git couldn't create the worktree $path: $(printf '%s' "$err" | head -n 1)"
   git -C "$path" config "branch.$name.hopperIssue" "$REF" ||
     die "made $path, but couldn't record which issue it is for."
   printf 'hopper: new worktree %s on %s, from %s\n' "$path" "$name" "$start" >&2
