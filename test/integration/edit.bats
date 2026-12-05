@@ -283,7 +283,7 @@ item=I1 field=F_Q"
   with_project '[{"id": "I1", "ref": "o/app#1", "queue": 1}, {"id": "I2", "ref": "o/app#2", "queue": 2}]'
   run "$HOPPER" "done" 1 --pr 34
   assert_success
-  assert_output 'o/app#1: In review, PR o/app#34'
+  assert_output 'o/app#1: In review, PR o/app#34 (the issue stays open until the PR merges or you run hopper shipped o/app#1)'
   assert_equal "$(writes HopperSetOption)" "item=I1 field=F_ST option=o_rev"
   assert_equal "$(writes HopperClear)" "item=I1 field=F_Q"
   assert_equal "$(writes HopperSetNumber)" "item=I2 field=F_Q number=1"
@@ -298,4 +298,241 @@ item=I1 field=F_Q"
   grep -q '^arg=Implemented in https://github.com/o/app/pull/7.$' "$MOCK_GH_LOG"
   run "$HOPPER" "done" 1 --pr 'x y'
   assert_failure 2
+}
+
+@test "done: an unqueued item leaves the rest of the queue alone" {
+  with_project '[{"id": "I1", "ref": "o/app#1"}, {"id": "I2", "ref": "o/app#2", "queue": 4},
+    {"id": "I3", "ref": "o/app#3", "queue": 8}]'
+  run "$HOPPER" "done" 1
+  assert_success
+  assert_equal "$(count_op HopperClear)" 0
+  assert_equal "$(count_op HopperSetNumber)" 0
+}
+
+# ---- closing and reopening (#10) -------------------------------------------------------
+
+# Every call in order, one route per line: a GraphQL operation name or "issue-close" etc.
+# The project read and the current-repo lookup are left out.
+routes() {
+  awk '
+    /^--- call/ { if (r != "") print r; r = ""; n = 0; next }
+    { n++ }
+    n == 1 { a1 = substr($0, 5) }
+    n == 2 { r = a1 "-" substr($0, 5) }
+    /^arg=query=/ { r = substr($0, 11) }
+    END { if (r != "") print r }' "$MOCK_GH_LOG" | grep -v -x -e repo-view -e HopperProject
+}
+
+# The body passed to the last gh issue comment call.
+comment_body() {
+  awk '/^--- call/ { c = 0; next } $0 == "arg=--body" { c = 1; next }
+       c == 1 { b = substr($0, 5); c = 2; next }
+       c == 2 && !/^arg=/ { b = b "\n" $0; next } c == 2 { c = 0 }
+       END { print b }' "$MOCK_GH_LOG"
+}
+
+@test "status done closes an open issue as completed, after the Status and the comment" {
+  with_project '[{"id": "I1", "ref": "o/app#1", "status": "In Progress"}]'
+  run "$HOPPER" status 1 "done" --comment 'All set.'
+  assert_success
+  assert_output 'o/app#1: Done (commented, closed)'
+  assert_equal "$(routes | grep -v HopperProject)" "HopperSetOption
+issue-comment
+issue-close"
+  grep -q '^arg=--reason$' "$MOCK_GH_LOG"
+  grep -q '^arg=completed$' "$MOCK_GH_LOG"
+  grep -q '^arg=-R$' "$MOCK_GH_LOG"
+}
+
+@test "status done --no-close keeps the issue open; --no-close needs done" {
+  with_project '[{"id": "I1", "ref": "o/app#1"}]'
+  run "$HOPPER" status 1 "done" --no-close
+  assert_success
+  assert_output 'o/app#1: Done'
+  assert_equal "$(routes | grep -c issue-close)" 0
+  : >"$MOCK_GH_LOG"
+  run "$HOPPER" status 1 todo --no-close
+  assert_failure 2
+  assert_output --partial "only goes with done"
+  assert_equal "$(count_op HopperSetOption)" 0
+}
+
+@test "status done on a closed issue doesn't close it again" {
+  with_project '[{"id": "I1", "ref": "o/app#1", "state": "CLOSED"}]'
+  run "$HOPPER" status 1 "done"
+  assert_success
+  assert_output 'o/app#1: Done'
+  assert_equal "$(routes | grep -c issue-close)" 0
+}
+
+@test "a failed close is fine when the issue is closed anyway, an error when not" {
+  with_project '[{"id": "I1", "ref": "o/app#1"}]'
+  answer_exit issue-close 1
+  answer issue-view '{"state":"CLOSED"}'
+  run "$HOPPER" status 1 "done"
+  assert_success
+  assert_output 'o/app#1: Done (closed)'
+  answer issue-view '{"state":"OPEN"}'
+  run "$HOPPER" status 1 "done"
+  assert_failure 1
+  assert_output --partial "couldn't close the issue"
+}
+
+@test "todo, in-progress and needs-you reopen a closed issue before the Status write" {
+  local s
+  for s in todo in-progress needs-you; do
+    with_project '[{"id": "I1", "ref": "o/app#1", "state": "CLOSED", "status": "Done"}]'
+    : >"$MOCK_GH_LOG"
+    run "$HOPPER" status 1 "$s"
+    assert_success
+    assert_output --partial '(reopened)'
+    assert_equal "$(routes | grep -v HopperProject)" "issue-reopen
+HopperSetOption"
+  done
+  : >"$MOCK_GH_LOG"
+  run "$HOPPER" status 1 in-review
+  assert_success
+  assert_equal "$(routes | grep -c issue-reopen)" 0
+}
+
+@test "a missing Status option fails before the reopen" {
+  with_project '[{"id": "I1", "ref": "o/app#1", "state": "CLOSED"}]' \
+    '[{"id": "F_ST", "name": "Status", "dataType": "SINGLE_SELECT", "options": [{"id": "o_done", "name": "Done"}]}]'
+  run "$HOPPER" status 1 needs-you
+  assert_failure 1
+  assert_output --partial "Run: hopper init"
+  assert_equal "$(routes | grep -c issue-reopen)" 0
+}
+
+@test "claim reopens a closed issue first; an open one is left alone" {
+  with_project '[{"id": "I1", "ref": "o/app#1", "state": "CLOSED"}]'
+  run "$HOPPER" claim 1
+  assert_success
+  assert_output 'o/app#1: In progress, assigned to you (reopened)'
+  assert_equal "$(routes | grep -v HopperProject)" "issue-reopen
+HopperSetOption
+issue-edit"
+  with_project '[{"id": "I1", "ref": "o/app#1"}]'
+  : >"$MOCK_GH_LOG"
+  run "$HOPPER" claim 1
+  assert_equal "$(routes | grep -c issue-reopen)" 0
+}
+
+# ---- shipped ---------------------------------------------------------------------------
+
+view() { # STATE [COMMENT-BODY...]
+  local st="$1" c="[]" b
+  shift
+  for b in "$@"; do c="$(jq -c --arg b "$b" '. + [{body: $b, author: {login: "o"}}]' <<<"$c")"; done
+  answer issue-view "$(jq -nc --arg s "$st" --argjson c "$c" '{state: $s, comments: $c}')"
+}
+
+@test "shipped: Done, off the queue, the shipping comment, then closed" {
+  with_project '[{"id": "I1", "ref": "o/app#1", "status": "In Progress", "queue": 1},
+    {"id": "I2", "ref": "o/app#2", "queue": 2}]'
+  view OPEN
+  run "$HOPPER" shipped 1 --commit ABC1234 --comment 'Deployed'
+  assert_success
+  assert_output 'o/app#1: Done, off the queue, shipped in abc1234, issue closed'
+  assert_equal "$(writes HopperSetOption)" "item=I1 field=F_ST option=o_done"
+  assert_equal "$(writes HopperClear)" "item=I1 field=F_Q"
+  assert_equal "$(writes HopperSetNumber)" "item=I2 field=F_Q number=1"
+  assert_equal "$(comment_body)" "Shipped in abc1234.
+
+Deployed"
+  assert_equal "$(routes | grep '^issue-' | tail -2)" "issue-comment
+issue-close"
+}
+
+@test "shipped without a SHA says Shipped." {
+  with_project '[{"id": "I1", "ref": "o/app#1"}]'
+  view OPEN
+  run "$HOPPER" shipped 1
+  assert_success
+  assert_equal "$(comment_body)" "Shipped."
+}
+
+@test "shipped twice: the second run changes nothing and exits 0" {
+  with_project '[{"id": "I1", "ref": "o/app#1", "state": "CLOSED", "status": "Done"}]'
+  view CLOSED 'Shipped in abc1234.'
+  run "$HOPPER" shipped 1 --commit abc1234
+  assert_success
+  assert_output 'o/app#1: already shipped (Done, closed, shipping comment found)'
+  assert_equal "$(routes | grep -v -e HopperProject -e issue-view)" ""
+}
+
+@test "status done, then shipped --commit: the SHA is still recorded" {
+  with_project '[{"id": "I1", "ref": "o/app#1", "state": "CLOSED", "status": "Done"}]'
+  view CLOSED
+  run "$HOPPER" shipped 1 --commit abc1234
+  assert_success
+  assert_output 'o/app#1: shipped in abc1234'
+  assert_equal "$(count_op HopperSetOption)" 0
+  assert_equal "$(routes | grep -c issue-close)" 0
+}
+
+@test "shipped retries: after a failed comment, and after a failed close" {
+  # Comment failed last time: closed by a workflow, Done, no shipping comment.
+  with_project '[{"id": "I1", "ref": "o/app#1", "state": "CLOSED", "status": "Done"}]'
+  view CLOSED
+  run "$HOPPER" shipped 1 --commit abc1234
+  assert_success
+  assert_equal "$(comment_body)" "Shipped in abc1234."
+  # Close failed last time: open, Done, the comment already there.
+  with_project '[{"id": "I1", "ref": "o/app#1", "status": "Done"}]'
+  view OPEN 'Shipped in abc1234.'
+  : >"$MOCK_GH_LOG"
+  run "$HOPPER" shipped 1 --commit abc1234
+  assert_success
+  assert_output 'o/app#1: issue closed'
+  assert_equal "$(routes | grep -c issue-comment)" 0
+}
+
+@test "shipped: an unqueued item leaves the queue alone; a lower-case done isn't rewritten" {
+  with_project '[{"id": "I1", "ref": "o/app#1", "status": "done"}, {"id": "I2", "ref": "o/app#2", "queue": 4},
+    {"id": "I3", "ref": "o/app#3", "queue": 8}]'
+  view OPEN
+  run "$HOPPER" shipped 1
+  assert_success
+  assert_equal "$(count_op HopperClear)" 0
+  assert_equal "$(count_op HopperSetNumber)" 0
+  assert_equal "$(count_op HopperSetOption)" 0
+}
+
+@test "shipped: which comments count as the shipping record" {
+  with_project '[{"id": "I1", "ref": "o/app#1", "state": "CLOSED", "status": "Done"}]'
+  view CLOSED 'Shipped in abc1234.'
+  run "$HOPPER" shipped 1 --commit ABC1234
+  assert_equal "$(routes | grep -c issue-comment)" 0
+  run "$HOPPER" shipped 1
+  assert_equal "$(routes | grep -c issue-comment)" 0
+  run "$HOPPER" shipped 1 --commit def5678
+  routes | grep -q issue-comment
+  : >"$MOCK_GH_LOG"
+  view CLOSED 'Shipped in abc1234. and more'
+  run "$HOPPER" shipped 1 --commit abc1234
+  routes | grep -q issue-comment
+}
+
+@test "shipped: bad input and an unreadable issue change nothing" {
+  with_project '[{"id": "I1", "ref": "o/app#1"}]'
+  run "$HOPPER" shipped 1 --commit xyz
+  assert_failure 2
+  run "$HOPPER" shipped 1 --commit 'a b'
+  assert_failure 2
+  run "$HOPPER" shipped 9 --commit abc1234
+  assert_failure 1
+  assert_output --partial "not in the Hopper project"
+  answer_exit issue-view 1 "boom"
+  run "$HOPPER" shipped 1 --commit abc1234
+  assert_failure 1
+  assert_output --partial "can't read"
+  assert_equal "$(routes | grep -v -e HopperProject -e issue-view)" ""
+}
+
+@test "list --json doesn't show board_status" {
+  with_project '[{"id": "I1", "ref": "o/app#1"}]'
+  run "$HOPPER" list --all --json
+  assert_success
+  assert_equal "$(jq '.[0] | has("board_status")' <<<"$output")" false
 }

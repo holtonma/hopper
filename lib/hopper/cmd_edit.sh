@@ -183,26 +183,67 @@ cmd_move() {
   say "moved $ref $where $other (priority ${oprio:--})"
 }
 
-# ---- claim / status / done -------------------------------------------------------------
+# ---- claim / status / done / shipped ---------------------------------------------------
+# The issue's open/closed state follows the Status: Done closes it, and Todo, In progress and
+# Needs you reopen it. A reopen goes before the Status write, so a project's "Item reopened"
+# workflow doesn't get the last word; a close goes after it. NOTES collects what was done
+# for the closing message.
+NOTES=""
+note() { NOTES="${NOTES:+$NOTES, }$1"; }
+
+reopen_if_closed() { # STATE
+  [ "$1" = CLOSED ] || return 0
+  gh_reopen_issue "$REF_REPO" "$REF_NUM" || die "couldn't reopen $REF on GitHub; nothing was changed."
+  note reopened
+}
+
+# Close as completed if open. A failed close that left the issue closed anyway (a project's
+# auto-close workflow got there first) is fine.
+close_if_open() { # STATE WHAT-WAS-DONE
+  [ "$1" = OPEN ] || return 0
+  if ! gh_close_issue "$REF_REPO" "$REF_NUM"; then
+    [ "$(gh_issue_state "$REF_REPO" "$REF_NUM" 2>/dev/null)" = CLOSED ] ||
+      die "$2, but couldn't close the issue on GitHub."
+  fi
+  note closed
+}
+
+wants_open() { # STATUS-NAME
+  case "$1" in Todo | "In progress" | "Needs you") return 0 ;; esac
+  return 1
+}
+
+# Take ITEM off the queue only if it is on it: queue_remove renumbers the rest either way.
+unqueue() { # ITEM-JSON
+  [ -n "$(jget .queue "$1")" ] || return 1
+  queue_remove "$(jget .item_id "$1")"
+}
+
 cmd_claim() {
   [ $# -eq 1 ] || usage_error "claim takes one issue ref (see hopper claim --help)"
   local item
   parse_ref "$1"
   load_project
   item="$(need_item "$REF")" || exit
+  need_option Status "In progress" >/dev/null || exit
+  reopen_if_closed "$(jget .state "$item")"
   set_status "$(jget .item_id "$item")" "In progress"
   gh_assign_me "$REF_REPO" "$REF_NUM" || die "set $REF to In progress, but couldn't assign it to you."
-  say "$REF: In progress, assigned to you"
+  say "$REF: In progress, assigned to you${NOTES:+ ($NOTES)}"
 }
 
 cmd_status() {
-  local ref="" slug="" comment="" name item
+  local ref="" slug="" comment="" no_close=false name item state
   while [ $# -gt 0 ]; do
     case "$1" in
       --comment)
         [ $# -ge 2 ] || usage_error "--comment needs text."
         comment="$2"
         shift 2
+        ;;
+      --no-close)
+        no_close=true
+        shift
         ;;
       -*) usage_error "unknown option for status: $1 (see hopper status --help)" ;;
       *)
@@ -211,22 +252,30 @@ cmd_status() {
         elif [ -z "$slug" ]; then
           slug="$1"
         else
-          usage_error "usage: hopper status REF STATUS [--comment TEXT]"
+          usage_error "usage: hopper status REF STATUS [--comment TEXT] [--no-close]"
         fi
         shift
         ;;
     esac
   done
-  [ -n "$ref" ] && [ -n "$slug" ] || usage_error "usage: hopper status REF STATUS [--comment TEXT]"
+  [ -n "$ref" ] && [ -n "$slug" ] || usage_error "usage: hopper status REF STATUS [--comment TEXT] [--no-close]"
   name="$(status_name "$slug")" || exit
+  [ "$no_close" = false ] || [ "$name" = Done ] || usage_error "--no-close only goes with done."
   parse_ref "$ref"
   load_project
   item="$(need_item "$REF")" || exit
+  need_option Status "$name" >/dev/null || exit
+  state="$(jget .state "$item")"
+  if wants_open "$name"; then reopen_if_closed "$state"; fi
   set_status "$(jget .item_id "$item")" "$name"
   if [ -n "$comment" ]; then
     gh_comment "$REF_REPO" "$REF_NUM" "$comment" || die "set $REF to $name, but couldn't post the comment."
+    note commented
   fi
-  say "$REF: $name${comment:+ (commented)}"
+  if [ "$name" = Done ] && [ "$no_close" = false ]; then
+    close_if_open "$state" "set $REF to Done"
+  fi
+  say "$REF: $name${NOTES:+ ($NOTES)}"
 }
 
 # In review, off the queue, and the PR noted on the issue.
@@ -261,11 +310,72 @@ cmd_done() {
   load_project
   item="$(need_item "$REF")" || exit
   set_status "$(jget .item_id "$item")" "In review"
-  queue_remove "$(jget .item_id "$item")"
+  unqueue "$item" || true
   if [ -n "$note" ]; then
     gh_comment "$REF_REPO" "$REF_NUM" "Implemented in $note." || die "set $REF to In review, but couldn't post the PR note."
   fi
-  say "$REF: In review${note:+, PR $note}"
+  say "$REF: In review${note:+, PR $note} (the issue stays open until the PR merges or you run hopper shipped $REF)"
+}
+
+# It's live: Done, off the queue, a shipping comment, closed. Every step is skipped when it
+# is already true, so running it again after a failure finishes the job, and running it on
+# a shipped issue changes nothing.
+cmd_shipped() {
+  local ref="" sha="" comment="" item view state line body found
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --commit | --comment)
+        [ $# -ge 2 ] || usage_error "$1 needs a value."
+        if [ "$1" = --commit ]; then sha="$2"; else comment="$2"; fi
+        shift 2
+        ;;
+      -*) usage_error "unknown option for shipped: $1 (see hopper shipped --help)" ;;
+      *)
+        [ -z "$ref" ] || usage_error "shipped takes one issue ref."
+        ref="$1"
+        shift
+        ;;
+    esac
+  done
+  [ -n "$ref" ] || usage_error "usage: hopper shipped REF [--commit SHA] [--comment TEXT]"
+  if [ -n "$sha" ]; then
+    [[ "$sha" =~ ^[0-9a-fA-F]{7,40}$ ]] || usage_error "--commit takes a commit SHA (7 to 40 hex digits): $sha"
+    sha="$(lower "$sha")"
+  fi
+  parse_ref "$ref"
+  load_project
+  item="$(need_item "$REF")" || exit
+  need_option Status Done >/dev/null || exit
+  # Read before any write: the comments say whether shipping was already noted, and the
+  # state is fresher than the project's.
+  view="$(gh_issue_view "$REF_REPO" "$REF_NUM" 2>/dev/null)" &&
+    state="$(jq -r '.state // empty' <<<"$view" 2>/dev/null)" && [ -n "$state" ] ||
+    die "can't read $REF's comments and state on GitHub. Nothing was changed."
+  if [ -n "$sha" ]; then line="Shipped in $sha."; else line="Shipped."; fi
+  found="$(jq -r --arg sha "$sha" '
+    [.comments[]? | (.body // "") | split("\n") | (.[0] // "") | gsub("^\\s+|\\s+$"; "") | ascii_downcase
+     | select(if $sha != "" then . == "shipped in \($sha)."
+              else . == "shipped." or test("^shipped in [0-9a-f]{7,40}\\.$") end)]
+    | length > 0' <<<"$view")" || die "can't read $REF's comments on GitHub. Nothing was changed."
+
+  if [ "$(jget '.board_status // "" | ascii_downcase' "$item")" != "done" ]; then
+    set_status "$(jget .item_id "$item")" Done
+    note Done
+  fi
+  if unqueue "$item"; then note "off the queue"; fi
+  if [ "$found" != true ]; then
+    body="$line"
+    [ -z "$comment" ] || body="$(printf '%s\n\n%s' "$line" "$comment")"
+    gh_comment "$REF_REPO" "$REF_NUM" "$body" ||
+      die "couldn't post the shipping comment on $REF. Run hopper shipped again to finish."
+    if [ -n "$sha" ]; then note "shipped in $sha"; else note "shipping noted"; fi
+  fi
+  close_if_open "$state" "$REF is Done and its shipping is noted"
+  if [ -z "$NOTES" ]; then
+    say "$REF: already shipped (Done, closed, shipping comment found)"
+  else
+    say "$REF: ${NOTES/closed/issue closed}"
+  fi
 }
 
 # ---- queue add / rm / clear ------------------------------------------------------------

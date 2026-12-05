@@ -10,9 +10,15 @@
   working an issue (checkout check, claim, plan, rex-pair review ID), parking an issue
   that needs a human, and chaining to the next one.
 - `install.sh`, bats test suite with a mock `gh`, CI on macOS (bash 3.2) and Ubuntu.
+- `hopper shipped REF [--commit SHA] [--comment TEXT]`: it's live. Done, off the queue,
+  "Shipped in SHA" on the issue, issue closed. Each step is skipped when already done, so
+  it is safe to run again (#10).
 
 ### Changed
 
+- `status REF done` closes the issue as completed (`--no-close` keeps it open); moving a
+  closed issue back to todo, in-progress or needs-you, or `claim`ing it, reopens it. `done
+  --pr` says the issue stays open until the PR merges (#10).
 - `list` and `next` show the current repo's items by default (with a note on stderr);
   `--all` shows the whole board. `next` skips queued items from other repos unless `--all`
   (#5).
@@ -20,6 +26,7 @@
 
 ### Fixed
 
+- `done` on an unqueued item no longer renumbers the rest of the queue (#10).
 - `where` prefers a repo's main checkout over its linked worktrees (#6).
 
 ### Verified live

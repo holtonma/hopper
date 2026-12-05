@@ -188,6 +188,17 @@ gh_update_options() { # FIELD OPTIONS-JSON
 gh_assign_me() { "$GH" issue edit "$2" -R "$1" --add-assignee @me >/dev/null; }
 gh_comment() { "$GH" issue comment "$2" -R "$1" --body "$3" >/dev/null; }
 
+# gh's own messages for these are shown only when the call fails.
+quiet_gh() {
+  local out
+  out="$("$GH" "$@" 2>&1)" && return 0
+  [ -z "$out" ] || printf '%s\n' "$out" >&2
+  return 1
+}
+gh_close_issue() { quiet_gh issue close "$2" -R "$1" --reason completed; }
+gh_reopen_issue() { quiet_gh issue reopen "$2" -R "$1"; }
+gh_issue_state() { "$GH" issue view "$2" -R "$1" --json state -q .state; } # -> OPEN|CLOSED
+
 gh_issue_view() { # owner/repo NUMBER
   "$GH" issue view "$2" -R "$1" --json number,title,url,state,body,labels,author,createdAt,comments
 }
