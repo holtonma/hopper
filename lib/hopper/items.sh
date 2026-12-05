@@ -76,20 +76,20 @@ pj() { # JQ-PROGRAM [jq args...]
 }
 
 # The items of a view, as JSON. MODE is list or queue. Filters come from the globals the
-# argument parser sets: F_LABELS (JSON array), F_REPO, F_STATUS (status name), F_ALL
+# argument parser sets: F_LABELS (JSON array), F_REPO, F_STATUS (status name), F_DONE
 # (true/false), F_LIMIT (0 = all).
 view_items() { # MODE
   pj '
     .items
     | map(select(.archived | not))
-    | map(select($all or (isdone | not)))
+    | map(select($with_done or (isdone | not)))
     | map(select($repo == "" or ((.repo | ascii_downcase) == ($repo | ascii_downcase))))
     | map(select(. as $it | all($labels[];
         . as $l | ($it.labels | map(ascii_downcase) | index($l | ascii_downcase)) != null)))
     | map(select($status == "" or statusname == ($status | ascii_downcase)))
     | if $mode == "queue" then queue_order else hopper_order end
     | if $limit > 0 then .[:$limit] else . end
-  ' --arg mode "$1" --argjson all "${F_ALL:-false}" --arg repo "${F_REPO:-}" \
+  ' --arg mode "$1" --argjson with_done "${F_DONE:-false}" --arg repo "${F_REPO:-}" \
     --argjson labels "${F_LABELS:-[]}" --arg status "${F_STATUS:-}" \
     --argjson limit "${F_LIMIT:-0}"
 }

@@ -38,10 +38,13 @@ Usage:
   hopper doctor                                 check gh, auth, config and the project
   hopper install-skill [--copy]                 put the /hopper skill in ~/.claude/skills
 
-  hopper list [--label L]... [--repo O/R] [--status S] [--limit N] [--all] [--json]
-                                                the backlog: priority, then board order
-  hopper next [--label L]... [--repo O/R] [--json]
-                                                the next item: queue first, then the backlog
+  hopper list [--label L]... [--repo O/R | --all] [--status S] [--limit N] [--done] [--json]
+                                                the backlog: priority, then board order;
+                                                this repo's items unless --all or --repo;
+                                                --done adds Done and closed items
+  hopper next [--label L]... [--repo O/R | --all] [--json]
+                                                the next item: queue first, then the backlog;
+                                                this repo's items unless --all or --repo
   hopper queue [--json]                         the queue, in the order you chose
   hopper queue add REF... | rm REF... | clear   change the queue
   hopper brief REF                              the issue and its comments, to plan from
