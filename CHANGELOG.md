@@ -11,6 +11,13 @@
   that needs a human, and chaining to the next one.
 - `install.sh`, bats test suite with a mock `gh`, CI on macOS (bash 3.2) and Ubuntu.
 
+### Changed
+
+- `list` and `next` show the current repo's items by default (with a note on stderr);
+  `--all` shows the whole board. `next` skips queued items from other repos unless `--all`
+  (#5).
+- **Breaking:** `list --all` used to add Done and closed items; that is now `list --done`.
+
 ### Fixed
 
 - `where` prefers a repo's main checkout over its linked worktrees (#6).

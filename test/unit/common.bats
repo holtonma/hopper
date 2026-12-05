@@ -32,6 +32,24 @@ setup() {
   assert_equal "$(wc -l <"$BATS_TEST_TMPDIR/calls" | tr -d ' ')" 1
 }
 
+@test "resolve_current_repo and parse_ref share one gh call; none outside a repo" {
+  # shellcheck disable=SC2329 # called by resolve_current_repo
+  current_repo() {
+    printf 'x\n' >>"$BATS_TEST_TMPDIR/calls"
+    printf 'o/app'
+  }
+  resolve_current_repo
+  assert_equal "$CURRENT_REPO" o/app
+  parse_ref 7
+  assert_equal "$REF" o/app#7
+  assert_equal "$(wc -l <"$BATS_TEST_TMPDIR/calls" | tr -d ' ')" 1
+  # shellcheck disable=SC2329
+  current_repo() { return 1; }
+  CURRENT_REPO=""
+  run resolve_current_repo
+  assert_failure 1
+}
+
 @test "parse_ref: rejects anything else with exit 2" {
   for bad in '' abc '#' '#0' '012' 'o/app#x' 'o#3' 'o/a/b#3' '/x#3' 'o/app#3#4' 'o/a b#1'; do
     run parse_ref "$bad"

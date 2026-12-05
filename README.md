@@ -60,11 +60,12 @@ this one, or not at all. It never starts the next issue without your OK.
 ## Using it from the terminal
 
 ```sh
-hopper list                         # the backlog: P0 first, then board order
+hopper list                         # this repo's backlog: P0 first, then board order
+hopper list --all                   # the whole board, every repo
 hopper list --label security --limit 5
 hopper queue                        # what you chose to do next, in your order
 hopper queue add 9 12 14            # append to the queue
-hopper next                         # the next item: the queue first, then the backlog
+hopper next                         # this repo's next item: the queue first, then the backlog
 
 hopper move 12 --before 9           # reorder (12 takes 9's priority)
 hopper set 12 --priority P0
@@ -74,6 +75,10 @@ hopper brief 12                     # the issue and its comments, ready to plan 
 hopper status 12 needs-you --comment "Which API version?"
 hopper done 12 --pr 34              # In review, off the queue, PR noted on the issue
 ```
+
+Inside a checkout, `list` and `next` show that repo's items (and say so); `--all` shows the
+whole board, `--repo owner/repo` another repo, and `--done` adds Done and closed items.
+Outside a repo they show the whole board. The queue is always the whole board.
 
 Issue refs are `12` or `#12` in the current repo, or `owner/repo#12` anywhere. Add `--json`
 to `list`, `queue` and `next` for scripts. Run `hopper --help` or `hopper COMMAND --help`

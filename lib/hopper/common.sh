@@ -126,6 +126,14 @@ valid_repo() { # owner/repo
   return 1
 }
 
+# Set CURRENT_REPO (asked of gh once per run), or return 1 when this isn't a GitHub repo.
+# Call it in the main shell, not in $(), or the answer isn't kept.
+resolve_current_repo() {
+  [ -n "$CURRENT_REPO" ] && return 0
+  CURRENT_REPO="$(current_repo)" || CURRENT_REPO=""
+  [ -n "$CURRENT_REPO" ]
+}
+
 parse_ref() { # REF
   local r="$1" num repo=""
   case "$r" in
@@ -139,10 +147,7 @@ parse_ref() { # REF
     '' | *[!0-9]* | 0*) usage_error "not an issue ref: $r (use 12, #12 or owner/repo#12)" ;;
   esac
   if [ -z "$repo" ]; then
-    if [ -z "$CURRENT_REPO" ]; then
-      CURRENT_REPO="$(current_repo)" ||
-        usage_error "can't tell which repo #$num is in here; use owner/repo#$num"
-    fi
+    resolve_current_repo || usage_error "can't tell which repo #$num is in here; use owner/repo#$num"
     repo="$CURRENT_REPO"
   fi
   valid_repo "$repo" || usage_error "not an issue ref: $r (use 12, #12 or owner/repo#12)"

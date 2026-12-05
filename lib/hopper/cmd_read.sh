@@ -7,7 +7,9 @@ reset_filters() {
   F_LABELS='[]'
   F_REPO=""
   F_STATUS=""
-  F_ALL=false
+  F_DONE=false
+  F_ALL_REPOS=false
+  F_SCOPED=false
   F_LIMIT=0
   F_JSON=false
 }
@@ -20,8 +22,12 @@ filter_opt() { # ALLOWED ARGS...
   SHIFT_N=0
   case "$allowed" in *" $opt "*) ;; *) return 0 ;; esac
   case "$opt" in
-    --json | --all)
-      if [ "$opt" = --json ]; then F_JSON=true; else F_ALL=true; fi
+    --json | --all | --done)
+      case "$opt" in
+        --json) F_JSON=true ;;
+        --all) F_ALL_REPOS=true ;;
+        --done) F_DONE=true ;;
+      esac
       SHIFT_N=1
       return 0
       ;;
@@ -42,6 +48,19 @@ filter_opt() { # ALLOWED ARGS...
   SHIFT_N=2
 }
 
+# After parsing: --repo wins, --all means the whole board, and otherwise the current repo
+# (when there is one). Says so on stderr when it scoped to the current repo by default.
+apply_scope() {
+  if [ -n "$F_REPO" ] && [ "$F_ALL_REPOS" = true ]; then
+    usage_error "use --repo or --all, not both."
+  fi
+  [ -z "$F_REPO" ] && [ "$F_ALL_REPOS" = false ] || return 0
+  resolve_current_repo || return 0 # not in a GitHub repo: the whole board
+  F_REPO="$CURRENT_REPO"
+  F_SCOPED=true
+  printf 'hopper: showing %s only (--all for the whole board)\n' "$F_REPO" >&2
+}
+
 print_items() { # MODE  (JSON array on stdin)
   if [ "$F_JSON" = true ]; then
     public_json
@@ -54,29 +73,35 @@ print_items() { # MODE  (JSON array on stdin)
 cmd_list() {
   reset_filters
   while [ $# -gt 0 ]; do
-    filter_opt "--label --repo --status --limit --all --json" "$@"
+    filter_opt "--label --repo --status --limit --all --done --json" "$@"
     [ "$SHIFT_N" -gt 0 ] || usage_error "unknown option for list: $1 (see hopper list --help)"
     shift "$SHIFT_N"
   done
+  apply_scope
   load_project
   view_items list | print_items list
 }
 
 # ---- next ------------------------------------------------------------------------------
-# The first queued item still in Todo; when none, the first Todo item in hopper order.
+# The first queued item still in Todo; when none, the first Todo item in hopper order. Both
+# within the current repo unless --all or --repo says otherwise (see apply_scope).
 cmd_next() {
   local item
   reset_filters
   while [ $# -gt 0 ]; do
-    filter_opt "--label --repo --json" "$@"
+    filter_opt "--label --repo --all --json" "$@"
     [ "$SHIFT_N" -gt 0 ] || usage_error "unknown option for next: $1 (see hopper next --help)"
     shift "$SHIFT_N"
   done
+  apply_scope
   load_project
   F_STATUS=Todo
   item="$(view_items queue | jq -c '.[0]')"
   [ "$item" != null ] || item="$(view_items list | jq -c '.[0]')"
-  [ "$item" != null ] || nothing "nothing to do: no Todo items match."
+  if [ "$item" = null ]; then
+    [ "$F_SCOPED" = false ] || nothing "nothing to do in $F_REPO: no Todo items match. hopper next --all looks at the whole board."
+    nothing "nothing to do: no Todo items match."
+  fi
   jq -c '[.]' <<<"$item" | if [ "$F_JSON" = true ]; then public_json | jq '.[0]'; else text_lines list; fi
 }
 
