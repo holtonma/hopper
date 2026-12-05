@@ -26,6 +26,8 @@ unset _p _t
 . "$LIB_DIR/cmd_read.sh"
 # shellcheck source=../lib/hopper/cmd_edit.sh
 . "$LIB_DIR/cmd_edit.sh"
+# shellcheck source=../lib/hopper/cmd_checkout.sh
+. "$LIB_DIR/cmd_checkout.sh"
 # shellcheck source=../lib/hopper/cmd_setup.sh
 . "$LIB_DIR/cmd_setup.sh"
 
@@ -50,6 +52,10 @@ Usage:
   hopper brief REF                              the issue and its comments, to plan from
   hopper name REF                               a short session name for it: repo-keywords
   hopper where REF|OWNER/REPO                   the local checkout (main checkout over worktrees)
+  hopper checkout-state [DIR] [--json]          is DIR (default .) a clean place to start:
+                                                default branch, nothing uncommitted or unpushed
+  hopper worktree REF [--dir DIR]               a fresh worktree for the issue beside the
+                                                checkout, on a new branch from origin's default
 
   hopper add REF... [--priority P0..P3]         add issues (new ones start as Todo)
   hopper add --repo OWNER/REPO --open           add every open issue of a repo
@@ -117,6 +123,8 @@ main() {
     queue) cmd_queue "$@" ;;
     brief) cmd_brief "$@" ;;
     name) cmd_name "$@" ;;
+    checkout-state) cmd_checkout_state "$@" ;;
+    worktree) cmd_worktree "$@" ;;
     add) cmd_add "$@" ;;
     set) cmd_set "$@" ;;
     move) cmd_move "$@" ;;

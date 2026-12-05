@@ -168,10 +168,15 @@ feature task'
 
 cmd_name() {
   [ $# -eq 1 ] || usage_error "name takes one issue ref (see hopper name --help)"
-  local title repo room words
   parse_ref "$1"
-  title="$(gh_issue_title "$REF_REPO" "$REF_NUM")" || die "can't read $REF. Check the ref and gh auth status."
-  repo="$(slug_part "${REF_REPO#*/}")"
+  issue_name "$REF_REPO" "$REF_NUM"
+}
+
+# The name for issue NUM of owner/repo REPO. In $(), follow it with || exit $?.
+issue_name() { # REPO NUM
+  local title repo room words
+  title="$(gh_issue_title "$1" "$2")" || die "can't read $1#$2. Check the ref and gh auth status."
+  repo="$(slug_part "${1#*/}")"
   if [ "${#repo}" -gt "$NAME_REPO_MAX" ]; then
     local cut="${repo:0:NAME_REPO_MAX}"
     # Cut at a whole segment when the limit falls inside one: a-very-long-repository, not ...-n.
@@ -195,7 +200,7 @@ cmd_name() {
   if [ -n "$words" ]; then
     printf '%s-%s\n' "$repo" "$words"
   else
-    printf '%s-%s\n' "$repo" "$REF_NUM"
+    printf '%s-%s\n' "$repo" "$2"
   fi
 }
 
@@ -241,8 +246,7 @@ is_main_checkout() { # DIR
 # a linked worktree of the same repo; within each kind, the first in scan order wins.
 cmd_where() {
   [ $# -eq 1 ] || usage_error "where takes one issue ref or owner/repo (see hopper where --help)"
-  local LC_ALL=C # bytewise glob order, whatever the user's locale
-  local repo override root d url found worktree=""
+  local repo
   if [[ "$1" == *'#'* ]] || [[ "$1" =~ ^[0-9]+$ ]]; then
     parse_ref "$1" # an issue ref; all digits means an issue in the current repo
     repo="$REF_REPO"
@@ -250,6 +254,14 @@ cmd_where() {
     valid_repo "$1" || usage_error "not a repo: $1 (use owner/repo or an issue ref)"
     repo="$1"
   fi
+  find_checkout "$repo"
+}
+
+# The absolute path of the local checkout of REPO (owner/repo), or exit 3. In $(), follow it
+# with || exit $?.
+find_checkout() { # REPO
+  local LC_ALL=C # bytewise glob order, whatever the user's locale
+  local repo="$1" override root d url found worktree=""
   override="$(config_get "checkout.$repo" || true)"
   if [ -n "$override" ]; then
     override="$(expand_tilde "$override")"
