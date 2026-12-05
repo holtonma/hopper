@@ -178,6 +178,9 @@ project=5'
   run "$HOPPER" queue --help
   assert_success
   assert_line '  hopper queue add REF... | rm REF... | clear   change the queue'
+  run "$HOPPER" name --help
+  assert_success
+  assert_line '  hopper name REF                               a short session name for it: repo-keywords'
   run "$HOPPER" frob
   assert_failure 2
 }

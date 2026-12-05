@@ -10,6 +10,8 @@
   working an issue (checkout check, claim, plan, rex-pair review ID), parking an issue
   that needs a human, and chaining to the next one.
 - `install.sh`, bats test suite with a mock `gh`, CI on macOS (bash 3.2) and Ubuntu.
+- `hopper name REF`: a short session name from the issue title (`<repo>-<keywords>`, at most
+  40 characters, a valid `rex-pair open --name`); the skill names fresh sessions with it (#9).
 - `hopper shipped REF [--commit SHA] [--comment TEXT]`: it's live. Done, off the queue,
   "Shipped in SHA" on the issue, issue closed. Each step is skipped when already done, so
   it is safe to run again (#10).

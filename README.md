@@ -72,6 +72,7 @@ hopper set 12 --priority P0
 
 hopper claim 12                     # In progress, assigned to you
 hopper brief 12                     # the issue and its comments, ready to plan from
+hopper name 12                      # a short session name: repo-keywords
 hopper status 12 needs-you --comment "Which API version?"
 hopper done 12 --pr 34              # In review, off the queue, PR noted on the issue
 hopper shipped 12 --commit abc1234  # it's live: Done, off the queue, SHA noted, issue closed
@@ -130,7 +131,8 @@ main checkout, and `where` says so.
 Hopper works on its own. If you use [rex-pair](https://github.com/holtonma/rex-pair), the
 skill names each plan review after its issue (`hopper-<repo>-<N>`). It also opens issues
 from other repos in a fresh session there, so Claude and the reviewer both work in the
-right checkout.
+right checkout, and names that session after the issue with `hopper name`
+(`rex-pair open --name golfmajors-searchindexingsitemap ...`).
 
 ## Development
 
