@@ -31,5 +31,9 @@
 
 ### Verified live
 
+- `status done` closes the issue as completed; `status in-progress` reopens it, and the
+  board still said In progress 12 s later (this board's "Item reopened" workflow didn't
+  override it); `gh issue close` on a closed issue exits 0; `shipped --commit` posts the
+  SHA and closes, and a second run says "already shipped" and changes nothing (#10).
 - Adding Status options keeps existing values; position order follows moves; the full
   CLI flow works against a real project (see README, "GitHub API notes").

@@ -202,8 +202,10 @@ reopen_if_closed() { # STATE
 close_if_open() { # STATE WHAT-WAS-DONE
   [ "$1" = OPEN ] || return 0
   if ! gh_close_issue "$REF_REPO" "$REF_NUM"; then
-    [ "$(gh_issue_state "$REF_REPO" "$REF_NUM" 2>/dev/null)" = CLOSED ] ||
+    if [ "$(gh_issue_state "$REF_REPO" "$REF_NUM" 2>/dev/null)" != CLOSED ]; then
+      [ -z "$GH_CLOSE_ERR" ] || printf '%s\n' "$GH_CLOSE_ERR" >&2
       die "$2, but couldn't close the issue on GitHub."
+    fi
   fi
   note closed
 }
@@ -314,7 +316,11 @@ cmd_done() {
   if [ -n "$note" ]; then
     gh_comment "$REF_REPO" "$REF_NUM" "Implemented in $note." || die "set $REF to In review, but couldn't post the PR note."
   fi
-  say "$REF: In review${note:+, PR $note} (the issue stays open until the PR merges or you run hopper shipped $REF)"
+  if [ -n "$note" ]; then
+    say "$REF: In review, PR $note (the issue stays open until the PR merges or you run hopper shipped $REF)"
+  else
+    say "$REF: In review (the issue stays open; run hopper shipped $REF when it's live)"
+  fi
 }
 
 # It's live: Done, off the queue, a shipping comment, closed. Every step is skipped when it

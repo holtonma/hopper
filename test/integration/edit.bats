@@ -305,6 +305,7 @@ item=I1 field=F_Q"
     {"id": "I3", "ref": "o/app#3", "queue": 8}]'
   run "$HOPPER" "done" 1
   assert_success
+  assert_output "o/app#1: In review (the issue stays open; run hopper shipped o/app#1 when it's live)"
   assert_equal "$(count_op HopperClear)" 0
   assert_equal "$(count_op HopperSetNumber)" 0
 }
@@ -367,7 +368,7 @@ issue-close"
 
 @test "a failed close is fine when the issue is closed anyway, an error when not" {
   with_project '[{"id": "I1", "ref": "o/app#1"}]'
-  answer_exit issue-close 1
+  answer_exit issue-close 1 "already closed"
   answer issue-view '{"state":"CLOSED"}'
   run "$HOPPER" status 1 "done"
   assert_success
@@ -376,6 +377,7 @@ issue-close"
   run "$HOPPER" status 1 "done"
   assert_failure 1
   assert_output --partial "couldn't close the issue"
+  assert_output --partial "already closed" # gh's own message, shown now that it matters
 }
 
 @test "todo, in-progress and needs-you reopen a closed issue before the Status write" {
@@ -503,14 +505,18 @@ issue-close"
   with_project '[{"id": "I1", "ref": "o/app#1", "state": "CLOSED", "status": "Done"}]'
   view CLOSED 'Shipped in abc1234.'
   run "$HOPPER" shipped 1 --commit ABC1234
+  assert_success
   assert_equal "$(routes | grep -c issue-comment)" 0
   run "$HOPPER" shipped 1
+  assert_success
   assert_equal "$(routes | grep -c issue-comment)" 0
   run "$HOPPER" shipped 1 --commit def5678
+  assert_success
   routes | grep -q issue-comment
   : >"$MOCK_GH_LOG"
   view CLOSED 'Shipped in abc1234. and more'
   run "$HOPPER" shipped 1 --commit abc1234
+  assert_success
   routes | grep -q issue-comment
 }
 
