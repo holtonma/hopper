@@ -77,7 +77,7 @@ hopper done 12 --pr 34              # In review, off the queue, PR noted on the 
 ```
 
 Inside a checkout, `list` and `next` show that repo's items (and say so); `--all` shows the
-whole board, `--repo owner/repo` another repo, and `--done` adds Done and closed items.
+whole board, `--repo owner/repo` another repo, and `list --done` adds Done and closed items.
 Outside a repo they show the whole board. The queue is always the whole board.
 
 Issue refs are `12` or `#12` in the current repo, or `owner/repo#12` anywhere. Add `--json`
