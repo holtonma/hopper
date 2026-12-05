@@ -83,8 +83,9 @@ the user. If it exits 3, say nothing is left in this repo and offer `hopper next
    (compare without case), continue here. If not, never implement it in this checkout:
    - Run `hopper where owner/repo`.
    - Found, and `rex-pair` is on PATH: offer to open it in a fresh session, which also
-     points the reviewer at that repo:
-     `rex-pair open "<path from where>" -- "/hopper work owner/repo#N"`.
+     points the reviewer at that repo. Name the session after the issue (see
+     "Opening a fresh session" below):
+     `rex-pair open --name "<name>" "<path from where>" -- "/hopper work owner/repo#N"`.
      Run it only on the user's yes. This session does not claim the issue.
    - Found, no rex-pair: give the user the path and tell them to start Claude Code there
      with `/hopper work owner/repo#N`.
@@ -121,14 +122,23 @@ hopper status REF needs-you --comment "<the question, self-contained>"
 An item waiting only on an owner step (a setting, a key, a manual check) stays needs-you,
 not done: `status done` and `shipped` close the issue.
 
+## Opening a fresh session
+
+Name it after the issue, in two steps, so a failure in one doesn't look like the other:
+
+1. `hopper name owner/repo#N` prints a short name like `golfmajors-searchindexingsitemap`.
+2. Pass `--name "<that name>"` to `rex-pair open` only if step 1 succeeded and
+   `rex-pair --help` shows `--name` on its `rex-pair open` line. Otherwise open it without
+   `--name`; if rex-pair is just too old for it, say that upgrading rex-pair names sessions.
+
 ## Chain to the next issue
 
 After `hopper done`, run `hopper next --json` (this repo). If it exits 3, try `hopper next
 --all --json` and say the item is from another repo. If there is a next item, offer:
 
 1. **Open it in a fresh session** (recommended: each issue gets a clean context). With
-   rex-pair: `rex-pair open "$(hopper where owner/repo)" -- "/hopper work owner/repo#N"`.
-   Same checkout rules as step 1 above.
+   rex-pair: `rex-pair open --name "<name>" "$(hopper where owner/repo)" -- "/hopper work
+   owner/repo#N"`. Same checkout rules and naming as step 1 above.
 2. Continue in this session.
 3. Stop here.
 

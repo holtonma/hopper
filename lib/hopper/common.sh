@@ -158,6 +158,9 @@ parse_ref() { # REF
 
 lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 
+# Lowercase, everything outside a-z0-9 turned into -, runs of - squeezed, - trimmed at both ends.
+slug_part() { lower "$1" | sed -e 's/[^a-z0-9]/-/g' -e 's/--*/-/g' -e 's/^-//' -e 's/-$//'; }
+
 # ---- Review IDs ------------------------------------------------------------------------
 # hopper-<repo>-<N> (K=1) or hopper-<repo>-<N>-<K>: always 8-64 chars of a-z, 0-9 and -,
 # which is rex-pair's run ID rule. Only the repo part is shortened to fit.
@@ -165,7 +168,7 @@ review_id() { # owner/repo N [K]
   local repo="${1##*/}" n="$2" k="${3:-1}" tail max
   case "$n" in '' | *[!0-9]* | 0*) usage_error "review-id: N must be a positive number: $n" ;; esac
   case "$k" in '' | *[!0-9]* | 0*) usage_error "review-id: K must be a positive number: $k" ;; esac
-  repo="$(lower "$repo" | sed -e 's/[^a-z0-9]/-/g' -e 's/--*/-/g' -e 's/^-//' -e 's/-$//')"
+  repo="$(slug_part "$repo")"
   tail="-$n"
   [ "$k" -gt 1 ] && tail="$tail-$k"
   max=$((64 - 7 - ${#tail})) # 7 = length of "hopper-"; tail carries its own dashes

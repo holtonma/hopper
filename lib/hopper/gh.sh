@@ -203,6 +203,8 @@ gh_close_issue() { GH_CLOSE_ERR="$("$GH" issue close "$2" -R "$1" --reason compl
 gh_reopen_issue() { quiet_gh issue reopen "$2" -R "$1"; }
 gh_issue_state() { "$GH" issue view "$2" -R "$1" --json state -q .state; } # -> OPEN|CLOSED
 
+gh_issue_title() { "$GH" issue view "$2" -R "$1" --json title -q .title; } # owner/repo NUMBER
+
 gh_issue_view() { # owner/repo NUMBER
   "$GH" issue view "$2" -R "$1" --json number,title,url,state,body,labels,author,createdAt,comments
 }

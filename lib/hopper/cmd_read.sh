@@ -146,6 +146,59 @@ cmd_brief() {
   ' <<<"$issue"
 }
 
+# ---- name ------------------------------------------------------------------------------
+# A short session name for an issue: <repo>-<keywords> within 40 characters, or <repo>-<N>
+# when the title gives no usable word. Always a valid rex-pair open --name.
+NAME_MAX=40
+NAME_REPO_MAX=24
+# Words that say little about what an issue is: articles, prepositions, conjunctions,
+# pronouns, the verbs most titles start with, and issue jargon. Words of the repo's own name
+# are dropped too: the name already starts with it.
+NAME_STOP='a about above after again all also an and any are as at be been before being below
+between both but by can cannot could did do does doing down during each else every few for
+from further had has have having here how if in into is it its itself just more most no nor
+not now of off on once only onto or other our out over own same should so some such than that
+the their them then there these they this those through too under until up upon very via was
+we were what when where which while who why will with within without would yet you your
+add adds added fix fixes fixed make makes use uses using update updates remove removes show
+shows allow allows support supports stop stops check checks send sends open opens decide
+default let lets get set sets run runs need needs want wants new automate automatically
+better handle handles ensure improve improves change changes issue issues ref bug bugs
+feature task'
+
+cmd_name() {
+  [ $# -eq 1 ] || usage_error "name takes one issue ref (see hopper name --help)"
+  local title repo room words
+  parse_ref "$1"
+  title="$(gh_issue_title "$REF_REPO" "$REF_NUM")" || die "can't read $REF. Check the ref and gh auth status."
+  repo="$(slug_part "${REF_REPO#*/}")"
+  if [ "${#repo}" -gt "$NAME_REPO_MAX" ]; then
+    local cut="${repo:0:NAME_REPO_MAX}"
+    # Cut at a whole segment when the limit falls inside one: a-very-long-repository, not ...-n.
+    case "${repo:NAME_REPO_MAX:1}" in - | '') ;; *) case "$cut" in *-*) cut="${cut%-*}" ;; esac ;; esac
+    repo="${cut%-}"
+  fi
+  [ -n "$repo" ] || repo=repo
+  room=$((NAME_MAX - ${#repo} - 1))
+  # First up to 3 kept words in title order, stopping at the first that doesn't fit.
+  words="$(jq -rn --arg t "$title" --arg stop "$NAME_STOP $(printf '%s' "$repo" | tr '-' ' ')" \
+    --argjson room "$room" '
+    ($stop | [splits("\\s+")] | map(select(. != ""))) as $s
+    | [$t | ascii_downcase | splits("[\\s!-/:-@\\[-`{-~]+")]
+    | map(select(test("^[a-z0-9]{3,}$") and (test("^[0-9]+$") | not)
+                 and (. as $w | $s | index([$w]) | not)))
+    | reduce .[:3][] as $w ({a: "", stop: false};
+        if .stop then .
+        elif ((.a + $w) | length) <= $room then .a += $w
+        else .stop = true end)
+    | .a')" || words=""
+  if [ -n "$words" ]; then
+    printf '%s-%s\n' "$repo" "$words"
+  else
+    printf '%s-%s\n' "$repo" "$REF_NUM"
+  fi
+}
+
 project_configured() {
   [ -n "${HOPPER_OWNER:-$(config_get owner || true)}" ] &&
     [ -n "${HOPPER_PROJECT:-$(config_get project || true)}" ]
