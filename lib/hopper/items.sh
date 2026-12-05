@@ -34,6 +34,7 @@ normalize_project() {
                   priority: (.priority.name // null),
                   # A closed issue counts as Done, whatever the board says.
                   status: (if .content.state == "CLOSED" then "Done" else $board end),
+                  board_status: $board, # what the board itself says (internal)
                   queue: (.queue.number // null),
                   archived: (.isArchived // false),
                   position: $i

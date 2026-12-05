@@ -56,8 +56,15 @@ Usage:
   hopper move REF (--before REF2 | --after REF2 | --top)
                                                 reorder; takes REF2's priority
   hopper claim REF                              In progress, and assign it to you
-  hopper status REF STATUS [--comment TEXT]     todo, in-progress, needs-you, in-review, done
+  hopper status REF STATUS [--comment TEXT] [--no-close]
+                                                todo, in-progress, needs-you, in-review, done;
+                                                done closes the issue (unless --no-close), and
+                                                todo, in-progress, needs-you reopen a closed one
   hopper done REF [--pr N|URL]                  In review, off the queue, PR noted on the issue
+                                                (the issue stays open until the PR merges)
+  hopper shipped REF [--commit SHA] [--comment TEXT]
+                                                it's live: Done, off the queue, "Shipped in SHA"
+                                                on the issue, issue closed; safe to run again
 
   hopper --version | --help | COMMAND --help
 
@@ -114,6 +121,7 @@ main() {
     claim) cmd_claim "$@" ;;
     status) cmd_status "$@" ;;
     done) cmd_done "$@" ;;
+    shipped) cmd_shipped "$@" ;;
     *) usage_error "unknown command: $cmd (see hopper --help)" ;;
   esac
 }

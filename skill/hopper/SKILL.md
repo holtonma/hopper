@@ -103,7 +103,11 @@ the user. If it exits 3, say nothing is left in this repo and offer `hopper next
    - After K = 20, ask the user.
    Then follow the rex-pair review loop as usual.
 5. Implement, test, and open the PR with `Closes owner/repo#N` in its body.
-6. `hopper done REF --pr <PR URL>`.
+6. `hopper done REF --pr <PR URL>`. This leaves the issue open until the PR merges.
+7. When the change is live in production, run `hopper shipped REF --commit <deployed sha>`.
+   It sets Done, takes the item off the queue, notes the SHA on the issue and closes it. Use
+   it whenever work ships without a merged PR (a direct push, an ops task with no PR); then
+   it is the whole finish. Running it twice is safe.
 
 ## When it needs a human
 
@@ -113,6 +117,9 @@ away and asked you to keep going), post the question on the issue and move on:
 ```sh
 hopper status REF needs-you --comment "<the question, self-contained>"
 ```
+
+An item waiting only on an owner step (a setting, a key, a manual check) stays needs-you,
+not done: `status done` and `shipped` close the issue.
 
 ## Chain to the next issue
 

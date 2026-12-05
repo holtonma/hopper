@@ -74,6 +74,7 @@ hopper claim 12                     # In progress, assigned to you
 hopper brief 12                     # the issue and its comments, ready to plan from
 hopper status 12 needs-you --comment "Which API version?"
 hopper done 12 --pr 34              # In review, off the queue, PR noted on the issue
+hopper shipped 12 --commit abc1234  # it's live: Done, off the queue, SHA noted, issue closed
 ```
 
 Inside a checkout, `list` and `next` show that repo's items (and say so); `--all` shows the
@@ -99,6 +100,17 @@ see and edit it on the project board too:
 | Kind (security, feature, ...) | Your usual issue labels |
 
 Closed issues count as Done. Archived items are hidden from lists.
+
+The issue's open/closed state follows the Status. `hopper status REF done` and `hopper shipped`
+close the issue as completed (`status ... --no-close` doesn't). Moving a closed issue back to
+todo, in-progress or needs-you reopens it. `done --pr` leaves the issue open for the PR's
+"Closes #N" to close. `shipped` treats an issue closed as "not planned" as closed: reopen it
+first if it did ship.
+
+GitHub Projects has built-in workflows that react to these events. "Item closed" sets Done,
+which agrees with Hopper. "Item reopened" sets a Status of its own (often Todo) a moment after a
+reopen, which can overwrite the Status Hopper just set. Turn it off, or point it at the value you
+want, in the project's Workflows settings.
 
 The only local file is `~/.config/hopper/config`:
 
