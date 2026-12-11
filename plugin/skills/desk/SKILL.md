@@ -48,6 +48,7 @@ repo, the ref, the event's text, and what to do.
 | `reverted` | yes | look at the report, then `hopper train start OWNER/REPO` |
 | `revert-failed` | yes, first | production may still be on the broken train: act now |
 | `stopped` | yes | look, then `hopper train start OWNER/REPO` |
+| `post-deploy-failed` | yes | a `post_deploy` command failed after a train shipped; the train stays shipped |
 | `paused`, `resumed` | yes | nothing; a session hit a usage limit and was resumed |
 | `in-review`, `assembled` | no | (lanes and trains doing their job) |
 

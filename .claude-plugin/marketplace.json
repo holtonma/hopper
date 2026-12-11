@@ -5,7 +5,7 @@
     {
       "name": "hopper",
       "source": "./plugin",
-      "description": "Release trains for hopper: the guard hook, a session-start summary, and the /conductor skill."
+      "description": "Release trains for hopper: the guard hook, a session-start summary, and the /conductor and /desk skills."
     }
   ]
 }
