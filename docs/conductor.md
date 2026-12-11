@@ -1,0 +1,229 @@
+# Release trains: the safety floor
+
+A **release train** merges a few finished pull requests (its **cars**) together, runs the
+full test suite and CI on the combination, merges it into the default branch and deploys
+it. A per-repo **conductor** session will depart trains on a schedule (holtonma/hopper#17),
+fed by rex-pair lanes that work hopper items (holtonma/rex-pair#42).
+
+This page covers what hopper already does, the part the rest builds on:
+
+- PRs as hopper items, so Dependabot PRs can be cars;
+- the settings file, `.hopper/conductor.json`, and `hopper train validate`;
+- `hopper train check`: which cars are ready, checked against rex-pair's own review records;
+- the registry of conductor repos and the kill switch;
+- `hopper train guard`: a Claude Code hook so nothing merges, pushes to the default branch
+  or deploys except through `hopper train depart` (coming in #17).
+
+Nothing here merges or deploys.
+
+## PRs as items
+
+`hopper add o/app#250` takes a PR as well as an issue, and
+`hopper add --repo o/app --dependabot` adds every open Dependabot PR. `list` shows them as
+`PR o/app#250` and `--json` gives `"kind": "pr"`. `claim`, `status`, `done` and `shipped`
+work on PRs too; they never close or reopen one (a PR closes by merging). `brief` on a PR
+shows its head and base branches and its changed files. `worktree` on a PR checks out the
+PR's own head branch, so what the lane audits is exactly the PR head; PRs from forks are
+refused.
+
+## The settings file
+
+Each conductor repo commits `.hopper/conductor.json`. hopper reads it from GitHub at the
+default branch, never from a working tree, so a car can't change the rules it is judged by.
+`hopper train validate [FILE] [--json]` checks a file offline; unknown keys are errors.
+
+```json
+{
+  "version": 1,
+  "why": "Optional: a note to whoever edits this file.",
+  "lanes":   {"count": 5, "reviewer": "codex", "fallback": ["agy"]},
+  "trains":  {"cars_per_train": 5, "every_hours": 3, "per_day": 10},
+  "windows": {
+    "timezone": "America/New_York",
+    "open": [{"days": ["mon", "tue", "wed", "thu", "fri"], "from": "08:00", "to": "20:00"}],
+    "blackouts": [{"from": "2027-04-08T07:00", "to": "2027-04-11T20:00", "why": "Masters"}]
+  },
+  "tests":   [["make", "check"]],
+  "ci":      {"required": ["test", "lint"]},
+  "deploy":  {
+    "command": ["bin/deploy"],
+    "verify": {"version_url": "https://app.example.com/version",
+               "health_url": "https://app.example.com/health",
+               "pages": ["https://app.example.com/"]}
+  },
+  "post_deploy": [["git", "-C", "~/jobs/app", "pull", "--ff-only"]],
+  "exclusions": {
+    "paths": ["app/auth/*", "app/payments/*"],
+    "labels": ["needs-owner"],
+    "markers": ["CONFIRM_PRODUCTION"],
+    "migrations": {"paths": ["db/migrate/*"],
+                   "forbid": ["drop ", "remove_column", "rename_column", "change_column"]},
+    "dependabot_major": true
+  },
+  "guard":   {"block": ["kamal deploy"]},
+  "notify":  {"push": true, "email_fallback": false}
+}
+```
+
+| Field | Meaning and rule |
+|---|---|
+| `version` | must be 1 |
+| `lanes.count` | lanes working items at once, 1 to 20 |
+| `lanes.reviewer`, `lanes.fallback` | rex-pair reviewer names (`a-z`, `0-9`, `-`) |
+| `trains.cars_per_train` | 1 to 20 |
+| `trains.every_hours` | a number above 0 |
+| `trains.per_day` | 1 to 50 |
+| `windows.timezone` | a zone this machine knows, like `America/New_York` |
+| `windows.open` | when trains may depart: days `mon` to `sun`, `from` before `to`, both `HH:MM` (`to` may be `24:00`). An overnight window is two entries. |
+| `windows.blackouts` | no departures from `from` to `to`, local `YYYY-MM-DDTHH:MM` |
+| `tests`, `post_deploy` | commands as lists of words; never run through a shell |
+| `ci.required` | the check names that must be green on a car |
+| `deploy.command` | the deploy command, as a list of words |
+| `deploy.verify` | `https://` URLs checked after a deploy |
+| `exclusions.paths`, `exclusions.migrations.paths` | shell patterns; `*` matches across folders |
+| `exclusions.markers`, `exclusions.migrations.forbid` | text matched without case |
+| `exclusions.dependabot_major` | park major Dependabot bumps (default true) |
+| `guard.block` | more command texts only `train depart` may run, besides `deploy.command` |
+| `notify` | for #17: push notifications, email fallback |
+
+`hopper train window FILE --at EPOCH` prints `open` or `closed: <reason>` for a moment in
+time. It's for tests and for trying out a window; `train check` always uses the real clock.
+
+## When a car is ready
+
+`hopper train check [OWNER/REPO] [--json]` is the departure gate. A **car** is an open,
+non-draft PR from the repo itself into its default branch, whose hopper item is the PR
+itself or the one board issue it closes. A car is **ready** when all of these hold:
+
+- Its hopper item is **In review**.
+- **rex-pair approved it.** The review ID is `hopper review-id OWNER/REPO N K`, with N the
+  issue number (or the PR number for a PR car), K from 1 to 20. In the run's folder under
+  `${REX_PAIR_PLANS:-~/.claude/plans}/rex-pair-reviews/*/runs/`:
+  - the latest plan round is SHIP;
+  - the latest diff audit is SHIP, of the PR's exact head commit, with nothing uncommitted;
+  - the plan wasn't changed after its review;
+  - the audit started at or before the commit the PR branched from, so it covered the
+    whole PR. An audit that started partway along the branch doesn't count;
+  - the run is for this repo (when its checkout still exists).
+  
+  These git checks run in the repo's main checkout (`hopper where`), fetched first. With no
+  local checkout, no car is ready.
+- **CI is green:** every `ci.required` check ran and succeeded (skipped, neutral, stale or
+  pending isn't green), and no check failed.
+- It **merges cleanly**, and has 100 files or fewer.
+- It touches **no exclusion**:
+  - built in, and the settings can't turn them off: `.hopper/`, `.claude/`,
+    `.github/workflows/`, `.github/CODEOWNERS`, `CODEOWNERS`, `docs/CODEOWNERS`. A rename
+    is matched by its old name too. So a car can't loosen its own rules, hooks or CI. This
+    also parks Dependabot's GitHub Actions bumps;
+  - `exclusions.paths` and `exclusions.labels`;
+  - `exclusions.markers` in the PR's body or the closed issue's body;
+  - migrations: changing an existing migration, or adding one whose added lines contain a
+    `forbid` word;
+  - a major Dependabot bump, or a Dependabot title hopper can't read.
+
+The **gate** is ok when the repo is enabled, its settings are valid, neither kill switch is
+set, and the deploy window is open. Exit codes: 0 ok with at least one car ready, 1 refused
+(the reasons are listed), 3 ok but nothing ready. `train depart` will depart only on 0 and
+take only the ready cars.
+
+## The registry and the kill switch
+
+hopper keeps its state in `${XDG_STATE_HOME:-~/.local/state}/hopper/trains/`:
+
+| File | Meaning |
+|---|---|
+| `<owner>/<repo>/enabled` | the repo is a conductor repo; holds its default branch |
+| `<owner>/<repo>/block` | the command texts the guard reserves for `train depart` |
+| `<owner>/<repo>/stop` | departures stopped for this repo (reason, time) |
+| `stop-all` | departures stopped everywhere |
+
+| Command | Who |
+|---|---|
+| `hopper train enable OWNER/REPO` | the owner: reads the committed settings, validates them, writes `block` then `enabled` |
+| `hopper train disable OWNER/REPO` | the owner |
+| `hopper train stop (OWNER/REPO \| --all) [--reason TEXT]` | anyone, any session |
+| `hopper train start (OWNER/REPO \| --all)` | the owner |
+
+The owner runs the owner-only commands in a terminal, or in Claude Code with `!`. The guard
+blocks them in sessions. `train check` refreshes `block` from valid settings; it never
+empties it.
+
+## The guard
+
+`hopper train guard` is a Claude Code `PreToolUse` hook. Add it to `~/.claude/settings.json`
+with hopper's **absolute path**, so a session with a different `PATH` can't skip it:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit",
+        "hooks": [{"type": "command", "command": "/absolute/path/to/hopper train guard"}]
+      }
+    ]
+  }
+}
+```
+
+It allows (exit 0) or blocks (exit 2, with one sentence for Claude). A quick text check
+lets nearly every command through at once. A command that mentions a push, a merge, a
+deploy, hopper's trains folder or rex-pair's review records is looked at closely, and if
+that closer look fails for any reason (bad input, no `jq`, quoting it can't read) the
+command is blocked.
+
+### Always, in any session
+
+- `hopper train start`, `enable` and `disable` are blocked: they're the owner's.
+- **The trains folder** can't be written or removed (Write/Edit, or a command with a path
+  into it). `hopper train stop`, `check` and `validate` are allowed. When a command changes
+  folder in a way the guard can't follow and mentions hopper's state folder, it's blocked.
+- **rex-pair's review records** (`rex-pair-reviews/`) can be read but not written: no
+  redirection, `tee`, `mv`, `cp`, `rm`, `sed -i`, interpreters and the like. rex-pair writes
+  them itself, from the review pane.
+- `git update-ref` and `git symbolic-ref` on `refs/remotes/` are blocked.
+- **Text sent to another pane** (`rex send`, `tmux send-keys`) runs where no hook sees it,
+  so it is checked by all of these rules as if it were the command, with its folder
+  unknown. rex-pair's own commands (first word the `rex-pair` binary) pass.
+
+### While at least one repo is enabled
+
+Nothing may merge into an enabled repo, push to its default branch or run its deploy,
+except `hopper train depart` run on its own. That means exactly `hopper train depart` with
+plain flags: no variables, no `;`, `&&`, pipes, redirections or substitutions.
+
+**The folder a command runs in** is `git -C DIR`, a single leading `cd DIR &&`, or the
+session's folder. Any other change of folder (`cd` later on, `pushd`, `(`, `;`) makes it
+unknown, and an unknown target is treated as an enabled repo.
+
+**Merges.** `gh pr merge` (and `--auto`), a `gh api` write to a pull's `merge` endpoint or
+the `merges` endpoint, and any `gh api graphql` mutation that mentions `merge`. Read-only
+calls (reading `mergeable`, say) are fine. The target repo is taken from `-R`/`--repo`, a
+PR URL, or `repos/O/R/` in the API path. Otherwise it's the repo a bare `gh` would use:
+`GH_REPO` on the command, the remote `gh repo set-default` chose, or origin when it's the
+only GitHub remote; with several GitHub remotes and one of them enabled, it's unknown.
+`{owner}/{repo}` placeholders and GraphQL mutations are unknown.
+
+**Pushes.** The destination is the push's own remote (a URL, or a remote name looked up in
+that folder), else the branch's push remote, else `origin`. When it's an enabled repo or
+unknown, the push is blocked if any destination branch is the default branch: `main`,
+`HEAD:main`, `+main`, `refs/heads/main`, `HEAD` or `@` while on main, `--delete main`, `-d
+main`. Also blocked: `--all`, `--mirror`, globs, `:` and `+:`, and a push with no branch
+named when it would update the default branch (its push target, `push.default=matching`,
+or a `remote.<name>.push` with a wildcard or `:`).
+
+**Deploys.** Any of the repo's `block` texts (`deploy.command`, `guard.block`), anywhere in
+a command, in any folder.
+
+**Aliases.** Defining a `gh` alias (`gh alias set`, `import`) or a git alias (`git config
+alias.*`, `git -c alias.*`) whose text has `merge`, `push` or a `block` text. Aliases made
+before the guard was installed aren't seen.
+
+### Limits
+
+The guard reads command text. It stops mistakes and casual workarounds, not a session set
+on getting around it: a script file that pushes, or a Python one-liner, gets past it.
+Commands the owner types with `!` skip hooks by design. **Branch protection on the default
+branch is the backstop**; turn it on for every conductor repo. Sessions are told to follow
+the rule, not to test the hook.

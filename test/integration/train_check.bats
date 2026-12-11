@@ -1,0 +1,345 @@
+#!/usr/bin/env bats
+# hopper train check: the departure gate. A real checkout of o/app (main, plus PR branches),
+# rex-pair review records in a temp plans folder, and the mock gh for GitHub.
+
+load '../helpers'
+bats_require_minimum_version 1.5.0
+
+EXAMPLE="$REPO_ROOT/test/fixtures/train/conductor.json"
+
+setup() {
+  use_temp_home
+  use_mock_gh
+  write_config owner=o project=1 "checkout.o/app=$HOME/git/app"
+  export XDG_STATE_HOME="$HOME/state"
+  export REX_PAIR_PLANS="$HOME/plans"
+  export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com
+  export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
+  unset GIT_SSH_COMMAND
+  STATE="$XDG_STATE_HOME/hopper/trains"
+  mkdir -p "$STATE/o/app"
+  printf 'main\n' >"$STATE/o/app/enabled"
+  printf 'bin/deploy\n' >"$STATE/o/app/block"
+  mkgit
+  # Always inside the window: every day, all day.
+  settings '.windows.open = [{"days": ["mon","tue","wed","thu","fri","sat","sun"], "from": "00:00", "to": "24:00"}]'
+  CARS='[]'
+}
+
+# A bare origin and a checkout. main has BASE; branch fix-215 adds HEAD215 on top; branch
+# mid has MID then HEADMID (for the "audit started mid-branch" case).
+mkgit() {
+  local o="$HOME/origin.git" w="$HOME/seed"
+  git init -q --bare -b main "$o"
+  git init -q -b main "$w"
+  git -C "$w" commit -q --allow-empty -m base
+  BASE="$(git -C "$w" rev-parse HEAD)"
+  git -C "$w" push -q "$o" main
+  git -C "$w" switch -q -c fix-215
+  git -C "$w" commit -q --allow-empty -m fix
+  HEAD215="$(git -C "$w" rev-parse HEAD)"
+  git -C "$w" push -q "$o" fix-215
+  git -C "$w" switch -q -c dep-250 main
+  git -C "$w" commit -q --allow-empty -m bump
+  HEAD250="$(git -C "$w" rev-parse HEAD)"
+  git -C "$w" push -q "$o" dep-250
+  git -C "$w" switch -q -c mid main
+  git -C "$w" commit -q --allow-empty -m one
+  MID="$(git -C "$w" rev-parse HEAD)"
+  git -C "$w" commit -q --allow-empty -m two
+  HEADMID="$(git -C "$w" rev-parse HEAD)"
+  git -C "$w" push -q "$o" mid
+  git clone -q "$o" "$HOME/git/app"
+  git -C "$HOME/git/app" remote set-url origin git@github.com:o/app.git
+  git -C "$HOME/git/app" config url."$o".insteadOf git@github.com:o/app.git
+}
+
+settings() { # JQ-EDIT on the example
+  answer api-rest "$(jq -c "$1" "$EXAMPLE")"
+}
+
+# A rex-pair run for review ID ID: plan round VERDICT, diff audit DIFF-VERDICT of HEAD,
+# with optional extra jq edits to the diff status.
+review() { # ID ROUND-VERDICT DIFF-VERDICT HEAD [DIFF-EDIT] [REPO-DIR]
+  local d="$REX_PAIR_PLANS/rex-pair-reviews/abc/runs/$1"
+  mkdir -p "$d"
+  jq -n --arg r "${6:-$HOME/git/app}" '{plan: "p.md", repo: $r}' >"$d/run.json"
+  jq -n --arg v "$2" '{round: 1, outcome: "ok", verdict: $v, plan_sha: "P1"}' >"$d/round-1.status.json"
+  jq -n --arg v "$3" --arg h "$4" --arg b "$BASE" \
+    '{round: 1, kind: "diff", outcome: "ok", verdict: $v, head: $h, dirty: false, base_commit: $b, plan_sha: "P1"}' |
+    jq "${5:-.}" >"$d/diff-1.status.json"
+}
+
+# Add a PR to CARS. Defaults: open, mergeable, CI test+lint green, no files.
+car() { # NUMBER HEAD BRANCH [JQ-EDIT]
+  CARS="$(jq -c --argjson n "$1" --arg h "$2" --arg b "$3" '. + [{
+    number: $n, title: "PR \($n)", url: "https://github.com/o/app/pull/\($n)",
+    isDraft: false, mergeable: "MERGEABLE", headRefOid: $h, headRefName: $b, baseRefName: "main",
+    isCrossRepository: false, body: "", author: {login: "o"}, labels: {nodes: []},
+    closingIssuesReferences: {nodes: []}, files: {totalCount: 1, nodes: [{path: "app/x.rb", changeType: "MODIFIED"}]},
+    commits: {nodes: [{commit: {oid: $h, statusCheckRollup: {contexts: {nodes: [
+      {__typename: "CheckRun", name: "test", conclusion: "SUCCESS", status: "COMPLETED"},
+      {__typename: "CheckRun", name: "lint", conclusion: "SUCCESS", status: "COMPLETED"}]}}}}]}
+  }]' <<<"$CARS")"
+  [ -z "${4:-}" ] || CARS="$(jq -c "(.[] | select(.number == $1)) |= ($4)" <<<"$CARS")"
+}
+
+closes() { printf '.closingIssuesReferences.nodes = [{number: %s, body: "%s", repository: {nameWithOwner: "o/app"}}]' "$1" "${2:-}"; }
+
+check() {
+  answer HopperCars "$(jq -c '{data: {repository: {defaultBranchRef: {name: "main"}, pullRequests: {nodes: .}}}}' <<<"$CARS")"
+  run --separate-stderr "$HOPPER" train check o/app --json
+}
+
+reasons() { jq -r --arg pr "$1" '.cars[] | select(.pr == $pr) | .reasons | join("; ")' <<<"$output"; }
+
+# The standard ready pair: issue #215 (PR #300) and Dependabot PR #250, both In review.
+ready_pair() {
+  with_project '[{"id": "I215", "ref": "o/app#215", "status": "In review"},
+    {"id": "P250", "ref": "o/app#250", "kind": "pr", "status": "In review"}]'
+  review hopper-app-215 SHIP SHIP "$HEAD215"
+  review hopper-app-250 SHIP SHIP "$HEAD250"
+  car 300 "$HEAD215" fix-215 "$(closes 215)"
+  car 250 "$HEAD250" dep-250 '.author.login = "dependabot" | .title = "Bump rails from 7.1.2 to 7.1.3"'
+}
+
+@test "check: two ready cars, an issue car and a Dependabot car" {
+  ready_pair
+  check
+  assert_success
+  assert_equal "$(jq -c '[.ok, .ready, .default_branch]' <<<"$output")" '[true,2,"main"]'
+  assert_equal "$(jq -c '[.cars[] | [.pr, .kind, .item, .review, .ready]]' <<<"$output")" \
+    '[["o/app#300","issue","o/app#215","hopper-app-215",true],["o/app#250","dependabot","o/app#250","hopper-app-250",true]]'
+  grep -qx 'arg=repos/o/app/contents/.hopper/conductor.json?ref=main' "$MOCK_GH_LOG"
+  run "$HOPPER" train check o/app
+  assert_line 'o/app: ok to depart; 2 of 2 cars ready'
+  assert_line --partial 'ready      o/app#300 (closes o/app#215)  PR 300'
+}
+
+@test "check: a removed lane worktree doesn't matter; the main checkout is used" {
+  ready_pair
+  review hopper-app-215 SHIP SHIP "$HEAD215" . "$HOME/gone-worktree"
+  check
+  assert_success
+  assert_equal "$(jq -r .ready <<<"$output")" 2
+}
+
+@test "check: no local checkout of the repo means not ready" {
+  ready_pair
+  write_config owner=o project=1 root="$HOME/nowhere"
+  check
+  assert_failure 3
+  [[ "$(reasons o/app#300)" == *"no local checkout of o/app"* ]]
+}
+
+@test "check: each problem with the review records is its own reason" {
+  with_project '[{"id": "I215", "ref": "o/app#215", "status": "In review"}]'
+  car 300 "$HEAD215" fix-215 "$(closes 215)"
+  local why
+  while IFS='|' read -r rv dv head edit want; do
+    rm -rf "$REX_PAIR_PLANS"
+    case "$head" in BASE) head="$BASE" ;; *) head="$HEAD215" ;; esac
+    review hopper-app-215 "$rv" "$dv" "$head" "$edit"
+    check
+    assert_failure 3
+    why="$(reasons o/app#300)"
+    [[ "$why" == *"$want"* ]] || {
+      printf 'want %s, got %s\n' "$want" "$why"
+      return 1
+    }
+  done <<'CASES'
+SHIP|SHIP|BASE|.|diff audit was of
+SHIP|SHIP|HEAD215|.dirty = true|diff audit ran on uncommitted changes
+HOLD|SHIP|HEAD215|.|plan review is HOLD
+SHIP|HOLD|HEAD215|.|diff audit is HOLD
+SHIP|SHIP|HEAD215|.plan_sha = "P2"|the plan changed after its review
+SHIP|SHIP|HEAD215|.base_commit = "0000000000000000000000000000000000000000"|after the PR's base
+CASES
+  rm -rf "$REX_PAIR_PLANS"
+  check
+  [[ "$(reasons o/app#300)" == *"no rex-pair review found for hopper-app-215"* ]]
+}
+
+@test "check: an audit that started mid-branch doesn't cover the whole PR" {
+  with_project '[{"id": "I7", "ref": "o/app#7", "status": "In review"}]'
+  car 301 "$HEADMID" mid "$(closes 7)"
+  review hopper-app-7 SHIP SHIP "$HEADMID" ".base_commit = \"$MID\""
+  check
+  assert_failure 3
+  [[ "$(reasons o/app#301)" == *"diff audit started at ${MID:0:7}, after the PR's base"* ]]
+}
+
+@test "check: a review from a checkout of another repo doesn't count" {
+  ready_pair
+  git init -q "$HOME/git/fork"
+  git -C "$HOME/git/fork" remote add origin git@github.com:x/app.git
+  review hopper-app-215 SHIP SHIP "$HEAD215" . "$HOME/git/fork"
+  check
+  [[ "$(reasons o/app#300)" == *"review ran in a checkout of another repo"* ]]
+}
+
+@test "check: CI, mergeability and size" {
+  ready_pair
+  local c='.commits.nodes[0].commit.statusCheckRollup.contexts.nodes'
+  while IFS='^' read -r edit want; do
+    CARS="$(jq -c '.[1:]' <<<"$CARS")" # keep only #250, rebuilt below
+    car 300 "$HEAD215" fix-215 "$(closes 215) | $edit"
+    check
+    [[ "$(reasons o/app#300)" == *"$want"* ]] || {
+      printf 'edit %s: want %s, got %s\n' "$edit" "$want" "$(reasons o/app#300)"
+      return 1
+    }
+    CARS="$(jq -c 'map(select(.number != 300))' <<<"$CARS")"
+    car 300 "$HEAD215" fix-215 "$(closes 215)"
+    CARS="$(jq -c 'sort_by(.number) | reverse' <<<"$CARS")"
+  done <<CASES
+${c}[0].conclusion = "FAILURE"^CI: test failure
+${c} |= map(select(.name != "lint"))^CI: lint has not run
+${c}[1].conclusion = "SKIPPED"^CI: lint is skipped
+${c}[0].conclusion = "STARTUP_FAILURE"^CI: test startup_failure
+${c}[0].status = "IN_PROGRESS"^CI: test is pending
+${c} += [{__typename: "StatusContext", context: "deploy-preview", state: "ERROR"}]^CI: deploy-preview error
+.mergeable = "CONFLICTING"^conflicts with the default branch
+.mergeable = "UNKNOWN"^GitHub is still checking
+.files.totalCount = 101^too many files to check
+.isDraft = true^draft
+.isCrossRepository = true^from a fork
+CASES
+}
+
+@test "check: exclusions park a car" {
+  with_project '[{"id": "I215", "ref": "o/app#215", "status": "In review"}]'
+  review hopper-app-215 SHIP SHIP "$HEAD215"
+  while IFS='|' read -r edit want; do
+    CARS='[]'
+    car 300 "$HEAD215" fix-215 "$(closes 215 'Deploy note: CONFIRM_PRODUCTION after') | $edit"
+    check
+    [[ "$(reasons o/app#300)" == *"$want"* ]] || {
+      printf 'edit %s: want %s, got %s\n' "$edit" "$want" "$(reasons o/app#300)"
+      return 1
+    }
+  done <<'CASES'
+.files.nodes = [{path: "app/auth/session.rb", changeType: "MODIFIED"}]|touches app/auth/session.rb
+.files.nodes = [{path: ".claude/settings.json", changeType: "MODIFIED"}]|touches .claude/settings.json
+.files.nodes = [{path: ".github/workflows/test.yml", changeType: "MODIFIED"}]|touches .github/workflows/test.yml
+.files.nodes = [{path: ".hopper/conductor.json", changeType: "MODIFIED"}]|touches .hopper/conductor.json
+.labels.nodes = [{name: "needs-owner"}]|label needs-owner
+.|marker CONFIRM_PRODUCTION
+.files.nodes = [{path: "db/migrate/001_init.rb", changeType: "MODIFIED"}]|changes an existing migration db/migrate/001_init.rb
+CASES
+}
+
+@test "check: a rename out of an excluded folder is caught by its old name" {
+  with_project '[{"id": "I215", "ref": "o/app#215", "status": "In review"}]'
+  review hopper-app-215 SHIP SHIP "$HEAD215"
+  car 300 "$HEAD215" fix-215 "$(closes 215) | .files.nodes = [{path: \"docs/x.json\", changeType: \"RENAMED\"}]"
+  answer api-rest.2 '[{"filename": "docs/x.json", "status": "renamed", "previous_filename": ".claude/settings.json"}]'
+  check
+  [[ "$(reasons o/app#300)" == *"touches .claude/settings.json"* ]]
+}
+
+@test "check: a new migration is fine unless its added lines hold a forbidden word" {
+  with_project '[{"id": "I215", "ref": "o/app#215", "status": "In review"}]'
+  review hopper-app-215 SHIP SHIP "$HEAD215"
+  car 300 "$HEAD215" fix-215 "$(closes 215) | .files.nodes = [{path: \"db/migrate/002_add.rb\", changeType: \"ADDED\"}]"
+  answer pr-diff 'diff --git a/db/migrate/002_add.rb b/db/migrate/002_add.rb
+--- /dev/null
++++ b/db/migrate/002_add.rb
+@@ -0,0 +1,2 @@
++add_column :users, :nick, :string
++# a comment'
+  check
+  assert_success
+  answer pr-diff 'diff --git a/db/migrate/002_add.rb b/db/migrate/002_add.rb
+--- /dev/null
++++ b/db/migrate/002_add.rb
+@@ -0,0 +1,1 @@
++execute "DROP TABLE old_users"'
+  check
+  assert_failure 3
+  [[ "$(reasons o/app#300)" == *"migration db/migrate/002_add.rb adds drop "* ]]
+}
+
+@test "check: a major Dependabot bump parks, and so does a title hopper can't read" {
+  with_project '[{"id": "P250", "ref": "o/app#250", "kind": "pr", "status": "In review"}]'
+  review hopper-app-250 SHIP SHIP "$HEAD250"
+  car 250 "$HEAD250" dep-250 '.author.login = "dependabot" | .title = "Bump rails from 7.1.3 to 8.0.0"'
+  check
+  [[ "$(reasons o/app#250)" == *"Dependabot major version bump"* ]]
+  CARS='[]'
+  car 250 "$HEAD250" dep-250 '.author.login = "dependabot" | .title = "Bump the npm group with 3 updates"'
+  check
+  [[ "$(reasons o/app#250)" == *"Dependabot major version bump"* ]]
+  CARS='[]'
+  car 250 "$HEAD250" dep-250 '.author.login = "dependabot" | .title = "Bump rails from v7.1.3 to v7.2.0"'
+  check
+  assert_success
+}
+
+@test "check: the item must be In review, and only one board issue may be closed" {
+  with_project '[{"id": "I215", "ref": "o/app#215", "status": "In progress"},
+    {"id": "I216", "ref": "o/app#216", "status": "In review"}, {"id": "I217", "ref": "o/app#217", "status": "In review"}]'
+  review hopper-app-215 SHIP SHIP "$HEAD215"
+  car 300 "$HEAD215" fix-215 "$(closes 215)"
+  car 301 "$HEAD250" dep-250 '.closingIssuesReferences.nodes = [{number: 216, body: "", repository: {nameWithOwner: "o/app"}}, {number: 217, body: "", repository: {nameWithOwner: "o/app"}}]'
+  car 302 "$HEAD250" dep-250 # closes nothing on the board: not a car
+  check
+  assert_failure 3
+  [[ "$(reasons o/app#300)" == *"hopper item is In progress, not In review"* ]]
+  [[ "$(reasons o/app#301)" == *"closes several hopper issues"* ]]
+  assert_equal "$(jq '[.cars[] | select(.pr == "o/app#302")] | length' <<<"$output")" 0
+}
+
+@test "check: refused when not enabled, stopped, outside the window, or the settings are bad" {
+  ready_pair
+  rm "$STATE/o/app/enabled"
+  check
+  assert_failure 1
+  [[ "$(jq -r '.problems | join(";")' <<<"$output")" == *"not enabled"* ]]
+  printf 'main\n' >"$STATE/o/app/enabled"
+  printf 'deploy went bad\n2026-12-10T00:00:00Z\n' >"$STATE/o/app/stop"
+  check
+  assert_failure 1
+  assert_equal "$(jq -c '.stopped | [.scope, .reason]' <<<"$output")" '["repo","deploy went bad"]'
+  rm "$STATE/o/app/stop"
+  printf 'all\n' >"$STATE/stop-all"
+  check
+  assert_failure 1
+  assert_equal "$(jq -r .stopped.scope <<<"$output")" all
+  rm "$STATE/stop-all"
+  settings '.windows.blackouts = [{"from": "2000-01-01T00:00", "to": "2099-01-01T00:00", "why": "test"}]'
+  check
+  assert_failure 1
+  assert_equal "$(jq -c '.window' <<<"$output")" '{"open":false,"reason":"blackout (test) until 2099-01-01T00:00 America/New_York"}'
+  settings '.version = 9'
+  check
+  assert_failure 1
+  assert_equal "$(jq -r '.settings_errors[0]' <<<"$output")" 'version must be 1'
+}
+
+@test "check: nothing ready exits 3" {
+  with_project '[]'
+  check
+  assert_failure 3
+  assert_equal "$(jq -c '[.ok, .ready]' <<<"$output")" '[true,0]'
+}
+
+@test "check: refreshes the guard's block list only from valid settings, never down to nothing" {
+  ready_pair
+  settings '.windows.open[0].days = ["mon","tue","wed","thu","fri","sat","sun"] | .windows.open[0].to = "24:00" | .windows.open[0].from = "00:00" | .guard.block = ["kamal deploy", "fly deploy"]'
+  check
+  assert_equal "$(cat "$STATE/o/app/block")" 'bin/deploy
+kamal deploy
+fly deploy'
+  settings '.version = 9'
+  check
+  assert_equal "$(cat "$STATE/o/app/block")" 'bin/deploy
+kamal deploy
+fly deploy'
+  answer_exit api-rest 1 'connection reset'
+  check
+  assert_failure 1
+  assert_equal "$(cat "$STATE/o/app/block")" 'bin/deploy
+kamal deploy
+fly deploy'
+}

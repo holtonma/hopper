@@ -1,0 +1,85 @@
+#!/usr/bin/env bats
+# hopper train enable, disable, stop, start: the registry and the kill switch.
+
+load '../helpers'
+
+EXAMPLE="$REPO_ROOT/test/fixtures/train/conductor.json"
+
+setup() {
+  use_temp_home
+  use_mock_gh
+  export XDG_STATE_HOME="$HOME/state"
+  STATE="$XDG_STATE_HOME/hopper/trains"
+  answer HopperDefaultBranch '{"data":{"repository":{"defaultBranchRef":{"name":"main"}}}}'
+}
+
+@test "enable: writes the block list, then enabled, from the committed settings" {
+  answer api-rest "$(cat "$EXAMPLE")"
+  run "$HOPPER" train enable O/App
+  assert_success
+  assert_output 'enabled O/App (default branch main)'
+  assert_equal "$(cat "$STATE/o/app/enabled")" main
+  assert_equal "$(cat "$STATE/o/app/block")" 'bin/deploy
+kamal deploy'
+  grep -qx 'arg=repos/O/App/contents/.hopper/conductor.json?ref=main' "$MOCK_GH_LOG"
+}
+
+@test "enable: missing, unreadable or invalid settings change nothing" {
+  answer_exit api-rest 1 'gh: Not Found (HTTP 404)'
+  run "$HOPPER" train enable o/app
+  assert_failure 1
+  assert_output --partial "has no .hopper/conductor.json on main"
+  answer_exit api-rest 1 'connection reset'
+  run "$HOPPER" train enable o/app
+  assert_output --partial "couldn't read"
+  rm "$MOCK_GH_DIR/api-rest.exit" "$MOCK_GH_DIR/api-rest.err"
+  answer api-rest '{"version": 2}'
+  run "$HOPPER" train enable o/app
+  assert_failure 1
+  assert_output --partial "isn't valid"
+  [ ! -e "$STATE/o/app" ]
+}
+
+@test "disable removes it; disabling again has nothing to do" {
+  mkdir -p "$STATE/o/app"
+  printf 'main\n' >"$STATE/o/app/enabled"
+  printf 'bin/deploy\n' >"$STATE/o/app/block"
+  run "$HOPPER" train disable o/app
+  assert_success
+  [ ! -e "$STATE/o/app/enabled" ] && [ ! -e "$STATE/o/app/block" ]
+  run "$HOPPER" train disable o/app
+  assert_failure 3
+}
+
+@test "stop and start, per repo and for all; the reason is kept" {
+  run "$HOPPER" train stop o/app --reason 'verify failed on train 3'
+  assert_success
+  assert_output 'stopped o/app: verify failed on train 3'
+  assert_equal "$(head -n 1 "$STATE/o/app/stop")" 'verify failed on train 3'
+  run "$HOPPER" train stop --all
+  assert_success
+  [ -f "$STATE/stop-all" ]
+  run "$HOPPER" train start o/app
+  assert_success
+  [ ! -e "$STATE/o/app/stop" ]
+  run "$HOPPER" train start o/app
+  assert_failure 3
+  run "$HOPPER" train start --all
+  assert_success
+  [ ! -e "$STATE/stop-all" ]
+}
+
+@test "train usage errors" {
+  run "$HOPPER" train stop
+  assert_failure 2
+  run "$HOPPER" train stop o/app --all
+  assert_failure 2
+  run "$HOPPER" train start o/app --reason x
+  assert_failure 2
+  run "$HOPPER" train enable --all
+  assert_failure 2
+  run "$HOPPER" train enable not-a-repo
+  assert_failure 2
+  run "$HOPPER" train launch
+  assert_failure 2
+}

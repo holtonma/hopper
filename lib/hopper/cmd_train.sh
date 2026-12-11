@@ -89,7 +89,7 @@ settings_errors_json() {
                               and all($o.days[]; . as $d | days | index($d) != null);
                               "\($at).days must be a non-empty list of mon, tue, wed, thu, fri, sat, sun") else [] end)
                           + (if ($o | has("from")) and ($o | has("to")) then
-                              if ($o.from | hhmm) and ($o.to | hhmm) then check($o.from < $o.to;
+                              if ($o.from | hhmm) and (($o.to | hhmm) or $o.to == "24:00") then check($o.from < $o.to;
                                 "\($at): from must be before to (split an overnight window in two)")
                               else ["\($at): from and to must be HH:MM"] end
                             else [] end)
@@ -448,7 +448,7 @@ run_problem() { # DIR owner/repo HEAD DEFAULT CHECKOUT
   local rdir
   rdir="$(jq -r '.repo // empty' "$dir/run.json" 2>/dev/null)" || rdir=""
   if [ -n "$rdir" ] && [ -d "$rdir" ]; then
-    url="$(git -C "$rdir" remote get-url origin 2>/dev/null)" || url=""
+    url="$(git -C "$rdir" config --get remote.origin.url 2>/dev/null)" || url=""
     [ "$(lower "$(origin_repo "$url" || true)")" = "$(lower "$repo")" ] || {
       printf 'review ran in a checkout of another repo'
       return
@@ -584,7 +584,7 @@ cmd_train_check() {
          else null end) as $link
       | select($link != null)
       | (($pr.author.login // "") | test("^(app/)?dependabot(\\[bot\\])?$")) as $bot
-      | ctxs as $cx
+      | ($pr | ctxs) as $cx
       | {
           pr: "\($repo)#\($pr.number)", number: $pr.number, url: $pr.url, title: $pr.title,
           head: $pr.headRefOid, head_branch: $pr.headRefName,
@@ -727,12 +727,11 @@ migration_problems() { # DIFF FILES FORBID
     ($files | split("\n") | map(select(. != ""))) as $fs
     | ($forbid | split("\n") | map(select(. != "") | ascii_downcase)) as $fb
     | reduce ($diff | split("\n")[]) as $l ({file: null, hits: []};
-        if ($l | startswith("+++ b/")) then .file = ($l | ltrimstr("+++ b/"))
+        .file as $f
+        | if ($l | startswith("+++ b/")) then .file = ($l | ltrimstr("+++ b/"))
         elif ($l | startswith("+++ ")) then .file = null
-        elif .file != null and ($fs | index(.file)) != null and ($l | startswith("+"))
-          and ($l | startswith("+++") | not) then
+        elif $f != null and ($fs | index([$f])) != null and ($l | startswith("+")) then
           ($l | ascii_downcase) as $low
-          | .file as $f
           | .hits += [$fb[] | select(. as $w | $low | contains($w)) | "migration \($f) adds \(.)"]
         else . end)
     | .hits | unique | .[]'

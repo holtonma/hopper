@@ -141,6 +141,16 @@ from other repos in a fresh session there, so Claude and the reviewer both work 
 right checkout, and names that session after the issue with `hopper name`
 (`rex-pair open --name golfmajors-searchindexingsitemap ...`).
 
+## Release trains
+
+Pull requests can be hopper items too (`hopper add --repo o/app --dependabot` adds the open
+Dependabot PRs). For repos that ship continuously, hopper has the safety floor for release
+trains: a committed `.hopper/conductor.json` (`hopper train validate`), a departure gate that
+checks each PR against rex-pair's own review records, CI and exclusions (`hopper train
+check`), a kill switch (`hopper train stop`), and a Claude Code hook (`hopper train guard`)
+so nothing merges, pushes to the default branch or deploys outside a train. See
+[docs/conductor.md](docs/conductor.md).
+
 ## Development
 
 ```sh
