@@ -2,7 +2,7 @@
 
 A **release train** merges a few finished pull requests (its **cars**) together, runs the
 full test suite and CI on the combination, merges it into the default branch and deploys
-it. A per-repo **conductor** session will depart trains on a schedule (holtonma/hopper#17),
+it. A per-repo **conductor** session departs trains on a schedule (see [Departures](#departures)),
 fed by rex-pair lanes that work hopper items (holtonma/rex-pair#42).
 
 This page covers what hopper already does, the part the rest builds on:
@@ -12,9 +12,10 @@ This page covers what hopper already does, the part the rest builds on:
 - `hopper train check`: which cars are ready, checked against rex-pair's own review records;
 - the registry of conductor repos and the kill switch;
 - `hopper train guard`: a Claude Code hook so nothing merges, pushes to the default branch
-  or deploys except through `hopper train depart` (coming in #17).
+  or deploys except through `hopper train depart`;
+- departures: `train assemble`, `train depart`, `train next` and the events log.
 
-Nothing here merges or deploys.
+Only `hopper train depart` merges or deploys.
 
 ## PRs as items
 
@@ -84,7 +85,17 @@ default branch, never from a working tree, so a car can't change the rules it is
 | `exclusions.markers`, `exclusions.migrations.forbid` | text matched without case |
 | `exclusions.dependabot_major` | park major Dependabot bumps (default true) |
 | `guard.block` | more command texts only `train depart` may run, besides `deploy.command` |
-| `notify` | for #17: push notifications, email fallback |
+| `notify.push` | push notifications for this repo's events (default true); `email_fallback` is reserved |
+| `deploy.on_merge` | optional: a workflow file (`deploy.yml`) that deploys by itself when the merge lands; depart waits for its run of the merge commit instead of running `deploy.command` |
+| `deploy.rollback` | optional: the command that deploys an earlier commit, with `{sha}` in its words. Without it, `deploy.command` is used when it has `{sha}` |
+| `deploy.timeout_minutes` | optional, 1 to 180 (default 30): the deploy, and the wait for `version_url` to show the commit |
+| `ci.timeout_minutes` | optional, 1 to 240 (default 60): the wait for a release PR's required checks |
+| `trains.review` | optional (default true): review each train with rex-pair before it departs |
+| `trains.bump_after_failed` | optional, 1 to 5 (default 2): failed trains (train CI) before a car is bumped |
+
+`{sha}` is the only placeholder. The guard blocks a command with a placeholder by its words
+before the placeholder, without trailing flags: `gh workflow run deploy.yml -R o/app -f
+sha={sha}` is blocked as `gh workflow run deploy.yml -R o/app`.
 
 `hopper train window FILE --at EPOCH` prints `open` or `closed: <reason>` for a moment in
 time. It's for tests and for trying out a window; `train check` always uses the real clock.
@@ -235,3 +246,115 @@ Commands the owner types with `!` skip hooks by design. The API rules cover the 
 `gh api` endpoints, not every GitHub write (`curl` with a token, say). **Branch protection on the default
 branch is the backstop**; turn it on for every conductor repo. Sessions are told to follow
 the rule, not to test the hook.
+
+## Departures
+
+The `/conductor` session (holtonma/hopper#17) loops on `hopper train next OWNER/REPO --json`
+and does what it says. Everything that changes the default branch or production happens in
+`hopper train depart`, a plain bash process that resumes where it stopped.
+
+### `hopper train next`
+
+One action, decided in this order:
+
+1. **depart** when a train has merged but not finished (deploying, verifying or reverting),
+   whatever else is true, so a revert is never left half done;
+2. **stopped** when the repo is stopped, disabled or its settings are invalid;
+3. for an open train that hasn't merged: **review** until rex-pair has reviewed it, then
+   **depart** when the window is open and today's budget isn't spent, else **wait**;
+4. with no open train: **wait** while the window is closed or the budget is spent;
+   **assemble** when `cars_per_train` cars are ready, or at least one is and `every_hours`
+   has passed since the last train (or none left today); **done** when nothing is ready and
+   no item of the repo is Todo, In progress or In review; else **wait** (30 minutes when
+   nothing is ready yet).
+
+A `wait` carries `until`, the epoch time to look again (the next window opening, the timer,
+or local midnight's first opening when the budget is spent).
+
+### `hopper train assemble`
+
+Takes the ready cars (up to `cars_per_train`, `--skip N,N` left out) and, in a release
+worktree beside the repo's checkout (`<checkout>-train`):
+
+1. merges each car onto the default branch with its own merge commit. A car that conflicts
+   is **bumped** (below);
+2. runs `tests`. If they fail, the last car merged is bumped and the rest rebuilt;
+3. pushes `release/<date>-<n>` and opens its PR, `Train <id>`;
+4. with `trains.review`, writes the train's plan for rex-pair:
+   `~/.claude/plans/train-<owner>-<repo>-<id>.md`, with review ID
+   `train-<owner>-<repo>-<id>`. The plan round reviews the cars together (overlaps,
+   behavior); then a diff audit of the release branch (`--base` the default branch commit
+   it was built on) reviews the whole train.
+
+### `hopper train depart`
+
+1. **gate**: `train check` must pass, every car must still be ready at the same head, and
+   today's budget not spent. A refused gate leaves the train open for later; a car that
+   changed abandons it (its PR is closed; the cars return to the pool);
+2. **review** (with `trains.review`): the train's rex-pair records must show plan SHIP and a
+   clean diff audit SHIP of the release head that covers the whole branch;
+3. **ci**: the release PR's required checks green. A failure abandons the train and counts
+   against each car; a car in `bump_after_failed` failed trains is bumped;
+4. **gate again**, right before merging, then **merge** with a merge commit, only if the
+   default branch hasn't moved and the release head is unchanged. GitHub marks each car's
+   PR merged;
+5. **deploy** (`deploy.command` with `{sha}`, or wait for the `deploy.on_merge` run);
+6. **verify**: `version_url` shows the merge commit, `health_url` and every page answer 2xx;
+7. **finish**: `hopper shipped` for each car's item, `post_deploy`, the car and release
+   branches deleted, a report (`hopper train report OWNER/REPO`), a `shipped` event.
+
+**When deploy or verify fails**, depart reverts on its own, with no one present:
+`hopper train stop` for the repo, the rollback deploy of the commit before the train
+(checked on `version_url`), a revert PR merged once its CI is green (with no rollback, the
+revert is deployed instead), and the cars sent back. The event is `reverted` when
+production is shown back on a good commit, else `revert-failed`: the owner must act. Only
+the owner restarts departures, with `hopper train start`.
+
+### Handing cars back to lanes
+
+These are the contract with rex-pair lanes (holtonma/rex-pair#42):
+
+- **Bumped** (`hopper train bump`, also used by assemble and depart): a comment whose first
+  line is `Train bump: <train id>`, with the reason and what to do; the item goes to Todo
+  and first in the queue (`hopper queue add --front`). The PR stays open: the lane brings
+  its branch up to date by merging the default branch in (never a rebase or force-push),
+  fixes it, audits again at the new head (an audit from the new merge base counts), and
+  marks it In review again.
+- **Reverted**: a comment whose first line is `Train revert: <train id>`. An issue car goes
+  back to Todo; its PR is merged and reverted, so the lane makes a new branch and a new PR.
+  A PR car (Dependabot) is set Done, and Dependabot or the owner makes a new PR.
+- **Machine comments**: `Lane park:`, `Train bump:` and `Train revert:` are written by lanes
+  and the conductor, never by the owner. `Owner answer:` is the owner's, recorded by the
+  desk.
+
+### Other commands
+
+| Command | What |
+|---|---|
+| `hopper train status [OWNER/REPO \| --all] [--json]` | each repo's state from local files only: stopped, window, ready cars at the last check, the open train, the last train, trains today out of the budget |
+| `hopper train report OWNER/REPO [ID]` | a train's report, with each car PR's verification steps |
+| `hopper train abandon OWNER/REPO ID` | close a train that hasn't merged |
+| `hopper train budget OWNER/REPO (N \| --clear)` | fewer trains today than `per_day` (it can only go down); it ends at local midnight |
+| `hopper events [--since N] [--wait SECS] [--repo O/R] [--kind K,K] [--as desk] [--json]` | the events log; `--end` prints the current cursor, `--desk-alive` says whether a desk is running |
+
+Train state lives in the trains folder (`runs/<id>/state.json`, `train.log`, `report.md`),
+so sessions read it through these commands. The events log is
+`${XDG_STATE_HOME:-~/.local/state}/hopper/events.jsonl`: anyone may append to it, so it
+only ever causes a notification.
+
+### Example: a repo that deploys on merge
+
+golfmajors deploys when `main` moves (its `deploy-production.yml`), and rolls back by running
+the same workflow with an earlier commit:
+
+```json
+"deploy": {
+  "on_merge": "deploy-production.yml",
+  "command": ["gh", "workflow", "run", "deploy-production.yml", "-R", "holtonma/golfmajors", "-f", "sha={sha}"],
+  "rollback": ["gh", "workflow", "run", "deploy-production.yml", "-R", "holtonma/golfmajors", "-f", "sha={sha}"],
+  "verify": {"version_url": "https://eyeonmajors.com/version", "health_url": "https://eyeonmajors.com/up"}
+}
+```
+
+With windows open every day from `00:00` to `24:00`, trains depart around the clock, and a
+failed check is handled with no one present.

@@ -307,3 +307,16 @@ EOF
   blocked "$HOME/plain" 'rm -rf "${XDG_STATE_HOME}/hopper"'
   blocked "$OTHER" "gh api graphql -f query='mutation{deleteRef(input:{refId:\"x\"}){clientMutationId}}'"
 }
+
+@test "guard: the departure commands (#17)" {
+  allowed "$APP" 'hopper train depart --train 20261210-1'
+  allowed "$APP" 'hopper train depart o/app --train 20261210-1'
+  allowed "$APP" 'hopper train assemble o/app --skip 250,251'
+  allowed "$APP" 'hopper train next o/app --json'
+  allowed "$APP" 'hopper train status --all'
+  allowed "$APP" 'hopper events --since 4 --wait 3600 --as desk --json'
+  blocked "$APP" 'hopper train depart & sleep 1'
+  printf '%s\n' 'gh workflow run deploy-production.yml -R o/app' >>"$STATE/o/app/block"
+  blocked "$SOLO" 'gh workflow run deploy-production.yml -R o/app -f sha=abc'
+  blocked "$SOLO" 'gh workflow run deploy-production.yml -R o/app --field sha=abc'
+}

@@ -121,3 +121,60 @@ CASES
   run "$HOPPER" train window "$(variant '.version = 3')" --at 1
   assert_failure 1
 }
+
+@test "validate: the departure keys (#17), valid and invalid" {
+  run "$HOPPER" train validate "$(variant '.deploy.on_merge = "deploy-production.yml"
+    | .deploy.rollback = ["gh", "workflow", "run", "deploy.yml", "-f", "sha={sha}"]
+    | .deploy.command = ["bin/deploy", "--sha", "{sha}"]
+    | .deploy.timeout_minutes = 20 | .ci.timeout_minutes = 90
+    | .trains.review = false | .trains.bump_after_failed = 3')"
+  assert_success
+  run "$HOPPER" train validate "$(variant '.deploy.on_merge = "../x.sh"
+    | .deploy.rollback = "bin/rollback"
+    | .deploy.timeout_minutes = 0 | .ci.timeout_minutes = 241
+    | .trains.review = "yes" | .trains.bump_after_failed = 6')"
+  assert_failure 1
+  assert_line 'deploy.on_merge must be a workflow file name like deploy.yml'
+  assert_line 'deploy.rollback must be a list of words, with {sha} for the commit to go back to'
+  assert_line 'deploy.timeout_minutes must be a whole number from 1 to 180'
+  assert_line 'ci.timeout_minutes must be a whole number from 1 to 240'
+  assert_line 'trains.review must be true or false'
+  assert_line 'trains.bump_after_failed must be a whole number from 1 to 5'
+}
+
+@test "validate: {sha} is the only placeholder, and needs words before it" {
+  run "$HOPPER" train validate "$(variant '.deploy.command = ["{sha}"] | .deploy.rollback = ["-f", "{sha}"]')"
+  assert_failure 1
+  assert_line 'deploy.command needs words before its {sha}'
+  assert_line 'deploy.rollback needs words before its {sha}'
+  run "$HOPPER" train validate "$(variant '.deploy.command = ["bin/deploy", "{ref}"]')"
+  assert_failure 1
+  assert_line 'deploy.command: the only placeholder is {sha}'
+}
+
+@test "block strings: cut at {sha}, trailing flags dropped, rollback added; check and enable agree" {
+  local s
+  s="$(jq -c '.deploy.command = ["gh", "workflow", "run", "deploy-production.yml", "-R", "o/app", "-f", "sha={sha}"]
+    | .deploy.rollback = ["bin/rollback", "--field", "to={sha}"] | .guard.block = ["kamal deploy"]' "$EXAMPLE")"
+  run bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_train.sh"; block_strings "$2"' _ "$REPO_ROOT" "$s"
+  assert_success
+  assert_output 'gh workflow run deploy-production.yml -R o/app
+bin/rollback
+kamal deploy'
+  run bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_train.sh"
+    block_strings "$(jq -c ".deploy.command = [\"bin/deploy\", \"-F\", \"x={sha}\"]" <<<"$2")"' _ "$REPO_ROOT" "$s"
+  assert_line --index 0 'bin/deploy'
+}
+
+@test "dependabot_major false is honored (regression: jq's // treated false as missing)" {
+  run bash -c 'grep -c "dependabot_major != false" "$1/lib/hopper/cmd_train.sh"' _ "$REPO_ROOT"
+  assert_output 1
+}
+
+@test "train review IDs keep the train ID whole, shortening only the repo" {
+  run bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_train.sh"; . "$1/lib/hopper/cmd_depart.sh"
+    train_review_id "o/$(printf "r%.0s" $(seq 60))" 20261210-12' _ "$REPO_ROOT"
+  assert_success
+  [ "${#output}" -le 64 ]
+  [[ "$output" == train-o-r*r-20261210-12 ]]
+}

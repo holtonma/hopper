@@ -11,6 +11,8 @@
 #                The n-th call of a route prints <route>.<n>.out if it exists, else
 #                <route>.out (GraphQL default: {"data":{}}); exits with <route>[.<n>].exit
 #                (default 0) and prints <route>[.<n>].err to stderr.
+#                A <route>[.<n>].sh script, when there is one, answers instead: it runs
+#                with gh's arguments, and its output and exit code are the answer.
 #   --jq / -q    applied with the real jq, like gh does.
 set -u
 
@@ -73,6 +75,18 @@ pick() { # EXT
     printf '%s' "$dir/$route.$1"
   fi
 }
+
+f="$(pick sh)"
+if [ -n "$f" ]; then
+  code=0
+  out="$(bash "$f" "$@")" || code=$?
+  if [ "$code" = 0 ] && [ -n "$jqexpr" ]; then
+    printf '%s\n' "$out" | jq -r "$jqexpr"
+  elif [ -n "$out" ]; then
+    printf '%s\n' "$out"
+  fi
+  exit "$code"
+fi
 
 code=0
 f="$(pick exit)"

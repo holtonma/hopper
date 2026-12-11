@@ -240,6 +240,30 @@ queued: o/app#2 (at 3)'
 item=I2 field=F_Q number=3"
 }
 
+@test "queue add --front puts refs first, moves a queued one, and keeps the rest in order" {
+  with_project '[
+    {"id": "I1", "ref": "o/app#1", "queue": 1},
+    {"id": "I2", "ref": "o/app#2", "queue": 2},
+    {"id": "I3", "ref": "o/app#3", "queue": 3},
+    {"id": "I4", "ref": "o/app#4"}
+  ]'
+  run "$HOPPER" queue add --front 4 3
+  assert_success
+  assert_output 'queued first: o/app#4
+queued first: o/app#3'
+  assert_equal "$(writes HopperSetNumber)" "item=I4 field=F_Q number=1
+item=I3 field=F_Q number=2
+item=I1 field=F_Q number=3
+item=I2 field=F_Q number=4"
+}
+
+@test "queue add --front: already first writes nothing" {
+  with_project '[{"id": "I1", "ref": "o/app#1", "queue": 1}, {"id": "I2", "ref": "o/app#2", "queue": 2}]'
+  run "$HOPPER" queue add --front 1
+  assert_success
+  assert_equal "$(count_op HopperSetNumber)" 0
+}
+
 @test "queue add: one unknown ref means nothing is queued" {
   with_project '[{"id": "I1", "ref": "o/app#1"}]'
   run "$HOPPER" queue add 1 9

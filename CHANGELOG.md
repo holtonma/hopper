@@ -13,6 +13,15 @@
   CI, mergeability and exclusions), `train enable|disable|stop|start` (the registry and kill
   switch), `train window`, and `train guard`, a Claude Code PreToolUse hook. See
   `docs/conductor.md`.
+- Release trains, departures (#17): `hopper train assemble` (a tested release branch of the
+  ready cars, as a PR, with a plan for rex-pair to review the train), `train depart` (gate,
+  review, CI, merge, deploy, verify; on a failed check it rolls back, reverts, stops
+  departures and sends the cars back), `train next` (what the conductor should do now),
+  `train status|report|abandon|bump|budget`, and `hopper events` (the log the conductor and
+  desk push to the owner's phone). Settings gain `deploy.on_merge`, `deploy.rollback` (with
+  `{sha}`), `deploy.timeout_minutes`, `ci.timeout_minutes`, `trains.review` and
+  `trains.bump_after_failed`.
+- `hopper queue add --front REF...` puts items first in the queue (#17).
 
 - `hopper` CLI: `init`, `doctor`, `install-skill`, `list`, `next`, `queue` (show, add,
   rm, clear), `brief`, `where`, `add`, `set`, `move`, `claim`, `status`, `done`.
@@ -31,6 +40,11 @@
 - `hopper shipped REF [--commit SHA] [--comment TEXT]`: it's live. Done, off the queue,
   "Shipped in SHA" on the issue, issue closed. Each step is skipped when already done, so
   it is safe to run again (#10).
+
+### Fixed
+
+- `exclusions.dependabot_major: false` in `.hopper/conductor.json` was ignored, so major
+  Dependabot bumps always parked (#17).
 
 ### Changed
 

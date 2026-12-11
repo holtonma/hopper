@@ -5,6 +5,25 @@
 
 SETTINGS_PATH=.hopper/conductor.json
 
+# jq: the block text of a command (a list of words): the words before the first one with a
+# placeholder, without trailing flags (so -f sha={sha} leaves no dangling -f), joined.
+JQ_CUT='
+  def cut_words:
+    . as $w
+    | ([range(0; length) | select($w[.] | contains("{"))] | first) as $i
+    | (if $i == null then $w else $w[:$i] end)
+    | until(length == 0 or (.[length - 1] | startswith("-") | not); .[:length - 1])
+    | join(" ");
+'
+
+# The texts the guard reserves for train depart, one per line: the deploy and rollback
+# commands (cut at {sha}), then every guard.block.
+block_strings() { # SETTINGS-JSON
+  jq -r "$JQ_CUT"'
+    [(.deploy.command | cut_words), ((.deploy.rollback // empty) | cut_words), (.guard.block // [])[]]
+    | map(select(. != "")) | .[]' <<<"$1"
+}
+
 trains_dir() { printf '%s/hopper/trains' "${XDG_STATE_HOME:-$HOME/.local/state}"; }
 
 # The registry folder of owner/repo; names are lower-cased, as GitHub ignores case.
@@ -25,6 +44,14 @@ cmd_train() {
       need_basics
       cmd_train_check "$@"
       ;;
+    next | assemble | depart | abandon | bump)
+      need_basics
+      "cmd_train_$sub" "$@"
+      ;;
+    status | report | budget)
+      command -v jq >/dev/null 2>&1 || die "jq is needed (brew install jq, or apt install jq)."
+      "cmd_train_$sub" "$@"
+      ;;
     '' | --help | -h) cmd_help train ;;
     *) usage_error "unknown train command: $sub (see hopper train --help)" ;;
   esac
@@ -34,7 +61,7 @@ cmd_train() {
 
 # Every problem with the settings JSON on stdin, one per line; nothing when it is valid.
 settings_errors_json() {
-  jq -r '
+  jq -r "$JQ_CUT"'
     def isint: type == "number" and . == floor;
     def nonempty: type == "string" and length > 0;
     def strs: type == "array" and all(.[]; type == "string" and length > 0);
@@ -53,6 +80,12 @@ settings_errors_json() {
       if isint and . >= $lo and . <= $hi then [] else ["\($where) must be a whole number from \($lo) to \($hi)"] end;
     def check($cond; $msg): if $cond then [] else [$msg] end;
     def days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+    # Placeholders in a command: only {sha}, with words before it.
+    def placeholders($where):
+      (if any(.[]; test("[{}]") and (gsub("\\{sha\\}"; "") | test("[{}]")))
+       then ["\($where): the only placeholder is {sha}"] else [] end)
+      + (if any(.[]; contains("{")) and (cut_words == "")
+         then ["\($where) needs words before its {sha}"] else [] end);
 
     if type != "object" then ["the settings must be a JSON object"]
     else
@@ -69,9 +102,12 @@ settings_errors_json() {
                   "lanes.fallback must be a list of reviewer names") else [] end)
             else [] end) else [] end)
       + (if has("trains") then (.trains as $t
-          | ($t | obj("trains"; ["cars_per_train", "every_hours", "per_day"]; ["cars_per_train", "every_hours", "per_day"]))
+          | ($t | obj("trains"; ["cars_per_train", "every_hours", "per_day", "review", "bump_after_failed"];
+              ["cars_per_train", "every_hours", "per_day"]))
           + if ($t | type) == "object" then
               (if $t | has("cars_per_train") then $t.cars_per_train | int_in("trains.cars_per_train"; 1; 20) else [] end)
+              + (if $t | has("review") then check(($t.review | type) == "boolean"; "trains.review must be true or false") else [] end)
+              + (if $t | has("bump_after_failed") then $t.bump_after_failed | int_in("trains.bump_after_failed"; 1; 5) else [] end)
               + (if $t | has("per_day") then $t.per_day | int_in("trains.per_day"; 1; 50) else [] end)
               + (if $t | has("every_hours") then check(($t.every_hours | type) == "number" and $t.every_hours > 0;
                   "trains.every_hours must be a number above 0") else [] end)
@@ -109,13 +145,27 @@ settings_errors_json() {
             else [] end) else [] end)
       + (if has("tests") then check((.tests | type) == "array" and (.tests | length) > 0 and all(.tests[]; argv);
           "tests must be a non-empty list of commands, each a list of words like [\"make\", \"check\"]") else [] end)
-      + (if has("ci") then (.ci as $c | ($c | obj("ci"; ["required"]; ["required"]))
-          + if ($c | type) == "object" and ($c | has("required")) then
-              check(($c.required | strs) and ($c.required | length) > 0; "ci.required must be a non-empty list of check names")
+      + (if has("ci") then (.ci as $c | ($c | obj("ci"; ["required", "timeout_minutes"]; ["required"]))
+          + if ($c | type) == "object" then
+              (if $c | has("required") then
+                check(($c.required | strs) and ($c.required | length) > 0; "ci.required must be a non-empty list of check names")
+              else [] end)
+              + (if $c | has("timeout_minutes") then $c.timeout_minutes | int_in("ci.timeout_minutes"; 1; 240) else [] end)
             else [] end) else [] end)
-      + (if has("deploy") then (.deploy as $d | ($d | obj("deploy"; ["command", "verify"]; ["command", "verify"]))
+      + (if has("deploy") then (.deploy as $d
+          | ($d | obj("deploy"; ["command", "verify", "on_merge", "rollback", "timeout_minutes"]; ["command", "verify"]))
           + if ($d | type) == "object" then
-              (if $d | has("command") then check($d.command | argv; "deploy.command must be a list of words like [\"bin/deploy\"]") else [] end)
+              (if $d | has("command") then
+                if $d.command | argv then $d.command | placeholders("deploy.command")
+                else ["deploy.command must be a list of words like [\"bin/deploy\"]"] end
+              else [] end)
+              + (if $d | has("rollback") then
+                  if $d.rollback | argv then $d.rollback | placeholders("deploy.rollback")
+                  else ["deploy.rollback must be a list of words, with {sha} for the commit to go back to"] end
+                else [] end)
+              + (if $d | has("on_merge") then check(($d.on_merge | type) == "string" and ($d.on_merge | test("^[A-Za-z0-9._-]+\\.ya?ml$"));
+                  "deploy.on_merge must be a workflow file name like deploy.yml") else [] end)
+              + (if $d | has("timeout_minutes") then $d.timeout_minutes | int_in("deploy.timeout_minutes"; 1; 180) else [] end)
               + (if $d | has("verify") then ($d.verify as $v
                   | ($v | obj("deploy.verify"; ["version_url", "health_url", "pages"]; ["version_url", "health_url"]))
                   + if ($v | type) == "object" then
@@ -282,8 +332,7 @@ write_block() { # owner/repo SETTINGS-JSON
   local d
   d="$(repo_dir "$1")"
   mkdir -p "$d" || die "can't create $d"
-  jq -r '[(.deploy.command | join(" ")), (.guard.block // [])[]] | map(select(. != "")) | .[]' <<<"$2" |
-    publish "$d/block" || die "can't write $d/block"
+  block_strings "$2" | publish "$d/block" || die "can't write $d/block"
 }
 
 cmd_train_switch() { # enable|disable|stop|start ARGS...
@@ -512,6 +561,45 @@ cmd_train_check() {
     repo="$CURRENT_REPO"
   fi
 
+  train_gate "$repo"
+  if [ "$json" = true ]; then
+    printf '%s\n' "$GATE_JSON"
+  else
+    jq -r '
+      (if .ok then "\(.repo): ok to depart; \(.ready) of \(.cars | length) cars ready"
+       else "\(.repo): not ok to depart: \(.problems | join("; "))" end),
+      (.cars[] | "\(if .ready then "ready     " else "not ready " end) \(.pr)"
+        + (if .item != null and .item != (.pr | ascii_downcase) then " (closes \(.item))" else "" end)
+        + "  \(.title)"
+        + (if .ready then "" else ": \(.reasons | join("; "))" end))' <<<"$GATE_JSON"
+  fi
+  if [ "$(jq -r .ok <<<"$GATE_JSON")" != true ]; then exit 1; fi
+  [ "$(jq -r .ready <<<"$GATE_JSON")" -gt 0 ] || exit 3
+}
+
+# The departure gate for REPO, in the main shell. Sets:
+#   GATE_JSON      what train check --json prints
+#   GATE_CARS      every car with all its data (number, head_branch, files, item_number,
+#                  review, reasons, ready)
+#   GATE_HARD      the problems other than the window, as a JSON list: stopped, not enabled,
+#                  settings missing or invalid
+#   GATE_DEF       the default branch;  GATE_CO  the main checkout ("" when there is none)
+#   GATE_SETTINGS  the committed settings when valid, else ""
+# and caches the result for train status and the status line (enabled repos only).
+# shellcheck disable=SC2034 # read by cmd_depart.sh
+GATE_JSON=""
+# shellcheck disable=SC2034
+GATE_CARS="[]"
+# shellcheck disable=SC2034
+GATE_HARD="[]"
+# shellcheck disable=SC2034
+GATE_DEF=""
+# shellcheck disable=SC2034
+GATE_CO=""
+GATE_SETTINGS=""
+# shellcheck disable=SC2034 # the GATE_ variables are read by cmd_depart.sh
+train_gate() { # owner/repo
+  local repo="$1"
   local cars def prs problems="[]" errs="" stopped window='{"open": false, "reason": "settings not read"}'
   cars="$(gh_cars "$repo")" || die "can't read $repo's pull requests. Check the repo and gh auth status."
   def="$(jq -r '.data.repository.defaultBranchRef.name // empty' <<<"$cars")"
@@ -536,7 +624,7 @@ cmd_train_check() {
     # Refresh the guard's strings only from valid settings, and never down to nothing.
     if [ -z "$errs" ]; then
       local newblock
-      newblock="$(jq -r '[(.deploy.command | join(" ")), (.guard.block // [])[]] | map(select(. != "")) | .[]' <<<"$SETTINGS_TEXT")"
+      newblock="$(block_strings "$SETTINGS_TEXT")"
       if [ -n "$newblock" ] || [ ! -s "$d/block" ]; then write_block "$repo" "$SETTINGS_TEXT"; fi
     fi
   else
@@ -614,14 +702,14 @@ cmd_train_check() {
                 + ([($s.exclusions.markers // [])[] as $mk
                     | select([$pr.body // "", $closes[].body] | any(ascii_downcase | contains($mk | ascii_downcase)))
                     | "marker \($mk)"])
-                + (if $bot and ($s.exclusions.dependabot_major // true) and major($pr.title)
+                + (if $bot and ($s.exclusions.dependabot_major != false) and major($pr.title)
                    then ["Dependabot major version bump (or a title hopper cannot read)"] else [] end)
               end)
           )
         }]' <<<"$prs")" || die "couldn't work out the cars."
 
   # Per-car checks that need files, git or other API calls.
-  local co="" fetch_env=() out="[]" car n head reasons extra path renamed exclude mig forbid diff why
+  local co="" fetch_env=() full="[]" car n head reasons extra path renamed exclude mig forbid diff why
   if co="$(find_checkout "$repo" 2>/dev/null)"; then
     no_prompt_env "$co"
     local heads
@@ -694,30 +782,30 @@ $(jq -r '(.exclusions.paths // [])[]' <<<"$settings")"
       esac
     fi
     reasons="$(jq -c --argjson e "$extra" '.reasons + $e' <<<"$car")"
-    out="$(jq -c --argjson c "$car" --argjson r "$reasons" --argjson rv "$review" \
-      '. + [$c | del(.files, .bodies, .head_branch, .item_number, .reasons, .number)
-             | . + {review: $rv, reasons: $r, ready: ($r | length == 0)}]' <<<"$out")"
+    full="$(jq -c --argjson c "$car" --argjson r "$reasons" --argjson rv "$review" \
+      '. + [$c | del(.bodies) | . + {review: $rv, reasons: $r, ready: ($r | length == 0)}]' <<<"$full")"
   done < <(jq -c '.[]' <<<"$base_cars")
 
-  local result
-  result="$(jq -n --arg repo "$repo" --arg def "$def" --argjson problems "$problems" \
-    --arg errs "$errs" --argjson stopped "$stopped" --argjson window "$window" --argjson cars "$out" '
+  GATE_JSON="$(jq -n --arg repo "$repo" --arg def "$def" --argjson problems "$problems" \
+    --arg errs "$errs" --argjson stopped "$stopped" --argjson window "$window" --argjson cars "$full" '
     {repo: $repo, default_branch: $def, ok: ($problems | length == 0), problems: $problems,
      settings_errors: ($errs | split("\n") | map(select(. != ""))), stopped: $stopped,
-     window: $window, cars: $cars, ready: ($cars | map(select(.ready)) | length)}')"
-  if [ "$json" = true ]; then
-    printf '%s\n' "$result"
-  else
-    jq -r '
-      (if .ok then "\(.repo): ok to depart; \(.ready) of \(.cars | length) cars ready"
-       else "\(.repo): not ok to depart: \(.problems | join("; "))" end),
-      (.cars[] | "\(if .ready then "ready     " else "not ready " end) \(.pr)"
-        + (if .item != null and .item != (.pr | ascii_downcase) then " (closes \(.item))" else "" end)
-        + "  \(.title)"
-        + (if .ready then "" else ": \(.reasons | join("; "))" end))' <<<"$result"
+     window: $window,
+     cars: [$cars[] | del(.files, .head_branch, .item_number, .number)],
+     ready: ($cars | map(select(.ready)) | length)}')"
+  GATE_CARS="$full"
+  GATE_HARD="$(jq -c '[.[] | select(startswith("window ") | not)]' <<<"$problems")"
+  GATE_DEF="$def"
+  GATE_CO="$co"
+  GATE_SETTINGS=""
+  [ -n "$errs" ] || GATE_SETTINGS="$SETTINGS_TEXT"
+  if [ -d "$d" ]; then
+    jq -c --arg t "$(date +%s)" '. + {checked_at: ($t | tonumber)}' <<<"$GATE_JSON" |
+      publish "$d/last-check.json" 2>/dev/null || true
+    if [ -n "$GATE_SETTINGS" ]; then
+      printf '%s\n' "$GATE_SETTINGS" | publish "$d/settings.json" 2>/dev/null || true
+    fi
   fi
-  if [ "$(jq -r .ok <<<"$result")" != true ]; then exit 1; fi
-  [ "$(jq -r .ready <<<"$result")" -gt 0 ] || exit 3
 }
 
 # The migration files (one per line in FILES) whose added lines contain a forbidden word,
