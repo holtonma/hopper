@@ -183,6 +183,11 @@ project=5'
   assert_line '  hopper name REF                               a short session name for it: repo-keywords'
   run "$HOPPER" frob
   assert_failure 2
+  run "$HOPPER" frob --help
+  assert_failure 2
+  assert_output --partial 'unknown command: frob'
+  run "$HOPPER" events --help
+  assert_success
 }
 
 @test "install-skill records hopper's path as bin= for the plugin's guard, keeping other lines" {

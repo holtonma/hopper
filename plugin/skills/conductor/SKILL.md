@@ -43,8 +43,9 @@ default branch or deploy except through `hopper train depart`.
    ```
 
    and stop.
-3. If `hopper wake --help` succeeds, run `hopper wake register --role conductor`, so the
-   session resumes by itself after a usage limit.
+3. If `hopper wake --help` exits 0 (older hoppers have no `wake`: it exits 2), run
+   `hopper wake register --role conductor`, so the session resumes by itself after a usage
+   limit. If that fails, go on without it.
 4. `CURSOR=$(hopper events --end)`: you push only events after this point.
 
 ## The loop
@@ -54,9 +55,10 @@ new events (below), then run `train next` again.
 
 - **`wait`**: nothing to do until `until` (epoch seconds; `until_local` is readable). Run, in
   the background (`run_in_background`), `hopper events --since <CURSOR> --wait <SECONDS>
-  --repo OWNER/REPO --kind in-review,stopped`, where SECONDS is `until` minus now, at least
-  60 and at most 3600. You are woken when it ends, by an event or by the time. Don't poll and
-  don't sleep in the foreground.
+  --repo OWNER/REPO --kind in-review,stopped --json`, where SECONDS is `until` minus now, at least
+  60 and at most 3600. You are woken when it ends, by an event or by the time. Then set
+  CURSOR to the `end` it printed (with `--json`; exit 3 means the time ran out) before
+  going on. Don't poll and don't sleep in the foreground.
 - **`assemble`**: `hopper train assemble OWNER/REPO`. It prints JSON: the train, its release
   PR, `cars`, `bumped` (conflicts, failing tests) and `ci_failed` (cars sent back because
   their CI failed). Exit 3 means no train was made; go on.
@@ -98,7 +100,8 @@ running, and only your repo's own outcomes:
 
 1. `hopper events --since <CURSOR> --repo OWNER/REPO --kind
    shipped,bumped,abandoned,reverted,revert-failed,stopped --json`. Set CURSOR to its
-   `end`.
+   `end` every time, also when it exits 3 (nothing matched: it still prints `end`), so the
+   next `--wait` doesn't wake again on an event already seen.
 2. If `hopper events --desk-alive` exits 0, a desk is running: push nothing.
 3. Otherwise, for each event whose `notify` is not false, send a PushNotification: the
    repo, the ref, the event's text, and what the owner should do, if anything (for

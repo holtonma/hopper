@@ -786,8 +786,8 @@ EOF
   assert_success
   local ev="$XDG_STATE_HOME/hopper/events.jsonl" t
   t="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  for _ in 1 2 3; do
-    jq -nc --arg t "$t" '{time: $t, kind: "in-review", repo: "o/app", ref: "o/app#9", text: "x"}' >>"$ev"
+  for r in o/app O/App o/app; do # an event's repo is matched without case (audit 4)
+    jq -nc --arg t "$t" --arg r "$r" '{time: $t, kind: "in-review", repo: $r, ref: "o/app#9", text: "x"}' >>"$ev"
   done
   jq -nc '{time: "2000-01-01T00:00:00Z", kind: "in-review", repo: "o/app", ref: "o/app#8", text: "old"}' >>"$ev"
   : >"$MOCK_GH_LOG"

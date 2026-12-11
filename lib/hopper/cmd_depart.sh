@@ -1369,8 +1369,8 @@ cmd_train_statusline() {
   f="$(events_file)"
   if [ -f "$f" ]; then
     n="$(jq -R --arg r "$repo" --argjson since "$(($(now) - 86400))" '
-      fromjson? | select(.kind == "in-review" and .repo == $r)
-      | select(((.time | fromdateiso8601?) // 0) >= $since)' "$f" 2>/dev/null | grep -c '"kind"')" || n=0
+      fromjson? | select(.kind == "in-review" and ((.repo // "") | ascii_downcase) == $r)
+      | select(((.time | fromdateiso8601?) // 0) >= $since) | 1' "$f" 2>/dev/null | grep -c .)" || n=0
     [ "$n" -eq 0 ] || line="$line · lanes $(awk -v n="$n" 'BEGIN { printf "%.1f", n / 24 }')/h"
   fi
   printf '%s\n' "$line"
