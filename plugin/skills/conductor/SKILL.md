@@ -56,9 +56,9 @@ new events (below), then run `train next` again.
 - **`wait`**: nothing to do until `until` (epoch seconds; `until_local` is readable). Run, in
   the background (`run_in_background`), `hopper events --since <CURSOR> --wait <SECONDS>
   --repo OWNER/REPO --kind in-review,stopped --json`, where SECONDS is `until` minus now, at least
-  60 and at most 3600. You are woken when it ends, by an event or by the time. Then set
-  CURSOR to the `end` it printed (with `--json`; exit 3 means the time ran out) before
-  going on. Don't poll and don't sleep in the foreground.
+  60 and at most 3600. You are woken when it ends, by an event or by the time (exit 3).
+  Then tell the owner (below), which moves CURSOR past what woke you, and go on. Don't
+  poll and don't sleep in the foreground.
 - **`assemble`**: `hopper train assemble OWNER/REPO`. It prints JSON: the train, its release
   PR, `cars`, `bumped` (conflicts, failing tests) and `ci_failed` (cars sent back because
   their CI failed). Exit 3 means no train was made; go on.
