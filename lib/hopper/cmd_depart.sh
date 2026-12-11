@@ -312,7 +312,16 @@ wait_workflow() { # owner/repo WORKFLOW SHA TIMEOUT-MINUTES
   done
 }
 
-# Deploy SHA: wait for the on-merge workflow, or run deploy.command.
+# Put DIR on exactly SHA (detached), fetched from origin, so a command run there sees that
+# commit's files.
+checkout_sha() { # DIR SHA LOG
+  local fetch_env=()
+  no_prompt_env "$1"
+  env "${fetch_env[@]}" git -C "$1" fetch -q origin >>"$3" 2>&1 &&
+    git -C "$1" switch -q --discard-changes --detach "$2" >>"$3" 2>&1
+}
+
+# Deploy SHA: wait for the on-merge workflow, or run deploy.command from a checkout of SHA.
 deploy_sha() { # owner/repo SETTINGS SHA DIR LOG
   local s="$2" wf tmo
   wf="$(jq -r '.deploy.on_merge // empty' <<<"$s")"
@@ -320,6 +329,8 @@ deploy_sha() { # owner/repo SETTINGS SHA DIR LOG
   if [ -n "$wf" ]; then
     wait_workflow "$1" "$wf" "$3" "$tmo"
   else
+    WHY_FAILED="couldn't check out ${3:0:7} to deploy it (see the train log)"
+    checkout_sha "$4" "$3" "$5" || return 1
     WHY_FAILED="the deploy command failed (see the train log)"
     run_commands "$4" "$5" "$(jq -c '[.deploy.command]' <<<"$s")" "$3"
   fi
@@ -721,8 +732,12 @@ depart_merge() { # owner/repo ID
   }
   state_edit "$repo" "$id" '.before = $b' --arg b "$before"
   state_phase "$repo" "$id" merge
-  gh_pr_merge "$repo" "$(jq -r .release.pr <<<"$st")" "$(jq -r .release.head <<<"$st")" >>"$DLOG" 2>&1 ||
+  if ! gh_pr_merge "$repo" "$(jq -r .release.pr <<<"$st")" "$(jq -r .release.head <<<"$st")" >>"$DLOG" 2>&1; then
+    # Back before merge only when GitHub says the PR is still open; otherwise a rerun checks.
+    ps="$(gh_pull_state "$repo" "$(jq -r .release.pr <<<"$st")")" || ps=""
+    [ "$(jq -r '.state // empty' <<<"$ps" 2>/dev/null)" != OPEN ] || state_phase "$repo" "$id" ci
     die "GitHub refused to merge train $id's PR; see $DLOG. The train stays open."
+  fi
   ps="$(gh_pull_state "$repo" "$(jq -r .release.pr <<<"$st")")" || ps=""
   m="$(jq -r '.mergeCommit.oid // empty' <<<"$ps" 2>/dev/null)"
   [ -n "$m" ] || die "merged train $id, but couldn't read its merge commit; run hopper train depart $repo again."
@@ -735,7 +750,10 @@ depart_deploy_verify() { # owner/repo ID
   st="$(state_read "$repo" "$id")"
   s="$(jq -c .settings <<<"$st")"
   m="$(jq -r .merge <<<"$st")"
-  if [ "$(jq -r '.deployed // false' <<<"$st")" != true ]; then
+  if [ "$(jq -r '.deployed // false' <<<"$st")" != true ] && [ "$(jq -r .phase <<<"$st")" = deploy ] &&
+    wait_version "$(jq -r .deploy.verify.version_url <<<"$s")" "$m" 0; then
+    state_edit "$repo" "$id" '.deployed = true' # an interrupted deploy that finished
+  elif [ "$(jq -r '.deployed // false' <<<"$st")" != true ]; then
     state_phase "$repo" "$id" deploy
     if ! deploy_sha "$repo" "$s" "$m" "$(jq -r .worktree <<<"$st")" "$DLOG"; then
       depart_revert "$repo" "$id" "deploy failed: $WHY_FAILED"
@@ -770,7 +788,8 @@ depart_revert() { # owner/repo ID WHY
   rb="$(jq -c 'if .deploy.rollback then .deploy.rollback
     elif any(.deploy.command[]; contains("{sha}")) then .deploy.command else null end' <<<"$s")"
   if [ "$(jq -r '.rolled_back // false' <<<"$st")" != true ] && [ "$rb" != null ]; then
-    if run_commands "$wt" "$DLOG" "[$rb]" "$before" &&
+    if checkout_sha "$wt" "$before" "$DLOG" &&
+      run_commands "$wt" "$DLOG" "[$rb]" "$before" &&
       wait_version "$(jq -r .deploy.verify.version_url <<<"$s")" "$before" "$(jq -r '.deploy.timeout_minutes // 30' <<<"$s")"; then
       state_edit "$repo" "$id" '.rolled_back = true'
       ok=true
@@ -798,6 +817,10 @@ depart_revert() { # owner/repo ID WHY
   if [ -n "$rpr" ]; then
     st="$(state_read "$repo" "$id")"
     rm="$(jq -r '.revert_merge // empty' <<<"$st")"
+    if [ -z "$rm" ]; then # merged before an interruption?
+      rm="$(gh_pull_state "$repo" "$rpr" | jq -r 'select(.state == "MERGED") | .mergeCommit.oid // empty')" || rm=""
+      [ -z "$rm" ] || state_edit "$repo" "$id" '.revert_merge = $m' --arg m "$rm"
+    fi
     if [ -z "$rm" ] && wait_ci "$repo" "$rpr" "$(jq -c .ci.required <<<"$s")" "$(jq -r '.ci.timeout_minutes // 60' <<<"$s")" "$(jq -r .revert_head <<<"$st")" &&
       gh_pr_merge "$repo" "$rpr" "$(jq -r .revert_head <<<"$st")" >>"$DLOG" 2>&1; then
       rm="$(gh_pull_state "$repo" "$rpr" | jq -r '.mergeCommit.oid // empty')" || rm=""
@@ -955,7 +978,7 @@ train_next_json() { # owner/repo
   # A merged train finishes whatever else is true, so a revert is never left half done.
   if [ -n "$id" ]; then
     st="$(state_read "$repo" "$id")"
-    if [ -n "$(jq -r '.merge // empty' <<<"$st")" ]; then
+    if [ -n "$(jq -r '.merge // empty' <<<"$st")" ] || [ "$(jq -r .phase <<<"$st")" = merge ]; then
       decision depart "train $id merged; finish deploying, verifying or reverting it" "" "$id" "$st"
       return
     fi
@@ -1079,17 +1102,17 @@ cmd_train_status() {
         ;;
     esac
   done
-  local repos="" f
+  local repos="" f cur
   if [ -n "$repo" ]; then
     repos="$repo"
-  elif [ "$all" = true ] || ! resolve_current_repo 2>/dev/null; then
+  elif [ "$all" = true ] || ! cur="$(origin_repo "$(git remote get-url origin 2>/dev/null)")"; then
     for f in "$(trains_dir)"/*/*/enabled; do
       [ -f "$f" ] || continue
       f="${f%/enabled}"
       repos="$repos${repos:+$'\n'}${f#"$(trains_dir)/"}"
     done
   else
-    repos="$(lower "$CURRENT_REPO")"
+    repos="$(lower "$cur")"
   fi
   local out="[]" r
   while IFS= read -r r; do

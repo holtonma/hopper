@@ -57,6 +57,7 @@ fakes() {
 [ ! -f "$HOME/site/deploy-broken" ] || exit 1
 printf '%s\n' "$1" >"$HOME/site/version"
 printf '%s\n' "$1" >>"$HOME/site/deploys"
+git rev-parse HEAD >>"$HOME/site/trees"
 EOF
   cat >"$HOME/bin/curl" <<'EOF'
 #!/bin/bash
@@ -298,6 +299,7 @@ depart() { run --separate-stderr "$HOPPER" train depart o/app; }
   m="$(cat "$HOME/prs/900.merged")"
   assert_equal "$(git -C "$HOME/origin.git" rev-parse main)" "$m"
   assert_equal "$(cat "$HOME/site/version")" "$m"
+  assert_equal "$(cat "$HOME/site/trees")" "$m" # run from a checkout of the merge (audit 1)
   assert_equal "$(state | jq -c '[.status, .merge, .before, .deployed, .verified]')" "[\"shipped\",\"$m\",\"$BASE\",true,true]"
   # Each car's item is shipped with the merge commit; the car and release branches are gone.
   assert_equal "$(grep -c "^arg=Shipped in $m.$" "$MOCK_GH_LOG")" 2
@@ -468,7 +470,7 @@ depart() { run --separate-stderr "$HOPPER" train depart o/app; }
   cars_ab
   cat >"$HOME/bin/deploy-head" <<'EOF'
 #!/bin/bash
-git -C "$HOME/origin.git" rev-parse main >"$HOME/site/version"
+git rev-parse HEAD >"$HOME/site/version"
 EOF
   chmod +x "$HOME/bin/deploy-head"
   SETTINGS="$(jq -c --arg d "$HOME/bin/deploy-head" '.deploy.command = [$d]' <<<"$SETTINGS")"
@@ -619,4 +621,84 @@ next_action() {
   [ ! -s "$MOCK_GH_LOG" ]
   run "$HOPPER" train status --all
   assert_output --partial "o/app: running, window open, 2 ready, train $(train_id) assembled, 0/10 today"
+}
+
+# ---- audit 1 regressions ---------------------------------------------------------------
+
+@test "depart: a plain deploy command runs from the merge commit (audit 1)" {
+  cars_ab
+  cat >"$HOME/bin/deploy-head" <<'EOF'
+#!/bin/bash
+git rev-parse HEAD >"$HOME/site/version"
+EOF
+  chmod +x "$HOME/bin/deploy-head"
+  SETTINGS="$(jq -c --arg d "$HOME/bin/deploy-head" '.deploy.command = [$d]' <<<"$SETTINGS")"
+  settings '.'
+  assemble
+  depart
+  assert_success
+  assert_equal "$(cat "$HOME/site/version")" "$(cat "$HOME/prs/900.merged")"
+}
+
+@test "status: in a checkout, its repo from the origin remote, without gh (audit 1)" {
+  cars_ab
+  assemble
+  : >"$MOCK_GH_LOG"
+  cd "$HOME/git/app"
+  run --separate-stderr "$HOPPER" train status --json
+  assert_success
+  assert_equal "$(jq -r '.[0].repo' <<<"$output")" o/app
+  [ ! -s "$MOCK_GH_LOG" ]
+}
+
+@test "depart: a refused merge goes back before merge, so abandon works; next departs a train at merge (audit 1)" {
+  cars_ab
+  assemble
+  printf 'echo "merge refused" >&2; exit 1\n' >"$MOCK_GH_DIR/pr-merge.sh"
+  depart
+  assert_failure 1
+  [[ "$stderr" == *"GitHub refused to merge train"* ]]
+  assert_equal "$(state | jq -r '[.status, .phase] | join(" ")')" 'open ci'
+  local f
+  f="$STATE/o/app/runs/$(train_id)/state.json"
+  jq '.phase = "merge"' "$f" >"$f.x" && mv "$f.x" "$f"
+  "$HOPPER" train stop o/app
+  run --separate-stderr "$HOPPER" train next o/app --json
+  assert_equal "$(jq -r .action <<<"$output")" depart
+  jq '.phase = "ci"' "$f" >"$f.x" && mv "$f.x" "$f"
+  run "$HOPPER" train abandon o/app "$(train_id)"
+  assert_success
+}
+
+@test "depart: an interrupted deploy that finished isn't run again (audit 1)" {
+  cars_ab
+  assemble
+  bash "$MOCK_GH_DIR/pr-merge.sh" pr merge 900 -R o/app --merge --match-head-commit "$(state | jq -r .release.head)"
+  local f m
+  m="$(cat "$HOME/prs/900.merged")"
+  printf '%s\n' "$m" >"$HOME/site/version"
+  f="$STATE/o/app/runs/$(train_id)/state.json"
+  jq --arg m "$m" '.phase = "deploy" | .merge = $m | .before = .base' "$f" >"$f.x" && mv "$f.x" "$f"
+  depart
+  assert_success
+  [ ! -f "$HOME/site/deploys" ]
+  assert_equal "$(state | jq -r .status)" shipped
+}
+
+@test "depart: a revert PR merged before an interruption is used, not merged again (audit 1)" {
+  cars_ab
+  assemble
+  echo 500 >"$HOME/site/health"
+  depart
+  assert_failure 1
+  assert_equal "$(state | jq -r .status)" reverted
+  # Resume from a state that lost the revert merge: it is read back from GitHub.
+  local f
+  f="$STATE/o/app/runs/$(train_id)/state.json"
+  jq '.status = "open" | .reverting = true | .revert_merge = null' "$f" >"$f.x" && mv "$f.x" "$f"
+  : >"$MOCK_GH_LOG"
+  depart
+  assert_failure 1
+  run ! grep -qx 'arg=merge' "$MOCK_GH_LOG"
+  assert_equal "$(state | jq -r '[.status, .revert_merge] | join(" ")')" "reverted $(cat "$HOME/prs/901.merged")"
 }
