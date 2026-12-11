@@ -455,6 +455,11 @@ cmd_queue() {
 }
 
 queue_add() {
+  local front=false
+  if [ "${1:-}" = --front ]; then
+    front=true
+    shift
+  fi
   [ $# -gt 0 ] || usage_error "queue add needs at least one issue ref."
   local r refs=() max item q
   for r in "$@"; do
@@ -464,6 +469,10 @@ queue_add() {
   load_project
   # Check all before writing any.
   for r in "${refs[@]}"; do need_item "$r" >/dev/null || exit; done
+  if [ "$front" = true ]; then
+    queue_front "${refs[@]}"
+    return
+  fi
   max="$(pj '[.items[].queue // 0] | max // 0 | floor' -r)"
   for r in "${refs[@]}"; do
     item="$(item_json "$r")"
@@ -479,6 +488,26 @@ queue_add() {
       '.items |= map(if .item_id == $id then .queue = $q else . end)' <<<"$PROJECT")"
     say "queued: $r (at $max)"
   done
+}
+
+# Put REFs at the front of the queue, in the order given (moving any already queued), and
+# renumber the rest after them in their order, writing only what changes.
+queue_front() { # REF...
+  local ids="[]" r id want
+  for r in "$@"; do
+    id="$(jget .item_id "$(item_json "$r")")"
+    ids="$(jq -c --arg i "$id" 'if index([$i]) then . else . + [$i] end' <<<"$ids")"
+  done
+  while IFS=' ' read -r id want; do
+    [ -n "$id" ] || continue
+    set_queue "$id" "$want"
+  done < <(pj '
+    . as $p
+    | ($ids | map(. as $i | $p.items[] | select(.item_id == $i)))
+      + (.items | queue_order | map(select(.item_id as $i | $ids | index($i) | not)))
+    | to_entries[] | select(.value.queue != (.key + 1))
+    | "\(.value.item_id) \(.key + 1)"' -r --argjson ids "$ids")
+  for r in "$@"; do say "queued first: $r"; done
 }
 
 queue_rm() {

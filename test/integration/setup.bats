@@ -177,7 +177,7 @@ project=5'
   refute_output --partial 'review-id'
   run "$HOPPER" queue --help
   assert_success
-  assert_line '  hopper queue add REF... | rm REF... | clear   change the queue'
+  assert_line '  hopper queue add [--front] REF... | rm REF... | clear'
   run "$HOPPER" name --help
   assert_success
   assert_line '  hopper name REF                               a short session name for it: repo-keywords'

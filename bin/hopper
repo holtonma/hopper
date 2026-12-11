@@ -34,6 +34,10 @@ unset _p _t
 . "$LIB_DIR/cmd_lane.sh"
 # shellcheck source=../lib/hopper/cmd_train.sh
 . "$LIB_DIR/cmd_train.sh"
+# shellcheck source=../lib/hopper/cmd_depart.sh
+. "$LIB_DIR/cmd_depart.sh"
+# shellcheck source=../lib/hopper/events.sh
+. "$LIB_DIR/events.sh"
 # shellcheck source=../lib/hopper/guard.sh
 . "$LIB_DIR/guard.sh"
 
@@ -54,7 +58,8 @@ Usage:
                                                 the next item: queue first, then the backlog;
                                                 this repo's items unless --all or --repo
   hopper queue [--json]                         the queue, in the order you chose
-  hopper queue add REF... | rm REF... | clear   change the queue
+  hopper queue add [--front] REF... | rm REF... | clear
+                                                change the queue; --front puts REFs first
   hopper brief REF                              the issue and its comments, to plan from
   hopper name REF                               a short session name for it: repo-keywords
   hopper where REF|OWNER/REPO                   the local checkout (main checkout over worktrees)
@@ -93,6 +98,24 @@ Usage:
   hopper train enable | disable OWNER/REPO      turn a repo's trains on or off (the owner only)
   hopper train guard                            the PreToolUse hook (reads its JSON on stdin)
 
+  Departures (the /conductor session runs these):
+  hopper train next [OWNER/REPO] [--json]       what to do now: assemble, review, depart,
+                                                wait (until a time), stopped or done
+  hopper train assemble [OWNER/REPO] [--skip N,N]
+                                                build the next train from the ready cars, test
+                                                it, and open its release PR
+  hopper train depart [OWNER/REPO] [--train ID] merge, deploy and verify the open train; on a
+                                                failed check roll back, revert and stop
+  hopper train status [OWNER/REPO | --all] [--json]
+                                                each repo's trains, from local state only
+  hopper train report OWNER/REPO [ID]           a train's report (default: the latest)
+  hopper train abandon OWNER/REPO ID            close an open train that hasn't merged
+  hopper train bump OWNER/REPO PR --train ID --reason TEXT
+                                                send a car back to its lane (Todo, queue first)
+  hopper train budget OWNER/REPO (N | --clear)  fewer trains today than the settings allow
+  hopper events [--since N] [--wait SECS] [--repo O/R] [--kind K,K] [--as desk] [--json]
+                                                the events log, for the conductor and the desk;
+                                                --end prints the cursor, --desk-alive checks
   Lanes (rex-pair sessions that keep picking items; see docs/conductor.md):
   hopper lane next OWNER/REPO [--claim] [--json]
                                                 the next item for a lane: bumped cars, the
@@ -136,10 +159,11 @@ main() {
     review-id) cmd_review_id "$@" ;; # for the skill; not in --help
     where) cmd_where "$@" ;;
     install-skill) cmd_install_skill "$@" ;;
-    train) cmd_train "$@" ;; # before need_basics: the guard must never fail open
+    train) cmd_train "$@" ;;   # before need_basics: the guard must never fail open
+    events) cmd_events "$@" ;; # local only: never needs gh
   esac
   case "$cmd" in
-    review-id | where | install-skill | train) return 0 ;;
+    review-id | where | install-skill | train | events) return 0 ;;
   esac
   need_basics
   case "$cmd" in

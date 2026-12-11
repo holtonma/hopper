@@ -332,3 +332,51 @@ Q_ISSUE_PRS='query HopperIssuePrs($owner: String!, $name: String!, $number: Int!
 
 gh_lane_items() { gql_json "$Q_LANE_ITEMS" "$(jq -nc --argjson ids "$1" '{ids: $ids}')"; }  # IDS-JSON
 gh_issue_prs() { gql "$Q_ISSUE_PRS" -f owner="${1%%/*}" -f name="${1#*/}" -F number="$2"; } # owner/repo NUMBER
+
+# ---- departures (train assemble and depart) ----------------------------------------------
+
+Q_PULL_STATE='query HopperPullState($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      number state headRefOid body mergeCommit { oid }
+      commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { nodes {
+        __typename
+        ... on CheckRun { name conclusion status }
+        ... on StatusContext { context state }
+      } } } } } }
+    }
+  }
+}'
+
+Q_BRANCH_HEAD='query HopperBranchHead($owner: String!, $name: String!, $ref: String!) {
+  repository(owner: $owner, name: $name) { ref(qualifiedName: $ref) { target { oid } } }
+}'
+
+# A PR's state, head, merge commit, body and the head commit's checks.
+gh_pull_state() { # owner/repo NUMBER
+  gql "$Q_PULL_STATE" -f owner="${1%%/*}" -f name="${1#*/}" -F number="$2" --jq '.data.repository.pullRequest'
+}
+
+gh_branch_head() { # owner/repo BRANCH -> commit SHA
+  gql "$Q_BRANCH_HEAD" -f owner="${1%%/*}" -f name="${1#*/}" -f ref="refs/heads/$2" \
+    --jq '.data.repository.ref.target.oid // empty'
+}
+
+# Opens a PR and prints its URL.
+gh_pr_create() { # owner/repo BASE HEAD TITLE BODY
+  "$GH" pr create -R "$1" --base "$2" --head "$3" --title "$4" --body "$5"
+}
+
+# Merges a PR with a merge commit, only if its head is still SHA.
+gh_pr_merge() { # owner/repo NUMBER SHA
+  "$GH" pr merge "$2" -R "$1" --merge --match-head-commit "$3"
+}
+
+gh_pr_close() { # owner/repo NUMBER COMMENT
+  "$GH" pr close "$2" -R "$1" --comment "$3" >/dev/null
+}
+
+# The runs of WORKFLOW for commit SHA, as JSON [{databaseId, status, conclusion}].
+gh_workflow_runs() { # owner/repo WORKFLOW SHA
+  "$GH" run list -R "$1" --workflow "$2" --commit "$3" --json databaseId,status,conclusion
+}
