@@ -10,6 +10,19 @@ setup() {
   export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com
   export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
   unset GIT_SSH_COMMAND # the developer's own would hide core.sshCommand in the tests
+  issue_prs '[]'        # by default an issue has no open PR
+}
+
+# HopperIssuePrs answers: NODES is the closedByPullRequestsReferences list.
+issue_prs() { # NODES-JSON
+  answer HopperIssuePrs "$(jq -nc --argjson n "$1" \
+    '{data: {repository: {issue: {closedByPullRequestsReferences: {nodes: $n}}}}}')"
+}
+pr_node() { # NUMBER BRANCH CREATED [STATE] [CROSS] [REPO]
+  jq -nc --argjson n "$1" --arg b "$2" --arg c "$3" --arg s "${4:-OPEN}" --argjson x "${5:-false}" \
+    --arg r "${6:-o/app}" '{number: $n, url: "https://github.com/\($r)/pull/\($n)", state: $s,
+      isDraft: false, isCrossRepository: $x, headRefName: $b, createdAt: $c,
+      repository: {nameWithOwner: $r}}'
 }
 
 # A bare origin with two commits on main, cloned to $HOME/git/app (origin/HEAD set).
@@ -313,4 +326,75 @@ mkpr() { # [CROSS]
   run "$HOPPER" worktree o/app#7
   assert_failure 1
   assert_output --partial "already checked out"
+}
+
+# An issue whose lane already opened a PR: the PR branch, pushed to origin.
+mkissuepr() { # BRANCH
+  local w="$BATS_TEST_TMPDIR/seed"
+  git -C "$w" switch -q -c "$1" main
+  printf '%s\n' "$1" >"$w/$1.txt"
+  git -C "$w" add "$1.txt"
+  git -C "$w" commit -q -m "$1"
+  git -C "$w" push -q "$ORIGIN" "$1"
+  git -C "$w" switch -q main
+  title "Invite links open the app"
+  write_config "checkout.o/app=$HOME/git/app"
+}
+
+@test "worktree on an issue with an open PR: on the PR's branch, tracking origin, issue recorded" {
+  mkorigin
+  mkissuepr app-invitelinks
+  issue_prs "[$(pr_node 9 app-invitelinks 2026-12-01T00:00:00Z)]"
+  run --separate-stderr "$HOPPER" worktree o/app#5
+  assert_success
+  [[ "$stderr" == *"on app-invitelinks, the branch of o/app#9"* ]]
+  assert_equal "$(git -C "$output" symbolic-ref --short HEAD)" app-invitelinks
+  assert_equal "$(git -C "$output" rev-parse HEAD)" "$(git -C "$ORIGIN" rev-parse app-invitelinks)"
+  assert_equal "$(git -C "$output" rev-parse --abbrev-ref '@{u}')" origin/app-invitelinks
+  assert_equal "$(field issue "$output")" '"o/app#5"'
+  # One lookup by issue, no second call for the PR's branch.
+  [ "$(count_op HopperIssuePrs)" = 1 ]
+  run grep -qx 'arg=pr' "$MOCK_GH_LOG"
+  assert_failure
+}
+
+@test "worktree on an issue with two open PRs takes the newest and says so" {
+  mkorigin
+  mkissuepr older
+  mkissuepr newer
+  issue_prs "[$(pr_node 8 older 2026-12-01T00:00:00Z), $(pr_node 9 newer 2026-12-02T00:00:00Z)]"
+  run --separate-stderr "$HOPPER" worktree o/app#5
+  assert_success
+  [[ "$stderr" == *"has 2 open PRs; using the newest, o/app#9"* ]]
+  assert_equal "$(git -C "$output" symbolic-ref --short HEAD)" newer
+}
+
+@test "worktree on an issue: closed, fork and other-repo PRs are ignored; a new branch as before" {
+  mkorigin
+  local name
+  write_config "checkout.o/app=$HOME/git/app"
+  title "Invite links open the app"
+  issue_prs "[$(pr_node 8 a 2026-12-01T00:00:00Z CLOSED), $(pr_node 9 b 2026-12-02T00:00:00Z OPEN true),
+    $(pr_node 10 c 2026-12-03T00:00:00Z OPEN false o/other)]"
+  name="$("$HOPPER" name o/app#5)"
+  run --separate-stderr "$HOPPER" worktree o/app#5
+  assert_success
+  [[ "$stderr" == *"from origin/main"* ]]
+  assert_equal "$(git -C "$output" symbolic-ref --short HEAD)" "$name"
+}
+
+@test "worktree on an issue: a PR lookup GitHub can't answer is an error; nothing is created" {
+  mkorigin
+  write_config "checkout.o/app=$HOME/git/app"
+  title "Invite links open the app"
+  answer HopperIssuePrs '{"data":{}}'
+  run "$HOPPER" worktree o/app#5
+  assert_failure 1
+  assert_output --partial "can't tell whether o/app#5 has an open PR"
+  assert_equal "$(git -C "$HOME/git/app" worktree list | wc -l | tr -d ' ')" 1
+  answer_exit HopperIssuePrs 1 "HTTP 502"
+  run "$HOPPER" worktree o/app#5
+  assert_failure 1
+  assert_output --partial "can't tell whether o/app#5 has an open PR"
+  assert_equal "$(git -C "$HOME/git/app" worktree list | wc -l | tr -d ' ')" 1
 }

@@ -24,6 +24,7 @@ normalize_project() {
               | (.status.name // null) as $board
               | {
                   item_id: .id,
+                  content_id: (.content.id // null), # the issue or PR node (internal)
                   kind: (if .content.__typename == "PullRequest" then "pr" else "issue" end),
                   repo: .content.repository.nameWithOwner,
                   number: .content.number,
@@ -98,6 +99,20 @@ view_items() { # MODE
     --argjson labels "${F_LABELS:-[]}" --arg status "${F_STATUS:-}" \
     --argjson limit "${F_LIMIT:-0}"
 }
+
+# Open PRs that would close an issue, from a closedByPullRequestsReferences connection: same
+# repo, not from a fork, newest first. lane next and worktree both use these, so they agree.
+# shellcheck disable=SC2034 # used in cmd_lane.sh and cmd_checkout.sh
+OPEN_PRS_JQ='
+  def open_prs($repo):
+    [(.nodes // [])[] | select(. != null)
+     | select(.state == "OPEN" and (.isCrossRepository | not)
+              and ((.repository.nameWithOwner // "") | ascii_downcase) == ($repo | ascii_downcase))]
+    | sort_by(.createdAt // "") | reverse
+    | map({ref: "\(.repository.nameWithOwner)#\(.number)", number, url,
+           head_branch: .headRefName, draft: (.isDraft // false)});
+  def open_pr($repo): open_prs($repo) | .[0] // null;
+'
 
 # The public JSON shape for --json output.
 public_json() {

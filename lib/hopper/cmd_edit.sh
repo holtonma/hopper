@@ -250,6 +250,18 @@ cmd_claim() {
   parse_ref "$1"
   load_project
   item="$(need_item "$REF")" || exit
+  claim_item "$item"
+  say "$REF: In progress, assigned to you${NOTES:+ ($NOTES)}"
+}
+
+# In progress and assigned to you, for a loaded item. Sets REF, REF_REPO and REF_NUM from the
+# item and NOTES to what it did; prints nothing (lane next --json relies on that).
+claim_item() { # ITEM-JSON
+  local item="$1"
+  NOTES=""
+  REF_REPO="$(jget .repo "$item")"
+  REF_NUM="$(jget .number "$item")"
+  REF="$REF_REPO#$REF_NUM"
   need_option Status "In progress" >/dev/null || exit
   if is_pr "$item"; then
     set_status "$(jget .item_id "$item")" "In progress"
@@ -259,7 +271,6 @@ cmd_claim() {
     set_status "$(jget .item_id "$item")" "In progress"
     gh_assign_me "$REF_REPO" "$REF_NUM" || die "set $REF to In progress, but couldn't assign it to you."
   fi
-  say "$REF: In progress, assigned to you${NOTES:+ ($NOTES)}"
 }
 
 cmd_status() {

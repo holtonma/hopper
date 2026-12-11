@@ -118,15 +118,22 @@ no_prompt_env() { # DIR
 }
 
 # A worktree for a PR goes on the PR's own head branch, so what is reviewed there and pushed
-# is the PR's head. An existing local branch is reused only when it is at or behind origin's.
+# is the PR's head.
 pr_worktree() { # BASE PATH
-  local base="$1" path="$2" head cross branch err fetch_env=()
+  local head cross branch
   head="$(gh_pr_head "$REF_REPO" "$REF_NUM")" || die "can't read $REF's branch. Check the ref and gh auth status."
   branch="${head% *}"
   cross="${head##* }"
   [ "$cross" != true ] || die "$REF is from a fork; PRs from forks can't be worked here. Ask the owner."
+  branch_worktree "$1" "$2" "$branch" "$REF" "$REF"
+}
+
+# A worktree on the PR branch BRANCH from origin. An existing local branch is reused only
+# when it is at or behind origin's. ISSUE-REF is recorded as what the worktree is for.
+branch_worktree() { # BASE PATH BRANCH PR-REF ISSUE-REF
+  local base="$1" path="$2" branch="$3" pr="$4" issue="$5" err fetch_env=()
   if [ -z "$branch" ] || ! git check-ref-format --branch "$branch" >/dev/null 2>&1; then
-    die "$REF's branch name isn't usable here: $branch"
+    die "$pr's branch name isn't usable here: $branch"
   fi
   no_prompt_env "$base"
   env "${fetch_env[@]}" git -C "$base" fetch -q origin "+refs/heads/$branch:refs/remotes/origin/$branch" >/dev/null 2>&1 ||
@@ -147,10 +154,24 @@ pr_worktree() { # BASE PATH
   fi
   git -C "$path" branch -q --set-upstream-to="origin/$branch" >/dev/null 2>&1 ||
     die "made $path, but couldn't set its upstream to origin/$branch."
-  git -C "$path" config "branch.$branch.hopperIssue" "$REF" ||
-    die "made $path, but couldn't record which PR it is for."
-  printf 'hopper: new worktree %s on %s, the branch of %s\n' "$path" "$branch" "$REF" >&2
+  git -C "$path" config "branch.$branch.hopperIssue" "$issue" ||
+    die "made $path, but couldn't record which issue it is for."
+  printf 'hopper: new worktree %s on %s, the branch of %s\n' "$path" "$branch" "$pr" >&2
   printf '%s\n' "$path"
+}
+
+# The open PRs (same repo, not forks, newest first) that would close the issue REF_REPO#
+# REF_NUM, as a JSON list. Dies when GitHub can't say: a lane must never start a second PR
+# for an issue that already has one.
+issue_open_prs() {
+  local out
+  if ! out="$(gh_issue_prs "$REF_REPO" "$REF_NUM" 2>/dev/null)" ||
+    ! jq -e '.data.repository.issue | type == "object"' >/dev/null 2>&1 <<<"$out"; then
+    die "can't tell whether $REF has an open PR; check gh auth status and try again."
+  fi
+  jq -c --arg repo "$REF_REPO" "$OPEN_PRS_JQ"'
+    .data.repository.issue.closedByPullRequestsReferences // {} | open_prs($repo)' <<<"$out" ||
+    die "can't tell whether $REF has an open PR; check gh auth status and try again."
 }
 
 # ---- worktree ----------------------------------------------------------------------------
@@ -192,6 +213,20 @@ cmd_worktree() {
   [ ! -e "$path" ] || die "$path already exists. Use it, or remove it first."
   if [ "$kind" = pr ]; then
     pr_worktree "$base" "$path"
+    return
+  fi
+  local prs n
+  prs="$(issue_open_prs)" || exit
+  n="$(jq 'length' <<<"$prs")"
+  if [ "$n" -gt 0 ]; then
+    local pr_ref branch
+    pr_ref="$(jq -r '.[0].ref' <<<"$prs")"
+    branch="$(jq -r '.[0].head_branch // ""' <<<"$prs")"
+    if [ "$n" -gt 1 ]; then
+      printf 'hopper: %s has %s open PRs; using the newest, %s.
+' "$REF" "$n" "$pr_ref" >&2
+    fi
+    branch_worktree "$base" "$path" "$branch" "$pr_ref" "$REF"
     return
   fi
   def="$(default_branch "$base")" ||
