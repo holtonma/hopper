@@ -120,10 +120,17 @@ cmd_queue_show() {
 # ---- brief -----------------------------------------------------------------------------
 # Plain text to plan from: the issue, where it stands in Hopper, and its comments.
 cmd_brief() {
-  [ $# -eq 1 ] || usage_error "brief takes one issue ref (see hopper brief --help)"
-  local issue item="null" priority="-" status="not in Hopper"
+  [ $# -eq 1 ] || usage_error "brief takes one issue or PR ref (see hopper brief --help)"
+  local issue item="null" priority="-" status="not in Hopper" kind
   parse_ref "$1"
-  issue="$(gh_issue_view "$REF_REPO" "$REF_NUM")" || die "can't read $REF. Check the ref and gh auth status."
+  # When GitHub can't say, read it as an issue: gh issue view also opens a PR, just
+  # without the PR's branches and files.
+  kind="$(gh_item_kind "$REF_REPO" "$REF_NUM" 2>/dev/null)" || kind=issue
+  if [ "$kind" = pr ]; then
+    issue="$(gh_pr_view "$REF_REPO" "$REF_NUM")" || die "can't read $REF. Check the ref and gh auth status."
+  else
+    issue="$(gh_issue_view "$REF_REPO" "$REF_NUM")" || die "can't read $REF. Check the ref and gh auth status."
+  fi
   if project_configured; then
     load_project
     item="$(item_json "$REF")" || item=null
@@ -132,8 +139,13 @@ cmd_brief() {
     priority="$(jq -r '.priority // "-"' <<<"$item")"
     status="$(jq -r '.status // "Todo"' <<<"$item")"
   fi
-  jq -r --arg ref "$REF" --arg priority "$priority" --arg status "$status" '
+  jq -r --arg ref "$REF" --arg priority "$priority" --arg status "$status" --arg kind "$kind" '
     "\($ref): \(.title)",
+    (if $kind == "pr" then
+       "Pull request: \(.headRefName // "?") -> \(.baseRefName // "?")"
+       + (if .isDraft then " (draft)" else "" end)
+       + (if .isCrossRepository then " (from a fork)" else "" end)
+     else empty end),
     "URL: \(.url)",
     "State: \(.state)   Priority: \($priority)   Status: \($status)",
     "Labels: \(if (.labels | length) > 0 then ([.labels[].name] | join(", ")) else "-" end)",
@@ -141,6 +153,11 @@ cmd_brief() {
     "",
     (if (.body // "") == "" then "(no description)" else .body end),
     "",
+    (if $kind == "pr" then
+       "--- Files (\(.files // [] | length))",
+       (.files // [] | .[] | "\(.changeType // "?" | ascii_downcase)  \(.path)"),
+       ""
+     else empty end),
     "--- Comments (\(.comments | length))",
     (.comments[] | "", "@\(.author.login // "unknown"), \(.createdAt // "?"):", .body)
   ' <<<"$issue"

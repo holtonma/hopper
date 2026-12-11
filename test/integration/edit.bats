@@ -24,7 +24,7 @@ writes() { # OP
 
 @test "add: a new issue is added as Todo" {
   with_project '[]'
-  answer HopperIssueId '{"data":{"repository":{"issue":{"id":"ISSUE_12"}}}}'
+  answer HopperItemId '{"data":{"repository":{"issueOrPullRequest":{"__typename":"Issue","id":"ISSUE_12"}}}}'
   answer HopperAdd '{"data":{"addProjectV2ItemById":{"item":{"id":"NEW1"}}}}'
   run "$HOPPER" add 12
   assert_success
@@ -36,7 +36,7 @@ writes() { # OP
 
 @test "add --priority sets it on new items too" {
   with_project '[]'
-  answer HopperIssueId '{"data":{"repository":{"issue":{"id":"ISSUE_3"}}}}'
+  answer HopperItemId '{"data":{"repository":{"issueOrPullRequest":{"__typename":"Issue","id":"ISSUE_3"}}}}'
   answer HopperAdd '{"data":{"addProjectV2ItemById":{"item":{"id":"NEW3"}}}}'
   run "$HOPPER" add o/web#3 --priority p1
   assert_success
@@ -79,10 +79,10 @@ already present: o/app#3'
 
 @test "add: an issue gh can't find is an error" {
   with_project '[]'
-  answer HopperIssueId '{"data":{"repository":{"issue":null}}}'
+  answer HopperItemId '{"data":{"repository":{"issueOrPullRequest":null}}}'
   run "$HOPPER" add 404
   assert_failure 1
-  assert_output --partial "can't find issue o/app#404"
+  assert_output --partial "can't find issue or PR o/app#404"
   assert_equal "$(count_op HopperAdd)" 0
 }
 
@@ -90,7 +90,7 @@ already present: o/app#3'
   with_project '[{"id": "I1", "ref": "o/web#1"}]'
   # gh api --paginate with --jq: one number per line, pull requests already left out.
   answer api-rest '[{"number":1},{"number":2},{"number":3,"pull_request":{}},{"number":5}]'
-  answer HopperIssueId '{"data":{"repository":{"issue":{"id":"ISS"}}}}'
+  answer HopperItemId '{"data":{"repository":{"issueOrPullRequest":{"__typename":"Issue","id":"ISS"}}}}'
   answer HopperAdd.1 '{"data":{"addProjectV2ItemById":{"item":{"id":"N2"}}}}'
   answer HopperAdd.2 '{"data":{"addProjectV2ItemById":{"item":{"id":"N5"}}}}'
   run "$HOPPER" add --repo o/web --open

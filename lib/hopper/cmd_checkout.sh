@@ -107,6 +107,52 @@ cmd_checkout_state() {
     + (if .issue then " (made for \(.issue))" else "" end)' <<<"$state"
 }
 
+# Fetch without prompting or hanging: sets the caller's fetch_env array. BatchMode only when
+# the user hasn't chosen an ssh command of their own (GIT_SSH_COMMAND or core.sshCommand), so
+# their key setup still works.
+no_prompt_env() { # DIR
+  fetch_env=(GIT_TERMINAL_PROMPT=0)
+  if [ -z "${GIT_SSH_COMMAND:-}" ] && [ -z "$(git -C "$1" config --get core.sshCommand 2>/dev/null)" ]; then
+    fetch_env+=("GIT_SSH_COMMAND=ssh -o BatchMode=yes -o ConnectTimeout=10")
+  fi
+}
+
+# A worktree for a PR goes on the PR's own head branch, so what is reviewed there and pushed
+# is the PR's head. An existing local branch is reused only when it is at or behind origin's.
+pr_worktree() { # BASE PATH
+  local base="$1" path="$2" head cross branch err fetch_env=()
+  head="$(gh_pr_head "$REF_REPO" "$REF_NUM")" || die "can't read $REF's branch. Check the ref and gh auth status."
+  branch="${head% *}"
+  cross="${head##* }"
+  [ "$cross" != true ] || die "$REF is from a fork; PRs from forks can't be worked here. Ask the owner."
+  if [ -z "$branch" ] || ! git check-ref-format --branch "$branch" >/dev/null 2>&1; then
+    die "$REF's branch name isn't usable here: $branch"
+  fi
+  no_prompt_env "$base"
+  env "${fetch_env[@]}" git -C "$base" fetch -q origin "+refs/heads/$branch:refs/remotes/origin/$branch" >/dev/null 2>&1 ||
+    die "couldn't fetch $branch from origin. Check your network and access, then try again."
+  if git -C "$base" rev-parse -q --verify "refs/heads/$branch" >/dev/null 2>&1; then
+    if git -C "$base" worktree list --porcelain | grep -qxF "branch refs/heads/$branch"; then
+      die "the branch $branch is already checked out in another worktree. Use that one."
+    fi
+    git -C "$base" merge-base --is-ancestor "refs/heads/$branch" "refs/remotes/origin/$branch" ||
+      die "the local branch $branch has commits that aren't on origin. Push or remove them first."
+    git -C "$base" branch -q -f "$branch" "origin/$branch" >/dev/null 2>&1 ||
+      die "couldn't fast-forward the local branch $branch."
+    err="$(git -C "$base" worktree add -q "$path" "$branch" 2>&1 >/dev/null)" ||
+      die "git couldn't create the worktree $path: $(printf '%s' "$err" | head -n 1)"
+  else
+    err="$(git -C "$base" worktree add -q -b "$branch" "$path" "origin/$branch" 2>&1 >/dev/null)" ||
+      die "git couldn't create the worktree $path: $(printf '%s' "$err" | head -n 1)"
+  fi
+  git -C "$path" branch -q --set-upstream-to="origin/$branch" >/dev/null 2>&1 ||
+    die "made $path, but couldn't set its upstream to origin/$branch."
+  git -C "$path" config "branch.$branch.hopperIssue" "$REF" ||
+    die "made $path, but couldn't record which PR it is for."
+  printf 'hopper: new worktree %s on %s, the branch of %s\n' "$path" "$branch" "$REF" >&2
+  printf '%s\n' "$path"
+}
+
 # ---- worktree ----------------------------------------------------------------------------
 # A fresh worktree for an issue, beside the base checkout, on a new branch from an up-to-date
 # origin/<default>. Prints only its path.
@@ -139,21 +185,23 @@ cmd_worktree() {
       die "not a git checkout: $dir"
     base="$(cd -P "$base" && pwd -P)"
   fi
+  local kind
+  kind="$(gh_item_kind "$REF_REPO" "$REF_NUM" 2>/dev/null)" || kind=issue
   name="$(issue_name "$REF_REPO" "$REF_NUM")" || exit $?
-  def="$(default_branch "$base")" ||
-    die "can't tell the default branch of $base; run git remote set-head origin --auto there."
   path="$(dirname "$base")/$name"
   [ ! -e "$path" ] || die "$path already exists. Use it, or remove it first."
+  if [ "$kind" = pr ]; then
+    pr_worktree "$base" "$path"
+    return
+  fi
+  def="$(default_branch "$base")" ||
+    die "can't tell the default branch of $base; run git remote set-head origin --auto there."
   if git -C "$base" rev-parse -q --verify "refs/heads/$name" >/dev/null 2>&1; then
     die "the branch $name already exists in $base. Use it, or delete it first."
   fi
 
-  # Fetch without prompting or hanging. BatchMode only when the user hasn't chosen an ssh
-  # command of their own (GIT_SSH_COMMAND or core.sshCommand), so their key setup still works.
-  local fetch_env=(GIT_TERMINAL_PROMPT=0)
-  if [ -z "${GIT_SSH_COMMAND:-}" ] && [ -z "$(git -C "$base" config --get core.sshCommand 2>/dev/null)" ]; then
-    fetch_env+=("GIT_SSH_COMMAND=ssh -o BatchMode=yes -o ConnectTimeout=10")
-  fi
+  local fetch_env=()
+  no_prompt_env "$base"
   if ! env "${fetch_env[@]}" git -C "$base" fetch -q origin "$def" >/dev/null 2>&1; then
     printf "hopper: couldn't fetch origin/%s; starting from the local copy, which may be behind.\n" "$def" >&2
   fi

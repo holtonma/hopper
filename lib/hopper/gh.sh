@@ -66,6 +66,11 @@ Q_PROJECT='query HopperProject($owner: String!, $number: Int!, $cursor: String) 
                 repository { nameWithOwner }
                 labels(first: 100) { totalCount nodes { name } }
               }
+              ... on PullRequest {
+                number title url state
+                repository { nameWithOwner }
+                labels(first: 100) { totalCount nodes { name } }
+              }
             }
             priority: fieldValueByName(name: "Priority") {
               ... on ProjectV2ItemFieldSingleSelectValue { name }
@@ -83,8 +88,15 @@ Q_PROJECT='query HopperProject($owner: String!, $number: Int!, $cursor: String) 
   }
 }'
 
-Q_ISSUE_ID='query HopperIssueId($owner: String!, $name: String!, $number: Int!) {
-  repository(owner: $owner, name: $name) { issue(number: $number) { id } }
+# An issue or a pull request: they share one number space per repo.
+Q_ITEM_ID='query HopperItemId($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    issueOrPullRequest(number: $number) {
+      __typename
+      ... on Issue { id }
+      ... on PullRequest { id }
+    }
+  }
 }'
 
 M_CREATE_PROJECT='mutation HopperCreateProject($ownerId: ID!, $title: String!) {
@@ -157,9 +169,17 @@ gh_project_pages() { # OWNER NUMBER
   printf '%s\n' "$pages"
 }
 
-gh_issue_id() { # owner/repo NUMBER
-  gql "$Q_ISSUE_ID" -f owner="${1%%/*}" -f name="${1#*/}" -F number="$2" \
-    --jq '.data.repository.issue.id'
+# "Issue <id>" or "PullRequest <id>", or nothing when there is no such issue or PR.
+gh_item_id() { # owner/repo NUMBER
+  gql "$Q_ITEM_ID" -f owner="${1%%/*}" -f name="${1#*/}" -F number="$2" \
+    --jq '.data.repository.issueOrPullRequest | select(. != null) | "\(.__typename) \(.id)"'
+}
+
+# issue or pr, from GitHub. In $(), follow it with || exit.
+gh_item_kind() { # owner/repo NUMBER
+  local out
+  out="$(gh_item_id "$1" "$2")" && [ -n "$out" ] || return 1
+  case "$out" in PullRequest\ *) printf 'pr' ;; *) printf 'issue' ;; esac
 }
 
 gh_create_project() { gql "$M_CREATE_PROJECT" -f ownerId="$1" -f title="$2"; }
@@ -187,6 +207,8 @@ gh_update_options() { # FIELD OPTIONS-JSON
 
 gh_assign_me() { "$GH" issue edit "$2" -R "$1" --add-assignee @me >/dev/null; }
 gh_comment() { "$GH" issue comment "$2" -R "$1" --body "$3" >/dev/null; }
+gh_pr_assign_me() { "$GH" pr edit "$2" -R "$1" --add-assignee @me >/dev/null; }
+gh_pr_comment() { "$GH" pr comment "$2" -R "$1" --body "$3" >/dev/null; }
 
 # gh's own messages for these are shown only when the call fails.
 quiet_gh() {
@@ -209,7 +231,21 @@ gh_issue_view() { # owner/repo NUMBER
   "$GH" issue view "$2" -R "$1" --json number,title,url,state,body,labels,author,createdAt,comments
 }
 
+# "<headRefName> <isCrossRepository>" of a PR.
+gh_pr_head() { # owner/repo NUMBER
+  "$GH" pr view "$2" -R "$1" --json headRefName,isCrossRepository -q '"\(.headRefName) \(.isCrossRepository)"'
+}
+
+gh_pr_view() { # owner/repo NUMBER
+  "$GH" pr view "$2" -R "$1" --json number,title,url,state,body,labels,author,createdAt,comments,headRefName,baseRefName,isDraft,isCrossRepository,files
+}
+
 gh_open_issues() { # owner/repo -> numbers, one per line (every page; pull requests left out)
   "$GH" api --paginate "repos/$1/issues?state=open&per_page=100" \
     --jq '.[] | select(.pull_request == null) | .number'
+}
+
+gh_open_dependabot_prs() { # owner/repo -> numbers, one per line (every page)
+  "$GH" api --paginate "repos/$1/pulls?state=open&per_page=100" \
+    --jq '.[] | select(.user.login == "dependabot[bot]") | .number'
 }

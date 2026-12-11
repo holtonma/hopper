@@ -61,7 +61,7 @@ High  o/app#5  Old scheme  [Security, feature]  (Todo)'
   run "$HOPPER" list --all --limit 1 --json
   assert_success
   assert_equal "$(jq -c '.[0] | keys' <<<"$output")" \
-    '["labels","number","position","priority","queue","ref","repo","state","status","title","url"]'
+    '["kind","labels","number","position","priority","queue","ref","repo","state","status","title","url"]'
   assert_equal "$(jq -c '.[0] | [.ref, .number, .url]' <<<"$output")" \
     '["o/app#2",2,"https://github.com/o/app/issues/2"]'
 }

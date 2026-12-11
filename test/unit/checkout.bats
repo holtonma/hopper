@@ -243,3 +243,74 @@ title() { answer issue-view "$(jq -nc --arg t "$1" '{title: $t}')"; }
   assert_failure 1
   assert_output --regexp "couldn't create the worktree .*: .+"
 }
+
+# ---- worktree on a pull request ----------------------------------------------------------
+
+# origin gets a PR branch with one commit on top of main; gh says #7 is a PR on it.
+mkpr() { # [CROSS]
+  local w="$BATS_TEST_TMPDIR/seed"
+  git -C "$w" switch -q -c dependabot/bundler/rails
+  printf 'c\n' >"$w/c.txt"
+  git -C "$w" add c.txt
+  git -C "$w" commit -q -m bump
+  git -C "$w" push -q "$ORIGIN" dependabot/bundler/rails
+  answer HopperItemId '{"data":{"repository":{"issueOrPullRequest":{"__typename":"PullRequest","id":"PR_7"}}}}'
+  answer pr-view "$(jq -nc --argjson x "${1:-false}" '{headRefName: "dependabot/bundler/rails", isCrossRepository: $x}')"
+  title "Bump rails"
+  write_config "checkout.o/app=$HOME/git/app"
+}
+
+@test "worktree on a PR: on the PR's own branch, tracking origin, PR recorded" {
+  mkorigin
+  mkpr
+  run --separate-stderr "$HOPPER" worktree o/app#7
+  assert_success
+  [[ "$stderr" == *"on dependabot/bundler/rails, the branch of o/app#7"* ]]
+  assert_equal "$(git -C "$output" symbolic-ref --short HEAD)" dependabot/bundler/rails
+  assert_equal "$(git -C "$output" rev-parse HEAD)" "$(git -C "$ORIGIN" rev-parse dependabot/bundler/rails)"
+  assert_equal "$(git -C "$output" rev-parse --abbrev-ref '@{u}')" origin/dependabot/bundler/rails
+  assert_equal "$(field issue "$output")" '"o/app#7"'
+  assert_equal "$(field ok "$output")" false # not the default branch; the issue match is what counts
+}
+
+@test "worktree on a PR from a fork is refused; nothing is created" {
+  mkorigin
+  mkpr true
+  run "$HOPPER" worktree o/app#7
+  assert_failure 1
+  assert_output --partial "from a fork"
+  assert_equal "$(git -C "$HOME/git/app" worktree list | wc -l | tr -d ' ')" 1
+}
+
+@test "worktree on a PR reuses a local branch that is behind, and refuses one that is ahead" {
+  mkorigin
+  mkpr
+  local d="$HOME/git/app" p
+  git -C "$d" fetch -q origin
+  git -C "$d" branch -q dependabot/bundler/rails origin/main # behind origin's PR branch
+  run --separate-stderr "$HOPPER" worktree o/app#7
+  assert_success
+  p="$output"
+  assert_equal "$(git -C "$p" rev-parse HEAD)" "$(git -C "$ORIGIN" rev-parse dependabot/bundler/rails)"
+  # Now give the local branch a commit origin doesn't have.
+  git -C "$d" worktree remove --force "$p"
+  git -C "$d" switch -q dependabot/bundler/rails
+  printf 'mine\n' >"$d/mine.txt"
+  git -C "$d" add mine.txt
+  git -C "$d" commit -q -m mine
+  git -C "$d" switch -q main
+  run "$HOPPER" worktree o/app#7
+  assert_failure 1
+  assert_output --partial "has commits that aren't on origin"
+}
+
+@test "worktree on a PR whose branch is checked out elsewhere is refused" {
+  mkorigin
+  mkpr
+  local d="$HOME/git/app"
+  git -C "$d" fetch -q origin
+  git -C "$d" switch -q -c dependabot/bundler/rails origin/dependabot/bundler/rails
+  run "$HOPPER" worktree o/app#7
+  assert_failure 1
+  assert_output --partial "already checked out"
+}
