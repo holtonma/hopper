@@ -62,12 +62,12 @@ Q_PROJECT='query HopperProject($owner: String!, $number: Int!, $cursor: String) 
             content {
               __typename
               ... on Issue {
-                number title url state
+                id number title url state
                 repository { nameWithOwner }
                 labels(first: 100) { totalCount nodes { name } }
               }
               ... on PullRequest {
-                number title url state
+                id number title url state
                 repository { nameWithOwner }
                 labels(first: 100) { totalCount nodes { name } }
               }
@@ -295,6 +295,43 @@ gh_pr_renames() { # owner/repo NUMBER
 }
 
 gh_pr_diff() { "$GH" pr diff "$2" -R "$1"; } # owner/repo NUMBER
+
+# ---- lanes -------------------------------------------------------------------------------
+
+# Open, closed or merged PRs that would close an issue: the fields lane next and worktree
+# need. Only open ones are asked for.
+PR_REFS_FIELDS='closedByPullRequestsReferences(first: 10, includeClosedPrs: false) {
+      nodes { number url state isDraft isCrossRepository headRefName createdAt
+              repository { nameWithOwner } }
+    }'
+
+# Comments (newest 100, oldest first) of board items by their content IDs, and for issues
+# their open PRs. Sent with gql_json: the IDs are a JSON list.
+Q_LANE_ITEMS='query HopperLaneItems($ids: [ID!]!) {
+  nodes(ids: $ids) {
+    __typename
+    ... on Issue {
+      id
+      comments(last: 100) { nodes { body createdAt } }
+      '"$PR_REFS_FIELDS"'
+    }
+    ... on PullRequest {
+      id
+      comments(last: 100) { nodes { body createdAt } }
+    }
+  }
+}'
+
+Q_ISSUE_PRS='query HopperIssuePrs($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      '"$PR_REFS_FIELDS"'
+    }
+  }
+}'
+
+gh_lane_items() { gql_json "$Q_LANE_ITEMS" "$(jq -nc --argjson ids "$1" '{ids: $ids}')"; }  # IDS-JSON
+gh_issue_prs() { gql "$Q_ISSUE_PRS" -f owner="${1%%/*}" -f name="${1#*/}" -F number="$2"; } # owner/repo NUMBER
 
 # ---- departures (train assemble and depart) ----------------------------------------------
 

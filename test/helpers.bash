@@ -80,6 +80,7 @@ project_page() { # ITEMS [FIELDS] [HAS_NEXT] [CURSOR]
           id, isArchived: (.archived // false),
           content: (if .draft then {__typename: "DraftIssue"} else {
             __typename: (if .kind == "pr" then "PullRequest" else "Issue" end),
+            id: (.content_id // "C_\(.ref)"),
             number: (.ref | split("#")[1] | tonumber),
             title: (.title // "Issue \(.ref)"),
             url: "https://github.com/\(.ref | split("#")[0])/\(if .kind == "pr" then "pull" else "issues" end)/\(.ref | split("#")[1])",

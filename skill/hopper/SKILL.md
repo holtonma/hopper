@@ -158,6 +158,8 @@ In a repo the owner made a conductor repo, finished PRs ship in trains (see
   car: ready, or its reasons.
 - "Stop the trains": `hopper train stop owner/repo --reason "<why>"` (`--all` for every
   repo). Any session may stop them.
+- "What would a lane take next": `hopper lane next owner/repo --json` (read-only). Lanes
+  themselves claim with `--claim`; don't claim for a lane by hand.
 - Never run `hopper train start`, `enable` or `disable`, and never touch hopper's trains
   folder or rex-pair's review records: tell the owner to run the command themselves (in a
   terminal, or with `!`). A merge, a push to the default branch or a deploy in such a repo
