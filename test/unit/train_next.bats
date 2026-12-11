@@ -35,3 +35,12 @@ opening() { # SETTINGS-EDIT LOCAL-TIME -> next opening, local
   run opening '.windows.blackouts = [{"from": "2026-12-01T00:00", "to": "2027-01-30T00:00"}]' '2026-12-09 10:00'
   assert_output ''
 }
+
+@test "epoch_at: whole minutes, the same every call (regression: BSD date filled in the seconds)" {
+  run bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_train.sh"; . "$1/lib/hopper/cmd_depart.sh"
+    a="$(epoch_at "2026-12-11 15:00" America/New_York)"; sleep 1.1
+    b="$(epoch_at "2026-12-11 15:00" America/New_York)"
+    [ "$a" = "$b" ] && [ $((a % 60)) -eq 0 ] && echo "$a"' _ "$REPO_ROOT"
+  assert_success
+  assert_output 1797019200
+}

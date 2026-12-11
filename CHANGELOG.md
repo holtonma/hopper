@@ -32,6 +32,10 @@
   for every repo and records the owner's answers. `hopper status REF needs-you` records a
   `parked` event, `done` an `in-review` event, and `train stop` a `stopped` event; a log that
   can't be written never fails the command.
+- `hopper wake` (#17): sessions stopped at a usage limit are resumed after the reset.
+  `wake register` records a Rex pane, `wake run` (every 5 minutes from a launchd agent that
+  `wake install` writes) notes the limit and sends `continue` once it has reset, with
+  `paused` and `resumed` events for the desk.
 - `hopper COMMAND --help` for an unknown command exits 2 instead of printing the full usage.
 - `hopper queue add --front REF...` puts items first in the queue (#17).
 - Lane selection (#21): `hopper lane next OWNER/REPO [--claim]` picks a lane's next item
@@ -63,6 +67,8 @@
 
 - `exclusions.dependabot_major: false` in `.hopper/conductor.json` was ignored, so major
   Dependabot bumps always parked (#17).
+- On macOS, a deploy window's next opening could be off by up to a minute: the time was
+  read with the current second filled in (#17).
 
 ### Changed
 

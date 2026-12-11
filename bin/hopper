@@ -38,6 +38,8 @@ unset _p _t
 . "$LIB_DIR/cmd_depart.sh"
 # shellcheck source=../lib/hopper/events.sh
 . "$LIB_DIR/events.sh"
+# shellcheck source=../lib/hopper/cmd_wake.sh
+. "$LIB_DIR/cmd_wake.sh"
 # shellcheck source=../lib/hopper/guard.sh
 . "$LIB_DIR/guard.sh"
 
@@ -117,6 +119,13 @@ Usage:
                                                 needed: open the /conductor session there
   hopper train statusline                       one line for Claude Code's status line, from
                                                 local state (reads its JSON on stdin)
+  Resuming after usage limits (needs Rex):
+  hopper wake register --role lane|conductor|desk [--block ID]
+                                                resume this pane after a usage limit resets
+  hopper wake unregister [--block ID] | list [--json]
+                                                stop resuming a pane; the registered panes
+  hopper wake run                               one pass: note limits, send continue after resets
+  hopper wake install [--dry-run] | uninstall   a launchd agent running wake run every 5 minutes
   hopper events [--since N] [--wait SECS] [--repo O/R] [--kind K,K] [--as desk] [--json]
                                                 the events log, for the conductor and the desk;
                                                 --end prints the cursor, --desk-alive checks
@@ -167,9 +176,10 @@ main() {
     install-skill) cmd_install_skill "$@" ;;
     train) cmd_train "$@" ;;   # before need_basics: the guard must never fail open
     events) cmd_events "$@" ;; # local only: never needs gh
+    wake) cmd_wake "$@" ;;     # local only, and run by launchd: never needs gh
   esac
   case "$cmd" in
-    review-id | where | install-skill | train | events) return 0 ;;
+    review-id | where | install-skill | train | events | wake) return 0 ;;
   esac
   need_basics
   case "$cmd" in
