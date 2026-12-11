@@ -28,6 +28,11 @@
   `/hopper:conductor` skill, which runs one repo's trains unattended. `hopper train worktree`
   prints the release worktree to open it in, and `hopper train statusline` is a status line.
   `install-skill` records hopper's path in the config for the plugin.
+- The owner's desk (#17): the `/hopper:desk` skill pushes hopper events to the owner's phone
+  for every repo and records the owner's answers. `hopper status REF needs-you` records a
+  `parked` event, `done` an `in-review` event, and `train stop` a `stopped` event; a log that
+  can't be written never fails the command.
+- `hopper COMMAND --help` for an unknown command exits 2 instead of printing the full usage.
 - `hopper queue add --front REF...` puts items first in the queue (#17).
 - Lane selection (#21): `hopper lane next OWNER/REPO [--claim]` picks a lane's next item
   (bumped cars, the queue, `ready-for-claude`, then priority; skips `needs-owner`,

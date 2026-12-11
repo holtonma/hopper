@@ -342,6 +342,27 @@ In an enabled repo it prints, from local state only:
 `trains o/app: 3 ready · next 14:00 · last ✓ 11:02 · 2/10 today · lanes 1.8/h` (lane speed
 is `in-review` events over the last 24 hours).
 
+### The owner's desk
+
+One `/hopper:desk` session watches every repo, so a quiet repo costs nothing. It waits on
+`hopper events --wait 3600 --as desk`, pushes each new event to the owner's phone, and
+records the owner's answers. While it runs, conductors leave the pushes to it.
+
+| Event | Written by |
+|---|---|
+| `parked` | `hopper status REF needs-you` (the comment's first 200 characters) |
+| `in-review` | `hopper done` (lane speed in the status line; not pushed) |
+| `stopped` | `hopper train stop`, and depart when a train fails after deploying |
+| `assembled`, `shipped`, `bumped`, `abandoned`, `reverted`, `revert-failed`, `post-deploy-failed` | `train assemble`, `train depart`, `train bump` |
+
+An event that can't be written never fails the command; it is a note on stderr.
+`notify.push: false` in a repo's settings keeps its train events off the phone (the desk still
+lists them).
+
+When the owner answers a parked item in the desk (from the phone, over Remote Control), the
+desk runs `hopper status REF todo --comment "Owner answer: …"` and `hopper queue add REF`, so
+the next lane that takes it reads the answer.
+
 ### `hopper train next`
 
 One action, decided in this order:
