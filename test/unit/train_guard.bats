@@ -294,3 +294,16 @@ EOF
   allowed "$APP" 'gh api -X PUT repos/o/app/contents/x.rb -f branch=feature -f message=m -f content=Yg=='
   allowed "$APP" 'gh api repos/o/app/contents/.hopper/conductor.json'
 }
+
+@test "guard: shell options before -c, \$XDG_STATE_HOME by name, GraphQL deleteRef (audit 2)" {
+  blocked "$APP" 'bash --norc -c "git push origin main"'
+  blocked "$APP" 'bash -o pipefail -c "gh pr merge 5 -R o/app"'
+  export XDG_STATE_HOME="$HOME/elsewhere"
+  mkdir -p "$XDG_STATE_HOME/hopper/trains/o/app"
+  printf 'main\n' >"$XDG_STATE_HOME/hopper/trains/o/app/enabled"
+  # shellcheck disable=SC2016 # the variable's name, unexpanded, is the point
+  blocked "$HOME/plain" 'rm -rf "$XDG_STATE_HOME/hopper"'
+  # shellcheck disable=SC2016
+  blocked "$HOME/plain" 'rm -rf "${XDG_STATE_HOME}/hopper"'
+  blocked "$OTHER" "gh api graphql -f query='mutation{deleteRef(input:{refId:\"x\"}){clientMutationId}}'"
+}

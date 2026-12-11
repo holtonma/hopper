@@ -39,7 +39,7 @@ guard_prefilter() { # RAW
   local raw="$1" low w f line esc
   low="$(printf '%s' "$raw" | tr '[:upper:]' '[:lower:]')"
   for w in push merge deploy 'hopper train' 'hopper_' 'hopper/trains' 'trains/' stop-all \
-    git/refs contents/ updateref createcommitonbranch .local \
+    git/refs contents/ updateref createcommitonbranch deleteref xdg_state_home .local \
     '.local/state' rex-pair-reviews update-ref symbolic-ref; do
     case "$low" in *"$w"*) return 0 ;; esac
   done
@@ -644,11 +644,13 @@ inner_command() {
     bash | sh | zsh | dash | ksh)
       while [ "$i" -lt "${#W[@]}" ]; do
         case "${W[$i]}" in
+          --*) ;;
+          -o | +o | -O | +O) i=$((i + 1)) ;;
           -*c*)
             printf '%s' "${W[$((i + 1))]:-}"
             return 0
             ;;
-          -*) ;;
+          -* | +*) ;;
           *) return 1 ;;
         esac
         i=$((i + 1))
@@ -887,7 +889,7 @@ check_gh() { # DIR
         j=$((j + 1))
       done
       if [ "$path" = graphql ]; then
-        case "$text" in *mutation*merge* | *mutation*updateref* | *mutation*createcommitonbranch*)
+        case "$text" in *mutation*merge* | *mutation*updateref* | *mutation*createcommitonbranch* | *mutation*deleteref*)
           printf 'merging through the GitHub API is blocked while release trains are on; use hopper train depart.'
           return 1
           ;;
