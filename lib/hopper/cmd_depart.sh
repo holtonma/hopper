@@ -241,6 +241,37 @@ not be this car's fault. $(jq -r .pr <<<"$car") is merged and reverted, so it ca
   fi
 }
 
+# The release worktree beside CHECKOUT (<checkout>-train): reused when clean, else created
+# detached. Prints its path. Trains are built there, and the conductor session runs there so
+# rex-pair's audit of the train reads the release branch.
+release_worktree() { # CHECKOUT
+  local wt="$1-train"
+  if [ -e "$wt" ]; then
+    git -C "$wt" rev-parse --git-dir >/dev/null 2>&1 || die "$wt exists and isn't a git worktree; move it away."
+    [ -z "$(git -C "$wt" status --porcelain 2>/dev/null)" ] || die "the release worktree $wt has uncommitted changes; clean it first."
+  else
+    git -C "$1" worktree add -q --detach "$wt" >/dev/null 2>&1 || die "git couldn't create the release worktree $wt."
+  fi
+  printf '%s\n' "$wt"
+}
+
+cmd_train_worktree() {
+  local repo="" co
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -*) usage_error "unknown option for train worktree: $1" ;;
+      *)
+        [ -z "$repo" ] || usage_error "train worktree takes one owner/repo."
+        repo="$1"
+        shift
+        ;;
+    esac
+  done
+  repo_or_current worktree "$repo"
+  co="$(find_checkout "$REPO_ARG" 2>/dev/null)" || die "no local checkout of $REPO_ARG; clone it first."
+  release_worktree "$co" || exit
+}
+
 # ---- CI -----------------------------------------------------------------------------------
 
 # "green", "pending" or "failed: <why>" for a PR state (gh_pull_state) and required checks.
@@ -446,12 +477,7 @@ cmd_train_assemble() {
   # The release worktree, beside the checkout.
   local fetch_env=()
   no_prompt_env "$co"
-  if [ -e "$wt" ]; then
-    git -C "$wt" rev-parse --git-dir >/dev/null 2>&1 || die "$wt exists and isn't a git worktree; move it away."
-    [ -z "$(git -C "$wt" status --porcelain 2>/dev/null)" ] || die "the release worktree $wt has uncommitted changes; clean it first."
-  else
-    git -C "$co" worktree add -q --detach "$wt" >/dev/null 2>&1 || die "git couldn't create the release worktree $wt."
-  fi
+  release_worktree "$co" >/dev/null || exit
   # shellcheck disable=SC2046 # branch names, one per word
   env "${fetch_env[@]}" git -C "$wt" fetch -q origin "$def" $(jq -r '.[].head_branch' <<<"$cars") >>"$log" 2>&1 ||
     die "couldn't fetch $repo's branches; check your network and access."
@@ -992,6 +1018,8 @@ cmd_train_next() {
   repo="$REPO_ARG"
   local out
   out="$(train_next_json "$repo")" || exit
+  # For the status line. Only into a repo dir that exists (an enabled repo has one).
+  [ ! -d "$(repo_dir "$repo")" ] || printf '%s\n' "$out" | publish "$(repo_dir "$repo")/next.json" 2>/dev/null || true
   if [ "$json" = true ]; then
     printf '%s\n' "$out"
   else
@@ -1138,7 +1166,7 @@ cmd_train_status() {
   local repos="" f cur
   if [ -n "$repo" ]; then
     repos="$repo"
-  elif [ "$all" = true ] || ! cur="$(origin_repo "$(git remote get-url origin 2>/dev/null)")"; then
+  elif [ "$all" = true ] || ! cur="$(origin_repo "$(git config --get remote.origin.url 2>/dev/null)")"; then
     for f in "$(trains_dir)"/*/*/enabled; do
       [ -f "$f" ] || continue
       f="${f%/enabled}"
@@ -1299,4 +1327,51 @@ cmd_train_bump() {
   bump_car "$repo" "$id" "$car" "$reason" "$notify"
   state_edit "$repo" "$id" '.bumped += [{pr: $c.pr, item: $c.item, reason: $r}]' --argjson c "$car" --arg r "$reason"
   say "bumped $repo#$pr from train $id"
+}
+
+# ---- the status line ---------------------------------------------------------------------
+
+# One line for Claude Code's status line, from local state only (no gh): the repo of the
+# session's folder, when it is enabled. Reads Claude Code's status-line JSON on stdin.
+cmd_train_statusline() {
+  local in dir repo st tz line
+  in="$(cat)"
+  dir="$(jq -r '.workspace.current_dir // .cwd // empty' <<<"$in" 2>/dev/null)" || dir=""
+  [ -n "$dir" ] || dir="$PWD"
+  repo="$(origin_repo "$(git -C "$dir" config --get remote.origin.url 2>/dev/null)")" || return 0
+  repo="$(lower "$repo")"
+  [ -f "$(repo_dir "$repo")/enabled" ] || return 0
+  st="$(repo_status_json "$repo")"
+  tz="$(jq -r '.windows.timezone // "UTC"' "$(repo_dir "$repo")/settings.json" 2>/dev/null)" || tz=UTC
+  line="trains $repo: "
+  if [ "$(jq -r '.stopped != null' <<<"$st")" = true ]; then
+    line="${line}STOPPED"
+  else
+    line="$line$(jq -r '.ready // "?"' <<<"$st") ready"
+  fi
+  local next until open last lw when
+  open="$(jq -r '.open_train | if . then "train \(.id) \(.phase)" else empty end' <<<"$st")"
+  if [ -n "$open" ]; then
+    line="$line · $open"
+  else
+    next="$(cat "$(repo_dir "$repo")/next.json" 2>/dev/null)" || next=""
+    until="$(jq -r '.until // empty' <<<"$next" 2>/dev/null)" || until=""
+    [ -z "$until" ] || [ "$until" -le "$(now)" ] || line="$line · next $(date_at "$until" "$tz" '%H:%M')"
+  fi
+  last="$(jq -c '.last_train // empty' <<<"$st")"
+  if [ -n "$last" ]; then
+    lw="$(jq -r 'if .status == "shipped" then "✓" elif .status == "abandoned" then "–" else "✗" end' <<<"$last")"
+    when="$(jq -r '.when // empty | fromdateiso8601? // empty' <<<"$last")"
+    line="$line · last $lw${when:+ $(date_at "$when" "$tz" '%H:%M')}"
+  fi
+  [ "$(jq -r .today <<<"$st")" = null ] || line="$line · $(jq -r '"\(.today)/\(.budget)"' <<<"$st") today"
+  local f n
+  f="$(events_file)"
+  if [ -f "$f" ]; then
+    n="$(jq -R --arg r "$repo" --argjson since "$(($(now) - 86400))" '
+      fromjson? | select(.kind == "in-review" and .repo == $r)
+      | select(((.time | fromdateiso8601?) // 0) >= $since)' "$f" 2>/dev/null | grep -c '"kind"')" || n=0
+    [ "$n" -eq 0 ] || line="$line · lanes $(awk -v n="$n" 'BEGIN { printf "%.1f", n / 24 }')/h"
+  fi
+  printf '%s\n' "$line"
 }

@@ -184,3 +184,15 @@ project=5'
   run "$HOPPER" frob
   assert_failure 2
 }
+
+@test "install-skill records hopper's path as bin= for the plugin's guard, keeping other lines" {
+  mkdir -p "$XDG_CONFIG_HOME/hopper"
+  printf 'owner=o\nbin=/old/hopper\nproject=1\n' >"$XDG_CONFIG_HOME/hopper/config"
+  run "$HOPPER" install-skill
+  assert_success
+  run "$HOPPER" install-skill
+  assert_success
+  assert_equal "$(cat "$XDG_CONFIG_HOME/hopper/config")" "owner=o
+project=1
+bin=$(cd -P "$REPO_ROOT" && pwd -P)/bin/hopper"
+}

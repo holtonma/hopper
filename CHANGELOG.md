@@ -23,6 +23,11 @@
   `trains.bump_after_failed`.
   `train assemble` also sends back to their lanes the cars whose required CI failed, so
   they don't sit In review forever.
+- The hopper plugin and the conductor (#17): `/plugin marketplace add holtonma/hopper` gives
+  the guard hook (it never fails open), a session-start line per enabled repo, and the
+  `/hopper:conductor` skill, which runs one repo's trains unattended. `hopper train worktree`
+  prints the release worktree to open it in, and `hopper train statusline` is a status line.
+  `install-skill` records hopper's path in the config for the plugin.
 - `hopper queue add --front REF...` puts items first in the queue (#17).
 - Lane selection (#21): `hopper lane next OWNER/REPO [--claim]` picks a lane's next item
   (bumped cars, the queue, `ready-for-claude`, then priority; skips `needs-owner`,

@@ -1,0 +1,7 @@
+{
+  "name": "hopper",
+  "description": "Release trains for hopper: the guard hook, a session-start summary, and the /conductor skill that assembles, reviews and departs trains.",
+  "author": {"name": "holtonma"},
+  "homepage": "https://github.com/holtonma/hopper",
+  "license": "MIT"
+}

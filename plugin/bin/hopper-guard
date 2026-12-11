@@ -1,0 +1,47 @@
+#!/bin/bash
+# The hopper plugin's hooks. With no argument: the release-train guard (a PreToolUse hook),
+# which runs `hopper train guard`. With --session-start: one line per enabled repo.
+#
+# hopper is found by HOPPER_BIN, then the `bin=` line of hopper's config (written by
+# `hopper install-skill`), then PATH. With no hopper the guard blocks (exit 2): it never
+# lets a command through unchecked.
+set -u
+
+find_hopper() {
+  local f line b
+  if [ -n "${HOPPER_BIN:-}" ]; then
+    printf '%s' "$HOPPER_BIN"
+    return 0
+  fi
+  f="${XDG_CONFIG_HOME:-$HOME/.config}/hopper/config"
+  if [ -f "$f" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in bin=*) b="${line#bin=}" ;; esac
+    done <"$f"
+    if [ -n "${b:-}" ] && [ -x "$b" ]; then
+      printf '%s' "$b"
+      return 0
+    fi
+  fi
+  command -v hopper
+}
+
+case "${1:-}" in
+  --session-start)
+    h="$(find_hopper)" && [ -x "$h" ] || exit 0
+    "$h" train status --all 2>/dev/null
+    exit 0
+    ;;
+  '')
+    h="$(find_hopper)" || h=""
+    if [ -z "$h" ] || [ ! -x "$h" ]; then
+      echo "hopper isn't installed, so the release-train guard can't run; install hopper or disable the hopper plugin." >&2
+      exit 2
+    fi
+    exec "$h" train guard
+    ;;
+  *)
+    echo "usage: hopper-guard [--session-start]" >&2
+    exit 2
+    ;;
+esac

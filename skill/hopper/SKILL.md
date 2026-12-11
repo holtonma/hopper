@@ -156,6 +156,14 @@ In a repo the owner made a conductor repo, finished PRs ship in trains (see
 - "How are the trains", "what's ready to ship": `hopper train check owner/repo --json`. Say
   whether the gate is ok (or why not: stopped, window closed, settings), then one line per
   car: ready, or its reasons.
+- "How are the trains doing" across repos: `hopper train status --all --json`, one line per
+  repo (stopped or running, ready cars, the open train, the last train, trains today).
+- "Show the last train": `hopper train report owner/repo`.
+- "Only 3 trains today for o/app": `hopper train budget o/app 3` (it can only go down;
+  `--clear` ends it).
+- "Run the trains for o/app": that's the conductor. Tell the user to open it in the release
+  worktree: `rex-pair open "$(hopper train worktree o/app)" --name conductor-app --
+  "/hopper:conductor o/app"` (the hopper plugin provides `/hopper:conductor`).
 - "Stop the trains": `hopper train stop owner/repo --reason "<why>"` (`--all` for every
   repo). Any session may stop them.
 - "What would a lane take next": `hopper lane next owner/repo --json` (read-only). Lanes

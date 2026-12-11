@@ -153,6 +153,9 @@ cmd_install_skill() {
   done
   src="$HOPPER_HOME/skill/hopper"
   [ -f "$src/SKILL.md" ] || die "the skill isn't in this install: $src/SKILL.md is missing."
+  # The hopper plugin's guard finds hopper here when it isn't on the session's PATH.
+  config_set bin "$HOPPER_HOME/bin/hopper" ||
+    printf "hopper: couldn't record hopper's path in %s; the plugin's guard will look on PATH.\n" "$(config_file)" >&2
   skills="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills"
   dest="$skills/hopper"
   if [ -L "$dest" ]; then

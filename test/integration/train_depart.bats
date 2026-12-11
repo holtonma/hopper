@@ -654,10 +654,12 @@ EOF
   cars_ab
   assemble
   : >"$MOCK_GH_LOG"
+  mkdir -p "$STATE/o/web"
+  printf 'main\n' >"$STATE/o/web/enabled" # so falling back to --all would show two
   cd "$HOME/git/app"
   run --separate-stderr "$HOPPER" train status --json
   assert_success
-  assert_equal "$(jq -r '.[0].repo' <<<"$output")" o/app
+  assert_equal "$(jq -c 'map(.repo)' <<<"$output")" '["o/app"]'
   [ ! -s "$MOCK_GH_LOG" ] || false
 }
 
@@ -747,4 +749,65 @@ EOF
   grep -qx 'arg=item=I1' "$MOCK_GH_LOG"
   run ! grep -qx 'arg=item=I2' "$MOCK_GH_LOG"
   run ! grep -qx 'arg=item=I3' "$MOCK_GH_LOG"
+}
+
+# ---- PR 2: the release worktree and the status line ------------------------------------
+
+@test "worktree: made beside the checkout, then reused; a dirty one is refused" {
+  local wt
+  wt="$(cd -P "$HOME/git" && pwd -P)/app-train"
+  run "$HOPPER" train worktree o/app
+  assert_success
+  assert_output "$wt"
+  git -C "$HOME/git/app-train" rev-parse --git-dir >/dev/null
+  run "$HOPPER" train worktree o/app
+  assert_success
+  : >"$HOME/git/app-train/junk"
+  run "$HOPPER" train worktree o/app
+  assert_failure 1
+  assert_output --partial "has uncommitted changes"
+  rm "$HOME/git/app-train/junk"
+  # assemble uses the same worktree.
+  cars_ab
+  assemble
+  assert_success
+  assert_equal "$(cd -P "$(jq -r .worktree <<<"$output")" && pwd -P)" "$wt"
+}
+
+@test "statusline: ready, next, last train, today and lane speed, from local state only" {
+  statusline() { jq -nc --arg d "$1" '{workspace: {current_dir: $d}}' | "$HOPPER" train statusline; }
+  run statusline "$HOME/git/app"
+  assert_success
+  assert_output 'trains o/app: ? ready'
+  cars_ab
+  run --separate-stderr "$HOPPER" train next o/app --json
+  assemble
+  depart
+  assert_success
+  local ev="$XDG_STATE_HOME/hopper/events.jsonl" t
+  t="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  for _ in 1 2 3; do
+    jq -nc --arg t "$t" '{time: $t, kind: "in-review", repo: "o/app", ref: "o/app#9", text: "x"}' >>"$ev"
+  done
+  jq -nc '{time: "2000-01-01T00:00:00Z", kind: "in-review", repo: "o/app", ref: "o/app#8", text: "old"}' >>"$ev"
+  : >"$MOCK_GH_LOG"
+  run statusline "$HOME/git/app"
+  assert_success
+  [[ "$output" =~ ^trains\ o/app:\ 2\ ready\ ·\ last\ ✓\ [0-9]{2}:[0-9]{2}\ ·\ 1/10\ today\ ·\ lanes\ 0\.1/h$ ]] || false
+  [ ! -s "$MOCK_GH_LOG" ] || false
+  "$HOPPER" train stop o/app --reason x
+  run statusline "$HOME/git/app"
+  [[ "$output" == "trains o/app: STOPPED · "* ]] || false
+  # Not an enabled repo, or not a repo: nothing.
+  run statusline "$HOME"
+  assert_success
+  assert_output ''
+}
+
+@test "next: the decision is kept for the status line, with its time" {
+  answer HopperCars '{"data": {"repository": {"defaultBranchRef": {"name": "main"}, "pullRequests": {"nodes": []}}}}'
+  run --separate-stderr "$HOPPER" train next o/app --json
+  assert_success
+  run bash -c 'jq -nc --arg d "$1" "{workspace: {current_dir: \$d}}" | "$2" train statusline' _ "$HOME/git/app" "$HOPPER"
+  [[ "$output" == *" · next "[0-9][0-9]:[0-9][0-9]* ]] || false
 }
