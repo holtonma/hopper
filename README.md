@@ -148,8 +148,9 @@ Dependabot PRs). For repos that ship continuously, hopper has the safety floor f
 trains: a committed `.hopper/conductor.json` (`hopper train validate`), a departure gate that
 checks each PR against rex-pair's own review records, CI and exclusions (`hopper train
 check`), a kill switch (`hopper train stop`), and a Claude Code hook (`hopper train guard`)
-so nothing merges, pushes to the default branch or deploys outside a train. See
-[docs/conductor.md](docs/conductor.md).
+so nothing merges, pushes to the default branch or deploys outside a train. rex-pair lanes
+pick their next item with `hopper lane next OWNER/REPO --claim` and read their settings with
+`hopper train settings`. See [docs/conductor.md](docs/conductor.md).
 
 ## Development
 

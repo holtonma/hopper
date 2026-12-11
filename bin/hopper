@@ -30,6 +30,8 @@ unset _p _t
 . "$LIB_DIR/cmd_checkout.sh"
 # shellcheck source=../lib/hopper/cmd_setup.sh
 . "$LIB_DIR/cmd_setup.sh"
+# shellcheck source=../lib/hopper/cmd_lane.sh
+. "$LIB_DIR/cmd_lane.sh"
 # shellcheck source=../lib/hopper/cmd_train.sh
 . "$LIB_DIR/cmd_train.sh"
 # shellcheck source=../lib/hopper/guard.sh
@@ -59,7 +61,8 @@ Usage:
   hopper checkout-state [DIR] [--json]          is DIR (default .) a clean place to start:
                                                 default branch, nothing uncommitted or unpushed
   hopper worktree REF [--dir DIR]               a fresh worktree for the issue beside the
-                                                checkout, on a new branch from origin's default
+                                                checkout, on a new branch from origin's default;
+                                                a PR, or an issue with an open PR, on its branch
 
   hopper add REF... [--priority P0..P3]         add issues (new ones start as Todo)
   hopper add --repo OWNER/REPO --open           add every open issue of a repo
@@ -80,6 +83,8 @@ Usage:
   Release trains (see docs/conductor.md):
   hopper train validate [FILE] [--json]         check a .hopper/conductor.json, offline
   hopper train window FILE --at EPOCH           is the deploy window open at that time
+  hopper train settings [OWNER/REPO] [--json]   the validated .hopper/conductor.json on the
+                                                default branch (lanes: count, reviewer, fallback)
   hopper train check [OWNER/REPO] [--json]      may a train depart, and which cars are ready
                                                 (exit 0 ready, 1 refused, 3 nothing ready)
   hopper train stop (OWNER/REPO | --all) [--reason TEXT]
@@ -87,6 +92,12 @@ Usage:
   hopper train start (OWNER/REPO | --all)       let departures resume (the owner only)
   hopper train enable | disable OWNER/REPO      turn a repo's trains on or off (the owner only)
   hopper train guard                            the PreToolUse hook (reads its JSON on stdin)
+
+  Lanes (rex-pair sessions that keep picking items; see docs/conductor.md):
+  hopper lane next OWNER/REPO [--claim] [--json]
+                                                the next item for a lane: bumped cars, the
+                                                queue, ready-for-claude, then priority; --claim
+                                                claims it under a lock so lanes never collide
 
   hopper --version | --help | COMMAND --help
 
@@ -148,6 +159,7 @@ main() {
     status) cmd_status "$@" ;;
     done) cmd_done "$@" ;;
     shipped) cmd_shipped "$@" ;;
+    lane) cmd_lane "$@" ;;
     *) usage_error "unknown command: $cmd (see hopper --help)" ;;
   esac
 }

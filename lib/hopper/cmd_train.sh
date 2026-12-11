@@ -25,6 +25,10 @@ cmd_train() {
       need_basics
       cmd_train_check "$@"
       ;;
+    settings)
+      need_basics
+      cmd_train_settings "$@"
+      ;;
     '' | --help | -h) cmd_help train ;;
     *) usage_error "unknown train command: $sub (see hopper train --help)" ;;
   esac
@@ -208,6 +212,48 @@ cmd_train_validate() {
     printf '%s\n' "$errs"
   fi
   [ -z "$errs" ] || exit 1
+}
+
+# ---- settings, as committed -------------------------------------------------------------
+# The validated settings from the default branch on GitHub, for rex-pair's lanes.
+cmd_train_settings() {
+  local repo="" json=false branch errs
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --json) json=true ;;
+      -*) usage_error "unknown option for train settings: $1" ;;
+      *)
+        [ -z "$repo" ] || usage_error "train settings takes one owner/repo."
+        repo="$1"
+        ;;
+    esac
+    shift
+  done
+  if [ -z "$repo" ]; then
+    resolve_current_repo || usage_error "not in a GitHub repo; give it: hopper train settings OWNER/REPO"
+    repo="$CURRENT_REPO"
+  fi
+  valid_repo "$repo" || usage_error "train settings takes owner/repo: $repo"
+  branch="$(gh_default_branch "$repo")" && [ -n "$branch" ] ||
+    die "can't read $repo's default branch. Check the repo name and gh auth status."
+  fetch_settings "$repo" "$branch"
+  case "$SETTINGS_FETCH" in
+    missing) die "$repo has no $SETTINGS_PATH on $branch. Write one; see docs/conductor.md." ;;
+    failed) die "can't read $SETTINGS_PATH from $repo. Check gh auth status and try again." ;;
+  esac
+  errs="$(settings_errors "$SETTINGS_TEXT")"
+  if [ -n "$errs" ]; then
+    printf '%s\n' "$errs" >&2
+    die "the settings on $repo's $branch aren't valid; fix them and commit."
+  fi
+  if [ "$json" = true ]; then
+    jq --arg repo "$repo" --arg branch "$branch" '{repo: $repo, branch: $branch, settings: .}' <<<"$SETTINGS_TEXT"
+  else
+    jq -r --arg repo "$repo" --arg branch "$branch" '
+      "\($repo) (\($branch)): valid; lanes \(.lanes.count), reviewer \(.lanes.reviewer)"
+      + (if (.lanes.fallback // []) | length > 0 then ", fallback \(.lanes.fallback | join(", "))" else "" end)
+    ' <<<"$SETTINGS_TEXT"
+  fi
 }
 
 # ---- deploy window ---------------------------------------------------------------------

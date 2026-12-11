@@ -8,7 +8,9 @@ fed by rex-pair lanes that work hopper items (holtonma/rex-pair#42).
 This page covers what hopper already does, the part the rest builds on:
 
 - PRs as hopper items, so Dependabot PRs can be cars;
-- the settings file, `.hopper/conductor.json`, and `hopper train validate`;
+- the settings file, `.hopper/conductor.json`, `hopper train validate` and
+  `hopper train settings`;
+- `hopper lane next`: which item a lane takes next, claimed under a lock;
 - `hopper train check`: which cars are ready, checked against rex-pair's own review records;
 - the registry of conductor repos and the kill switch;
 - `hopper train guard`: a Claude Code hook so nothing merges, pushes to the default branch
@@ -24,7 +26,10 @@ Nothing here merges or deploys.
 work on PRs too; they never close or reopen one (a PR closes by merging). `brief` on a PR
 shows its head and base branches and its changed files. `worktree` on a PR checks out the
 PR's own head branch, so what the lane audits is exactly the PR head; PRs from forks are
-refused.
+refused. `worktree` on an issue that has an open PR (one that would close it, in the same
+repo, not from a fork; the newest if there are several) checks out that PR's branch too, so
+a lane fixing a bumped car works on its own PR instead of opening a second one. If GitHub
+can't say whether there is such a PR, `worktree` stops rather than guess.
 
 ## The settings file
 
@@ -88,6 +93,52 @@ default branch, never from a working tree, so a car can't change the rules it is
 
 `hopper train window FILE --at EPOCH` prints `open` or `closed: <reason>` for a moment in
 time. It's for tests and for trying out a window; `train check` always uses the real clock.
+
+`hopper train settings [OWNER/REPO] [--json]` reads the file from the default branch on
+GitHub and validates it: `--json` gives `{repo, branch, settings}`, so rex-pair can read
+`lanes`. Missing, unreadable or invalid settings exit 1. It doesn't need the repo enabled.
+
+## Lanes: which item next
+
+A lane is a rex-pair greenlight session that keeps taking items in one repo
+(holtonma/rex-pair#42). `hopper lane next OWNER/REPO [--claim] [--json]` picks its next one.
+
+Candidates are the repo's items in **Todo** (In progress means another lane or person has
+it), without the labels `needs-owner`, `owner-task`, `store-release` or `wontfix`. In order:
+
+1. **bumped**: the newest comment's first line starts `Train bump:` (the queued ones first);
+2. **the queue**, in queue order;
+3. the label `ready-for-claude`;
+4. everything else, in hopper priority.
+
+`--json` gives the item (`ref`, `kind`, `title`, `labels`, `priority`, `status`, `queue`, ...)
+and:
+
+| Field | What it is |
+|---|---|
+| `why` | `bump`, `queue`, `ready-for-claude` or `priority` |
+| `bump` | the `Train bump:` comment, `{at, body}`, or null |
+| `prep` | the newest Duet prep, `{at, verdict, planned_at, supersedes}`, or null |
+| `owner_answers` | `[{at, body}]`, oldest first |
+| `pr` | for an issue, its open PR `{ref, number, url, head_branch, draft}`, or null |
+| `claimed` | true with `--claim` |
+
+A **Duet prep** is a comment whose first line is exactly `Duet prep:` or `Duet prep
+(supersedes the one from YYYY-MM-DD):`; the newest wins. Its verdict is a `Verdict:` line
+in it, else the `ready-for-claude` or `needs-owner` label. `planned_at` is the SHA on its
+`Planned at:` line. A prep only orders and informs; an item without one is still taken.
+
+Comments whose first line starts `Duet prep`, `Lane park:`, `Train bump:` or `Train
+revert:`, and hopper's own `Implemented in` and `Shipped` notes, are machine comments and
+never owner answers. An owner answer is a comment starting `Owner answer:`, or, when there
+is a prep, any other comment after it. Comments are compared by their order, not their
+times, and the newest 100 are read.
+
+`--claim` takes a lock in `~/.local/state/hopper/lanes/` (or `$XDG_STATE_HOME`), reads the
+board inside it, claims the item (In progress, assigned to you, as `hopper claim`) and lets
+go. A second lane waits for the first (up to `HOPPER_LANE_LOCK_WAIT` seconds, default 60),
+then sees its claim and takes another item. A lock whose holder has died is taken over. The
+lock is per machine: run a repo's lanes on one machine. Nothing to take exits 3.
 
 ## When a car is ready
 
