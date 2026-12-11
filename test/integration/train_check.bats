@@ -315,6 +315,9 @@ CASES
   check
   assert_failure 1
   assert_equal "$(jq -r '.settings_errors[0]' <<<"$output")" 'version must be 1'
+  # Without valid settings CI and exclusions weren't checked, so no car is ready (audit 1).
+  assert_equal "$(jq -r .ready <<<"$output")" 0
+  [[ "$(reasons o/app#300)" == *"CI and exclusions not checked"* ]]
 }
 
 @test "check: nothing ready exits 3" {

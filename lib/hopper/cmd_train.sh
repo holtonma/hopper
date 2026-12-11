@@ -602,7 +602,7 @@ cmd_train_check() {
                elif $pr.mergeable == "MERGEABLE" then []
                else ["GitHub is still checking whether it merges"] end)
             + (if ($pr.files.totalCount // 0) > 100 then ["too many files to check (over 100)"] else [] end)
-            + (if $s == null then [] else
+            + (if $s == null then ["settings missing or invalid; CI and exclusions not checked"] else
                 (([$cx[] | select(.result as $x | ci_bad | index($x)) | "CI: \(.name) \(.result | ascii_downcase)"])
                 + [$s.ci.required[] as $req
                    | [$cx[] | select(.name == $req)] as $m

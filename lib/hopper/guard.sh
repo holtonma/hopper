@@ -39,6 +39,7 @@ guard_prefilter() { # RAW
   local raw="$1" low w f line esc
   low="$(printf '%s' "$raw" | tr '[:upper:]' '[:lower:]')"
   for w in push merge deploy 'hopper train' 'hopper_' 'hopper/trains' 'trains/' stop-all \
+    git/refs contents/ updateref createcommitonbranch .local \
     '.local/state' rex-pair-reviews update-ref symbolic-ref; do
     case "$low" in *"$w"*) return 0 ;; esac
   done
@@ -495,16 +496,12 @@ check_command() { # CMD FOLDER SENT
     fi
   fi
 
-  # rex-pair's review records: read, never written.
-  W=()
-  [ "${#SEGS[@]}" -eq 0 ] || seg_words 0
+  # rex-pair's review records: read, never written (rex-pair itself may).
   case "$low" in
     *rex-pair-reviews*)
-      if [ "$(base "${W[0]:-}")" != rex-pair ] && ! is_send_seg 0; then
-        if writes_something; then
-          printf "rex-pair's review records are written only by rex-pair."
-          return 2
-        fi
+      if records_write; then
+        printf "rex-pair's review records are written only by rex-pair."
+        return 2
       fi
       ;;
   esac
@@ -522,10 +519,34 @@ check_command() { # CMD FOLDER SENT
   done
 
   # Each simple command.
+  local inner k p
   for ((i = 0; i < ${#SEGS[@]}; i++)); do
     GHREPO_SET=""
     seg_words "$i"
     [ "${#W[@]}" -gt 0 ] || continue
+    # Moving or removing a folder that holds the trains folder.
+    case "$(base "${W[0]}")" in
+      rm | rmdir | mv | cp | ln | rsync | find | chmod | chown | unlink | trash)
+        for ((k = 1; k < ${#W[@]}; k++)); do
+          case "${W[$k]}" in -*) continue ;; esac
+          p="$(word_path "${W[$k]}" "$local_dir")"
+          if [ -z "$p" ]; then
+            if [ -n "$local_dir" ]; then p="$local_dir/${W[$k]}"; else continue; fi
+          fi
+          if holds_trains "$p"; then
+            printf "hopper's trains folder is the owner's; stop departures with hopper train stop instead."
+            return 2
+          fi
+        done
+        ;;
+    esac
+    # A shell or eval running more command text.
+    if inner="$(inner_command)"; then
+      why="$(check_command "$inner" "$local_dir" "$sent")" || {
+        printf '%s' "$why"
+        return 2
+      }
+    fi
     why="$(check_segment "$local_dir")" || {
       printf '%s' "$why"
       return 2
@@ -544,9 +565,6 @@ check_command() { # CMD FOLDER SENT
       }
       while IFS= read -r -d '' one; do
         [ -n "$one" ] || continue
-        if [ "$(base "$(first_word "$one")")" = rex-pair ]; then
-          continue # rex-pair's own commands; its review records are its to write
-        fi
         why="$(check_command "$one" "" 1)" || {
           printf '%s' "$why"
           return 2
@@ -566,11 +584,90 @@ check_command() { # CMD FOLDER SENT
   return 0
 }
 
-first_word() { # TEXT
-  local save=("${TOKS[@]+"${TOKS[@]}"}") f=""
-  if shell_split "$1" && [ "${#TOKS[@]}" -gt 0 ]; then f="${TOKS[0]}"; fi
-  TOKS=(${save[@]+"${save[@]}"})
-  printf '%s' "$f"
+# 0 when some simple command in TOKS writes (a writing tool or a redirection) and isn't
+# rex-pair itself or a send to another pane (whose text is checked on its own).
+records_write() {
+  local t first="" second="" n=0 writes=0 sed=0 prog
+  for t in ${TOKS[@]+"${TOKS[@]}"} ';'; do
+    case "$t" in
+      '>' | '>>')
+        writes=1
+        continue
+        ;;
+    esac
+    if is_op "$t" && [ "$t" != '<' ]; then
+      prog="$(base "$first")"
+      if [ "$writes" = 1 ] && [ "$prog" != rex-pair ]; then
+        case "$prog:$second" in
+          rex:send* | tmux:send*) ;;
+          *) return 0 ;;
+        esac
+      fi
+      first=""
+      second=""
+      n=0
+      writes=0
+      sed=0
+      continue
+    fi
+    if [ "$n" = 0 ]; then
+      case "$t" in
+        [A-Za-z_]*=* | env | command | exec | nohup | time | sudo | builtin) continue ;;
+      esac
+    fi
+    n=$((n + 1))
+    [ "$n" != 1 ] || first="$t"
+    [ "$n" != 2 ] || second="$t"
+    case "$(base "$t")" in
+      tee | mv | cp | rm | ln | touch | chmod | truncate | dd | install | rsync | python | python3 | perl | ruby | node | osascript | bash | sh | zsh) writes=1 ;;
+      sed) sed=1 ;;
+      -i* | --in-place*) [ "$sed" = 0 ] || writes=1 ;;
+      -delete) writes=1 ;;
+    esac
+  done
+  return 1
+}
+
+# The command text a shell or eval segment (in W) runs: bash -c TEXT, sh -lc TEXT,
+# eval WORDS. Exit 1 when W runs none.
+inner_command() {
+  local i=1 out=""
+  case "$(base "${W[0]:-}")" in
+    eval)
+      while [ "$i" -lt "${#W[@]}" ]; do
+        out="${out:+$out }${W[$i]}"
+        i=$((i + 1))
+      done
+      printf '%s' "$out"
+      return 0
+      ;;
+    bash | sh | zsh | dash | ksh)
+      while [ "$i" -lt "${#W[@]}" ]; do
+        case "${W[$i]}" in
+          -*c*)
+            printf '%s' "${W[$((i + 1))]:-}"
+            return 0
+            ;;
+          -*) ;;
+          *) return 1 ;;
+        esac
+        i=$((i + 1))
+      done
+      ;;
+  esac
+  return 1
+}
+
+# 0 when the trains folder is at or under PATH (removing or moving PATH takes it along).
+holds_trains() { # ABS-PATH
+  local t p
+  t="$(normalize_path "$(trains_dir)")/"
+  p="$(normalize_path "$1")"
+  case "$t" in "${p%/}"/*) return 0 ;; esac
+  t="$(resolve_path "$(trains_dir)")/"
+  p="$(resolve_path "$1")"
+  case "$t" in "${p%/}"/*) return 0 ;; esac
+  return 1
 }
 
 # 0 when W (the current segment) sends text to another pane: rex send or send-key, tmux
@@ -714,8 +811,23 @@ check_gh() { # DIR
       return 0
       ;;
     pr)
-      [ "$sub2" = merge ] || return 0
-      local j=$((i + 2))
+      local j=$((i + 1))
+      while [ "$j" -lt "${#W[@]}" ]; do # flags between pr and its subcommand
+        case "${W[$j]}" in
+          -R | --repo)
+            target="${W[$((j + 1))]:-?}"
+            j=$((j + 2))
+            ;;
+          --repo=*)
+            target="${W[$j]#--repo=}"
+            j=$((j + 1))
+            ;;
+          -*) j=$((j + 1)) ;;
+          *) break ;;
+        esac
+      done
+      [ "${W[$j]:-}" = merge ] || return 0
+      j=$((j + 1))
       while [ "$j" -lt "${#W[@]}" ]; do
         w="${W[$j]}"
         case "$w" in
@@ -739,8 +851,7 @@ check_gh() { # DIR
       return 0
       ;;
     api)
-      case "$text" in *merge*) ;; *) return 0 ;; esac
-      local j=$((i + 1))
+      local j=$((i + 1)) fv=() ref="" b defaults
       while [ "$j" -lt "${#W[@]}" ]; do
         w="${W[$j]}"
         case "$w" in
@@ -750,7 +861,23 @@ check_gh() { # DIR
             ;;
           --method=*) method="$(lower "${w#--method=}")" ;;
           -X*) method="$(lower "${w#-X}")" ;;
-          -f | -F | --field | --raw-field | --input) fields=1 ;;
+          -f | -F | --field | --raw-field)
+            fields=1
+            fv+=("${W[$((j + 1))]:-}")
+            j=$((j + 1))
+            ;;
+          --input)
+            fields=1
+            j=$((j + 1))
+            ;;
+          --field=* | --raw-field=*)
+            fields=1
+            fv+=("${w#*=}")
+            ;;
+          -f?* | -F?*)
+            fields=1
+            fv+=("${w:2}")
+            ;;
           -H | --header | -q | --jq | -t | --template | --hostname | --cache | -p | --preview)
             j=$((j + 1))
             ;;
@@ -760,7 +887,7 @@ check_gh() { # DIR
         j=$((j + 1))
       done
       if [ "$path" = graphql ]; then
-        case "$text" in *mutation*)
+        case "$text" in *mutation*merge* | *mutation*updateref* | *mutation*createcommitonbranch*)
           printf 'merging through the GitHub API is blocked while release trains are on; use hopper train depart.'
           return 1
           ;;
@@ -771,10 +898,6 @@ check_gh() { # DIR
         if [ "$fields" = 1 ]; then method="post"; else method="get"; fi
       fi
       case "$method" in get | head) return 0 ;; esac
-      case "$(lower "$path")" in
-        */merge | */merge\?* | */merges | */merges\?* | */merge/* | */auto-merge*) ;;
-        *) return 0 ;;
-      esac
       case "$path" in
         *'{owner}'* | *'{repo}'* | *':owner'* | *':repo'*) target='?' ;;
         repos/*/*/* | /repos/*/*/*)
@@ -784,10 +907,44 @@ check_gh() { # DIR
           ;;
         *) target="$(gh_target "$dir")" ;;
       esac
-      if blocked_target "$target"; then
-        printf 'merging into a release-train repo goes only through hopper train depart (%s).' "${target/\?/unknown repo}"
-        return 1
+      blocked_target "$target" || return 0
+      if [ "$target" = '?' ]; then
+        defaults="$(printf '%s' "$ENABLED" | awk '{print $2}')"
+      else
+        defaults="$(enabled_default "$target")"
       fi
+      local lp
+      lp="$(lower "${path%%\?*}")"
+      case "$lp" in
+        */merge | */merges | */merge/* | */auto-merge*)
+          printf 'merging into a release-train repo goes only through hopper train depart (%s).' "${target/\?/unknown repo}"
+          return 1
+          ;;
+        */git/refs/heads/*)
+          ref="${path%%\?*}"
+          ref="${ref#*/git/refs/heads/}"
+          ;;
+        */git/refs)
+          for w in ${fv[@]+"${fv[@]}"}; do
+            case "$w" in ref=refs/heads/*) ref="${w#ref=refs/heads/}" ;; esac
+          done
+          [ -n "$ref" ] || ref='*'
+          ;;
+        */contents/*)
+          ref='*'
+          for w in ${fv[@]+"${fv[@]}"}; do
+            case "$w" in branch=*) ref="${w#branch=}" ;; esac
+          done
+          ;;
+        *) return 0 ;;
+      esac
+      while IFS= read -r b; do
+        [ -n "$b" ] || continue
+        if [ "$ref" = '*' ] || [ "$ref" = "$b" ]; then
+          printf "changes to a release-train repo's default branch go only through hopper train depart (%s)." "${target/\?/unknown repo}"
+          return 1
+        fi
+      done <<<"$defaults"
       return 0
       ;;
   esac

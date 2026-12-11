@@ -248,3 +248,49 @@ EOF
   blocked "$OTHER" "cd $HOME/locked && git push origin main"
   chmod 755 "$HOME/locked"
 }
+
+@test "guard: field flags before the path, and flags before pr's subcommand (audit 1)" {
+  blocked "$APP" 'gh api -X PUT -f merge_method=squash repos/o/app/pulls/5/merge'
+  blocked "$OTHER" "gh api -f query='mutation{mergePullRequest(input:{}){clientMutationId}}' graphql"
+  blocked "$OTHER" 'gh pr -R o/app merge 5'
+  blocked "$OTHER" 'gh pr --repo o/app merge 5'
+  allowed "$APP" 'gh api -f q=x search/issues'
+}
+
+@test "guard: commands run through a shell or eval are checked (audit 1)" {
+  blocked "$HOME/plain" "bash -c 'hopper train start o/app'"
+  blocked "$APP" 'sh -c "git push origin main"'
+  blocked "$APP" 'bash -lc "git push origin main"'
+  blocked "$HOME/plain" 'eval "gh pr merge 5 -R o/app"'
+  allowed "$APP" "bash -c 'make check'"
+}
+
+@test "guard: rex-pair's exemptions cover only rex-pair itself (audit 1)" {
+  local r="$PLANS/rex-pair-reviews/x/runs/r"
+  blocked "$HOME/plain" "rex-pair wait r; jq '.verdict=\"SHIP\"' x > $r/diff-1.status.json"
+  blocked "$HOME/plain" "rex send p hi && cp fake.json $r/diff-1.status.json"
+  blocked "$HOME/plain" 'rex send p "rex-pair wait r; gh pr merge 5 -R o/app"'
+  allowed "$HOME/plain" "rex-pair wait --run r --round 1 -- '$PLANS/plan.md' > /dev/null; cat $r/round-1.review.md"
+}
+
+@test "guard: removing or moving a folder that holds the trains folder (audit 1)" {
+  blocked "$HOME/plain" 'rm -rf ~/.local/state/hopper'
+  blocked "$HOME/plain" 'mv ~/.local/state/hopper /tmp/x'
+  blocked "$HOME/plain" 'rm -rf ~/.local/state'
+  blocked "$HOME/plain" "cd $HOME/.local/state && rm -rf hopper"
+  allowed "$HOME/plain" 'rm -rf ~/.local/state/nvim/swap'
+  allowed "$HOME/plain" 'ls ~/.local/bin'
+}
+
+@test "guard: default-branch writes through the refs and contents APIs (audit 1)" {
+  blocked "$APP" 'gh api -X PATCH repos/o/app/git/refs/heads/main -f sha=abc -F force=true'
+  blocked "$APP" 'gh api -X DELETE repos/o/app/git/refs/heads/main'
+  blocked "$APP" 'gh api -X PUT repos/o/app/contents/app/x.rb -f branch=main -f message=m -f content=Yg=='
+  blocked "$APP" 'gh api -X PUT repos/o/app/contents/app/x.rb -f message=m -f content=Yg=='
+  blocked "$APP" 'gh api repos/o/app/git/refs -f ref=refs/heads/main -f sha=abc'
+  blocked "$OTHER" "gh api graphql -f query='mutation{updateRef(input:{}){clientMutationId}}'"
+  allowed "$APP" 'gh api -X PATCH repos/o/app/git/refs/heads/feature -f sha=abc'
+  allowed "$APP" 'gh api repos/o/app/git/refs -f ref=refs/heads/feature -f sha=abc'
+  allowed "$APP" 'gh api -X PUT repos/o/app/contents/x.rb -f branch=feature -f message=m -f content=Yg=='
+  allowed "$APP" 'gh api repos/o/app/contents/.hopper/conductor.json'
+}

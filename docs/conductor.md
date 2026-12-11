@@ -176,8 +176,8 @@ command is blocked.
 ### Always, in any session
 
 - `hopper train start`, `enable` and `disable` are blocked: they're the owner's.
-- **The trains folder** can't be written or removed (Write/Edit, or a command with a path
-  into it). `hopper train stop`, `check` and `validate` are allowed. When a command changes
+- **The trains folder** can't be written or removed (Write/Edit, a command with a path
+  into it, or removing or moving a folder that holds it, like `rm -rf ~/.local/state`). `hopper train stop`, `check` and `validate` are allowed. When a command changes
   folder in a way the guard can't follow and mentions hopper's state folder, it's blocked.
 - **rex-pair's review records** (`rex-pair-reviews/`) can be read but not written: no
   redirection, `tee`, `mv`, `cp`, `rm`, `sed -i`, interpreters and the like. rex-pair writes
@@ -185,7 +185,9 @@ command is blocked.
 - `git update-ref` and `git symbolic-ref` on `refs/remotes/` are blocked.
 - **Text sent to another pane** (`rex send`, `tmux send-keys`) runs where no hook sees it,
   so it is checked by all of these rules as if it were the command, with its folder
-  unknown. rex-pair's own commands (first word the `rex-pair` binary) pass.
+  unknown. Text run by a shell (`bash -c`, `sh -c`) or `eval`, and `$(...)`, is checked
+  the same way. Only a simple command that is the `rex-pair` binary itself may write
+  rex-pair's review records.
 
 ### While at least one repo is enabled
 
@@ -199,7 +201,12 @@ unknown, and an unknown target is treated as an enabled repo.
 
 **Merges.** `gh pr merge` (and `--auto`), a `gh api` write to a pull's `merge` endpoint or
 the `merges` endpoint, and any `gh api graphql` mutation that mentions `merge`. Read-only
-calls (reading `mergeable`, say) are fine. The target repo is taken from `-R`/`--repo`, a
+calls (reading `mergeable`, say) are fine.
+
+**Other API writes to the default branch.** A `gh api` write that moves or deletes the
+default branch (`git/refs/heads/<default>`, or creating that ref), or commits a file to it
+through `contents/` (with `branch` the default, or no `branch`, which means the default),
+and GraphQL `updateRef` and `createCommitOnBranch` mutations. The target repo is taken from `-R`/`--repo`, a
 PR URL, or `repos/O/R/` in the API path. Otherwise it's the repo a bare `gh` would use:
 `GH_REPO` on the command, the remote `gh repo set-default` chose, or origin when it's the
 only GitHub remote; with several GitHub remotes and one of them enabled, it's unknown.
@@ -224,6 +231,7 @@ before the guard was installed aren't seen.
 
 The guard reads command text. It stops mistakes and casual workarounds, not a session set
 on getting around it: a script file that pushes, or a Python one-liner, gets past it.
-Commands the owner types with `!` skip hooks by design. **Branch protection on the default
+Commands the owner types with `!` skip hooks by design. The API rules cover the usual
+`gh api` endpoints, not every GitHub write (`curl` with a token, say). **Branch protection on the default
 branch is the backstop**; turn it on for every conductor repo. Sessions are told to follow
 the rule, not to test the hook.
