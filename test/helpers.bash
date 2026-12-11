@@ -66,6 +66,7 @@ STD_FIELDS='[
 # One HopperProject page from a compact item list, in board order:
 #   [{"id": "I1", "ref": "o/app#1", "title": "...", "labels": ["bug"], "priority": "P1",
 #     "status": "Todo", "queue": 2, "state": "OPEN"}, ...]
+# "kind": "pr" makes the item a pull request (its state may be MERGED).
 # Optional: FIELDS (default STD_FIELDS), HAS_NEXT/CURSOR for pagination.
 project_page() { # ITEMS [FIELDS] [HAS_NEXT] [CURSOR]
   jq -n --argjson items "$1" --argjson fields "${2:-$STD_FIELDS}" \
@@ -78,10 +79,10 @@ project_page() { # ITEMS [FIELDS] [HAS_NEXT] [CURSOR]
         nodes: [$items[] | {
           id, isArchived: (.archived // false),
           content: (if .draft then {__typename: "DraftIssue"} else {
-            __typename: "Issue",
+            __typename: (if .kind == "pr" then "PullRequest" else "Issue" end),
             number: (.ref | split("#")[1] | tonumber),
             title: (.title // "Issue \(.ref)"),
-            url: "https://github.com/\(.ref | split("#")[0])/issues/\(.ref | split("#")[1])",
+            url: "https://github.com/\(.ref | split("#")[0])/\(if .kind == "pr" then "pull" else "issues" end)/\(.ref | split("#")[1])",
             state: (.state // "OPEN"),
             repository: {nameWithOwner: (.ref | split("#")[0])},
             labels: {totalCount: (.label_count // (.labels // [] | length)),

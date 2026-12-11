@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "why": "The example from docs/conductor.md.",
+  "lanes": {"count": 5, "reviewer": "codex", "fallback": ["agy"]},
+  "trains": {"cars_per_train": 5, "every_hours": 3, "per_day": 10},
+  "windows": {
+    "timezone": "America/New_York",
+    "open": [{"days": ["mon", "tue", "wed", "thu", "fri"], "from": "08:00", "to": "20:00"}],
+    "blackouts": [{"from": "2027-04-08T07:00", "to": "2027-04-11T20:00", "why": "Masters"}]
+  },
+  "tests": [["make", "check"]],
+  "ci": {"required": ["test", "lint"]},
+  "deploy": {
+    "command": ["bin/deploy"],
+    "verify": {
+      "version_url": "https://app.example.com/version",
+      "health_url": "https://app.example.com/health",
+      "pages": ["https://app.example.com/"]
+    }
+  },
+  "post_deploy": [["git", "-C", "~/jobs/app", "pull", "--ff-only"]],
+  "exclusions": {
+    "paths": ["app/auth/*", "app/payments/*"],
+    "labels": ["needs-owner"],
+    "markers": ["CONFIRM_PRODUCTION"],
+    "migrations": {"paths": ["db/migrate/*"], "forbid": ["drop ", "remove_column", "rename_column", "change_column"]},
+    "dependabot_major": true
+  },
+  "guard": {"block": ["kamal deploy"]},
+  "notify": {"push": true, "email_fallback": false}
+}

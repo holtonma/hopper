@@ -30,6 +30,10 @@ unset _p _t
 . "$LIB_DIR/cmd_checkout.sh"
 # shellcheck source=../lib/hopper/cmd_setup.sh
 . "$LIB_DIR/cmd_setup.sh"
+# shellcheck source=../lib/hopper/cmd_train.sh
+. "$LIB_DIR/cmd_train.sh"
+# shellcheck source=../lib/hopper/guard.sh
+. "$LIB_DIR/guard.sh"
 
 usage() {
   cat <<'USAGE'
@@ -73,9 +77,20 @@ Usage:
                                                 it's live: Done, off the queue, "Shipped in SHA"
                                                 on the issue, issue closed; safe to run again
 
+  Release trains (see docs/conductor.md):
+  hopper train validate [FILE] [--json]         check a .hopper/conductor.json, offline
+  hopper train window FILE --at EPOCH           is the deploy window open at that time
+  hopper train check [OWNER/REPO] [--json]      may a train depart, and which cars are ready
+                                                (exit 0 ready, 1 refused, 3 nothing ready)
+  hopper train stop (OWNER/REPO | --all) [--reason TEXT]
+                                                stop departures (anyone may)
+  hopper train start (OWNER/REPO | --all)       let departures resume (the owner only)
+  hopper train enable | disable OWNER/REPO      turn a repo's trains on or off (the owner only)
+  hopper train guard                            the PreToolUse hook (reads its JSON on stdin)
+
   hopper --version | --help | COMMAND --help
 
-REF is 12 or #12 (in the current repo) or owner/repo#12.
+REF is 12 or #12 (in the current repo) or owner/repo#12: an issue or a pull request.
 Exit codes: 0 ok, 1 error, 2 usage, 3 nothing to do.
 
 Config: ~/.config/hopper/config (owner=, project=, root=DIR, checkout.OWNER/REPO=DIR).
@@ -110,9 +125,10 @@ main() {
     review-id) cmd_review_id "$@" ;; # for the skill; not in --help
     where) cmd_where "$@" ;;
     install-skill) cmd_install_skill "$@" ;;
+    train) cmd_train "$@" ;; # before need_basics: the guard must never fail open
   esac
   case "$cmd" in
-    review-id | where | install-skill) return 0 ;;
+    review-id | where | install-skill | train) return 0 ;;
   esac
   need_basics
   case "$cmd" in

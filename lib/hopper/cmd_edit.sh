@@ -14,7 +14,7 @@ jget() { jq -r "$1 // empty" <<<"$2"; } # FILTER JSON
 # New items get Status Todo. Items already there keep their Status and Queue; --priority
 # is applied to both, since it was asked for.
 cmd_add() {
-  local priority="" repo="" open=false refs=() r n
+  local priority="" repo="" open=false dependabot=false refs=() r n
   while [ $# -gt 0 ]; do
     case "$1" in
       --priority)
@@ -32,6 +32,10 @@ cmd_add() {
         open=true
         shift
         ;;
+      --dependabot)
+        dependabot=true
+        shift
+        ;;
       -*) usage_error "unknown option for add: $1 (see hopper add --help)" ;;
       *)
         refs+=("$1")
@@ -39,18 +43,24 @@ cmd_add() {
         ;;
     esac
   done
-  if [ "$open" = true ] || [ -n "$repo" ]; then
-    [ "$open" = true ] && [ -n "$repo" ] && [ ${#refs[@]} -eq 0 ] ||
-      usage_error "use either: hopper add REF... or: hopper add --repo owner/repo --open"
+  if [ "$open" = true ] || [ "$dependabot" = true ] || [ -n "$repo" ]; then
+    { [ "$open" = true ] || [ "$dependabot" = true ]; } && [ -n "$repo" ] && [ ${#refs[@]} -eq 0 ] ||
+      usage_error "use either: hopper add REF... or: hopper add --repo owner/repo (--open | --dependabot)"
   else
-    [ ${#refs[@]} -gt 0 ] || usage_error "add needs at least one issue ref (see hopper add --help)"
+    [ ${#refs[@]} -gt 0 ] || usage_error "add needs at least one issue or PR ref (see hopper add --help)"
   fi
   # Check every ref before changing anything.
   for r in ${refs[@]+"${refs[@]}"}; do parse_ref "$r"; done
   load_project
-  if [ "$open" = true ]; then
-    local nums added=0
-    nums="$(gh_open_issues "$repo")" || die "can't list the open issues of $repo."
+  if [ "$open" = true ] || [ "$dependabot" = true ]; then
+    local nums="" more added=0
+    if [ "$open" = true ]; then
+      nums="$(gh_open_issues "$repo")" || die "can't list the open issues of $repo."
+    fi
+    if [ "$dependabot" = true ]; then
+      more="$(gh_open_dependabot_prs "$repo")" || die "can't list the open pull requests of $repo."
+      nums="$nums $more"
+    fi
     for n in $nums; do
       if ! item_json "$repo#$n" >/dev/null; then
         add_one "$repo#$n" "$priority"
@@ -80,8 +90,9 @@ add_one() { # CANONICAL-REF PRIORITY|""
     return 0
   fi
   pid="$(project_id)" || exit
-  cid="$(gh_issue_id "${ref%#*}" "${ref##*#}")" && [ -n "$cid" ] && [ "$cid" != null ] ||
-    die "can't find issue $ref. Check the ref and that gh can see the repo."
+  cid="$(gh_item_id "${ref%#*}" "${ref##*#}")" && [ -n "$cid" ] ||
+    die "can't find issue or PR $ref. Check the ref and that gh can see the repo."
+  cid="${cid#* }"
   iid="$(gh_add_item "$pid" "$cid")" && [ -n "$iid" ] || die "couldn't add $ref to the project."
   set_status "$iid" Todo
   [ -z "$2" ] || set_priority "$iid" "$2"
@@ -191,6 +202,18 @@ cmd_move() {
 NOTES=""
 note() { NOTES="${NOTES:+$NOTES, }$1"; }
 
+# Pull requests are never closed or reopened by hopper: closing a Dependabot PR loses it.
+is_pr() { [ "$(jget .kind "$1")" = pr ]; } # ITEM-JSON
+
+# A comment on the issue or PR named by REF_REPO/REF_NUM.
+comment_on() { # ITEM-JSON BODY
+  if is_pr "$1"; then
+    gh_pr_comment "$REF_REPO" "$REF_NUM" "$2"
+  else
+    gh_comment "$REF_REPO" "$REF_NUM" "$2"
+  fi
+}
+
 reopen_if_closed() { # STATE
   [ "$1" = CLOSED ] || return 0
   gh_reopen_issue "$REF_REPO" "$REF_NUM" || die "couldn't reopen $REF on GitHub; nothing was changed."
@@ -228,9 +251,14 @@ cmd_claim() {
   load_project
   item="$(need_item "$REF")" || exit
   need_option Status "In progress" >/dev/null || exit
-  reopen_if_closed "$(jget .state "$item")"
-  set_status "$(jget .item_id "$item")" "In progress"
-  gh_assign_me "$REF_REPO" "$REF_NUM" || die "set $REF to In progress, but couldn't assign it to you."
+  if is_pr "$item"; then
+    set_status "$(jget .item_id "$item")" "In progress"
+    gh_pr_assign_me "$REF_REPO" "$REF_NUM" || die "set $REF to In progress, but couldn't assign it to you."
+  else
+    reopen_if_closed "$(jget .state "$item")"
+    set_status "$(jget .item_id "$item")" "In progress"
+    gh_assign_me "$REF_REPO" "$REF_NUM" || die "set $REF to In progress, but couldn't assign it to you."
+  fi
   say "$REF: In progress, assigned to you${NOTES:+ ($NOTES)}"
 }
 
@@ -268,13 +296,13 @@ cmd_status() {
   item="$(need_item "$REF")" || exit
   need_option Status "$name" >/dev/null || exit
   state="$(jget .state "$item")"
-  if wants_open "$name"; then reopen_if_closed "$state"; fi
+  if wants_open "$name" && ! is_pr "$item"; then reopen_if_closed "$state"; fi
   set_status "$(jget .item_id "$item")" "$name"
   if [ -n "$comment" ]; then
-    gh_comment "$REF_REPO" "$REF_NUM" "$comment" || die "set $REF to $name, but couldn't post the comment."
+    comment_on "$item" "$comment" || die "set $REF to $name, but couldn't post the comment."
     note commented
   fi
-  if [ "$name" = Done ] && [ "$no_close" = false ]; then
+  if [ "$name" = Done ] && [ "$no_close" = false ] && ! is_pr "$item"; then
     close_if_open "$state" "set $REF to Done"
   fi
   say "$REF: $name${NOTES:+ ($NOTES)}"
@@ -314,7 +342,7 @@ cmd_done() {
   set_status "$(jget .item_id "$item")" "In review"
   unqueue "$item" || true
   if [ -n "$note" ]; then
-    gh_comment "$REF_REPO" "$REF_NUM" "Implemented in $note." || die "set $REF to In review, but couldn't post the PR note."
+    comment_on "$item" "Implemented in $note." || die "set $REF to In review, but couldn't post the PR note."
   fi
   if [ -n "$note" ]; then
     say "$REF: In review, PR $note (the issue stays open until the PR merges or you run hopper shipped $REF)"
@@ -354,7 +382,11 @@ cmd_shipped() {
   need_option Status Done >/dev/null || exit
   # Read before any write: the comments say whether shipping was already noted, and the
   # state is fresher than the project's.
-  view="$(gh_issue_view "$REF_REPO" "$REF_NUM" 2>/dev/null)" &&
+  if is_pr "$item"; then
+    view="$(gh_pr_view "$REF_REPO" "$REF_NUM" 2>/dev/null)"
+  else
+    view="$(gh_issue_view "$REF_REPO" "$REF_NUM" 2>/dev/null)"
+  fi &&
     state="$(jq -r '.state // empty' <<<"$view" 2>/dev/null)" && [ -n "$state" ] ||
     die "can't read $REF's comments and state on GitHub. Nothing was changed."
   if [ -n "$sha" ]; then line="Shipped in $sha."; else line="Shipped."; fi
@@ -372,13 +404,17 @@ cmd_shipped() {
   if [ "$found" != true ]; then
     body="$line"
     [ -z "$comment" ] || body="$(printf '%s\n\n%s' "$line" "$comment")"
-    gh_comment "$REF_REPO" "$REF_NUM" "$body" ||
+    comment_on "$item" "$body" ||
       die "couldn't post the shipping comment on $REF. Run hopper shipped again to finish."
     if [ -n "$sha" ]; then note "shipped in $sha"; else note "shipping noted"; fi
   fi
-  close_if_open "$state" "$REF is Done and its shipping is noted"
+  is_pr "$item" || close_if_open "$state" "$REF is Done and its shipping is noted"
   if [ -z "$NOTES" ]; then
-    say "$REF: already shipped (Done, closed, shipping comment found)"
+    if is_pr "$item"; then
+      say "$REF: already shipped (Done, shipping comment found)"
+    else
+      say "$REF: already shipped (Done, closed, shipping comment found)"
+    fi
   else
     say "$REF: ${NOTES/closed/issue closed}"
   fi

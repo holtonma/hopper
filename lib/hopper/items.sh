@@ -2,8 +2,9 @@
 # Sourced by bin/hopper. Loads the project once per run and answers questions about it
 # with jq: order, filters, lookups. PROJECT is the normalized document:
 #   {project_id, title, url, fields: [{id, name, type, options}],
-#    items: [{item_id, ref, repo, number, title, url, state, labels, priority, status,
+#    items: [{item_id, kind, ref, repo, number, title, url, state, labels, priority, status,
 #             queue, position}]}
+# kind is issue or pr. A PR's state can also be MERGED.
 
 PROJECT=""
 
@@ -19,10 +20,11 @@ normalize_project() {
                | {id, name, type: .dataType, options: (.options // null)}],
       items: [[.[].data.repositoryOwner.projectV2.items.nodes[]] | to_entries[]
               | .key as $i | .value
-              | select(.content.__typename == "Issue")
+              | select(.content.__typename == "Issue" or .content.__typename == "PullRequest")
               | (.status.name // null) as $board
               | {
                   item_id: .id,
+                  kind: (if .content.__typename == "PullRequest" then "pr" else "issue" end),
                   repo: .content.repository.nameWithOwner,
                   number: .content.number,
                   ref: "\(.content.repository.nameWithOwner)#\(.content.number)",
@@ -32,8 +34,10 @@ normalize_project() {
                   labels: [.content.labels.nodes[].name],
                   labels_cut: ((.content.labels.totalCount // 0) > (.content.labels.nodes | length)),
                   priority: (.priority.name // null),
-                  # A closed issue counts as Done, whatever the board says.
-                  status: (if .content.state == "CLOSED" then "Done" else $board end),
+                  # A closed issue (or a closed or merged PR) counts as Done, whatever the
+                  # board says.
+                  status: (if .content.state == "CLOSED" or .content.state == "MERGED"
+                           then "Done" else $board end),
                   board_status: $board, # what the board itself says (internal)
                   queue: (.queue.number // null),
                   archived: (.isArchived // false),
@@ -64,7 +68,7 @@ pj() { # JQ-PROGRAM [jq args...]
   shift
   jq -c "$@" '
     def prank: {"P0": 0, "P1": 1, "P2": 2, "P3": 3}[.priority // "" | ascii_upcase] // 4;
-    def isdone: ((.status // "") | ascii_downcase) == "done" or .state == "CLOSED";
+    def isdone: ((.status // "") | ascii_downcase) == "done" or .state == "CLOSED" or .state == "MERGED";
     def statusname: (.status // "Todo") | ascii_downcase;
     def hopper_order: sort_by([prank, .position]);
     def queue_order: map(select(.queue != null)) | sort_by(.queue);
@@ -97,7 +101,7 @@ view_items() { # MODE
 
 # The public JSON shape for --json output.
 public_json() {
-  jq '[.[] | {ref, repo, number, title, url, state, labels, priority, status, queue, position}]'
+  jq '[.[] | {ref, kind, repo, number, title, url, state, labels, priority, status, queue, position}]'
 }
 
 # One line per item: "P1  owner/repo#12  Title  [a, b]  (Todo)", with "3. " in front for
@@ -105,7 +109,7 @@ public_json() {
 text_lines() { # MODE
   jq -r --arg mode "$1" '.[]
     | (if $mode == "queue" then "\(.queue | floor). " else "" end)
-      + "\(.priority // "-")  \(.ref)  \(.title)"
+      + "\(.priority // "-")  \(if .kind == "pr" then "PR " else "" end)\(.ref)  \(.title)"
       + (if (.labels | length) > 0 then "  [\(.labels | join(", "))]" else "" end)
       + "  (\(.status // "Todo"))"'
 }
