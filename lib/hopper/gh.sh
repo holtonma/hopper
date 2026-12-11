@@ -249,3 +249,49 @@ gh_open_dependabot_prs() { # owner/repo -> numbers, one per line (every page)
   "$GH" api --paginate "repos/$1/pulls?state=open&per_page=100" \
     --jq '.[] | select(.user.login == "dependabot[bot]") | .number'
 }
+
+# ---- release trains ----------------------------------------------------------------------
+
+Q_DEFAULT_BRANCH='query HopperDefaultBranch($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) { defaultBranchRef { name } }
+}'
+
+Q_CARS='query HopperCars($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    defaultBranchRef { name }
+    pullRequests(states: OPEN, first: 100, orderBy: {field: CREATED_AT, direction: ASC}) {
+      nodes {
+        number title url isDraft mergeable headRefOid headRefName baseRefName isCrossRepository body
+        author { login }
+        labels(first: 50) { nodes { name } }
+        closingIssuesReferences(first: 10) { nodes { number body repository { nameWithOwner } } }
+        files(first: 100) { totalCount nodes { path changeType } }
+        commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { nodes {
+          __typename
+          ... on CheckRun { name conclusion status }
+          ... on StatusContext { context state }
+        } } } } } }
+      }
+    }
+  }
+}'
+
+gh_default_branch() { # owner/repo
+  gql "$Q_DEFAULT_BRANCH" -f owner="${1%%/*}" -f name="${1#*/}" --jq '.data.repository.defaultBranchRef.name // empty'
+}
+
+gh_cars() { gql "$Q_CARS" -f owner="${1%%/*}" -f name="${1#*/}"; } # owner/repo
+
+# The committed settings file at BRANCH, raw. gh's error (with "HTTP 404" when it is
+# missing) goes to stderr.
+gh_settings_file() { # owner/repo BRANCH
+  "$GH" api -H 'Accept: application/vnd.github.raw' "repos/$1/contents/.hopper/conductor.json?ref=$2"
+}
+
+# The old names of a PR's renamed files, one per line.
+gh_pr_renames() { # owner/repo NUMBER
+  "$GH" api --paginate "repos/$1/pulls/$2/files?per_page=100" \
+    --jq '.[] | select(.status == "renamed") | .previous_filename // empty'
+}
+
+gh_pr_diff() { "$GH" pr diff "$2" -R "$1"; } # owner/repo NUMBER
