@@ -68,9 +68,10 @@ now() { date +%s; }
 local_day() { date_at "$1" "$2" '%Y-%m-%d'; } # EPOCH TZ
 
 # Epoch for a local time "YYYY-MM-DD HH:MM" in TZ (GNU date -d, else BSD -j -f).
+# BSD date fills fields the format leaves out from the clock, so seconds are given as :00.
 epoch_at() { # "YYYY-MM-DD HH:MM" TZ
-  LC_ALL=C TZ="$2" date -d "$1" +%s 2>/dev/null ||
-    LC_ALL=C TZ="$2" date -j -f '%Y-%m-%d %H:%M' "$1" +%s 2>/dev/null
+  LC_ALL=C TZ="$2" date -d "$1:00" +%s 2>/dev/null ||
+    LC_ALL=C TZ="$2" date -j -f '%Y-%m-%d %H:%M:%S' "$1:00" +%s 2>/dev/null
 }
 
 # Trains that merged today (local day in the settings' zone).

@@ -363,6 +363,30 @@ When the owner answers a parked item in the desk (from the phone, over Remote Co
 desk runs `hopper status REF todo --comment "Owner answer: …"` and `hopper queue add REF`, so
 the next lane that takes it reads the answer.
 
+### Resuming after usage limits
+
+Lanes, conductors and the desk share one plan's usage limits. When a session stops at a
+limit, `hopper wake` resumes it after the reset, so a night of trains doesn't stop at the
+first limit. It needs Rex: each session runs in a Rex pane.
+
+- `hopper wake register --role lane|conductor|desk` (the conductor and desk skills run it)
+  records the pane (`REX_BLOCK`, or `--block`).
+- `hopper wake install` writes a launchd agent
+  (`~/Library/LaunchAgents/com.github.holtonma.hopper.wake.plist`) that runs `hopper wake
+  run` every 5 minutes, with `PATH` set to hopper's, jq's and rex's folders. Elsewhere it
+  prints a cron line. `--dry-run` prints the plist; `uninstall` removes it.
+- Each `wake run` reads the last 15 lines of each pane (`rex capture`). Text matching the
+  limit pattern (default `usage limit|limit reached|resets? (at )?<digit>`; set
+  `wake_pattern=` in the config to change it) is a pause: it records a `paused` event once,
+  with the reset time read from `resets 3pm`, `resets at 3:30pm (America/New_York)` or
+  `resets 15:00`. An unreadable time is tried 30 minutes after it was seen.
+- Two minutes after the reset, if the pane still shows the limit, it sends `continue` and
+  Enter, once per limit, and records `resumed`. A pane that's gone is unregistered.
+- The session then carries on from hopper's state: the conductor starts again at
+  `hopper train next`, and an interrupted depart resumes where it stopped.
+
+`hopper wake list` shows the registered panes.
+
 ### `hopper train next`
 
 One action, decided in this order:
