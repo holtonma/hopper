@@ -445,6 +445,9 @@ cmd_train_switch() { # enable|disable|stop|start ARGS...
       mkdir -p "$(dirname "$f")" || die "can't create $(dirname "$f")"
       printf '%s\n%s\n' "${reason:-stopped}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | publish "$f" ||
         die "can't write $f"
+      # depart records its own stop, with the train; everyone else's is recorded here.
+      [ "${STOP_EVENT:-true}" = false ] ||
+        events_append stopped "$(lower "$repo")" "" "departures stopped for ${repo:-all repos}: ${reason:-stopped}"
       say "stopped ${repo:-all repos}${reason:+: $reason}"
       ;;
     start)

@@ -835,7 +835,7 @@ depart_revert() { # owner/repo ID WHY
   notify="$(jq -r '.notify.push != false' <<<"$s")"
   state_edit "$repo" "$id" '.reverting = true | .failure = $w' --arg w "$why"
   state_phase "$repo" "$id" revert
-  (cmd_train_switch stop "$repo" --reason "train $id failed: $why") >/dev/null 2>&1 ||
+  (STOP_EVENT=false cmd_train_switch stop "$repo" --reason "train $id failed: $why") >/dev/null 2>&1 ||
     printf "hopper: couldn't stop %s; run hopper train stop %s.\n" "$repo" "$repo" >&2
   events_append stopped "$repo" "" "departures stopped: train $id failed: $why" "$id" "$notify"
 

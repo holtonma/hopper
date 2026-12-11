@@ -34,6 +34,7 @@ enable_app() {
     "$REPO_ROOT/plugin/hooks/hooks.json"
   [ -x "$GUARD" ] || false
   grep -q '^name: conductor$' "$REPO_ROOT/plugin/skills/conductor/SKILL.md"
+  grep -q '^name: desk$' "$REPO_ROOT/plugin/skills/desk/SKILL.md"
 }
 
 @test "hopper-guard: no hopper anywhere blocks with exit 2" {

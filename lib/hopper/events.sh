@@ -9,6 +9,14 @@ desk_alive_file() { printf '%s/hopper/desk.alive' "${XDG_STATE_HOME:-$HOME/.loca
 
 # Append one event. NOTIFY is true, false or "" (left out). Never fails the caller: a problem
 # is a note on stderr.
+# TEXT on one line, at most 200 characters, for an event.
+event_text() { # TEXT
+  local t
+  t="$(printf '%s' "$1" | tr '\n\r\t' '   ')"
+  [ "${#t}" -le 200 ] || t="${t:0:199}…"
+  printf '%s' "$t"
+}
+
 events_append() { # KIND REPO REF TEXT [TRAIN] [NOTIFY]
   local f lock i line
   f="$(events_file)"

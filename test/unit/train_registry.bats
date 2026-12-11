@@ -83,3 +83,14 @@ kamal deploy'
   run "$HOPPER" train launch
   assert_failure 2
 }
+
+@test "stop records a stopped event for the desk; start doesn't" {
+  run "$HOPPER" train stop o/app --reason 'db work'
+  assert_success
+  run "$HOPPER" train stop --all
+  assert_success
+  run "$HOPPER" train start o/app
+  assert_success
+  assert_equal "$(jq -c '[.kind, .repo, .text]' "$XDG_STATE_HOME/hopper/events.jsonl" | paste -sd ' ' -)" \
+    '["stopped","o/app","departures stopped for o/app: db work"] ["stopped",null,"departures stopped for all repos: stopped"]'
+}

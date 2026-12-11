@@ -316,6 +316,9 @@ cmd_status() {
   if [ "$name" = Done ] && [ "$no_close" = false ] && ! is_pr "$item"; then
     close_if_open "$state" "set $REF to Done"
   fi
+  if [ "$name" = "Needs you" ]; then # for the owner's desk; never fails the command
+    events_append parked "$(lower "$REF_REPO")" "$REF" "$(event_text "${comment:-$REF needs you}")"
+  fi
   say "$REF: $name${NOTES:+ ($NOTES)}"
 }
 
@@ -355,6 +358,7 @@ cmd_done() {
   if [ -n "$note" ]; then
     comment_on "$item" "Implemented in $note." || die "set $REF to In review, but couldn't post the PR note."
   fi
+  events_append in-review "$(lower "$REF_REPO")" "$REF" "$REF is In review${note:+: $note}"
   if [ -n "$note" ]; then
     say "$REF: In review, PR $note (the issue stays open until the PR merges or you run hopper shipped $REF)"
   else

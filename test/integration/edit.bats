@@ -2,11 +2,13 @@
 # add, set, move, claim, status, done, queue add/rm/clear: the exact writes sent to gh.
 
 load '../helpers'
+bats_require_minimum_version 1.5.0
 
 setup() {
   use_temp_home
   use_mock_gh
   write_config owner=o project=1
+  export XDG_STATE_HOME="$HOME/state"
 }
 
 # The variables of every call to a GraphQL operation, one compact line per call:
@@ -565,4 +567,35 @@ issue-close"
   run "$HOPPER" list --all --json
   assert_success
   assert_equal "$(jq '.[0] | has("board_status")' <<<"$output")" false
+}
+
+# ---- events for the owner's desk (#17) -------------------------------------------------
+
+events_of() { jq -c "$1" "$XDG_STATE_HOME/hopper/events.jsonl"; }
+
+@test "events: status needs-you is parked (one line, 200 characters at most); done is in-review" {
+  with_project '[{"id": "I1", "ref": "O/App#1"}, {"id": "I2", "ref": "o/app#2"}]'
+  run "$HOPPER" status O/App#1 needs-you --comment "$(printf 'Which key?\nThe staging one or prod. %0300d' 0)"
+  assert_success
+  run "$HOPPER" "done" 2 --pr 34
+  assert_success
+  run "$HOPPER" status 2 todo
+  assert_success
+  assert_equal "$(events_of '[.kind, .repo, .ref]' | paste -sd ' ' -)" \
+    '["parked","o/app","O/App#1"] ["in-review","o/app","o/app#2"]'
+  local text
+  text="$(jq -r 'select(.kind == "parked") | .text' "$XDG_STATE_HOME/hopper/events.jsonl")"
+  [[ "$text" == "Which key? The staging one or prod. 000"* ]] || false
+  [ "$(printf '%s' "$text" | wc -m)" -le 200 ] || false
+  assert_equal "$(jq -r 'select(.kind == "in-review") | .text' "$XDG_STATE_HOME/hopper/events.jsonl")" \
+    'o/app#2 is In review: o/app#34'
+}
+
+@test "events: a log that can't be written never fails the command" {
+  : >"$HOME/state-is-a-file"
+  with_project '[{"id": "I1", "ref": "o/app#1"}]'
+  XDG_STATE_HOME="$HOME/state-is-a-file" run --separate-stderr "$HOPPER" status 1 needs-you --comment "a question"
+  assert_success
+  assert_output 'o/app#1: Needs you (commented)'
+  [[ "$stderr" == *"couldn't record the parked event"* ]] || false
 }
