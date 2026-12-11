@@ -202,20 +202,20 @@ depart() { run --separate-stderr "$HOPPER" train depart o/app; }
   assert_equal "$(jq -c '[.release_pr, .cars, .bumped]' <<<"$output")" '[900,["o/app#301","o/app#302"],[]]'
   local id
   id="$(train_id)"
-  [[ "$id" =~ ^[0-9]{8}-1$ ]]
+  [[ "$id" =~ ^[0-9]{8}-1$ ]] || false
   assert_equal "$(state | jq -c '[.status, .phase, .base, .release.pr, (.cars | map(.head_branch))]')" \
     "[\"open\",\"assembled\",\"$BASE\",900,[\"car-a\",\"car-b\"]]"
   # The release branch on origin holds both cars, merged onto main.
   local rb
   rb="$(state | jq -r .release.branch)"
-  [[ "$rb" == release/????-??-??-1 ]]
+  [[ "$rb" == release/????-??-??-1 ]] || false
   git -C "$HOME/origin.git" merge-base --is-ancestor "$HEAD_car_a" "$rb"
   git -C "$HOME/origin.git" merge-base --is-ancestor "$HEAD_car_b" "$rb"
   assert_equal "$(state | jq -r .release.head)" "$(git -C "$HOME/origin.git" rev-parse "$rb")"
   grep -qx 'arg=--base' "$MOCK_GH_LOG"
   grep -qx "arg=Train $id" "$MOCK_GH_LOG"
   assert_equal "$(kinds)" assembled
-  [ -d "$HOME/git/app-train" ]
+  [ -d "$HOME/git/app-train" ] || false
 }
 
 @test "assemble: a car that conflicts is bumped back to its lane; the rest go" {
@@ -254,7 +254,7 @@ depart() { run --separate-stderr "$HOPPER" train depart o/app; }
   assert_equal "$(jq -c .cars <<<"$output")" '["o/app#302"]'
   assemble
   assert_failure 1
-  [[ "$stderr" == *"train $(train_id) of o/app is still open; depart or abandon it first"* ]]
+  [[ "$stderr" == *"train $(train_id) of o/app is still open; depart or abandon it first"* ]] || false
   run "$HOPPER" train assemble o/app --skip x
   assert_failure 2
 }
@@ -264,9 +264,9 @@ depart() { run --separate-stderr "$HOPPER" train depart o/app; }
   "$HOPPER" train stop o/app --reason "db work"
   assemble
   assert_failure 1
-  [[ "$stderr" == *"o/app can't depart: stopped: db work"* ]]
+  [[ "$stderr" == *"o/app can't depart: stopped: db work"* ]] || false
   run ! grep -q '^arg=create$' "$MOCK_GH_LOG"
-  [ ! -d "$STATE/o/app/runs" ] || [ -z "$(ls "$STATE/o/app/runs")" ]
+  [ ! -d "$STATE/o/app/runs" ] || [ -z "$(ls "$STATE/o/app/runs")" ] || false
 }
 
 @test "assemble: with trains.review, a plan for rex-pair names the cars, files and overlaps" {
@@ -334,7 +334,7 @@ depart() { run --separate-stderr "$HOPPER" train depart o/app; }
   answer HopperCars "$(jq -c '{data: {repository: {defaultBranchRef: {name: "main"}, pullRequests: {nodes: .}}}}' <<<"$CARS")"
   depart
   assert_failure 1
-  [[ "$stderr" == *"abandoned: o/app#302 "* ]]
+  [[ "$stderr" == *"abandoned: o/app#302 "* ]] || false
   assert_equal "$(state | jq -r .status)" abandoned
   grep -qx 'arg=close' "$MOCK_GH_LOG"
   run ! grep -qx 'arg=merge' "$MOCK_GH_LOG"
@@ -347,7 +347,7 @@ depart() { run --separate-stderr "$HOPPER" train depart o/app; }
   assemble
   depart
   assert_failure 1
-  [[ "$stderr" == *"review train $(train_id) first"* ]]
+  [[ "$stderr" == *"review train $(train_id) first"* ]] || false
   assert_equal "$(state | jq -r .status)" open
   run ! grep -qx 'arg=merge' "$MOCK_GH_LOG"
 }
@@ -377,7 +377,7 @@ depart() { run --separate-stderr "$HOPPER" train depart o/app; }
   echo FAILURE >"$HOME/ci/900"
   depart
   assert_failure 1
-  [[ "$stderr" == *"abandoned: CI test failure"* ]]
+  [[ "$stderr" == *"abandoned: CI test failure"* ]] || false
   assert_equal "$(state | jq -r .status)" abandoned
   assert_equal "$(cat "$STATE/o/app/failures" | sort | paste -sd, -)" 'o/app#301 1,o/app#302 1'
   run ! grep -q '^arg=Train bump' "$MOCK_GH_LOG"
@@ -387,7 +387,7 @@ depart() { run --separate-stderr "$HOPPER" train depart o/app; }
   depart
   assert_failure 1
   assert_equal "$(grep -c '^arg=Train bump' "$MOCK_GH_LOG")" 2
-  [ ! -s "$STATE/o/app/failures" ]
+  [ ! -s "$STATE/o/app/failures" ] || false
 }
 
 @test "depart: a spent budget or a closed window refuses, and the train stays open" {
@@ -398,17 +398,17 @@ depart() { run --separate-stderr "$HOPPER" train depart o/app; }
   assert_success
   depart
   assert_failure 1
-  [[ "$stderr" == *"today's budget of 0 trains is spent. It stays open."* ]]
+  [[ "$stderr" == *"today's budget of 0 trains is spent. It stays open."* ]] || false
   assert_equal "$(state | jq -r .status)" open
   run ! grep -qx 'arg=close' "$MOCK_GH_LOG"
   run "$HOPPER" train budget o/app 99
   assert_failure 1
-  [[ "$output" == *"can only go down"* ]]
+  [[ "$output" == *"can only go down"* ]] || false
   "$HOPPER" train budget o/app --clear
   settings '.windows.blackouts = [{"from": "2000-01-01T00:00", "to": "2999-01-01T00:00", "why": "test"}]'
   depart
   assert_failure 1
-  [[ "$stderr" == *"the deploy window is closed"* ]]
+  [[ "$stderr" == *"the deploy window is closed"* ]] || false
   assert_equal "$(state | jq -r .status)" open
 }
 
@@ -418,7 +418,7 @@ depart() { run --separate-stderr "$HOPPER" train depart o/app; }
   printf '%s\n' "\"$HOPPER\" train stop o/app --reason 'owner stop' >/dev/null" >"$HOME/ci/900.hook"
   depart
   assert_failure 1
-  [[ "$stderr" == *"stopped: owner stop"* ]]
+  [[ "$stderr" == *"stopped: owner stop"* ]] || false
   run ! grep -qx 'arg=merge' "$MOCK_GH_LOG"
   assert_equal "$(state | jq -r '[.status, .phase] | join(" ")')" 'open gate'
   # A crash in ci with the repo now stopped: the gate runs again first.
@@ -445,9 +445,9 @@ depart() { run --separate-stderr "$HOPPER" train depart o/app; }
   echo 500 >"$HOME/site/health"
   depart
   assert_failure 1
-  [[ "$stderr" == *"failed (verification failed: https://app.test/health answered 500) and was rolled back; revert PR #901 merged"* ]]
+  [[ "$stderr" == *"failed (verification failed: https://app.test/health answered 500) and was rolled back; revert PR #901 merged"* ]] || false
   # Stopped, rolled back to the commit before the train, the merge reverted on main.
-  [ -f "$STATE/o/app/stop" ]
+  [ -f "$STATE/o/app/stop" ] || false
   local m
   m="$(cat "$HOME/prs/900.merged")"
   assert_equal "$(sed -n 2p "$HOME/site/deploys")" "$BASE"
@@ -492,7 +492,7 @@ EOF
   echo FAILURE >"$HOME/ci/901"
   depart
   assert_failure 1
-  [[ "$stderr" == *"could NOT be shown back on a good commit (revert PR #901)"* ]]
+  [[ "$stderr" == *"could NOT be shown back on a good commit (revert PR #901)"* ]] || false
   assert_equal "$(state | jq -r .status)" revert-failed
   assert_equal "$(kinds)" assembled,stopped,revert-failed
 }
@@ -511,7 +511,7 @@ EOF
   assert_success
   grep -qx 'arg=--workflow' "$MOCK_GH_LOG"
   grep -qx "arg=$(cat "$HOME/prs/900.merged")" "$MOCK_GH_LOG"
-  [ ! -f "$HOME/site/deploys" ]
+  [ ! -f "$HOME/site/deploys" ] || false
 }
 
 @test "depart: post_deploy commands run in order, with ~ expanded" {
@@ -521,49 +521,57 @@ EOF
   assemble
   depart
   assert_success
-  [ -f "$HOME/post1" ] && [ -f "$HOME/post2" ]
+  [ -f "$HOME/post1" ] && [ -f "$HOME/post2" ] || false
 }
 
 # ---- next, bump, abandon, status ------------------------------------------------------
 
+# Sets NA to "action|reason"; $output keeps the JSON. Not in a subshell, so $output is kept.
 next_action() {
   run --separate-stderr "$HOPPER" train next o/app --json
   assert_success
-  jq -r '"\(.action)|\(.reason)"' <<<"$output"
+  NA="$(jq -r '"\(.action)|\(.reason)"' <<<"$output")"
 }
 
 @test "next: assemble, review, depart, done, and waits" {
   cars_ab
-  [[ "$(next_action)" == "assemble|2 cars ready"* ]]
+  next_action
+  [[ "$NA" == "assemble|2 car(s) ready and the timer is due" ]] || false
   SETTINGS="$(jq -c '.trains.review = true' <<<"$SETTINGS")"
   settings '.'
   assemble
-  [[ "$(next_action)" == "review|train $(train_id) needs its rex-pair review" ]]
+  next_action
+  [[ "$NA" == "review|train $(train_id) needs its rex-pair review" ]] || false
   assert_equal "$(jq -r .review_id <<<"$output")" "train-o-app-$(train_id)"
   settings '.trains.review = false'
   SETTINGS="$(jq -c '.trains.review = false' <<<"$SETTINGS")"
   # The review decision comes from the train's own state, made at assembly.
-  [[ "$(next_action)" == review* ]]
+  next_action
+  [[ "$NA" == review* ]] || false
   "$HOPPER" train abandon o/app "$(train_id)"
   assemble
-  [[ "$(next_action)" == "depart|train $(train_id) is assembled and reviewed" ]]
+  next_action
+  [[ "$NA" == "depart|train $(train_id) is assembled and reviewed" ]] || false
   # A merged train always departs, even when stopped and nothing is ready.
   local f
   f="$STATE/o/app/runs/$(train_id)/state.json"
   jq '.merge = "abc" | .phase = "deploy"' "$f" >"$f.x" && mv "$f.x" "$f"
   "$HOPPER" train stop o/app
-  [[ "$(next_action)" == depart* ]]
+  next_action
+  [[ "$NA" == depart* ]] || false
 }
 
 @test "next: nothing ready with lanes working waits 30 minutes; nothing at all is done" {
   answer HopperCars '{"data": {"repository": {"defaultBranchRef": {"name": "main"}, "pullRequests": {"nodes": []}}}}'
-  [[ "$(next_action)" == "wait|nothing ready yet; lanes are working" ]]
+  next_action
+  [[ "$NA" == "wait|nothing ready yet; lanes are working" ]] || false
   local u now
   u="$(jq -r .until <<<"$output")"
   now="$(date +%s)"
-  [ "$u" -ge $((now + 1790)) ] && [ "$u" -le $((now + 1810)) ]
+  [ "$u" -ge $((now + 1790)) ] && [ "$u" -le $((now + 1810)) ] || false
   with_project '[{"id": "I1", "ref": "o/app#1", "status": "Done"}, {"id": "X", "ref": "o/web#1", "status": "Todo"}]'
-  [[ "$(next_action)" == "done|"* ]]
+  next_action
+  [[ "$NA" == "done|"* ]] || false
 }
 
 @test "next: one car ready waits for the timer after a train today; a closed window waits for it" {
@@ -571,9 +579,11 @@ next_action() {
   mkdir -p "$STATE/o/app/runs/20000101-1"
   jq -n --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg d "$(TZ=America/New_York date +%Y-%m-%d)" \
     '{id: "20000101-1", status: "shipped", merged_at: $t, merged_day: $d}' >"$STATE/o/app/runs/20000101-1/state.json"
-  [[ "$(next_action)" == "wait|1 car(s) ready; waiting for 5 or the timer" ]]
-  settings '.windows.open = [{"days": ["mon","tue","wed","thu","fri","sat","sun"], "from": "00:00", "to": "00:01"}] | .windows.blackouts = []'
-  [[ "$(next_action)" == "wait|the deploy window is closed"* ]] || [[ "$(next_action)" == assemble* ]]
+  next_action
+  [[ "$NA" == "wait|1 car(s) ready; waiting for 5 or the timer" ]] || false
+  settings '.windows.blackouts = [{"from": "2000-01-01T00:00", "to": "2999-01-01T00:00", "why": "test"}]'
+  next_action
+  [[ "$NA" == "wait|the deploy window is closed"* ]] || false
 }
 
 @test "bump: sends a car of a train back; a PR not in the train is refused" {
@@ -618,7 +628,7 @@ next_action() {
   assert_success
   assert_equal "$(jq -c '.[0] | [.repo, .enabled, .ready, .open_train.phase, .today, .budget]' <<<"$output")" \
     '["o/app",true,2,"assembled",0,10]'
-  [ ! -s "$MOCK_GH_LOG" ]
+  [ ! -s "$MOCK_GH_LOG" ] || false
   run "$HOPPER" train status --all
   assert_output --partial "o/app: running, window open, 2 ready, train $(train_id) assembled, 0/10 today"
 }
@@ -648,7 +658,7 @@ EOF
   run --separate-stderr "$HOPPER" train status --json
   assert_success
   assert_equal "$(jq -r '.[0].repo' <<<"$output")" o/app
-  [ ! -s "$MOCK_GH_LOG" ]
+  [ ! -s "$MOCK_GH_LOG" ] || false
 }
 
 @test "depart: a refused merge goes back before merge, so abandon works; next departs a train at merge (audit 1)" {
@@ -657,7 +667,7 @@ EOF
   printf 'echo "merge refused" >&2; exit 1\n' >"$MOCK_GH_DIR/pr-merge.sh"
   depart
   assert_failure 1
-  [[ "$stderr" == *"GitHub refused to merge train"* ]]
+  [[ "$stderr" == *"GitHub refused to merge train"* ]] || false
   assert_equal "$(state | jq -r '[.status, .phase] | join(" ")')" 'open ci'
   local f
   f="$STATE/o/app/runs/$(train_id)/state.json"
@@ -681,7 +691,7 @@ EOF
   jq --arg m "$m" '.phase = "deploy" | .merge = $m | .before = .base' "$f" >"$f.x" && mv "$f.x" "$f"
   depart
   assert_success
-  [ ! -f "$HOME/site/deploys" ]
+  [ ! -f "$HOME/site/deploys" ] || false
   assert_equal "$(state | jq -r .status)" shipped
 }
 
@@ -701,4 +711,40 @@ EOF
   assert_failure 1
   run ! grep -qx 'arg=merge' "$MOCK_GH_LOG"
   assert_equal "$(state | jq -r '[.status, .revert_merge] | join(" ")')" "reverted $(cat "$HOME/prs/901.merged")"
+}
+
+# ---- cars whose CI failed (owner decision, 2026-12-11) ---------------------------------
+
+@test "assemble: a car In review whose required CI failed is sent back to its lane" {
+  cars_ab
+  car 303 3 car-c "$HEAD_car_c" c.txt
+  CARS="$(jq -c '(.[] | select(.number == 303) | .commits.nodes[0].commit.statusCheckRollup.contexts.nodes[0].conclusion) = "FAILURE"' <<<"$CARS")"
+  answer HopperCars "$(jq -c '{data: {repository: {defaultBranchRef: {name: "main"}, pullRequests: {nodes: .}}}}' <<<"$CARS")"
+  run --separate-stderr "$HOPPER" train next o/app --json
+  assert_equal "$(jq -r .action <<<"$output")" assemble
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, .ci_failed]' <<<"$output")" '[["o/app#301","o/app#302"],["o/app#303"]]'
+  [[ "$stderr" == *"sent back to their lanes (CI failed): o/app#303"* ]] || false
+  grep -q '^arg=Train bump: ci-[0-9]\{8\}$' "$MOCK_GH_LOG"
+  grep -q "its required checks failed (test failure)" "$MOCK_GH_LOG"
+  grep -qx 'arg=item=I3' "$MOCK_GH_LOG"
+  assert_equal "$(jq -r 'select(.kind == "bumped") | .ref' "$XDG_STATE_HOME/hopper/events.jsonl")" o/app#3
+}
+
+@test "assemble: CI failures alone are bumped even with nothing ready; pending CI and drafts aren't" {
+  car 301 1 car-a "$HEAD_car_a" a.txt
+  car 302 2 car-b "$HEAD_car_b" b.txt
+  car 303 3 car-c "$HEAD_car_c" c.txt
+  CARS="$(jq -c '
+    (.[] | select(.number == 301) | .commits.nodes[0].commit.statusCheckRollup.contexts.nodes[0]) |= (.conclusion = "FAILURE")
+    | (.[] | select(.number == 302) | .commits.nodes[0].commit.statusCheckRollup.contexts.nodes[0]) |= (.conclusion = null | .status = "IN_PROGRESS")
+    | (.[] | select(.number == 303)) |= (.isDraft = true | .commits.nodes[0].commit.statusCheckRollup.contexts.nodes[0].conclusion = "FAILURE")' <<<"$CARS")"
+  answer HopperCars "$(jq -c '{data: {repository: {defaultBranchRef: {name: "main"}, pullRequests: {nodes: .}}}}' <<<"$CARS")"
+  assemble
+  assert_failure 3
+  assert_equal "$(grep -c '^arg=Train bump: ci-' "$MOCK_GH_LOG")" 1
+  grep -qx 'arg=item=I1' "$MOCK_GH_LOG"
+  run ! grep -qx 'arg=item=I2' "$MOCK_GH_LOG"
+  run ! grep -qx 'arg=item=I3' "$MOCK_GH_LOG"
 }

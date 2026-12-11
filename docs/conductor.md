@@ -324,8 +324,13 @@ or local midnight's first opening when the budget is spent).
 
 ### `hopper train assemble`
 
-Takes the ready cars (up to `cars_per_train`, `--skip N,N` left out) and, in a release
-worktree beside the repo's checkout (`<checkout>-train`):
+First it sends back to their lanes the cars no train can take because their required CI
+failed: In review, not drafts, with a failed, errored, cancelled or timed-out check. Each is
+bumped with `Train bump: ci-<date>` naming the failed checks. `train next` says `assemble`
+when there is such a car, even with nothing ready. Pending checks are left alone.
+
+Then it takes the ready cars (up to `cars_per_train`, `--skip N,N` left out) and, in a
+release worktree beside the repo's checkout (`<checkout>-train`):
 
 1. merges each car onto the default branch with its own merge commit. A car that conflicts
    is **bumped** (below);
@@ -366,7 +371,7 @@ the owner restarts departures, with `hopper train start`.
 These are the contract with rex-pair lanes (holtonma/rex-pair#42):
 
 - **Bumped** (`hopper train bump`, also used by assemble and depart): a comment whose first
-  line is `Train bump: <train id>`, with the reason and what to do; the item goes to Todo
+  line is `Train bump: <train id>` (`ci-<date>` for a car bumped because its CI failed), with the reason and what to do; the item goes to Todo
   and first in the queue (`hopper queue add --front`). The PR stays open: the lane brings
   its branch up to date by merging the default branch in (never a rebase or force-push),
   fixes it, audits again at the new head (an audit from the new merge base counts), and

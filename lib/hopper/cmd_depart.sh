@@ -198,6 +198,31 @@ $reason") >/dev/null || printf "hopper: couldn't send %s back to Todo; do it by 
   events_append bumped "$repo" "$item" "$pr bumped from train $train: $reason" "$train" "$5"
 }
 
+# Cars In review (and not drafts) whose required CI failed: no train can take them, so
+# assemble sends them back to their lanes. From GATE_CARS; prints a JSON list.
+JQ_CI_FAILED='[.[] | select(.item != null and (.ready | not))
+  | select(all(.reasons[]; (startswith("hopper item is ") or . == "draft") | not))
+  | . + {ci_failures: [.reasons[] | select(startswith("CI: ")
+      and test("(failure|error|cancelled|timed_out|action_required|startup_failure)$"))
+      | sub(" is "; " ")] | unique}
+  | select(.ci_failures | length > 0)]'
+
+# Bump each car whose CI failed; prints them as JSON.
+bump_ci_failed() { # owner/repo SETTINGS
+  local failed car day notify
+  failed="$(jq -c "$JQ_CI_FAILED" <<<"$GATE_CARS")"
+  [ "$(jq length <<<"$failed")" -gt 0 ] || {
+    printf '[]'
+    return
+  }
+  day="$(local_day "$(now)" "$(jq -r .windows.timezone <<<"$2")")"
+  notify="$(jq -r '.notify.push != false' <<<"$2")"
+  while IFS= read -r car; do
+    bump_car "$1" "ci-${day//-/}" "$car" "$(jq -r '"\(.pr) can'"'"'t go in a train: its required checks failed (\(.ci_failures | map(sub("^CI: "; "")) | join(", "))). Fix them on its branch (merge the default branch in if needed; never rebase or force-push), audit again at the new head, and mark it In review."' <<<"$car")" "$notify"
+  done < <(jq -c '.[]' <<<"$failed")
+  jq -c 'map(.pr)' <<<"$failed"
+}
+
 # After a revert: issue cars go back to Todo for a new PR; PR cars (their PR is merged and
 # reverted) are Done, and Dependabot or the owner makes a new one.
 revert_car() { # owner/repo TRAIN CAR-JSON NOTIFY
@@ -396,10 +421,13 @@ cmd_train_assemble() {
   local s="$GATE_SETTINGS" def="$GATE_DEF" co="$GATE_CO" notify per cars
   notify="$(jq -r '.notify.push != false' <<<"$s")"
   per="$(jq -r .trains.cars_per_train <<<"$s")"
+  local ci_bumped
+  ci_bumped="$(bump_ci_failed "$repo" "$s")"
+  [ "$ci_bumped" = "[]" ] || say "sent back to their lanes (CI failed): $(jq -r 'join(", ")' <<<"$ci_bumped")" >&2
   cars="$(jq -c --arg skip "$skip" --argjson per "$per" '
     ($skip | split(",") | map(select(. != "") | tonumber)) as $sk
     | [.[] | select(.ready) | select(.number as $n | $sk | index($n) | not)] | .[:$per]' <<<"$GATE_CARS")"
-  [ "$(jq length <<<"$cars")" -gt 0 ] || nothing "no ready cars in $repo."
+  [ "$(jq length <<<"$cars")" -gt 0 ] || nothing "no ready cars in $repo; lanes are working."
 
   # The train's ID and folders.
   local tz day n id branch wt d log
@@ -523,10 +551,11 @@ $tail
     die "couldn't write $d/state.json."
   events_append assembled "$repo" "$repo#$pr" "train $id: $(jq -r 'map(.pr) | join(", ")' <<<"$merged")" "$id" "$notify"
   jq -n --arg id "$id" --argjson pr "$pr" --arg url "$url" --arg wt "$wt" --arg rid "$review_id" \
-    --arg plan "$plan" --arg base "$base" --argjson cars "$merged" --argjson bumped "$bumped" '
+    --arg plan "$plan" --arg base "$base" --argjson cars "$merged" --argjson bumped "$bumped" \
+    --argjson cib "$ci_bumped" '
     {train: $id, release_pr: $pr, url: $url, worktree: $wt, base: $base,
      review_id: (if $rid == "" then null else $rid end), plan: (if $plan == "" then null else $plan end),
-     cars: [$cars[].pr], bumped: [$bumped[] | {pr, reason}]}'
+     cars: [$cars[].pr], bumped: [$bumped[] | {pr, reason}], ci_failed: $cib}'
 }
 
 # The release PR's body: its cars and what each touches.
@@ -1027,8 +1056,12 @@ train_next_json() { # owner/repo
     lt="$(jq -r '.merged_at | fromdateiso8601' <<<"$last")"
   fi
   due="$(jq -rn --argjson lt "$lt" --argjson e "$every" '$lt + ($e * 3600) | floor')"
+  local cifail
+  cifail="$(jq "$JQ_CI_FAILED | length" <<<"$GATE_CARS")"
   if [ "$ready" -ge "$per" ]; then
     decision assemble "$ready cars ready" "" "" ""
+  elif [ "$cifail" -gt 0 ]; then
+    decision assemble "$cifail car(s) failed CI; assemble sends them back to their lanes" "" "" ""
   elif [ "$ready" -ge 1 ] && { [ "$today" -eq 0 ] || [ "$now_s" -ge "$due" ]; }; then
     decision assemble "$ready car(s) ready and the timer is due" "" "" ""
   elif [ "$ready" -eq 0 ] && [ "$(active_items "$repo")" -eq 0 ]; then

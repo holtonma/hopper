@@ -28,7 +28,7 @@ opening() { # SETTINGS-EDIT LOCAL-TIME -> next opening, local
   run opening '.windows.blackouts = [{"from": "2026-12-09T00:00", "to": "2026-12-11T12:30"}]' '2026-12-09 10:00'
   assert_output 'Fri 2026-12-11 12:30'
   e="$(date +%s)"
-  [ $((e - s)) -le 5 ]
+  [ $((e - s)) -le 5 ] || false
 }
 
 @test "next_opening: nothing within 8 days prints nothing" {

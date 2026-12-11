@@ -21,6 +21,8 @@
   desk push to the owner's phone). Settings gain `deploy.on_merge`, `deploy.rollback` (with
   `{sha}`), `deploy.timeout_minutes`, `ci.timeout_minutes`, `trains.review` and
   `trains.bump_after_failed`.
+  `train assemble` also sends back to their lanes the cars whose required CI failed, so
+  they don't sit In review forever.
 - `hopper queue add --front REF...` puts items first in the queue (#17).
 - Lane selection (#21): `hopper lane next OWNER/REPO [--claim]` picks a lane's next item
   (bumped cars, the queue, `ready-for-claude`, then priority; skips `needs-owner`,
