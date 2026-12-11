@@ -113,6 +113,10 @@ Usage:
   hopper train bump OWNER/REPO PR --train ID --reason TEXT
                                                 send a car back to its lane (Todo, queue first)
   hopper train budget OWNER/REPO (N | --clear)  fewer trains today than the settings allow
+  hopper train worktree [OWNER/REPO]            the release worktree (<checkout>-train), made if
+                                                needed: open the /conductor session there
+  hopper train statusline                       one line for Claude Code's status line, from
+                                                local state (reads its JSON on stdin)
   hopper events [--since N] [--wait SECS] [--repo O/R] [--kind K,K] [--as desk] [--json]
                                                 the events log, for the conductor and the desk;
                                                 --end prints the cursor, --desk-alive checks
@@ -139,7 +143,9 @@ cmd_help() { # COMMAND
     index($0, "  " c) == 1 { show = 1; print; next }
     show && /^      / { print; next }
     { show = 0 }')"
-  if [ -n "$lines" ]; then printf 'Usage:\n%s\n' "$lines"; else usage; fi
+  # An unknown command is a usage error, so `hopper X --help` tells whether X exists.
+  [ -n "$lines" ] || usage_error "unknown command: $1 (see hopper --help)"
+  printf 'Usage:\n%s\n' "$lines"
   exit 0
 }
 

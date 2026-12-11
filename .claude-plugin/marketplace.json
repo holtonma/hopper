@@ -1,0 +1,11 @@
+{
+  "name": "hopper",
+  "owner": {"name": "holtonma"},
+  "plugins": [
+    {
+      "name": "hopper",
+      "source": "./plugin",
+      "description": "Release trains for hopper: the guard hook, a session-start summary, and the /conductor skill."
+    }
+  ]
+}

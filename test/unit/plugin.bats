@@ -1,0 +1,76 @@
+#!/usr/bin/env bats
+# The hopper plugin: its manifest, hooks and the guard wrapper.
+
+load '../helpers'
+bats_require_minimum_version 1.5.0
+
+GUARD="$REPO_ROOT/plugin/bin/hopper-guard"
+
+setup() {
+  use_temp_home
+  export XDG_STATE_HOME="$HOME/state"
+  STATE="$XDG_STATE_HOME/hopper/trains"
+  unset HOPPER_BIN
+  # A PATH with jq and the basics but no hopper.
+  mkdir -p "$HOME/bin"
+  ln -s "$(command -v jq)" "$HOME/bin/jq"
+  BASEPATH="$HOME/bin:/usr/bin:/bin"
+}
+
+guard_in() { # COMMAND -> the hook's input for a Bash call
+  jq -nc --arg c "$1" '{tool_name: "Bash", tool_input: {command: $c}, cwd: "/"}'
+}
+
+enable_app() {
+  mkdir -p "$STATE/o/app"
+  printf 'main\n' >"$STATE/o/app/enabled"
+}
+
+@test "plugin: plugin.json, marketplace.json and hooks.json parse, and name the guard" {
+  jq -e '.name == "hopper"' "$REPO_ROOT/plugin/.claude-plugin/plugin.json"
+  jq -e '.plugins[0] | .name == "hopper" and .source == "./plugin"' "$REPO_ROOT/.claude-plugin/marketplace.json"
+  jq -e '.hooks.PreToolUse[0].hooks[0].command | contains("bin/hopper-guard")' "$REPO_ROOT/plugin/hooks/hooks.json"
+  jq -e '.hooks.SessionStart[0].hooks[0] | (.command | endswith("--session-start")) and .timeout == 5' \
+    "$REPO_ROOT/plugin/hooks/hooks.json"
+  [ -x "$GUARD" ] || false
+  grep -q '^name: conductor$' "$REPO_ROOT/plugin/skills/conductor/SKILL.md"
+}
+
+@test "hopper-guard: no hopper anywhere blocks with exit 2" {
+  PATH="$BASEPATH" run --separate-stderr "$GUARD" <<<"$(guard_in 'ls')"
+  assert_failure 2
+  [[ "$stderr" == *"hopper isn't installed, so the release-train guard can't run"* ]] || false
+}
+
+@test "hopper-guard: HOPPER_BIN, then the config's bin=, then PATH; it runs train guard" {
+  # A fake hopper that says what it was asked.
+  printf '#!/bin/bash\necho "fake $*"; cat >/dev/null\n' >"$HOME/fake-hopper"
+  chmod +x "$HOME/fake-hopper"
+  HOPPER_BIN="$HOME/fake-hopper" PATH="$BASEPATH" run "$GUARD" <<<"$(guard_in 'ls')"
+  assert_success
+  assert_output 'fake train guard'
+  mkdir -p "$XDG_CONFIG_HOME/hopper"
+  printf 'owner=o\nbin=%s\n' "$HOME/fake-hopper" >"$XDG_CONFIG_HOME/hopper/config"
+  PATH="$BASEPATH" run "$GUARD" <<<"$(guard_in 'ls')"
+  assert_output 'fake train guard'
+  # A bin= that isn't there falls back to PATH; the real hopper blocks a merge in o/app.
+  printf 'bin=/nowhere/hopper\n' >"$XDG_CONFIG_HOME/hopper/config"
+  enable_app
+  PATH="$REPO_ROOT/bin:$BASEPATH" run --separate-stderr "$GUARD" <<<"$(guard_in 'gh pr merge 5 -R o/app')"
+  assert_failure 2
+  PATH="$REPO_ROOT/bin:$BASEPATH" run --separate-stderr "$GUARD" <<<"$(guard_in 'ls')"
+  assert_success
+}
+
+@test "hopper-guard --session-start: one line per enabled repo; nothing and exit 0 otherwise" {
+  PATH="$BASEPATH" run "$GUARD" --session-start
+  assert_success
+  assert_output ''
+  PATH="$REPO_ROOT/bin:$BASEPATH" run "$GUARD" --session-start
+  assert_success
+  assert_output ''
+  enable_app
+  PATH="$REPO_ROOT/bin:$BASEPATH" run "$GUARD" --session-start
+  assert_success
+  assert_output 'o/app: running'
+}

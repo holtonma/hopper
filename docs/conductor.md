@@ -304,6 +304,44 @@ The `/conductor` session (holtonma/hopper#17) loops on `hopper train next OWNER/
 and does what it says. Everything that changes the default branch or production happens in
 `hopper train depart`, a plain bash process that resumes where it stopped.
 
+### The conductor session
+
+The hopper plugin gives Claude Code the guard hook, a one-line summary of each enabled repo
+at session start, and the `/hopper:conductor` skill. Install it once:
+
+```text
+/plugin marketplace add holtonma/hopper
+/plugin install hopper@hopper
+```
+
+Its guard runs `hopper train guard`, finding hopper by `HOPPER_BIN`, then the `bin=` line in
+hopper's config (written by `hopper install-skill`), then `PATH`. With no hopper it blocks
+every command it checks, so it never lets one through unchecked; disable the plugin if hopper
+isn't installed. A guard you added to `settings.json` by hand (below) can stay: two copies
+do no harm.
+
+Open one conductor per repo, in its release worktree, so rex-pair's audit of a train reads
+the release branch:
+
+```sh
+rex-pair open "$(hopper train worktree o/app)" --name conductor-app -- "/hopper:conductor o/app"
+```
+
+The skill loops on `hopper train next`, reviews each train with rex-pair (a HOLD bumps the
+cars it names, or stops departures if it names none), runs `hopper train depart` in the
+background, and stops when departures stop or nothing is left. It pushes its repo's train
+outcomes to the owner's phone only when no `/desk` session is running.
+
+For the status line, add to `~/.claude/settings.json`:
+
+```json
+"statusLine": {"type": "command", "command": "/absolute/path/to/hopper train statusline"}
+```
+
+In an enabled repo it prints, from local state only:
+`trains o/app: 3 ready · next 14:00 · last ✓ 11:02 · 2/10 today · lanes 1.8/h` (lane speed
+is `in-review` events over the last 24 hours).
+
 ### `hopper train next`
 
 One action, decided in this order:
@@ -390,6 +428,8 @@ These are the contract with rex-pair lanes (holtonma/rex-pair#42):
 | `hopper train status [OWNER/REPO \| --all] [--json]` | each repo's state from local files only: stopped, window, ready cars at the last check, the open train, the last train, trains today out of the budget |
 | `hopper train report OWNER/REPO [ID]` | a train's report, with each car PR's verification steps |
 | `hopper train abandon OWNER/REPO ID` | close a train that hasn't merged |
+| `hopper train worktree [OWNER/REPO]` | the release worktree, `<checkout>-train`, made if needed; prints its path |
+| `hopper train statusline` | one line for Claude Code's status line (reads its JSON on stdin) |
 | `hopper train budget OWNER/REPO (N \| --clear)` | fewer trains today than `per_day` (it can only go down); it ends at local midnight |
 | `hopper events [--since N] [--wait SECS] [--repo O/R] [--kind K,K] [--as desk] [--json]` | the events log; `--end` prints the current cursor, `--desk-alive` says whether a desk is running |
 

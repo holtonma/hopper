@@ -44,11 +44,11 @@ cmd_train() {
       need_basics
       cmd_train_check "$@"
       ;;
-    next | assemble | depart | abandon | bump)
+    next | assemble | depart | abandon | bump | worktree)
       need_basics
       "cmd_train_$sub" "$@"
       ;;
-    status | report | budget)
+    status | report | budget | statusline)
       command -v jq >/dev/null 2>&1 || die "jq is needed (brew install jq, or apt install jq)."
       "cmd_train_$sub" "$@"
       ;;
