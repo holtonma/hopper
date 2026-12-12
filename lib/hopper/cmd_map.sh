@@ -1,0 +1,249 @@
+# shellcheck shell=bash disable=SC2016 # jq programs are single-quoted on purpose
+# Sourced by bin/hopper. hopper map starts the live map: the Go server in map/, built here when
+# needed. hopper map --json is what it draws: one snapshot of every repo's hopper and trains,
+# from one board read and the local train state. It changes nothing but, with --board-max-age,
+# its own copy of the board. The format is in docs/map.md.
+
+MAP_NEXT_MAX=5 # items listed in hopper.next
+MAP_PORT=7811
+
+cmd_map() {
+  local repo="" json=false age="" port="" browser=true repos r all
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --json)
+        json=true
+        shift
+        ;;
+      --repo)
+        [ $# -ge 2 ] || usage_error "--repo needs a value."
+        valid_repo "$2" || usage_error "--repo takes owner/repo: $2"
+        repo="$2"
+        shift 2
+        ;;
+      --board-max-age)
+        [ $# -ge 2 ] || usage_error "--board-max-age needs a number of seconds."
+        [[ "$2" =~ ^(0|[1-9][0-9]{0,5})$ ]] || usage_error "--board-max-age takes seconds, like 60: $2"
+        age="$2"
+        shift 2
+        ;;
+      --port)
+        [ $# -ge 2 ] || usage_error "--port needs a number."
+        [[ "$2" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$2" -le 65535 ] || usage_error "--port takes a number from 1 to 65535: $2"
+        port="$2"
+        shift 2
+        ;;
+      --no-open)
+        browser=false
+        shift
+        ;;
+      *) usage_error "unknown option for map: $1 (see hopper map --help)" ;;
+    esac
+  done
+  if [ "$json" = false ]; then
+    [ -z "$repo$age" ] || usage_error "--repo and --board-max-age go with --json."
+    map_serve "${port:-$MAP_PORT}" "$browser"
+  fi
+  [ -z "$port" ] && [ "$browser" = true ] || usage_error "--port and --no-open don't go with --json."
+  MAP_BOARD=null
+  if [ -n "$age" ]; then map_load_board "$age"; else load_project; fi
+  repos="$(map_repos "$repo")" || die "couldn't list the repos on the board."
+  all="$(
+    while IFS= read -r r; do
+      [ -n "$r" ] || continue
+      map_repo_json "$r" || exit
+    done <<<"$repos"
+  )" || exit
+  jq -s --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson board "$MAP_BOARD" '
+    {v: 1, generated_at: $t} + (if $board == null then {} else {board: $board} end) + {repos: .}' <<<"$all"
+}
+
+# The map's own folder: the built server and its copy of the board.
+map_dir() { printf '%s/hopper/map' "${XDG_STATE_HOME:-$HOME/.local/state}"; }
+
+# ---- The board, kept for a while -------------------------------------------------------
+# The server asks for a snapshot every few seconds, and each board read costs API budget that
+# the lanes and conductors share. board.json holds {owner, project, tried_at, read_at, error,
+# board}. GitHub is asked again only when the last try is more than SECS old. A failed read
+# counts as a try and keeps the last good board, so a GitHub that fails isn't asked more often.
+MAP_BOARD=null # {read_at, error} of the board in use, for the snapshot
+
+# load_project, from board.json when its last try is at most SECS old.
+map_load_board() { # SECS
+  local f now saved out board err=""
+  load_project_config
+  f="$(map_dir)/board.json"
+  now="$(date +%s)"
+  saved="$(jq -ce --arg owner "$CFG_OWNER" --arg project "$CFG_PROJECT" '
+    select(type == "object" and .owner == $owner and .project == $project and (.tried_at | type) == "number")
+    | select((.board == null and (.error | type) == "string")
+             or ((.board.items | type) == "array" and (.read_at | type) == "number"))' "$f" 2>/dev/null)" ||
+    saved=null
+  if ! jq -e --argjson now "$now" --argjson age "$1" \
+    '. != null and $now - .tried_at >= 0 and $now - .tried_at <= $age' <<<"$saved" >/dev/null; then
+    # In a subshell, since load_project dies. Its notes come first; the board is the last line.
+    if out="$(
+      load_project 2>&1
+      printf '\n%s' "$PROJECT"
+    )"; then
+      board="${out##*$'\n'}"
+      out="${out%$'\n'*}"
+      [ -z "$out" ] || printf '%s\n' "$out" >&2
+    else
+      board="$(jq -c '.board?' <<<"$saved")"
+      err="${out##*$'\n'}"
+      err="${err#hopper: }"
+      [ -n "$err" ] || err="can't read the board. Check: hopper doctor"
+    fi
+    saved="$(jq -c --arg owner "$CFG_OWNER" --arg project "$CFG_PROJECT" --arg err "$err" --argjson now "$now" \
+      --argjson read "$(jq '.read_at?' <<<"$saved")" '
+      {owner: $owner, project: $project, tried_at: $now,
+       read_at: (if $err == "" then $now else $read end),
+       error: (if $err == "" then null else $err end), board: .}' <<<"$board")" ||
+      die "couldn't put the board together. Check: hopper doctor"
+    (umask 077 && mkdir -p "$(map_dir)" && publish "$f" <<<"$saved") 2>/dev/null ||
+      printf "hopper: couldn't save the board in %s, so every snapshot reads it from GitHub.\n" "$f" >&2
+  fi
+  PROJECT="$(jq -c '.board' <<<"$saved")"
+  [ "$PROJECT" != null ] || die "$(jq -r '.error' <<<"$saved")"
+  MAP_BOARD="$(jq -c '{read_at: (.read_at | todate), error}' <<<"$saved")"
+}
+
+# ---- The live map ----------------------------------------------------------------------
+
+# Something on this machine answers on PORT.
+map_port_open() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; } # PORT
+
+# Become the map's server.
+map_serve() { # PORT BROWSER
+  local url="http://127.0.0.1:$1/" opener=""
+  load_project_config
+  ! map_port_open "$1" ||
+    die "port $1 is in use. If that is the map, open $url; if not, pick another with hopper map --port N."
+  map_build
+  if [ "$2" = true ]; then
+    case "$(uname -s)" in Darwin) opener=open ;; *) opener=xdg-open ;; esac
+    command -v "$opener" >/dev/null 2>&1 || opener=""
+  fi
+  if [ -n "$opener" ]; then
+    # Once the server answers; $$ is its pid after the exec below.
+    (
+      for ((i = 0; i < 100; i++)); do
+        kill -0 "$$" 2>/dev/null || exit 0
+        if map_port_open "$1"; then exec "$opener" "$url"; fi
+        sleep 0.1
+      done
+    ) </dev/null >/dev/null 2>&1 &
+  fi
+  exec "$(map_dir)/hopper-map" --hopper "$HOPPER_HOME/bin/hopper" --port "$1"
+}
+
+# The server must be built: there is none, it is of another checkout, or something in map/ is
+# newer (a folder is, after a file in it was deleted).
+map_outdated() {
+  local bin
+  bin="$(map_dir)/hopper-map"
+  [ -x "$bin" ] && [ "$(cat "$bin.src" 2>/dev/null)" = "$HOPPER_HOME" ] || return 0
+  [ -n "$(find "$HOPPER_HOME/map" -newer "$bin" 2>/dev/null | head -n 1)" ]
+}
+
+map_build() {
+  local bin new
+  map_outdated || return 0
+  command -v go >/dev/null 2>&1 ||
+    die "the map needs Go: install it (brew install go, or https://go.dev/dl) and run hopper map again."
+  bin="$(map_dir)/hopper-map"
+  new="$bin.new.$$"
+  (umask 077 && mkdir -p "$(map_dir)" && : >"$new.start") || die "can't write in $(map_dir)."
+  printf 'hopper: building the map. The first time, Go may also download the version it needs.\n' >&2
+  if ! go build -C "$HOPPER_HOME/map" -trimpath -buildvcs=false -o "$new" .; then
+    rm -f "$new" "$new.start"
+    die "couldn't build the map (see above); fix that and run hopper map again."
+  fi
+  # Dated from the build's start, so an edit made during it counts as newer. The checkout's
+  # name is gone while the server changes: cut off in between, the next run builds again.
+  if ! { touch -r "$new.start" "$new" && rm -f "$new.start" "$bin.src" && mv -f "$new" "$bin" &&
+    printf '%s\n' "$HOPPER_HOME" >"$bin.src"; }; then
+    die "couldn't put the map's server in $bin."
+  fi
+}
+
+# ---- The snapshot ----------------------------------------------------------------------
+
+# The repos to show, one per line: those with an item on the board and the enabled ones, or
+# just ONLY. GitHub ignores case in names; the board's casing wins.
+map_repos() { # [ONLY]
+  pj '
+    ([.items[] | select(.archived | not) | .repo]) as $board
+    | ($enabled | split("\n") | map(select(. != ""))) as $on
+    | reduce (if $only == "" then $board[], $on[] else $only end) as $r ({}; .[$r | ascii_downcase] //= $r)
+    | to_entries | sort_by(.key)[]
+    | .key as $k | [$board[] | select(ascii_downcase == $k)][0] // .value
+  ' -r --arg only "$1" --arg enabled "$(enabled_repos)"
+}
+
+# The JSON object in FILE, or null when it is missing or damaged.
+json_object() { # FILE
+  jq -ce 'select(type == "object")' "$1" 2>/dev/null || printf 'null\n'
+}
+
+# One repo of the map.
+map_repo_json() { # owner/repo
+  local r d st id cars="[]" check settings next
+  r="$(lower "$1")"
+  d="$(repo_dir "$r")"
+  st="$(repo_status_json "$r" 2>/dev/null)" && [ -n "$st" ] ||
+    die "can't read the train state of $1 in $d; look for a damaged state.json under its runs folder."
+  id="$(jq -r '.open_train.id // empty' <<<"$st")"
+  if [ -n "$id" ]; then
+    cars="$(state_read "$r" "$id" | jq -ce '[(.cars // [])[].number]' 2>/dev/null)" ||
+      die "can't read the cars of train $id of $1 in $(state_file "$r" "$id")."
+  fi
+  check="$(json_object "$d/last-check.json")"
+  settings="$(json_object "$d/settings.json")"
+  next="$(lane_order "$1" '[]' | jq -c --argjson n "$MAP_NEXT_MAX" '[.[:$n][] | {ref, title, why, url}]')" &&
+    [ -n "$next" ] || die "couldn't order the items of $1."
+  pj "$LANE_JQ"'
+    (.items | map({key: (.ref | ascii_downcase), value: .ref}) | from_entries) as $refs
+    | [.items[] | select(.archived | not) | select(isdone | not)
+       | select((.repo | ascii_downcase) == ($repo | ascii_downcase)) | statusname] as $statuses
+    | def in_status($s): $statuses | map(select(. == $s)) | length;
+      [lane_todo($repo)] as $todo
+    | [$todo[] | lane_hold] as $holds
+    | def held($l): $holds | map(select(. == $l)) | length;
+      def car: {pr: (.pr | split("#")[1] | tonumber), url};
+      (if $st.enabled then $check.cars // [] else [] end) as $platform
+    | {
+        repo: $repo, enabled: $st.enabled,
+        signal: (if $st.enabled | not then "off"
+                 elif $st.stopped != null then "stop"
+                 elif $st.window != null and $st.window.open and $st.today != null and $st.today < $st.budget
+                 then "go" else "wait" end),
+        window: (if $st.enabled then $st.window else null end),
+        budget: (if $st.enabled and $st.today != null then {today: $st.today, per_day: $st.budget} else null end),
+        hopper: {
+          queued: ($todo | map(select(.queue != null)) | length),
+          in_progress: in_status("in progress"), in_review: in_status("in review"),
+          needs_you: in_status("needs you"),
+          todo: {takeable: ($holds | map(select(. == null)) | length),
+                 held: {"needs-owner": held("needs-owner"), "owner-task": held("owner-task"),
+                        "store-release": held("store-release"), wontfix: held("wontfix")}},
+          next: $next
+        },
+        lanes: [],
+        platform: {
+          checked_at: (if $st.enabled and $st.checked_at != null then $st.checked_at | todate else null end),
+          ready: [$platform[] | select(.ready)
+                  | car + {item: (.item | if . == null then null else $refs[ascii_downcase] // . end)}],
+          parked: [$platform[] | select(.ready | not) | car + {reasons}]
+        },
+        train: ($st.open_train | if . == null then null else {id, phase, cars: $cars, release_pr} end),
+        last_train: ($st.last_train | if . == null then null else {id, status, when} end),
+        destination: ($settings.deploy.verify.version_url? // null
+          | if . == null then null
+            else {host: ([capture("^https://(?<h>[^/?#]+)").h][0]), version_url: ., commit: null} end)
+      }
+  ' --arg repo "$1" --argjson st "$st" --argjson cars "$cars" --argjson check "$check" \
+    --argjson settings "$settings" --argjson next "$next" ||
+    die "couldn't put together the map of $1 from its train state in $d."
+}

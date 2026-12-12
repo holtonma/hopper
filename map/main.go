@@ -1,23 +1,109 @@
-// Command map will serve hopper's live map of repos and release trains.
-// For now it only prints its version.
+// Command map serves hopper's live map of repos and release trains, on this machine only.
+// hopper map builds and starts it.
 package main
 
 import (
+	"context"
+	"errors"
+	"flag"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/holtonma/hopper/map/internal/hopper"
+	"github.com/holtonma/hopper/map/internal/page"
+	"github.com/holtonma/hopper/map/internal/server"
+	"github.com/holtonma/hopper/map/internal/snapshot"
+	"github.com/holtonma/hopper/map/internal/version"
 )
 
-const version = "0.1.0"
+const (
+	versionNumber = "0.1.0"
+	stopLimit     = 5 * time.Second
+)
 
 func main() {
-	if err := printVersion(os.Stdout); err != nil {
-		fmt.Fprintln(os.Stderr, "hopper-map:", err)
+	// SIGHUP too: closing the terminal window is a normal way to stop the map.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer stop()
+	if err := run(ctx, os.Args[1:], os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, "hopper map:", err)
+		stop()
 		os.Exit(1)
 	}
 }
 
-func printVersion(w io.Writer) error {
-	_, err := fmt.Fprintf(w, "hopper-map %s\n", version)
-	return err
+// run serves the map until ctx ends.
+func run(ctx context.Context, args []string, out io.Writer) error {
+	flags := flag.NewFlagSet("hopper-map", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	command := flags.String("hopper", "", "the full path of the hopper command")
+	port := flags.Int("port", 7811, "the port to serve on, 0 for any")
+	showVersion := flags.Bool("version", false, "print the version")
+	if err := flags.Parse(args); err != nil {
+		return fmt.Errorf("%w; start the map with hopper map", err)
+	}
+	if *showVersion {
+		_, err := fmt.Fprintf(out, "hopper-map %s\n", versionNumber)
+		return err
+	}
+	if flags.NArg() > 0 || !filepath.IsAbs(*command) {
+		return errors.New("it needs --hopper with a full path, and nothing after the options; start it with hopper map")
+	}
+
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", fmt.Sprintf("127.0.0.1:%d", *port))
+	if errors.Is(err, syscall.EADDRINUSE) {
+		return fmt.Errorf("port %d is in use; stop what uses it, or pick another with hopper map --port N", *port)
+	}
+	if err != nil {
+		return fmt.Errorf("couldn't listen on port %d: %w", *port, err)
+	}
+	address, ok := listener.Addr().(*net.TCPAddr)
+	if !ok {
+		return errors.Join(errors.New("couldn't tell which port the map got"), listener.Close())
+	}
+
+	client := hopper.New(*command)
+	cache := snapshot.New(ctx, wallClock, client.Snapshot, version.New(wallClock).Commits)
+	srv := &http.Server{
+		Handler:           server.New(address.Port, page.Files, cache, client),
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       time.Minute,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
+	}
+	if _, err := fmt.Fprintf(out, "The map is at http://%s/ (Ctrl-C stops it).\n", address); err != nil {
+		return errors.Join(err, listener.Close())
+	}
+	failed := make(chan error, 1)
+	go func() { failed <- srv.Serve(listener) }()
+	select {
+	case err := <-failed:
+		return fmt.Errorf("the server stopped: %w", err)
+	case <-ctx.Done():
+	}
+
+	// ctx has ended, so running hopper commands are being killed: wait for that, also for a
+	// refresh whose request has gone.
+	limit, cancel := context.WithTimeout(context.Background(), stopLimit)
+	defer cancel()
+	if err := srv.Shutdown(limit); errors.Is(err, context.DeadlineExceeded) {
+		if err := srv.Close(); err != nil { // connections that never sent a request
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
+	if err := cache.Wait(limit); err != nil {
+		return errors.New("a hopper command didn't stop in time; look for a leftover gh process")
+	}
+	return nil
 }
+
+// wallClock is the time without Go's monotonic part, which stands still while a Mac sleeps.
+func wallClock() time.Time { return time.Now().Round(0) }

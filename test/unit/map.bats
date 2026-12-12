@@ -1,59 +1,267 @@
 #!/usr/bin/env bats
-# `make test-map`: the Go checks for map/, skipped when Go isn't installed.
-# PATH is one temp folder, so these tests never use the machine's own Go.
+# `make test-map` (scripts/go-checks): the Go checks for map/, skipped when Go isn't installed.
+# Each test runs a copy of the files in a temp folder, with a PATH that holds only a fake go,
+# so it never uses the machine's own Go or writes to the real .deps/. Bats itself runs with
+# CI=true in CI, so setup unsets CI and the tests that want it pass it.
 
 load '../helpers'
 
+PROBE='build -race runtime/race'
+
 setup() {
   use_temp_home
+  unset CI
   MAKE_BIN="$(command -v make)"
   BIN="$BATS_TEST_TMPDIR/bin"
   GO_LOG="$BATS_TEST_TMPDIR/go.log"
-  mkdir -p "$BIN"
+  FAIL="$BATS_TEST_TMPDIR/fail"
+  REPO="$BATS_TEST_TMPDIR/repo"
+  mkdir -p "$BIN" "$FAIL" "$REPO/scripts" "$REPO/map"
+  REPO="$(cd "$REPO" && pwd -P)"
+  cp "$REPO_ROOT/Makefile" "$REPO/"
+  cp "$REPO_ROOT/scripts/go-checks" "$REPO/scripts/"
+  cp "$REPO_ROOT/map/go.mod" "$REPO/map/"
   : >"$GO_LOG"
 }
 
-fake_go() { # FAILING_SUBCOMMAND (or none)
+# A go that logs each call, and "installs" tools that log theirs. `broken` makes one fail.
+fake_go() {
+  mkdir -p "$BATS_TEST_TMPDIR/goroot/bin"
+  cat >"$BATS_TEST_TMPDIR/fake" <<FAKE
+#!/bin/bash
+# NAME ARGS...: log the call, then fail as the file for this call says.
+call="\$*"
+printf '%s|%s\n' "\$(pwd -P)" "\$call" >>"$GO_LOG"
+file="$FAIL/\${call//\//_}"
+[[ -f "\$file" ]] || exit 0
+{ read -r status; IFS= read -r text; } <"\$file"
+[[ -z "\$text" ]] || printf '%s\n' "\$text"
+exit "\$status"
+FAKE
   cat >"$BIN/go" <<GO
 #!/bin/bash
-printf '%s|%s\n' "\$(pwd -P)" "\$*" >>"$GO_LOG"
-[ "\$1" != "$1" ]
+case "\$*" in
+  'env GOROOT') echo "$BATS_TEST_TMPDIR/goroot"; exit ;;
+  'env GOVERSION') echo go9.8.7; exit ;;
+  install*)
+    "$BATS_TEST_TMPDIR/fake" "\$GOTOOLCHAIN" "\$@" || exit
+    name="\${2##*/}" && name="\${name%@*}"
+    /bin/mkdir -p "\$GOBIN"
+    printf '#!/bin/bash\nexec "%s" %s "\$@"\n' "$BATS_TEST_TMPDIR/fake" "\$name" >"\$GOBIN/\$name"
+    /bin/chmod +x "\$GOBIN/\$name"
+    exit ;;
+esac
+exec "$BATS_TEST_TMPDIR/fake" go "\$@"
 GO
-  chmod +x "$BIN/go"
+  printf '#!/bin/bash\nexec "%s" gofmt "$@"\n' "$BATS_TEST_TMPDIR/fake" >"$BATS_TEST_TMPDIR/goroot/bin/gofmt"
+  chmod +x "$BATS_TEST_TMPDIR/fake" "$BIN/go" "$BATS_TEST_TMPDIR/goroot/bin/gofmt"
 }
 
-make_map() { PATH="$BIN" "$MAKE_BIN" --no-print-directory -C "$REPO_ROOT" "$@"; }
+broken() { # "CALL" STATUS [OUTPUT]
+  printf '%s\n%s\n' "$2" "${3:-}" >"$FAIL/${1//\//_}"
+}
 
-@test "test-map: without Go it says it skipped, and succeeds" {
+make_map() { PATH="$BIN" "$MAKE_BIN" --no-print-directory -C "$REPO" "$@"; }
+
+calls() { sed "s#^$REPO/map|##" "$GO_LOG"; } # a call made outside map/ keeps its folder
+
+ran() { calls | grep -qxF -- "$1"; }
+
+not_ran() { # `! ran` would not fail a test
+  if ran "$1"; then
+    printf 'should not have run: %s\n' "$1" >&2
+    return 1
+  fi
+}
+
+@test "test-map: without Go it says it skipped, and succeeds, also with CI set" {
   run make_map test-map
+  assert_success
+  assert_output 'test-map: Go is not installed; skipping the checks in map/ (CI runs them).'
+  CI=true run make_map test-map
   assert_success
   assert_output 'test-map: Go is not installed; skipping the checks in map/ (CI runs them).'
 }
 
-@test "test-map: with Go it vets, then tests, in map/" {
-  fake_go none
+@test "test-map: runs every check in order, in map/, with pinned tools built by map's Go" {
+  fake_go
+  CI=true run make_map test-map
+  assert_success
+  assert_equal "$(calls)" "go list -m
+gofmt -l .
+go vet ./...
+go $PROBE
+go test -race ./...
+go9.8.7 install honnef.co/go/tools/cmd/staticcheck@v0.8.2
+staticcheck ./...
+go9.8.7 install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+govulncheck ./..."
+}
+
+@test "test-map: a second run uses the tools already built" {
+  fake_go
   run make_map test-map
   assert_success
-  assert_equal "$(cat "$GO_LOG")" "$REPO_ROOT/map|vet ./...
-$REPO_ROOT/map|test ./..."
+  : >"$GO_LOG"
+  run make_map test-map
+  assert_success
+  run calls
+  refute_output --partial install
+  assert_line 'staticcheck ./...'
+  assert_line 'govulncheck ./...'
+}
+
+@test "test-map: a Go that can't use go.mod's version fails, and runs no check" {
+  fake_go
+  broken 'go list -m' 1 'go: go.mod requires go >= 1.27.5'
+  run make_map test-map
+  assert_failure
+  assert_output --partial 'go: go.mod requires go >= 1.27.5'
+  assert_output --partial 'or unset GOTOOLCHAIN=local'
+  assert_equal "$(calls)" 'go list -m'
+}
+
+@test "test-map: a file that needs formatting fails, before vet" {
+  fake_go
+  broken 'gofmt -l .' 0 main.go
+  run make_map test-map
+  assert_failure
+  assert_output --partial main.go
+  assert_output --partial 'gofmt would reformat the files above'
+  not_ran 'go vet ./...'
+}
+
+@test "test-map: gofmt itself failing fails, before vet" {
+  fake_go
+  broken 'gofmt -l .' 2
+  run make_map test-map
+  assert_failure
+  assert_output --partial 'gofmt failed'
+  not_ran 'go vet ./...'
 }
 
 @test "test-map: a go vet failure fails make, before the tests" {
-  fake_go vet
+  fake_go
+  broken 'go vet ./...' 1
   run make_map test-map
   assert_failure
-  assert_equal "$(cat "$GO_LOG")" "$REPO_ROOT/map|vet ./..."
+  not_ran 'go test -race ./...'
 }
 
-@test "test-map: a go test failure fails make" {
-  fake_go test
+@test "test-map: a failing race test fails, and is not run again without -race" {
+  fake_go
+  broken 'go test -race ./...' 1
   run make_map test-map
   assert_failure
-  assert_equal "$(grep -c '|test ' "$GO_LOG")" 1
+  assert_output --partial 'go test failed'
+  ran 'go test -race ./...'
+  not_ran 'go test ./...'
+  not_ran 'staticcheck ./...'
+}
+
+@test "test-map: no race support runs the plain tests locally, and fails in CI" {
+  fake_go
+  broken "go $PROBE" 2 'go: -race requires cgo'
+  run make_map test-map
+  assert_success
+  assert_output --partial 'the race detector needs cgo and a C compiler; running the tests without it'
+  ran 'go test ./...'
+  not_ran 'go test -race ./...'
+  : >"$GO_LOG"
+  CI=true run make_map test-map
+  assert_failure
+  assert_output --partial 'go: -race requires cgo'
+  not_ran 'go test ./...'
+}
+
+@test "test-map: the plain tests failing without race support fails" {
+  fake_go
+  broken "go $PROBE" 2
+  broken 'go test ./...' 1
+  run make_map test-map
+  assert_failure
+}
+
+@test "test-map: staticcheck findings fail, before govulncheck" {
+  fake_go
+  broken 'staticcheck ./...' 1 'main.go:1:1: unused'
+  run make_map test-map
+  assert_failure
+  assert_output --partial 'main.go:1:1: unused'
+  not_ran 'govulncheck ./...'
+}
+
+@test "test-map: a tool that can't be installed is skipped locally, and fails in CI" {
+  fake_go
+  broken 'go9.8.7 install honnef.co/go/tools/cmd/staticcheck@v0.8.2' 1 'no such host'
+  run make_map test-map
+  assert_success
+  assert_output --partial 'staticcheck@v0.8.2 could not be installed; skipping it (CI runs it).'
+  not_ran 'staticcheck ./...'
+  ran 'govulncheck ./...'
+  CI=true run make_map test-map
+  assert_failure
+  assert_output --partial 'no such host'
+}
+
+@test "test-map: govulncheck offline is skipped locally, and fails in CI" {
+  fake_go
+  broken 'govulncheck ./...' 1 'govulncheck: fetching vulnerabilities: Get "https://vuln.go.dev/index/modules.json.gz": dial tcp: lookup vuln.go.dev: no such host'
+  run make_map test-map
+  assert_success
+  assert_output --partial "govulncheck can't reach its database; skipping it (CI runs it)."
+  CI=true run make_map test-map
+  assert_failure
+  assert_output --partial 'no such host'
+}
+
+@test "test-map: govulncheck failing in any other way fails locally too" {
+  fake_go
+  broken 'govulncheck ./...' 1 "govulncheck: fetching vulnerabilities: invalid character 'b' looking for beginning of value"
+  run make_map test-map
+  assert_failure
+  assert_output --partial 'invalid character'
+  broken 'govulncheck ./...' 1 'govulncheck: loading packages: broken'
+  run make_map test-map
+  assert_failure
+  assert_output --partial 'loading packages: broken'
+}
+
+@test "test-map: govulncheck finds the Go that map/ uses first on PATH, not an older one (#39)" {
+  fake_go
+  run make_map test-map
+  assert_success
+  local tool="$REPO/.deps/go/go9.8.7/govulncheck@v1.11.0/govulncheck"
+  [ -x "$tool" ] || false
+  # shellcheck disable=SC2016 # for the script to expand
+  printf '#!/bin/bash\nprintf "%%s" "$PATH" >"%s"\n' "$BATS_TEST_TMPDIR/path" >"$tool"
+  run make_map test-map
+  assert_success
+  [[ "$(cat "$BATS_TEST_TMPDIR/path")" == "$BATS_TEST_TMPDIR/goroot/bin:"* ]] || false
+}
+
+@test "test-map: a known hole fails, and says how to fix one in the standard library" {
+  fake_go
+  broken 'govulncheck ./...' 3 'Vulnerability #1: GO-2026-0001'
+  run make_map test-map
+  assert_failure
+  assert_output --partial 'Vulnerability #1: GO-2026-0001'
+  assert_output --partial 'raise the Go version in map/go.mod'
 }
 
 @test "make check runs the map checks" {
   run make_map -n check
   assert_success
-  assert_output --partial 'go test ./...'
+  assert_output --partial 'scripts/go-checks'
+}
+
+@test "ci: the go job runs make test-map, and no job uses a self-hosted runner" {
+  run sed -n '/^  go:$/,/^  secrets:$/p' "$REPO_ROOT/.github/workflows/ci.yml"
+  # shellcheck disable=SC2016 # GitHub's syntax, not the shell's
+  assert_output --partial 'name: go (${{ matrix.os }})'
+  assert_output --partial 'os: [macos-latest, ubuntu-latest]'
+  assert_output --partial 'run: go version'
+  assert_output --partial 'run: make test-map'
+  run grep -rn 'self-hosted' "$REPO_ROOT/.github/workflows"
+  assert_failure 1
 }

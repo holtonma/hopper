@@ -1,0 +1,143 @@
+package main
+
+import (
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+const runner = "internal/hopper/" // the only package that may start a process
+
+// startsProcesses returns what a file uses that could start a process outside the runner, or
+// start one there in another way than its single exec.CommandContext call; and how many of
+// those calls it has.
+func startsProcesses(name, src string) (problems []string, calls int, err error) {
+	file, err := parser.ParseFile(token.NewFileSet(), name, src, parser.SkipObjectResolution)
+	if err != nil {
+		return nil, 0, err
+	}
+	inRunner := strings.HasPrefix(name, runner)
+	allowed := map[string][]string{"os/exec": {}, "syscall": {}}
+	if inRunner {
+		allowed["os/exec"] = []string{"CommandContext", "ExitError"}
+		allowed["syscall"] = []string{"SysProcAttr", "Kill", "SIGKILL"}
+	}
+	if name == "main.go" {
+		allowed["syscall"] = []string{"SIGTERM", "SIGHUP", "EADDRINUSE"}
+	}
+
+	local := map[string]string{} // the name a package has in this file, to its path
+	for _, spec := range file.Imports {
+		imported, err := strconv.Unquote(spec.Path.Value)
+		if err != nil {
+			return nil, 0, err
+		}
+		as := path.Base(imported)
+		if spec.Name != nil {
+			as = spec.Name.Name
+		}
+		local[as] = imported
+		switch {
+		case as == ".":
+			problems = append(problems, "a dot import of "+imported)
+		case imported == "plugin" || imported == "unsafe" || imported == "C":
+			problems = append(problems, "an import of "+imported)
+		case imported == "os/exec" && !inRunner:
+			problems = append(problems, "an import of os/exec")
+		}
+	}
+	ast.Inspect(file, func(n ast.Node) bool {
+		sel, ok := n.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		x, ok := sel.X.(*ast.Ident)
+		if !ok {
+			return true
+		}
+		imported := local[x.Name]
+		used := imported + "." + sel.Sel.Name
+		if names, checked := allowed[imported]; checked && !slices.Contains(names, sel.Sel.Name) {
+			problems = append(problems, used)
+		}
+		if used == "os.StartProcess" {
+			problems = append(problems, used)
+		}
+		if used == "os/exec.CommandContext" {
+			calls++
+		}
+		return true
+	})
+	return problems, calls, nil
+}
+
+// The map is read-only: one place starts processes, and internal/hopper's tests prove that it
+// runs only hopper's read-only commands.
+func TestOnlyTheRunnerStartsProcesses(t *testing.T) {
+	total := 0
+	err := filepath.WalkDir(".", func(name string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			return err
+		}
+		src, err := os.ReadFile(name)
+		if err != nil {
+			return err
+		}
+		problems, calls, err := startsProcesses(filepath.ToSlash(name), string(src))
+		if err != nil {
+			return err
+		}
+		for _, p := range problems {
+			t.Errorf("%s has %s; only %s may start a process, and only with its exec.CommandContext", name, p, runner)
+		}
+		total += calls
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 1 {
+		t.Errorf("map/ uses exec.CommandContext %d times, want once, in %s", total, runner)
+	}
+}
+
+func TestStartsProcesses(t *testing.T) {
+	const in, out = "internal/hopper/x.go", "internal/server/x.go"
+	tests := []struct{ name, file, imports, body, want string }{
+		{"nothing", out, `"os"`, `os.Getpid()`, "[]"},
+		{"the runner", in, `"os/exec"`, `exec.CommandContext(nil, "x")`, "[]"},
+		{"exec elsewhere", out, `"os/exec"`, `exec.CommandContext(nil, "x")`, "[an import of os/exec os/exec.CommandContext]"},
+		{"Command", in, `"os/exec"`, `exec.Command("x")`, "[os/exec.Command]"},
+		{"a Cmd", in, `"os/exec"`, `_ = exec.Cmd{Path: "x"}`, "[os/exec.Cmd]"},
+		{"another name", in, `e "os/exec"`, `e.Command("x")`, "[os/exec.Command]"},
+		{"a dot import", in, `. "os/exec"`, `Command("x")`, "[a dot import of os/exec]"},
+		{"StartProcess", in, `"os"`, `os.StartProcess("x", nil, nil)`, "[os.StartProcess]"},
+		{"syscall", in, `"syscall"`, `syscall.ForkExec("x", nil, nil)`, "[syscall.ForkExec]"},
+		{"syscall elsewhere", out, `"syscall"`, `_ = syscall.SIGKILL`, "[syscall.SIGKILL]"},
+		{"main's signals", "main.go", `"syscall"`, `_ = syscall.SIGHUP`, "[]"},
+		{"main", "main.go", `"syscall"`, `syscall.Exec("x", nil, nil)`, "[syscall.Exec]"},
+		{"plugin", out, `"plugin"`, `plugin.Open("x")`, "[an import of plugin]"},
+		{"cgo", out, `"C"`, `C.system(nil)`, "[an import of C]"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			src := fmt.Sprintf("package x\nimport %s\nfunc f() { %s }\n", tt.imports, tt.body)
+			got, _, err := startsProcesses(tt.file, src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fmt.Sprint(got) != tt.want {
+				t.Errorf("startsProcesses = %v, want %s", got, tt.want)
+			}
+		})
+	}
+}

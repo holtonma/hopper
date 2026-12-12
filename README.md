@@ -157,6 +157,10 @@ The hopper plugin (`/plugin marketplace add holtonma/hopper`) adds the guard and
 `/hopper:conductor` skill that runs a repo's trains unattended.
 See [docs/conductor.md](docs/conductor.md).
 
+`hopper map` opens a live, read-only view of every repo: its hopper, its platform of cars, its
+trains and the commit that is live (it needs Go). `hopper map --json` prints a snapshot of it. See
+[docs/map.md](docs/map.md).
+
 ## Development
 
 ```sh

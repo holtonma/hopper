@@ -19,6 +19,7 @@ pushed commit is published.
   filter syntax.
 - `lib/hopper/cmd_*.sh`: one file per command group.
 - `map/`: the Go module for `hopper map`, standard library only. `make test-map` checks it.
+  Its rules are under "Go" below.
 
 ## Code rules
 
@@ -32,6 +33,21 @@ pushed commit is published.
 - Check every argument before the first write, so a bad ref changes nothing.
 - Messages are one plain sentence that says what to do next.
 - No personal paths, hostnames or secrets in any file. `make lint` checks this.
+
+## Go (`map/`)
+
+- Standard library only, unless the owner agrees. A test fails if `go.mod` gains anything.
+- One package runs outside commands. It takes an argument list, never a shell string, and
+  always a context with a timeout.
+- The map is read-only. The only commands it may run are `hopper map --json` and
+  `hopper events`, and tests prove it (`map/readonly_test.go` and `map/internal/hopper`).
+- Every wait can be cancelled through its context. Code that depends on the time takes a
+  clock, so tests don't sleep.
+- No ignored errors. Messages are one plain sentence that says what to do next.
+- Board text is data: set it with `textContent`, or render it with `html/template`.
+- `main.go` only wires packages together.
+- `scripts/go-checks` runs every check and pins the tools. CI stays on GitHub's hosted
+  runners: this repo is public, so never use a self-hosted one.
 
 ## Tests
 
