@@ -41,7 +41,8 @@ setup() {
   CARS='[]'
   with_project '[{"id": "I1", "ref": "o/app#1", "status": "In review"},
     {"id": "I2", "ref": "o/app#2", "status": "In review"},
-    {"id": "I3", "ref": "o/app#3", "status": "In review"}]'
+    {"id": "I3", "ref": "o/app#3", "status": "In review"},
+    {"id": "I4", "ref": "o/app#4", "status": "In review"}]'
   answer issue-view '{"number": 1, "title": "t", "state": "OPEN", "comments": [], "body": ""}'
 }
 
@@ -127,7 +128,7 @@ EOF
 }
 
 # A bare origin: main has a.txt and b.txt. car-a and car-c both change a.txt (they
-# conflict); car-b changes b.txt.
+# conflict); car-b changes b.txt; car-d adds d.txt.
 mkgit() {
   local o="$HOME/origin.git" w="$HOME/seed"
   git init -q --bare -b main "$o"
@@ -141,6 +142,7 @@ mkgit() {
   HEAD_car_a="$(branch "$w" car-a a.txt 'a from car-a')"
   HEAD_car_b="$(branch "$w" car-b b.txt 'b from car-b')"
   HEAD_car_c="$(branch "$w" car-c a.txt 'a from car-c')"
+  HEAD_car_d="$(branch "$w" car-d d.txt 'd from car-d')"
   git clone -q "$o" "$HOME/git/app"
   git -C "$HOME/git/app" remote set-url origin git@github.com:o/app.git
   git -C "$HOME/git/app" config url."$o".insteadOf git@github.com:o/app.git
@@ -149,7 +151,8 @@ mkgit() {
 branch() { # SEED NAME FILE TEXT -> pushes a branch to origin, prints its head
   git -C "$1" switch -q -c "$2" main
   printf '%s\n' "$4" >"$1/$3"
-  git -C "$1" commit -q -am "$2"
+  git -C "$1" add -A
+  git -C "$1" commit -q -m "$2"
   git -C "$1" push -q "$HOME/origin.git" "$2"
   git -C "$1" rev-parse HEAD
 }
@@ -185,6 +188,64 @@ cars_ab() {
   car 302 2 car-b "$HEAD_car_b" b.txt
 }
 
+# A hand merge: FILE gets TEXT in a new commit on origin's main. Prints the commit.
+main_gets() { # FILE TEXT
+  local m="$HOME/merger"
+  [ -d "$m" ] || git clone -q "$HOME/origin.git" "$m"
+  git -C "$m" fetch -q origin
+  git -C "$m" checkout -q -B main origin/main
+  printf '%s\n' "$2" >"$m/$1"
+  git -C "$m" add -A
+  git -C "$m" commit -q -m "by hand: $1"
+  git -C "$m" push -q origin main
+  git -C "$m" rev-parse HEAD
+}
+
+# Time passes only when hopper sleeps: sleep N moves `date +%s` on by N seconds at once.
+fake_clock() {
+  export HOPPER_POLL_SECONDS=30
+  echo 0 >"$HOME/slept"
+  cat >"$HOME/bin/sleep" <<'EOF'
+#!/bin/bash
+echo $(($(cat "$HOME/slept") + $1)) >"$HOME/slept"
+EOF
+  cat >"$HOME/bin/date" <<'EOF'
+#!/bin/bash
+[ "$*" = +%s ] || exec /bin/date "$@"
+echo $(($(/bin/date +%s) + $(cat "$HOME/slept")))
+EOF
+  chmod +x "$HOME/bin/sleep" "$HOME/bin/date"
+}
+
+# A deploy that steps aside, as golfmajors' does, when main has moved past its commit. The
+# first time it runs, someone merges by hand. EXIT is its exit code when it steps aside.
+superseded_deploy() { # EXIT
+  export -f main_gets
+  cat >"$HOME/bin/deploy" <<EOF
+#!/bin/bash
+[ -f "\$HOME/hand" ] || main_gets post.sh 'echo "\$(git rev-parse HEAD) \$1" >"\$HOME/posted"' >"\$HOME/hand"
+echo "\$1" >>"\$HOME/site/tried"
+[ "\$(git -C "\$HOME/origin.git" rev-parse main)" = "\$1" ] || { echo superseded; exit $1; }
+echo "\$1" >"\$HOME/site/version"
+EOF
+}
+
+# The variables of every call to a GraphQL operation, one line per call (see edit.bats).
+writes() { # OP
+  awk -v op="arg=query=$1" '
+    /^--- call/ { if (on) print line; on = 0; line = ""; next }
+    $0 == op { on = 1; next }
+    on && /^arg=(item|field|option|number|after|content)=/ {
+      sub(/^arg=/, ""); line = line (line == "" ? "" : " ") $0 }
+    END { if (on) print line }' "$MOCK_GH_LOG"
+}
+
+# Edit the car PR NUMBER's GitHub data with JQ.
+edit_car() { # NUMBER JQ
+  CARS="$(jq -c --argjson n "$1" "(.[] | select(.number == \$n)) |= ($2)" <<<"$CARS")"
+  answer HopperCars "$(jq -c '{data: {repository: {defaultBranchRef: {name: "main"}, pullRequests: {nodes: .}}}}' <<<"$CARS")"
+}
+
 train_id() { find "$STATE/o/app/runs" -mindepth 1 -maxdepth 1 -exec basename {} \; | sort | tail -n 1; }
 state() { cat "$STATE/o/app/runs/$(train_id)/state.json"; }
 events() { cat "$XDG_STATE_HOME/hopper/events.jsonl"; }
@@ -218,21 +279,24 @@ depart() { run --separate-stderr "$HOPPER" train depart o/app; }
   [ -d "$HOME/git/app-train" ] || false
 }
 
-@test "assemble: a car that conflicts is bumped back to its lane; the rest go" {
+@test "assemble: a car that conflicts with the default branch is bumped back to its lane; the rest go" {
   cars_ab
-  car 303 3 car-c "$HEAD_car_c" a.txt
+  car 303 3 car-c "$HEAD_car_c" b.txt
+  main_gets a.txt 'a from main' # conflicts with car-a and car-c; GitHub hasn't noticed yet
   assemble
   assert_success
-  assert_equal "$(jq -c '[.cars, (.bumped | map(.pr))]' <<<"$output")" '[["o/app#301","o/app#302"],["o/app#303"]]'
+  assert_equal "$(jq -c '[.cars, (.bumped | map(.pr)), .left_out]' <<<"$output")" \
+    '[["o/app#302"],["o/app#301","o/app#303"],[]]'
   # Comment (merge main in, never rebase), Todo, first in the queue, event.
   grep -q '^arg=Train bump: ' "$MOCK_GH_LOG"
-  grep -q 'conflicts with o/app#301 in a.txt' "$MOCK_GH_LOG"
+  grep -q 'o/app#301 conflicts with the default branch in a.txt' "$MOCK_GH_LOG" # nothing merged yet
+  grep -q 'o/app#303 conflicts with the default branch in a.txt' "$MOCK_GH_LOG" # after car-b
   grep -q 'merge it in; never rebase or force-push' "$MOCK_GH_LOG"
   grep -qx 'arg=option=o_todo' "$MOCK_GH_LOG"
   grep -qx 'arg=item=I3' "$MOCK_GH_LOG"
   grep -qx 'arg=number=1' "$MOCK_GH_LOG"
-  assert_equal "$(kinds)" bumped,assembled
-  assert_equal "$(jq -r 'select(.kind == "bumped") | .ref' "$XDG_STATE_HOME/hopper/events.jsonl")" o/app#3
+  assert_equal "$(kinds)" bumped,bumped,assembled
+  assert_equal "$(jq -r 'select(.kind == "bumped") | .ref' "$XDG_STATE_HOME/hopper/events.jsonl" | paste -sd, -)" o/app#1,o/app#3
 }
 
 @test "assemble: when the tests fail, the last car is dropped and bumped, and the rest rebuilt" {
@@ -305,7 +369,7 @@ depart() { run --separate-stderr "$HOPPER" train depart o/app; }
   assert_equal "$(grep -c "^arg=Shipped in $m.$" "$MOCK_GH_LOG")" 2
   run ! git -C "$HOME/origin.git" rev-parse -q --verify refs/heads/car-a
   run ! git -C "$HOME/origin.git" rev-parse -q --verify "refs/heads/$(state | jq -r .release.branch)"
-  assert_equal "$(kinds)" assembled,shipped
+  assert_equal "$(kinds)" assembled,merging,shipped
   run "$HOPPER" train report o/app
   assert_success
   assert_line "# Train $(train_id) of o/app: shipped"
@@ -459,7 +523,7 @@ depart() { run --separate-stderr "$HOPPER" train depart o/app; }
   grep -q "^arg=body=Train revert: \|^arg=Train revert: " "$MOCK_GH_LOG"
   grep -qx 'arg=option=o_todo' "$MOCK_GH_LOG"
   grep -qx 'arg=option=o_done' "$MOCK_GH_LOG"
-  assert_equal "$(kinds)" assembled,stopped,reverted
+  assert_equal "$(kinds)" assembled,merging,stopped,reverted
   # next says stopped; a new depart has nothing open.
   run --separate-stderr "$HOPPER" train next o/app --json
   assert_success
@@ -494,7 +558,7 @@ EOF
   assert_failure 1
   [[ "$stderr" == *"could NOT be shown back on a good commit (revert PR #901)"* ]] || false
   assert_equal "$(state | jq -r .status)" revert-failed
-  assert_equal "$(kinds)" assembled,stopped,revert-failed
+  assert_equal "$(kinds)" assembled,merging,stopped,revert-failed
 }
 
 @test "depart: on_merge waits for the deploy workflow's run of the merge" {
@@ -810,4 +874,379 @@ EOF
   assert_success
   run bash -c 'jq -nc --arg d "$1" "{workspace: {current_dir: \$d}}" | "$2" train statusline' _ "$HOME/git/app" "$HOPPER"
   [[ "$output" == *" · next "[0-9][0-9]:[0-9][0-9]* ]] || false
+}
+
+# ---- #29: verify, hand merges, filling, sending back ------------------------------------
+
+@test "verify: a finished deploy whose version never shows fails after the grace, not the timeout (#29)" {
+  cars_ab
+  fake_clock
+  # It deploys the rollback, but not the train.
+  # shellcheck disable=SC2016 # the fake deploy's own variables
+  printf '#!/bin/bash\n[ "$1" != "%s" ] || echo "$1" >"$HOME/site/version"\n' "$BASE" >"$HOME/bin/deploy"
+  SETTINGS="$(jq -c '.deploy.timeout_minutes = 45' <<<"$SETTINGS")"
+  settings '.'
+  assemble
+  depart
+  assert_failure 1
+  [[ "$stderr" == *"https://app.test/version didn't show $(head -c 7 "$HOME/prs/900.merged") within 3 minutes of the deploy finishing"* ]] || false
+  assert_equal "$(state | jq -r .status)" reverted
+  [ "$(cat "$HOME/slept")" -ge 180 ] && [ "$(cat "$HOME/slept")" -le 240 ] || false
+}
+
+@test "verify: grace_minutes sets the grace; a version that shows within it ships (#29)" {
+  cars_ab
+  fake_clock
+  # The site shows the new version 8 minutes after the deploy command is done.
+  cat >"$HOME/bin/deploy" <<'EOF'
+#!/bin/bash
+echo "$1" >"$HOME/site/next"
+EOF
+  mv "$HOME/bin/curl" "$HOME/bin/curl-now"
+  cat >"$HOME/bin/curl" <<'EOF'
+#!/bin/bash
+[ "$(cat "$HOME/slept")" -lt 480 ] || cp "$HOME/site/next" "$HOME/site/version"
+exec "$HOME/bin/curl-now" "$@"
+EOF
+  chmod +x "$HOME/bin/curl"
+  SETTINGS="$(jq -c '.deploy.verify.grace_minutes = 10' <<<"$SETTINGS")"
+  settings '.'
+  assemble
+  depart
+  assert_success
+}
+
+@test "verify: a slow on_merge deploy has the whole timeout (#29)" {
+  cars_ab
+  fake_clock
+  SETTINGS="$(jq -c '.deploy.on_merge = "deploy.yml" | .deploy.timeout_minutes = 45' <<<"$SETTINGS")"
+  settings '.'
+  assemble
+  cat >"$MOCK_GH_DIR/run-list.sh" <<'EOF'
+if [ "$(cat "$HOME/slept")" -lt 1200 ]; then
+  echo '[{"databaseId": 1, "status": "in_progress", "conclusion": null}]'
+else
+  cat "$HOME/prs/900.merged" >"$HOME/site/version"
+  echo '[{"databaseId": 1, "status": "completed", "conclusion": "success"}]'
+fi
+EOF
+  depart
+  assert_success
+  [ "$(cat "$HOME/slept")" -ge 1200 ] || false
+}
+
+@test "depart: a hand merge that supersedes the deploy doesn't revert the train; post_deploy uses the live commit (#29)" {
+  cars_ab
+  superseded_deploy 1
+  SETTINGS="$(jq -c '.post_deploy = [["bash", "post.sh", "{sha}"]]' <<<"$SETTINGS")"
+  settings '.'
+  assemble
+  depart
+  assert_success
+  local m n
+  m="$(cat "$HOME/prs/900.merged")"
+  n="$(cat "$HOME/hand")"
+  assert_equal "$(paste -sd, - <"$HOME/site/tried")" "$m,$n"
+  assert_equal "$(state | jq -c '[.status, .merge, .live]')" "[\"shipped\",\"$m\",\"$n\"]"
+  assert_equal "$(cat "$HOME/posted")" "$n $n"
+  assert_equal "$(git -C "$HOME/origin.git" rev-parse main)" "$n" # no revert
+  [ ! -f "$STATE/o/app/stop" ] || false
+  run "$HOPPER" train report o/app
+  assert_line "- Live commit: $n (newer, and contains the merge)"
+}
+
+@test "depart: a superseded deploy that exits 0 is followed to the newer head too (#29)" {
+  cars_ab
+  fake_clock
+  superseded_deploy 0
+  assemble
+  depart
+  assert_success
+  assert_equal "$(state | jq -r .live)" "$(cat "$HOME/hand")"
+}
+
+@test "depart: with on_merge, a cancelled run is followed to the newer head's run (#29)" {
+  cars_ab
+  export -f main_gets
+  SETTINGS="$(jq -c '.deploy.on_merge = "deploy.yml"' <<<"$SETTINGS")"
+  settings '.'
+  assemble
+  cat >"$MOCK_GH_DIR/run-list.sh" <<'EOF'
+[ -f "$HOME/hand" ] || main_gets d.txt hand >"$HOME/hand"
+case "$*" in
+  *"$(cat "$HOME/hand")"*) cp "$HOME/hand" "$HOME/site/version"; echo '[{"status": "completed", "conclusion": "success"}]' ;;
+  *) echo '[{"status": "completed", "conclusion": "cancelled"}]' ;;
+esac
+EOF
+  depart
+  assert_success
+  assert_equal "$(state | jq -r .live)" "$(cat "$HOME/hand")"
+}
+
+@test "depart: a live version newer than the merge is accepted only when it's on the default branch (#29)" {
+  cars_ab
+  export -f main_gets
+  # The deploy works, and then the newer push's own deploy goes live, shown by a short SHA.
+  cat >"$HOME/bin/deploy" <<'EOF'
+#!/bin/bash
+main_gets d.txt hand >"$HOME/hand"
+printf '{"built": 20261211, "commit": "%s"}\n' "$(head -c 10 "$HOME/hand")" >"$HOME/site/version"
+EOF
+  assemble
+  depart
+  assert_success
+  assert_equal "$(state | jq -r .live)" "$(cat "$HOME/hand")"
+}
+
+@test "depart: a live commit that contains the merge but isn't on the default branch fails (#29)" {
+  cars_ab
+  fake_clock
+  cat >"$HOME/bin/deploy" <<EOF
+#!/bin/bash
+[ "\$1" != "$BASE" ] || { echo "\$1" >"\$HOME/site/version"; exit 0; }
+git commit -q --allow-empty -m stray
+git push -q "\$HOME/origin.git" HEAD:refs/heads/stray
+git rev-parse HEAD >"\$HOME/site/version"
+EOF
+  assemble
+  depart
+  assert_failure 1
+  [[ "$stderr" == *"verification failed: https://app.test/version didn't show"* ]] || false
+  assert_equal "$(state | jq -r .status)" reverted
+}
+
+@test "depart: a failed deploy with the default branch unmoved still reverts (#29)" {
+  cars_ab
+  # shellcheck disable=SC2016 # the fake deploy's own variables
+  printf '#!/bin/bash\n[ "$1" = "%s" ] || exit 1\necho "$1" >"$HOME/site/version"\n' "$BASE" >"$HOME/bin/deploy"
+  assemble
+  depart
+  assert_failure 1
+  [[ "$stderr" == *"failed (deploy failed: the deploy command failed (see the train log)) and was rolled back; revert PR #901 merged"* ]] || false
+}
+
+@test "depart: a post_deploy checkout that fails is recorded, and the train stays shipped (#29)" {
+  cars_ab
+  SETTINGS="$(jq -c '.post_deploy = [["touch", "~/post1"]]' <<<"$SETTINGS")"
+  settings '.'
+  assemble
+  local f m
+  depart
+  assert_success
+  rm "$HOME/post1"
+  f="$STATE/o/app/runs/$(train_id)/state.json"
+  jq '.status = "open" | .post_deployed = false | .live = "1111111111111111111111111111111111111111"' "$f" >"$f.x" && mv "$f.x" "$f"
+  depart
+  assert_success
+  [ ! -f "$HOME/post1" ] || false
+  assert_equal "$(state | jq -r .status)" shipped
+  [[ "$(kinds)" == *post-deploy-failed,shipped ]] || false
+}
+
+@test "depart: a revert reopens the issues the merge closed (#29)" {
+  cars_ab
+  # Once the release PR is merged, GitHub has closed both issues.
+  project_page '[{"id": "I1", "ref": "o/app#1", "status": "In review"},
+    {"id": "I2", "ref": "o/app#2", "status": "In review"}]' >"$MOCK_GH_DIR/open.json"
+  project_page '[{"id": "I1", "ref": "o/app#1", "status": "Done", "state": "CLOSED"},
+    {"id": "I2", "ref": "o/app#2", "status": "Done", "state": "CLOSED"}]' >"$MOCK_GH_DIR/closed.json"
+  cat >"$MOCK_GH_DIR/HopperProject.sh" <<'EOF'
+if [ -f "$HOME/prs/900.merged" ]; then cat "$MOCK_GH_DIR/closed.json"; else cat "$MOCK_GH_DIR/open.json"; fi
+EOF
+  assemble
+  echo 500 >"$HOME/site/health"
+  : >"$MOCK_GH_LOG"
+  depart
+  assert_failure 1
+  assert_equal "$(grep -A1 -x 'arg=reopen' "$MOCK_GH_LOG" | grep -v -e 'arg=reopen' -e '^--' | paste -sd, -)" 'arg=1,arg=2'
+  assert_equal "$(writes HopperSetOption)" 'item=I1 field=F_ST option=o_todo
+item=I2 field=F_ST option=o_todo'
+}
+
+@test "depart: a merging event goes out before the merge, once; the conductor's waiter sees it during the deploy (#29)" {
+  cars_ab
+  assemble
+  local cursor
+  cursor="$("$HOPPER" events --end)"
+  # Nothing yet: the waiter times out, and prints where to go on from.
+  run "$HOPPER" events --since "$cursor" --wait 1 --repo o/app --kind merging --json
+  assert_failure 3
+  cursor="$(jq -r .end <<<"$output")"
+  # GitHub refuses the first merge.
+  mv "$MOCK_GH_DIR/pr-merge.sh" "$MOCK_GH_DIR/merge-ok"
+  printf 'exit 1\n' >"$MOCK_GH_DIR/pr-merge.sh"
+  depart
+  assert_failure 1
+  mv "$MOCK_GH_DIR/merge-ok" "$MOCK_GH_DIR/pr-merge.sh"
+  cat >"$HOME/bin/deploy" <<EOF
+#!/bin/bash
+"$HOPPER" events --since $cursor --wait 3600 --repo o/app --kind merging --json >"\$HOME/seen"
+"$HOPPER" train status o/app >"\$HOME/status"
+"$HOPPER" train status o/app --json >"\$HOME/status.json"
+echo "\$1" >"\$HOME/site/version"
+EOF
+  depart
+  assert_success
+  assert_equal "$(jq -r '.events[].text' "$HOME/seen")" \
+    "train $(train_id) is merging and deploying; don't merge by hand until it ships"
+  assert_equal "$(kinds)" assembled,merging,shipped
+  grep -q "train $(train_id) deploy: don't merge by hand now" "$HOME/status"
+  assert_equal "$(jq -c '.[0].open_train.hold' "$HOME/status.json")" true
+}
+
+@test "status: don't merge by hand while a train merges, deploys, verifies or reverts, only then (#29)" {
+  cars_ab
+  assemble
+  local f p
+  f="$STATE/o/app/runs/$(train_id)/state.json"
+  for p in merge deploy verify revert; do
+    jq --arg p "$p" '.phase = $p' "$f" >"$f.x" && mv "$f.x" "$f"
+    run "$HOPPER" train status o/app
+    assert_output --partial "$p: don't merge by hand now"
+  done
+  for p in assembled gate review ci finish; do
+    jq --arg p "$p" '.phase = $p' "$f" >"$f.x" && mv "$f.x" "$f"
+    run "$HOPPER" train status o/app
+    refute_output --partial "by hand"
+    run "$HOPPER" train status o/app --json
+    assert_equal "$(jq -c '.[0].open_train.hold' <<<"$output")" false
+  done
+}
+
+@test "assemble: a car that conflicts only with a car of the train is left out, and the next one fills its place (#29)" {
+  car 301 1 car-a "$HEAD_car_a" a.txt
+  car 303 3 car-c "$HEAD_car_c" a.txt
+  car 302 2 car-b "$HEAD_car_b" b.txt
+  SETTINGS="$(jq -c '.trains.cars_per_train = 2' <<<"$SETTINGS")"
+  settings '.'
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, .bumped, .left_out]' <<<"$output")" \
+    '[["o/app#301","o/app#302"],[],[{"pr":"o/app#303","reason":"conflicts with o/app#301 in a.txt; it waits for a later train"}]]'
+  [[ "$stderr" == *"left out: o/app#303 conflicts with o/app#301 in a.txt"* ]] || false
+  grep -q '^- o/app#303 conflicts with o/app#301' "$MOCK_GH_LOG" # in the release PR
+  assert_equal "$(writes HopperSetOption)" ''
+  assert_equal "$(kinds)" assembled
+  depart
+  assert_success
+  # That train shipped, so now it conflicts with the default branch: bumped.
+  CARS='[]'
+  car 303 3 car-c "$HEAD_car_c" a.txt
+  : >"$MOCK_GH_LOG"
+  assemble
+  assert_failure 3
+  assert_equal "$(writes HopperSetOption)" 'item=I3 field=F_ST option=o_todo'
+  grep -q 'o/app#303 conflicts with the default branch in a.txt' "$MOCK_GH_LOG"
+}
+
+@test "assemble: after failing tests the rest is proven, then the train is filled (#29)" {
+  cars_ab
+  car 304 4 car-d "$HEAD_car_d" d.txt
+  cat >"$HOME/bin/try" <<'EOF'
+#!/bin/bash
+echo "$(cat a.txt b.txt d.txt 2>/dev/null | grep -o 'car-.' | paste -sd+ -)" >>"$HOME/tried"
+! grep -q car-b b.txt
+EOF
+  chmod +x "$HOME/bin/try"
+  SETTINGS="$(jq -c '.trains.cars_per_train = 2 | .tests = [["try"]]' <<<"$SETTINGS")"
+  settings '.'
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, (.bumped | map(.pr))]' <<<"$output")" '[["o/app#301","o/app#304"],["o/app#302"]]'
+  assert_equal "$(paste -sd, - <"$HOME/tried")" 'car-a+car-b,car-a,car-a+car-d'
+}
+
+@test "assemble: a bad first car doesn't get the cars that would fill the train bumped (#29)" {
+  cars_ab
+  car 304 4 car-d "$HEAD_car_d" d.txt
+  SETTINGS="$(jq -c '.trains.cars_per_train = 2 | .tests = [["grep", "-qx", "a", "a.txt"]]' <<<"$SETTINGS")"
+  settings '.'
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, (.bumped | map(.pr))]' <<<"$output")" '[["o/app#304"],["o/app#302","o/app#301"]]'
+}
+
+@test "assemble: a left-out car is tried again when the car it conflicts with is dropped (#29)" {
+  car 301 1 car-a "$HEAD_car_a" a.txt
+  car 303 3 car-c "$HEAD_car_c" a.txt
+  SETTINGS="$(jq -c '.tests = [["grep", "-qvx", "a from car-a", "a.txt"]]' <<<"$SETTINGS")"
+  settings '.'
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, (.bumped | map(.pr)), .left_out]' <<<"$output")" '[["o/app#303"],["o/app#301"],[]]'
+}
+
+@test "assemble: a car GitHub says conflicts with the default branch is sent back once, even with nothing ready (#29)" {
+  car 303 3 car-c "$HEAD_car_c" a.txt
+  car 302 2 car-b "$HEAD_car_b" b.txt
+  edit_car 303 '.mergeable = "CONFLICTING"'
+  edit_car 302 '.mergeable = "UNKNOWN"'
+  next_action
+  [[ "$NA" == "assemble|1 car(s) failed CI or conflict with the default branch"* ]] || false
+  : >"$MOCK_GH_LOG"
+  assemble
+  assert_failure 3
+  [[ "$stderr" == *"sent back to their lanes (conflict with the default branch): o/app#303"* ]] || false
+  assert_equal "$(writes HopperSetOption)" 'item=I3 field=F_ST option=o_todo'
+  assert_equal "$(writes HopperSetNumber)" 'item=I3 field=F_Q number=1'
+  assert_equal "$(grep -c '^arg=Train bump: ' "$MOCK_GH_LOG")" 1
+  grep -q '^arg=Train bump: conflict-[0-9]\{8\}$' "$MOCK_GH_LOG"
+  grep -q 'Merge the default branch into its branch (never rebase or force-push)' "$MOCK_GH_LOG"
+  # Its item is Todo now: not again.
+  with_project '[{"id": "I2", "ref": "o/app#2", "status": "In review"},
+    {"id": "I3", "ref": "o/app#3", "status": "Todo", "queue": 1}]'
+  : >"$MOCK_GH_LOG"
+  assemble
+  assert_failure 3
+  assert_equal "$(writes HopperSetOption)$(writes HopperSetNumber)" ''
+}
+
+@test "assemble: a car whose CI failed and that conflicts gets one bump naming both (#29)" {
+  cars_ab
+  edit_car 301 '.mergeable = "CONFLICTING" | .commits.nodes[0].commit.statusCheckRollup.contexts.nodes[0].conclusion = "FAILURE"'
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, .ci_failed, .conflicts]' <<<"$output")" '[["o/app#302"],["o/app#301"],["o/app#301"]]'
+  assert_equal "$(grep -c '^arg=Train bump: ci-' "$MOCK_GH_LOG")" 1
+  grep -q 'required checks failed (test failure), and it conflicts with the default branch' "$MOCK_GH_LOG"
+}
+
+# Sets IN to the seconds until the decision's `until`.
+wait_in() { IN=$(($(jq -r .until <<<"$output") - $(date +%s))); }
+
+@test "next: a car that only waits for CI is looked at again in 3 minutes (#29)" {
+  local pend='.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[0] |= (.status = "IN_PROGRESS" | .conclusion = null)'
+  car 301 1 car-a "$HEAD_car_a" a.txt
+  edit_car 301 "$pend"
+  next_action
+  assert_equal "$NA" 'wait|nothing ready yet; lanes are working; CI is still running for o/app#301'
+  assert_equal "$(jq -c .pending_ci <<<"$output")" '["o/app#301"]'
+  wait_in
+  [ "$IN" -ge 170 ] && [ "$IN" -le 180 ] || false
+  # GitHub still working out whether it merges is as short-lived.
+  edit_car 301 '.mergeable = "UNKNOWN"'
+  next_action
+  assert_equal "$(jq -c .pending_ci <<<"$output")" '["o/app#301"]'
+  # A check that never ran may never run; an unreviewed car isn't nearly ready.
+  edit_car 301 '.mergeable = "MERGEABLE" | .commits.nodes[0].commit.statusCheckRollup = null'
+  next_action
+  assert_equal "$(jq -c .pending_ci <<<"$output")" null
+  wait_in
+  [ "$IN" -ge 1780 ] || false
+  car 304 4 car-d 1111111111111111111111111111111111111111 d.txt
+  edit_car 304 "$pend | .headRefOid = \"2222222222222222222222222222222222222222\""
+  next_action
+  assert_equal "$(jq -c .pending_ci <<<"$output")" null
+}
+
+@test "next: a car waiting for CI also shortens the wait for the timer (#29)" {
+  cars_ab
+  edit_car 302 '.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[0] |= (.status = "QUEUED" | .conclusion = null)'
+  mkdir -p "$STATE/o/app/runs/20000101-1"
+  jq -n --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg d "$(TZ=America/New_York date +%Y-%m-%d)" \
+    '{id: "20000101-1", status: "shipped", merged_at: $t, merged_day: $d}' >"$STATE/o/app/runs/20000101-1/state.json"
+  next_action
+  [[ "$NA" == "wait|1 car(s) ready; waiting for 5 or the timer; CI is still running for o/app#302" ]] || false
+  wait_in
+  [ "$IN" -le 180 ] || false
 }

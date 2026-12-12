@@ -42,6 +42,7 @@ repo, the ref, the event's text, and what to do.
 | kind | push | what to do |
 |---|---|---|
 | `parked` | yes | answer in this session (below) |
+| `merging` | yes, at once | don't merge into this repo by hand until the train ships |
 | `shipped` | yes | nothing; `hopper train report OWNER/REPO` has the details |
 | `bumped` | yes | nothing; the car went back to its lane |
 | `abandoned` | yes | nothing, unless it keeps happening |
@@ -52,8 +53,8 @@ repo, the ref, the event's text, and what to do.
 | `paused`, `resumed` | yes | nothing; a session hit a usage limit and was resumed |
 | `in-review`, `assembled` | no | (lanes and trains doing their job) |
 
-Several events at once: one push per `revert-failed`, `reverted`, `stopped` and `parked`
-event, and one push summing up the rest.
+Several events at once: one push per `revert-failed`, `reverted`, `stopped`, `parked` and
+`merging` event (skip a `merging` whose train has already shipped or failed), and one push summing up the rest.
 
 ## When the owner answers
 

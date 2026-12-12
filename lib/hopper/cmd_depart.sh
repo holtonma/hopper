@@ -199,29 +199,36 @@ $reason") >/dev/null || printf "hopper: couldn't send %s back to Todo; do it by 
   events_append bumped "$repo" "$item" "$pr bumped from train $train: $reason" "$train" "$5"
 }
 
-# Cars In review (and not drafts) whose required CI failed: no train can take them, so
-# assemble sends them back to their lanes. From GATE_CARS; prints a JSON list.
-JQ_CI_FAILED='[.[] | select(.item != null and (.ready | not))
+# Cars In review (and not drafts) that no train can take until their lane works on them: their
+# CI failed, or GitHub says they conflict with the default branch (a settled answer; while it
+# is still checking, the reason is another one). From GATE_CARS; prints a JSON list.
+JQ_SEND_BACK='[.[] | select(.item != null and (.ready | not))
   | select(all(.reasons[]; (startswith("hopper item is ") or . == "draft") | not))
   | . + {ci_failures: [.reasons[] | select(startswith("CI: ")
       and test("(failure|error|cancelled|timed_out|action_required|startup_failure)$"))
-      | sub(" is "; " ")] | unique}
-  | select(.ci_failures | length > 0)]'
+      | sub(" is "; " ")] | unique,
+      conflict: (.reasons | index("conflicts with the default branch") != null)}
+  | select((.ci_failures | length > 0) or .conflict)]'
 
-# Bump each car whose CI failed; prints them as JSON.
-bump_ci_failed() { # owner/repo SETTINGS
-  local failed car day notify
-  failed="$(jq -c "$JQ_CI_FAILED" <<<"$GATE_CARS")"
-  [ "$(jq length <<<"$failed")" -gt 0 ] || {
-    printf '[]'
-    return
-  }
+# Bump each of those cars once; prints {ci_failed: [PR], conflicts: [PR]}.
+bump_send_back() { # owner/repo SETTINGS
+  local back car day notify label
+  back="$(jq -c "$JQ_SEND_BACK" <<<"$GATE_CARS")"
   day="$(local_day "$(now)" "$(jq -r .windows.timezone <<<"$2")")"
   notify="$(jq -r '.notify.push != false' <<<"$2")"
   while IFS= read -r car; do
-    bump_car "$1" "ci-${day//-/}" "$car" "$(jq -r '"\(.pr) can'"'"'t go in a train: its required checks failed (\(.ci_failures | map(sub("^CI: "; "")) | join(", "))). Fix them on its branch (merge the default branch in if needed; never rebase or force-push), audit again at the new head, and mark it In review."' <<<"$car")" "$notify"
-  done < <(jq -c '.[]' <<<"$failed")
-  jq -c 'map(.pr)' <<<"$failed"
+    [ -n "$car" ] || continue
+    label="$(jq -r 'if .ci_failures | length > 0 then "ci" else "conflict" end' <<<"$car")"
+    bump_car "$1" "$label-${day//-/}" "$car" "$(jq -r '
+      (.ci_failures | map(sub("^CI: "; "")) | join(", ")) as $f
+      | "\(.pr) can'"'"'t go in a train: "
+      + (if $f == "" then "it conflicts with the default branch. Merge the default branch into its branch (never rebase or force-push), resolve the conflict"
+         else "its required checks failed (\($f))"
+           + (if .conflict then ", and it conflicts with the default branch. Merge the default branch into its branch (never rebase or force-push), resolve the conflict, fix the checks"
+              else ". Fix them on its branch (merge the default branch in if needed; never rebase or force-push)" end) end)
+      + ", audit again at the new head, and mark it In review."' <<<"$car")" "$notify"
+  done < <(jq -c '.[]' <<<"$back")
+  jq -c '{ci_failed: map(select(.ci_failures | length > 0) | .pr), conflicts: map(select(.conflict) | .pr)}' <<<"$back"
 }
 
 # After a revert: issue cars go back to Todo for a new PR; PR cars (their PR is merged and
@@ -336,6 +343,37 @@ wait_version() { # URL SHA TIMEOUT-MINUTES
   done
 }
 
+# Like wait_version, but a newer commit of the default branch that contains SHA counts too:
+# someone may have merged by hand since. Sets LIVE_SHA to the commit that is live. Not for a
+# rollback: the train being rolled back contains the commit before it.
+LIVE_SHA=""
+wait_live() { # URL SHA TIMEOUT-MINUTES DEFAULT DIR
+  local deadline body seen="" word c
+  deadline=$(($(now) + $3 * 60))
+  LIVE_SHA=""
+  while :; do
+    body="$(curl -fsS --max-time 20 "$1" 2>/dev/null)" || body=""
+    case "$body" in *"$2"* | *"${2:0:7}"*)
+      LIVE_SHA="$2"
+      return 0
+      ;;
+    esac
+    if [ -n "$body" ] && [ "$body" != "$seen" ]; then
+      ! fetch_origin "$5" "$DLOG" || seen="$body"
+      while IFS= read -r word; do
+        c="$(git -C "$5" rev-parse -q --verify "$word^{commit}" 2>/dev/null)" || continue
+        if git -C "$5" merge-base --is-ancestor "$2" "$c" 2>/dev/null &&
+          git -C "$5" merge-base --is-ancestor "$c" "refs/remotes/origin/$4" 2>/dev/null; then
+          LIVE_SHA="$c"
+          return 0
+        fi
+      done < <(printf '%s\n' "$body" | grep -oE '[0-9a-f]{7,40}' | head -n 50)
+    fi
+    [ "$(now)" -lt "$deadline" ] || return 1
+    sleep "$POLL_SECONDS"
+  done
+}
+
 # Wait for the on-merge deploy workflow's run of SHA to succeed.
 wait_workflow() { # owner/repo WORKFLOW SHA TIMEOUT-MINUTES
   local appear deadline runs st
@@ -369,12 +407,16 @@ wait_workflow() { # owner/repo WORKFLOW SHA TIMEOUT-MINUTES
   done
 }
 
+fetch_origin() { # DIR LOG
+  local fetch_env=()
+  no_prompt_env "$1"
+  env "${fetch_env[@]}" git -C "$1" fetch -q origin >>"$2" 2>&1
+}
+
 # Put DIR on exactly SHA (detached), fetched from origin, so a command run there sees that
 # commit's files.
 checkout_sha() { # DIR SHA LOG
-  local fetch_env=()
-  no_prompt_env "$1"
-  env "${fetch_env[@]}" git -C "$1" fetch -q origin >>"$3" 2>&1 &&
+  fetch_origin "$1" "$3" &&
     git -C "$1" switch -q --discard-changes --detach "$2" >>"$3" 2>&1
 }
 
@@ -393,14 +435,55 @@ deploy_sha() { # owner/repo SETTINGS SHA DIR LOG
   fi
 }
 
-# Check the deployed site shows SHA and answers.
-verify_sha() { # SETTINGS SHA
-  local s="$1" v h code url tmo
+# The default branch's head, when it has moved past SHA and still contains it; else fails. A
+# head that can't be read (after 3 tries) counts as not moved.
+newer_head() { # owner/repo DEFAULT SHA DIR
+  local h i
+  for i in 1 2 3; do
+    if h="$(gh_branch_head "$1" "$2" 2>/dev/null)" && [ -n "$h" ]; then
+      [ "$h" != "$3" ] || return 1
+      if fetch_origin "$4" "$DLOG"; then
+        git -C "$4" merge-base --is-ancestor "$3" "$h" 2>/dev/null || return 1
+        printf '%s' "$h"
+        return 0
+      fi
+    fi
+    [ "$i" -eq 3 ] || sleep "$POLL_SECONDS"
+  done
+  return 1
+}
+
+# Deploy SHA. When that fails but the default branch has moved on and still contains SHA, the
+# deploy was most likely superseded by the newer push's: deploy (or wait for) the newer head
+# instead. Tries again only while the branch keeps moving. Sets DEPLOYED_SHA.
+DEPLOYED_SHA=""
+deploy_current() { # owner/repo ID SETTINGS SHA DIR DEFAULT
+  local target="$4" head
+  while :; do
+    state_edit "$1" "$2" '.deploying = $h' --arg h "$target"
+    if deploy_sha "$1" "$3" "$target" "$5" "$DLOG"; then
+      DEPLOYED_SHA="$target"
+      return 0
+    fi
+    head="$(newer_head "$1" "$6" "$target" "$5")" || return 1
+    say "deploying ${target:0:7} failed ($WHY_FAILED), but $6 has moved on to ${head:0:7}; deploying that"
+    target="$head"
+  done
+}
+
+# Check the deployed site shows SHA, or a newer commit that contains it, and answers. The
+# deploy has finished, so the version gets only a short grace period (for caches and the CDN).
+# Sets LIVE_SHA, and VERSION_MISSING to true when the version never showed.
+VERSION_MISSING=false
+verify_sha() { # SETTINGS SHA DEFAULT DIR
+  local s="$1" v h code url grace
+  VERSION_MISSING=false
   v="$(jq -r .deploy.verify.version_url <<<"$s")"
   h="$(jq -r .deploy.verify.health_url <<<"$s")"
-  tmo="$(jq -r '.deploy.timeout_minutes // 30' <<<"$s")"
-  wait_version "$v" "$2" "$tmo" || {
-    WHY_FAILED="$v didn't show ${2:0:7} within $tmo minutes"
+  grace="$(jq -r '.deploy.verify.grace_minutes // 3' <<<"$s")"
+  wait_live "$v" "$2" "$grace" "$3" "$4" || {
+    VERSION_MISSING=true
+    WHY_FAILED="$v didn't show ${2:0:7} within $grace minutes of the deploy finishing"
     return 1
   }
   code="$(http_code "$h")"
@@ -421,6 +504,27 @@ verify_sha() { # SETTINGS SHA
 }
 
 # ---- assemble -----------------------------------------------------------------------------
+
+# Merge HEAD into DIR's current branch. On a conflict, undo it, set CONFLICT_PATHS, fail.
+CONFLICT_PATHS=""
+merge_car() { # DIR HEAD MESSAGE LOG
+  CONFLICT_PATHS=""
+  git -C "$1" merge -q --no-ff --no-edit -m "$3" "$2" >>"$4" 2>&1 && return 0
+  CONFLICT_PATHS="$(git -C "$1" diff --name-only --diff-filter=U 2>/dev/null | paste -sd, - | sed 's/,/, /g')"
+  git -C "$1" merge --abort >/dev/null 2>&1 || git -C "$1" reset -q --hard >/dev/null 2>&1
+  return 1
+}
+
+# 0 when HEAD conflicts with the default branch on its own (CONFLICT_PATHS says where), tried
+# away from BRANCH, which is checked out again afterwards.
+conflicts_alone() { # DIR DEFAULT HEAD BRANCH LOG
+  local rc=1
+  git -C "$1" switch -q --discard-changes --detach "origin/$2" >>"$5" 2>&1 ||
+    die "couldn't check out origin/$2 in $1; see $5."
+  merge_car "$1" "$3" "Trial merge" "$5" || rc=0
+  git -C "$1" switch -q --discard-changes "$4" >>"$5" 2>&1 || die "couldn't go back to $4 in $1; see $5."
+  return "$rc"
+}
 
 cmd_train_assemble() {
   local repo="" skip=""
@@ -453,12 +557,14 @@ cmd_train_assemble() {
   local s="$GATE_SETTINGS" def="$GATE_DEF" co="$GATE_CO" notify per cars
   notify="$(jq -r '.notify.push != false' <<<"$s")"
   per="$(jq -r .trains.cars_per_train <<<"$s")"
-  local ci_bumped
-  ci_bumped="$(bump_ci_failed "$repo" "$s")"
-  [ "$ci_bumped" = "[]" ] || say "sent back to their lanes (CI failed): $(jq -r 'join(", ")' <<<"$ci_bumped")" >&2
-  cars="$(jq -c --arg skip "$skip" --argjson per "$per" '
+  local back
+  back="$(bump_send_back "$repo" "$s")"
+  jq -r '(.ci_failed | select(length > 0) | "sent back to their lanes (CI failed): \(join(", "))"),
+    (.conflicts | select(length > 0) | "sent back to their lanes (conflict with the default branch): \(join(", "))")' <<<"$back" >&2
+  # Every ready car, in check order: the first cars_per_train that fit together make the train.
+  cars="$(jq -c --arg skip "$skip" '
     ($skip | split(",") | map(select(. != "") | tonumber)) as $sk
-    | [.[] | select(.ready) | select(.number as $n | $sk | index($n) | not)] | .[:$per]' <<<"$GATE_CARS")"
+    | [.[] | select(.ready) | select(.number as $n | $sk | index($n) | not)]' <<<"$GATE_CARS")"
   [ "$(jq length <<<"$cars")" -gt 0 ] || nothing "no ready cars in $repo; lanes are working."
 
   # The train's ID and folders.
@@ -496,29 +602,41 @@ cmd_train_assemble() {
   done < <(jq -c '.[]' <<<"$cars")
   cars="$kept"
 
-  # Build: merge each car; on a conflict bump it; run the tests; on failure drop the last
-  # car merged and build again.
-  local merged bumped="[]" paths with reason tail
+  # Build: merge cars until there are LIMIT, then run the tests.
+  # - A car that conflicts with the default branch is bumped. One that conflicts only with a
+  #   car already in this train is left out: merging the default branch in couldn't help yet.
+  # - When the tests fail, the last car merged is bumped, and the rest must pass on their own
+  #   (a lower LIMIT) before the train is filled again. Adding a new car straight away would
+  #   blame it for an older car's fault.
+  local merged bumped="[]" left_out with reason tail limit="$per" passed="" set n_merged
   while :; do
     git -C "$wt" switch -q --discard-changes -C "$branch" "origin/$def" >>"$log" 2>&1 ||
       die "couldn't start $branch from origin/$def in $wt."
     merged="[]"
+    left_out="[]"
     while IFS= read -r car; do
       [ -n "$car" ] || continue
-      if git -C "$wt" merge -q --no-ff --no-edit -m "Train $id: $(jq -r '"\(.pr) \(.title)"' <<<"$car")" \
-        "$(jq -r .head <<<"$car")" >>"$log" 2>&1; then
+      [ "$(jq length <<<"$merged")" -lt "$limit" ] || break
+      head="$(jq -r .head <<<"$car")"
+      if merge_car "$wt" "$head" "Train $id: $(jq -r '"\(.pr) \(.title)"' <<<"$car")" "$log"; then
         merged="$(jq -c --argjson c "$car" '. + [$c]' <<<"$merged")"
-      else
-        paths="$(git -C "$wt" diff --name-only --diff-filter=U 2>/dev/null | paste -sd, - | sed 's/,/, /g')"
-        git -C "$wt" merge --abort >/dev/null 2>&1 || git -C "$wt" reset -q --hard >/dev/null 2>&1
-        with="$(jq -r --arg p "$paths" '
+        continue
+      fi
+      if [ "$merged" != "[]" ]; then
+        with="$(jq -r --arg p "$CONFLICT_PATHS" '
           ($p | split(", ")) as $ps
           | [.[] | select(any(.files[]?; .path as $f | $ps | index($f))) | .pr] | join(", ")' <<<"$merged")"
-        reason="$(jq -r .pr <<<"$car") conflicts${with:+ with $with}${paths:+ in $paths}. Bring the branch up to date with the default branch (merge it in; never rebase or force-push), resolve the conflict, run the diff audit again at the new head, and mark it In review again."
-        bump_car "$repo" "$id" "$car" "$reason" "$notify"
-        bumped="$(jq -c --argjson c "$car" --arg r "$reason" '. + [$c + {reason: $r}]' <<<"$bumped")"
-        cars="$(jq -c --arg pr "$(jq -r .pr <<<"$car")" 'map(select(.pr != $pr))' <<<"$cars")"
+        reason="conflicts with ${with:-the cars before it}${CONFLICT_PATHS:+ in $CONFLICT_PATHS}; it waits for a later train"
+        if ! conflicts_alone "$wt" "$def" "$head" "$branch" "$log"; then
+          printf 'left out %s: %s\n' "$(jq -r .pr <<<"$car")" "$reason" >>"$log"
+          left_out="$(jq -c --argjson c "$car" --arg r "$reason" '. + [$c + {reason: $r}]' <<<"$left_out")"
+          continue
+        fi
       fi
+      reason="$(jq -r .pr <<<"$car") conflicts with the default branch${CONFLICT_PATHS:+ in $CONFLICT_PATHS}. Bring the branch up to date with the default branch (merge it in; never rebase or force-push), resolve the conflict, run the diff audit again at the new head, and mark it In review again."
+      bump_car "$repo" "$id" "$car" "$reason" "$notify"
+      bumped="$(jq -c --argjson c "$car" --arg r "$reason" '. + [$c + {reason: $r}]' <<<"$bumped")"
+      cars="$(jq -c --arg pr "$(jq -r .pr <<<"$car")" 'map(select(.pr != $pr))' <<<"$cars")"
     done < <(jq -c '.[]' <<<"$cars")
     if [ "$(jq length <<<"$merged")" -eq 0 ]; then
       rm -rf "$d"
@@ -527,14 +645,23 @@ cmd_train_assemble() {
       events_append abandoned "$repo" "" "no train: every car was bumped" "$id" "$notify"
       nothing "no train for $repo: every car was bumped."
     fi
-    printf -- '--- tests with %s\n' "$(jq -r 'map(.pr) | join(", ")' <<<"$merged")" >>"$log"
-    local tlog="$d/tests.log"
-    : >"$tlog"
-    if run_commands "$wt" "$tlog" "$(jq -c .tests <<<"$s")"; then
+    n_merged="$(jq length <<<"$merged")"
+    set="$(jq -r 'map(.pr) | join(", ")' <<<"$merged")"
+    local tlog="$d/tests.log" ok=true
+    if [ "$set" != "$passed" ]; then # the same cars again need no second run
+      printf -- '--- tests with %s\n' "$set" >>"$log"
+      : >"$tlog"
+      run_commands "$wt" "$tlog" "$(jq -c .tests <<<"$s")" || ok=false
       cat "$tlog" >>"$log"
-      break
     fi
-    cat "$tlog" >>"$log"
+    if [ "$ok" = true ]; then
+      passed="$set"
+      # Room left, and cars not tried yet? Fill the train.
+      [ "$limit" -lt "$per" ] &&
+        [ "$(jq length <<<"$cars")" -gt $((n_merged + $(jq length <<<"$left_out"))) ] || break
+      limit="$per"
+      continue
+    fi
     car="$(jq -c '.[-1]' <<<"$merged")"
     tail="$(tail -n 40 "$tlog")"
     reason="The train's tests failed with $(jq -r .pr <<<"$car") added to $(jq -r '.[:-1] | if length == 0 then "the default branch" else map(.pr) | join(", ") end' <<<"$merged"). Bring the branch up to date with the default branch (merge it in), fix it, audit again, and mark it In review again. The tests' last lines:
@@ -544,13 +671,16 @@ $tail
     bump_car "$repo" "$id" "$car" "$reason" "$notify"
     bumped="$(jq -c --argjson c "$car" --arg r "The train's tests failed with it." '. + [$c + {reason: $r}]' <<<"$bumped")"
     cars="$(jq -c --arg pr "$(jq -r .pr <<<"$car")" 'map(select(.pr != $pr))' <<<"$cars")"
+    limit=$((n_merged - 1))
+    [ "$limit" -gt 0 ] || limit="$per"
   done
+  [ "$left_out" = "[]" ] || jq -r '.[] | "left out: \(.pr) \(.reason)"' <<<"$left_out" >&2
 
   # Push the release branch and open its PR.
   local rhead base manifest url pr plan="" review_id=""
   rhead="$(git -C "$wt" rev-parse HEAD)"
   base="$(git -C "$wt" rev-parse "origin/$def")"
-  manifest="$(train_manifest "$repo" "$id" "$def" "$base" "$merged" "$bumped")"
+  manifest="$(train_manifest "$repo" "$id" "$def" "$base" "$merged" "$bumped" "$left_out")"
   env "${fetch_env[@]}" git -C "$wt" push -q -u origin "$branch" >>"$log" 2>&1 ||
     die "couldn't push $branch to $repo; see $log."
   url="$(gh_pr_create "$repo" "$def" "$branch" "Train $id" "$manifest")" ||
@@ -568,32 +698,35 @@ $tail
   jq -n --arg id "$id" --arg repo "$repo" --arg def "$def" --arg base "$base" --arg head "$rhead" \
     --arg branch "$branch" --argjson pr "$pr" --arg url "$url" --arg wt "$wt" --arg plan "$plan" \
     --arg rid "$review_id" --argjson cars "$merged" --argjson bumped "$bumped" --argjson s "$s" \
+    --argjson left "$left_out" \
     --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
     {id: $id, repo: $repo, status: "open", phase: "assembled", created: $t, updated: $t,
      default_branch: $def, base: $base, release: {branch: $branch, pr: $pr, url: $url, head: $head},
      worktree: $wt, review_id: (if $rid == "" then null else $rid end),
      plan: (if $plan == "" then null else $plan end),
      cars: [$cars[] | {pr, number, url, title, head, head_branch, kind, item, files}],
-     bumped: [$bumped[] | {pr, item, reason}], settings: $s}' | publish "$d/state.json" ||
+     bumped: [$bumped[] | {pr, item, reason}], left_out: [$left[] | {pr, reason}], settings: $s}' | publish "$d/state.json" ||
     die "couldn't write $d/state.json."
   events_append assembled "$repo" "$repo#$pr" "train $id: $(jq -r 'map(.pr) | join(", ")' <<<"$merged")" "$id" "$notify"
   jq -n --arg id "$id" --argjson pr "$pr" --arg url "$url" --arg wt "$wt" --arg rid "$review_id" \
     --arg plan "$plan" --arg base "$base" --argjson cars "$merged" --argjson bumped "$bumped" \
-    --argjson cib "$ci_bumped" '
+    --argjson left "$left_out" --argjson back "$back" '
     {train: $id, release_pr: $pr, url: $url, worktree: $wt, base: $base,
      review_id: (if $rid == "" then null else $rid end), plan: (if $plan == "" then null else $plan end),
-     cars: [$cars[].pr], bumped: [$bumped[] | {pr, reason}], ci_failed: $cib}'
+     cars: [$cars[].pr], bumped: [$bumped[] | {pr, reason}],
+     left_out: [$left[] | {pr, reason}], ci_failed: $back.ci_failed, conflicts: $back.conflicts}'
 }
 
 # The release PR's body: its cars and what each touches.
-train_manifest() { # owner/repo ID DEFAULT BASE CARS BUMPED
-  jq -rn --arg repo "$1" --arg id "$2" --arg def "$3" --arg base "$4" --argjson cars "$5" --argjson bumped "$6" '
+train_manifest() { # owner/repo ID DEFAULT BASE CARS BUMPED LEFT-OUT
+  jq -rn --arg repo "$1" --arg id "$2" --arg def "$3" --arg base "$4" --argjson cars "$5" --argjson bumped "$6" --argjson left "$7" '
     "Release train \($id) for \($repo): \($cars | length) car(s) on \($def) at \($base[:7]).",
     "",
     "| Car | Item | Title | Head |", "|---|---|---|---|",
     ($cars[] | "| \(.pr) | \(.item) | \(.title | gsub("\\|"; "/")) | \(.head[:7]) |"),
     "",
     (if ($bumped | length) > 0 then "Bumped: \($bumped | map(.pr) | join(", "))", "" else empty end),
+    (if ($left | length) > 0 then "Left for a later train:", ($left[] | "- \(.pr) \(.reason)"), "" else empty end),
     "Built and departed by `hopper train depart`. Each car keeps its own PR; GitHub marks them merged when this merges."'
 }
 
@@ -788,6 +921,12 @@ depart_merge() { # owner/repo ID
   }
   state_edit "$repo" "$id" '.before = $b' --arg b "$before"
   state_phase "$repo" "$id" merge
+  if [ "$(jq -r '.merge_announced // false' <<<"$st")" != true ]; then # once, however often it's tried
+    events_append merging "$repo" "$repo#$(jq -r .release.pr <<<"$st")" \
+      "train $id is merging and deploying; don't merge by hand until it ships" "$id" \
+      "$(jq -r '.settings.notify.push != false' <<<"$st")"
+    state_edit "$repo" "$id" '.merge_announced = true'
+  fi
   if ! gh_pr_merge "$repo" "$(jq -r .release.pr <<<"$st")" "$(jq -r .release.head <<<"$st")" >>"$DLOG" 2>&1; then
     # Back before merge only when GitHub says the PR is still open; otherwise a rerun checks.
     ps="$(gh_pull_state "$repo" "$(jq -r .release.pr <<<"$st")")" || ps=""
@@ -802,26 +941,45 @@ depart_merge() { # owner/repo ID
 }
 
 depart_deploy_verify() { # owner/repo ID
-  local repo="$1" id="$2" st s m
+  local repo="$1" id="$2" st s m def wt target deployed head
   st="$(state_read "$repo" "$id")"
   s="$(jq -c .settings <<<"$st")"
   m="$(jq -r .merge <<<"$st")"
-  if [ "$(jq -r '.deployed // false' <<<"$st")" != true ] && [ "$(jq -r .phase <<<"$st")" = deploy ] &&
-    wait_version "$(jq -r .deploy.verify.version_url <<<"$s")" "$m" 0; then
-    state_edit "$repo" "$id" '.deployed = true' # an interrupted deploy that finished
-  elif [ "$(jq -r '.deployed // false' <<<"$st")" != true ]; then
-    state_phase "$repo" "$id" deploy
-    if ! deploy_sha "$repo" "$s" "$m" "$(jq -r .worktree <<<"$st")" "$DLOG"; then
-      depart_revert "$repo" "$id" "deploy failed: $WHY_FAILED"
-    fi
+  def="$(jq -r .default_branch <<<"$st")"
+  wt="$(jq -r .worktree <<<"$st")"
+  deployed="$(jq -r '.deployed // false' <<<"$st")"
+  target="$(jq -r '.deploying // .merge' <<<"$st")" # a newer head, if an earlier run got that far
+  if [ "$deployed" != true ] && [ "$(jq -r .phase <<<"$st")" = deploy ] &&
+    wait_live "$(jq -r .deploy.verify.version_url <<<"$s")" "$m" 0 "$def" "$wt"; then
+    deployed=true # an interrupted deploy that finished
     state_edit "$repo" "$id" '.deployed = true'
   fi
-  state_phase "$repo" "$id" verify
-  if ! verify_sha "$s" "$m"; then
+  while :; do
+    if [ "$deployed" != true ]; then
+      state_phase "$repo" "$id" deploy
+      deploy_current "$repo" "$id" "$s" "$target" "$wt" "$def" ||
+        depart_revert "$repo" "$id" "deploy failed: $WHY_FAILED"
+      target="$DEPLOYED_SHA"
+      state_edit "$repo" "$id" '.deployed = true'
+    fi
+    state_phase "$repo" "$id" verify
+    ! verify_sha "$s" "$m" "$def" "$wt" || break
+    # A deploy that stepped aside for a newer push can also finish without an error.
+    if [ "$VERSION_MISSING" = true ] && head="$(newer_head "$repo" "$def" "$target" "$wt")"; then
+      say "${target:0:7} never went live, but $def has moved on to ${head:0:7}; deploying that"
+      target="$head"
+      deployed=false
+      state_edit "$repo" "$id" '.deployed = false | .deploying = $h' --arg h "$head"
+      continue
+    fi
     depart_revert "$repo" "$id" "verification failed: $WHY_FAILED"
+  done
+  state_edit "$repo" "$id" '.verified = true | .live = $l' --arg l "$LIVE_SHA"
+  if [ "$LIVE_SHA" = "$m" ]; then
+    say "train $id is live at ${m:0:7}"
+  else
+    say "train $id is live in ${LIVE_SHA:0:7}, a newer commit of $def that contains ${m:0:7}"
   fi
-  state_edit "$repo" "$id" '.verified = true'
-  say "train $id is live at ${m:0:7}"
 }
 
 # Roll back, revert, stop departures, send the cars back. Exits 1.
@@ -885,13 +1043,15 @@ depart_revert() { # owner/repo ID WHY
   fi
   # With no rollback, production gets back to a good state only by deploying the revert.
   if [ "$ok" != true ] && [ -n "$rm" ]; then
-    if deploy_sha "$repo" "$s" "$rm" "$wt" "$DLOG" &&
-      wait_version "$(jq -r .deploy.verify.version_url <<<"$s")" "$rm" "$(jq -r '.deploy.timeout_minutes // 30' <<<"$s")"; then
+    if deploy_current "$repo" "$id" "$s" "$rm" "$wt" "$def" &&
+      wait_live "$(jq -r .deploy.verify.version_url <<<"$s")" "$rm" "$(jq -r '.deploy.timeout_minutes // 30' <<<"$s")" "$def" "$wt"; then
       ok=true
     fi
   fi
 
-  # 3. The cars go back.
+  # 3. The cars go back. The merge closed their issues after the board was read, so read it
+  # again (in revert_car): an issue believed open wouldn't be reopened.
+  reload_project
   local car
   if [ "$(jq -r '.cars_returned // false' <<<"$st")" != true ]; then
     while IFS= read -r car; do revert_car "$repo" "$id" "$car" "$notify"; done < <(jq -c '.cars[]' <<<"$st")
@@ -914,7 +1074,7 @@ depart_revert() { # owner/repo ID WHY
 }
 
 depart_finish() { # owner/repo ID
-  local repo="$1" id="$2" st s m def wt notify car item fetch_env=()
+  local repo="$1" id="$2" st s m def wt notify car item live fetch_env=()
   st="$(state_read "$repo" "$id")"
   s="$(jq -c .settings <<<"$st")"
   m="$(jq -r .merge <<<"$st")"
@@ -931,7 +1091,9 @@ depart_finish() { # owner/repo ID
     state_edit "$repo" "$id" '.items_shipped = true'
   fi
   if [ "$(jq 'has("post_deploy")' <<<"$s")" = true ] && [ "$(jq -r '.post_deployed // false' <<<"$st")" != true ]; then
-    if ! run_commands "$wt" "$DLOG" "$(jq -c .post_deploy <<<"$s")" "$m"; then
+    # From a checkout of the live commit, which may be newer than the merge.
+    live="$(jq -r '.live // .merge' <<<"$st")"
+    if ! checkout_sha "$wt" "$live" "$DLOG" || ! run_commands "$wt" "$DLOG" "$(jq -c .post_deploy <<<"$s")" "$live"; then
       events_append post-deploy-failed "$repo" "" "train $id shipped, but a post-deploy command failed; see hopper train report $repo $id" "$id" "$notify"
     fi
     state_edit "$repo" "$id" '.post_deployed = true'
@@ -978,6 +1140,7 @@ write_report() { # owner/repo ID
       "# Train \(.id) of \(.repo): \(.status)", "",
       "- Release PR: \(.release.url)",
       (if .merge then "- Merge commit: \(.merge)" else empty end),
+      (if .live != null and .live != .merge then "- Live commit: \(.live) (newer, and contains the merge)" else empty end),
       "- Assembled: \(.created)",
       (if .merged_at then "- Merged: \(.merged_at)" else empty end),
       (if .shipped_at then "- Shipped: \(.shipped_at)" else empty end),
@@ -1027,6 +1190,14 @@ cmd_train_next() {
     jq -r '"\(.action)\(if .until then " until \(.until_local)" else "" end): \(.reason)"' <<<"$out"
   fi
 }
+
+# Cars that only wait for CI or for GitHub to work out whether they merge: soon ready, and no
+# event says when. A required check that hasn't run doesn't count alone; it may never run.
+JQ_PENDING_CI='
+  def unfinished: . == "GitHub is still checking whether it merges"
+    or test("^CI: .+ is ((pending|expected|success)/)*(pending|expected|success)$");
+  [.[] | select(.item != null and any(.reasons[]; unfinished)
+      and all(.reasons[]; unfinished or test("^CI: .+ has not run$"))) | .pr]'
 
 # One decision as JSON: {action, reason, until?, until_local?, train?, ...}.
 train_next_json() { # owner/repo
@@ -1085,20 +1256,31 @@ train_next_json() { # owner/repo
     lt="$(jq -r '.merged_at | fromdateiso8601' <<<"$last")"
   fi
   due="$(jq -rn --argjson lt "$lt" --argjson e "$every" '$lt + ($e * 3600) | floor')"
-  local cifail
-  cifail="$(jq "$JQ_CI_FAILED | length" <<<"$GATE_CARS")"
+  local back pending soon
+  back="$(jq "$JQ_SEND_BACK | length" <<<"$GATE_CARS")"
+  pending="$(jq -c "$JQ_PENDING_CI" <<<"$GATE_CARS")"
+  soon=$((now_s + 180))
+  # Wait until UNTIL, or look again in 3 minutes while a car waits for its CI.
+  wait_for() { # REASON UNTIL
+    local why="$1" until="$2"
+    if [ "$pending" != "[]" ]; then
+      why="$why; CI is still running for $(jq -r 'join(", ")' <<<"$pending")"
+      [ "$until" -le "$soon" ] || until="$soon"
+    fi
+    decision wait "$why" "$until" "" "" | jq --argjson p "$pending" 'if $p == [] then . else . + {pending_ci: $p} end'
+  }
   if [ "$ready" -ge "$per" ]; then
     decision assemble "$ready cars ready" "" "" ""
-  elif [ "$cifail" -gt 0 ]; then
-    decision assemble "$cifail car(s) failed CI; assemble sends them back to their lanes" "" "" ""
+  elif [ "$back" -gt 0 ]; then
+    decision assemble "$back car(s) failed CI or conflict with the default branch; assemble sends them back to their lanes" "" "" ""
   elif [ "$ready" -ge 1 ] && { [ "$today" -eq 0 ] || [ "$now_s" -ge "$due" ]; }; then
     decision assemble "$ready car(s) ready and the timer is due" "" "" ""
   elif [ "$ready" -eq 0 ] && [ "$(active_items "$repo")" -eq 0 ]; then
     decision "done" "nothing ready and nothing in progress for $repo" "" "" ""
   elif [ "$ready" -ge 1 ]; then
-    decision wait "$ready car(s) ready; waiting for $per or the timer" "$due" "" ""
+    wait_for "$ready car(s) ready; waiting for $per or the timer" "$due"
   else
-    decision wait "nothing ready yet; lanes are working" "$((now_s + 1800))" "" ""
+    wait_for "nothing ready yet; lanes are working" "$((now_s + 1800))"
   fi
 }
 
@@ -1190,7 +1372,8 @@ cmd_train_status() {
          else "running" end)
       + (if .window then ", window \(if .window.open then "open" else "closed" end)" else "" end)
       + (if .ready != null then ", \(.ready) ready" else "" end)
-      + (if .open_train then ", train \(.open_train.id) \(.open_train.phase)" else "" end)
+      + (if .open_train then ", train \(.open_train.id) \(.open_train.phase)"
+          + (if .open_train.hold then ": don'"'"'t merge by hand now" else "" end) else "" end)
       + (if .last_train then ", last \(.last_train.id) \(.last_train.status)" else "" end)
       + (if .today != null then ", \(.today)/\(.budget) today" else "" end)' <<<"$out"
   fi
@@ -1206,7 +1389,8 @@ repo_status_json() { # owner/repo
   s="$(cat "$d/settings.json" 2>/dev/null)" || s=""
   id="$(open_train "$r")"
   if [ -n "$id" ]; then
-    open="$(state_read "$r" "$id" | jq -c '{id, phase, release_pr: .release.pr}')"
+    open="$(state_read "$r" "$id" | jq -c '{id, phase, release_pr: .release.pr,
+      hold: (.phase as $p | ["merge", "deploy", "verify", "revert"] | index($p) != null)}')"
   fi
   for id in $(train_ids "$r"); do
     st="$(state_read "$r" "$id")" || continue

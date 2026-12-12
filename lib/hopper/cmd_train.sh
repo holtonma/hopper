@@ -171,12 +171,13 @@ settings_errors_json() {
                   "deploy.on_merge must be a workflow file name like deploy.yml") else [] end)
               + (if $d | has("timeout_minutes") then $d.timeout_minutes | int_in("deploy.timeout_minutes"; 1; 180) else [] end)
               + (if $d | has("verify") then ($d.verify as $v
-                  | ($v | obj("deploy.verify"; ["version_url", "health_url", "pages"]; ["version_url", "health_url"]))
+                  | ($v | obj("deploy.verify"; ["version_url", "health_url", "pages", "grace_minutes"]; ["version_url", "health_url"]))
                   + if ($v | type) == "object" then
                       (if $v | has("version_url") then check($v.version_url | https; "deploy.verify.version_url must be an https:// URL") else [] end)
                       + (if $v | has("health_url") then check($v.health_url | https; "deploy.verify.health_url must be an https:// URL") else [] end)
                       + (if $v | has("pages") then check(($v.pages | type) == "array" and all($v.pages[]; https);
                           "deploy.verify.pages must be a list of https:// URLs") else [] end)
+                      + (if $v | has("grace_minutes") then $v.grace_minutes | int_in("deploy.verify.grace_minutes"; 1; 180) else [] end)
                     else [] end) else [] end)
             else [] end) else [] end)
       + (if has("post_deploy") then check((.post_deploy | type) == "array" and all(.post_deploy[]; argv);
