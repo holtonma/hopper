@@ -72,3 +72,21 @@ append() { # KIND REPO REF TEXT [TRAIN] [NOTIFY]
   PATH="$(dirname "$(command -v jq)"):/usr/bin:/bin" run "$HOPPER" events --end
   assert_success
 }
+
+@test "events: an append waits for a live writer, and takes over from a dead one (#51)" {
+  local holder writer
+  use_lying_mkdir
+  mkdir -p "$LOG.lock"
+  sleep 60 &
+  holder=$!
+  : >"$LOG.lock/pid.$holder"
+  append shipped o/app "" "a" &
+  writer=$!
+  sleep 1.5
+  [ ! -e "$LOG" ]
+  kill "$holder"
+  wait "$holder" || true # reaped, so kill -0 sees it gone
+  wait "$writer"
+  assert_equal "$(jq -r .text "$LOG")" a
+  [ ! -e "$LOG.lock" ]
+}

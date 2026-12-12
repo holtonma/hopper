@@ -33,6 +33,51 @@ use_mock_gh() {
   - Token scopes: 'gist', 'project', 'read:org', 'repo'"
 }
 
+# A mkdir on PATH that also exits 0 when the folder is already there, as Ubuntu 26.04's
+# (uutils) does for the loser of a race (#51).
+use_lying_mkdir() {
+  local bin="$BATS_TEST_TMPDIR/lying"
+  mkdir -p "$bin"
+  REAL_MKDIR="$(command -v mkdir)"
+  export REAL_MKDIR
+  # shellcheck disable=SC2016 # for the script to expand
+  printf '%s\n' '#!/bin/bash' '"$REAL_MKDIR" "$@" || [ -d "${!#}" ]' >"$bin/mkdir"
+  chmod +x "$bin/mkdir"
+  export PATH="$bin:$PATH"
+}
+
+# A mkdir on PATH that stops right after making DIR, once: it touches $GATE/made and goes on
+# when $GATE/go appears. That holds a lock's taker between its mkdir and its mark.
+use_pausing_mkdir() { # DIR
+  local bin="$BATS_TEST_TMPDIR/pausing"
+  export GATE="$BATS_TEST_TMPDIR/gate" PAUSE_AT="$1"
+  mkdir -p "$bin" "$GATE"
+  REAL_MKDIR="$(command -v mkdir)"
+  export REAL_MKDIR
+  cat >"$bin/mkdir" <<'SH'
+#!/bin/bash
+"$REAL_MKDIR" "$@" || exit
+[ "${!#}" = "$PAUSE_AT" ] && [ ! -e "$GATE/made" ] || exit 0
+: >"$GATE/made"
+for _ in {1..100}; do
+  [ ! -e "$GATE/go" ] || exit 0
+  sleep 0.1
+done
+SH
+  chmod +x "$bin/mkdir"
+  export PATH="$bin:$PATH"
+}
+
+# Wait up to 10 s for FILE.
+wait_for_file() { # FILE
+  for _ in {1..100}; do
+    [ ! -e "$1" ] || return 0
+    sleep 0.1
+  done
+  printf 'no %s after 10 s\n' "$1" >&2
+  return 1
+}
+
 answer() { # ROUTE TEXT  (or ROUTE.N TEXT for the n-th call only)
   printf '%s\n' "$2" >"$MOCK_GH_DIR/$1.out"
 }

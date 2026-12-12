@@ -17,69 +17,48 @@ cmd_lane() {
 }
 
 # ---- the lock ----------------------------------------------------------------------------
-# A folder made with mkdir (atomic) holding pid.<holder's pid>. Stale locks are cleared with
-# rm of the dead holder's pid file and rmdir, never rm -rf: if another lane took the lock
-# over in between, its own pid file is there and rmdir fails harmlessly.
+# lock_take and lock_drop are in common.sh. HOPPER_LANE_TRACE=<file> appends one line per
+# step, "<epoch> <pid> <event>", to see which lane held the lock when and how it got it.
 
 LANE_LOCK_DIR=""
 LANE_LOCK_HELD=0
 
 lanes_dir() { printf '%s/hopper/lanes' "${XDG_STATE_HOME:-$HOME/.local/state}"; }
 
+lane_trace() { # EVENT
+  [ -n "${HOPPER_LANE_TRACE:-}" ] || return 0
+  { printf '%s %s %s\n' "$(date +%s)" "$$" "$1" >>"$HOPPER_LANE_TRACE"; } 2>/dev/null || true
+}
+
+# Also the exit trap, so it runs for a lane that never got the lock: lock_drop then does
+# nothing, or removes a mark written just before a signal.
 lane_unlock() {
-  [ "$LANE_LOCK_HELD" = 1 ] || return 0
-  rm -f "$LANE_LOCK_DIR/pid.$$"
-  rmdir "$LANE_LOCK_DIR" 2>/dev/null
+  if [ "$LANE_LOCK_HELD" = 1 ]; then lane_trace release; fi
   LANE_LOCK_HELD=0
+  lock_drop "$LANE_LOCK_DIR"
 }
 
 lane_lock() { # owner/repo
-  local repo wait tries polls=0 nopid=0 f pid parent
+  local repo wait parent
   repo="$(lower "$1")"
   wait="${HOPPER_LANE_LOCK_WAIT:-60}"
   case "$wait" in '' | *[!0-9]*) usage_error "HOPPER_LANE_LOCK_WAIT takes whole seconds: $wait" ;; esac
-  tries=$((wait * 5))
   parent="$(lanes_dir)/${repo%%/*}"
   mkdir -p "$parent" || die "can't create $parent"
   LANE_LOCK_DIR="$parent/${repo#*/}.lock"
   trap 'lane_unlock' EXIT
   trap 'lane_unlock; exit 130' INT
   trap 'lane_unlock; exit 143' TERM
-  while :; do
-    if mkdir "$LANE_LOCK_DIR" 2>/dev/null; then
-      if ! : >"$LANE_LOCK_DIR/pid.$$"; then
-        rmdir "$LANE_LOCK_DIR" 2>/dev/null
-        die "can't write in $LANE_LOCK_DIR"
-      fi
-      LANE_LOCK_HELD=1
-      return 0
-    fi
-    pid=""
-    for f in "$LANE_LOCK_DIR"/pid.*; do
-      [ -e "$f" ] || continue
-      pid="${f##*/pid.}"
-      break
-    done
-    polls=$((polls + 1))
-    if [ -n "$pid" ]; then
-      nopid=0
-      if ! kill -0 "$pid" 2>/dev/null; then
-        # The holder is gone: clear its lock and try again at once.
-        rm -f "$LANE_LOCK_DIR/pid.$pid"
-        rmdir "$LANE_LOCK_DIR" 2>/dev/null
-        [ "$polls" -le "$tries" ] && continue
-      fi
-    else
-      # Just made and its pid not written yet, or left half-made by a crash: give it 5 s.
-      nopid=$((nopid + 1))
-      if [ "$nopid" -gt 25 ]; then
-        rmdir "$LANE_LOCK_DIR" 2>/dev/null
-        nopid=0
-      fi
-    fi
-    [ "$polls" -le "$tries" ] || die "another lane is holding the lock for $1; try again in a minute."
-    sleep 0.2
-  done
+  lock_take "$LANE_LOCK_DIR" $((wait * 5))
+  case $? in
+    0) LANE_LOCK_HELD=1 ;;
+    2) die "can't write in $LANE_LOCK_DIR" ;;
+    *)
+      lane_trace gave-up
+      die "another lane is holding the lock for $1; try again in a minute."
+      ;;
+  esac
+  lane_trace "lock $LOCK_HOW"
 }
 
 # ---- picking -----------------------------------------------------------------------------
@@ -191,8 +170,10 @@ cmd_lane_next() {
 
   [ "$claim" = false ] || lane_lock "$repo"
   # Read the board only now, inside the lock: an earlier lane's claim is already on it.
+  [ "$claim" = false ] || lane_trace board-read
   reload_project
   load_project
+  [ "$claim" = false ] || lane_trace board-loaded
   ids="$(lane_candidate_ids "$repo")" || exit
   [ "$(jq 'length' <<<"$ids")" -gt 0 ] ||
     nothing "no item for a lane in $repo: nothing in Todo that a lane may take."
@@ -201,6 +182,7 @@ cmd_lane_next() {
   [ "$item" != null ] || nothing "no item for a lane in $repo: nothing in Todo that a lane may take."
   if [ "$claim" = true ]; then
     claim_item "$item"
+    lane_trace claimed
     item="$(jq -c '.status = "In progress" | .claimed = true' <<<"$item")"
     lane_unlock
   fi
