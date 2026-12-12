@@ -532,7 +532,7 @@ These are the contract with rex-pair lanes (holtonma/rex-pair#42):
 
 | Command | What |
 |---|---|
-| `hopper train status [OWNER/REPO \| --all] [--json]` | each repo's state from local files only: stopped, window, ready cars at the last check, the open train, the last train, trains today out of the budget |
+| `hopper train status [OWNER/REPO \| --all] [--json]` | each repo's state from local files only: stopped, the window now (by the settings last read), ready cars at the last check, the open train, the last train, trains today out of the budget |
 | `hopper train report OWNER/REPO [ID]` | a train's report, with each car PR's verification steps |
 | `hopper train abandon OWNER/REPO ID` | close a train that hasn't merged |
 | `hopper train worktree [OWNER/REPO]` | the release worktree, `<checkout>-train`, made if needed; prints its path |
