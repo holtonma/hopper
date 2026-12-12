@@ -145,6 +145,16 @@ away and asked you to keep going), post the question on the issue and move on:
 hopper status REF needs-you --comment "<the question, self-contained>"
 ```
 
+An item that needs nobody, only another issue to ship first, is held instead:
+
+```sh
+hopper hold REF --until REF2 [REF3...]
+```
+
+It shows as "Waiting for #N" (`"status": "Waiting"` and `waiting_for` in `--json`), no lane takes
+it, and it goes back to Todo by itself when the last of them ships. Never use needs-you for that.
+`hopper hold REF --clear` stops the waiting. Only issues can wait or be waited for.
+
 An item waiting only on an owner step (a setting, a key, a manual check) stays needs-you,
 not done: `status done` and `shipped` close the issue.
 
@@ -162,7 +172,7 @@ In a repo the owner made a conductor repo, finished PRs ship in trains (see
 - "Only 3 trains today for o/app": `hopper train budget o/app 3` (it can only go down;
   `--clear` ends it).
 - "Run the trains for o/app": that's the conductor. Tell the user to open it in the release
-  worktree: `rex-pair open "$(hopper train worktree o/app)" --name conductor-app --
+  folder: `rex-pair open "$(hopper train worktree o/app)" --name conductor-app --
   "/hopper:conductor o/app"` (the hopper plugin provides `/hopper:conductor`).
 - "Stop the trains": `hopper train stop owner/repo --reason "<why>"` (`--all` for every
   repo). Any session may stop them.

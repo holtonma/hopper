@@ -1,6 +1,6 @@
 # shellcheck shell=bash disable=SC2016 # jq programs are single-quoted on purpose
 # Sourced by bin/hopper. Commands that change the project or its issues: add, set, move,
-# claim, status, done, queue add/rm/clear.
+# claim, status, done, shipped, hold, queue add/rm/clear.
 
 valid_priority() { # P -> upper-case P0..P3, or a usage error
   local p
@@ -338,6 +338,7 @@ cmd_status() {
   done
   [ -n "$ref" ] && [ -n "$slug" ] || usage_error "usage: hopper status REF STATUS [--comment TEXT] [--no-close]"
   name="$(status_name "$slug")" || exit
+  [ "$name" != Waiting ] || usage_error "an item waits for other items: use hopper hold REF --until REF2."
   [ "$no_close" = false ] || [ "$name" = Done ] || usage_error "--no-close only goes with done."
   parse_ref "$ref"
   load_project
@@ -353,6 +354,10 @@ cmd_status() {
   fi
   if [ "$name" = Done ] && [ "$no_close" = false ] && ! is_pr "$item"; then
     close_if_open "$state" "set $REF to Done"
+  fi
+  if [ "$name" = Todo ]; then
+    state="$(jq -r "$WAITING_JQ"'.repo as $r | [open_blockers[].ref] | short_refs($r)' <<<"$item")"
+    [ -z "$state" ] || note "still waiting for $state; hopper hold $REF --clear ends that"
   fi
   if [ "$name" = "Needs you" ]; then # for the owner's desk; never fails the command
     events_append parked "$(lower "$REF_REPO")" "$REF" "$(event_text "${comment:-$REF needs you}")"
@@ -473,6 +478,132 @@ cmd_shipped() {
   else
     say "$REF: ${NOTES/closed/issue closed}"
   fi
+  # They are Todo already, so this is never a failure to ship.
+  (release_waiting "$item") ||
+    printf "hopper: couldn't note on every item that waited for %s that it can go on; they are back in Todo anyway.\n" "$REF" >&2
+  return 0
+}
+
+# ---- hold ------------------------------------------------------------------------------
+# An item waits through GitHub's "blocked by" links: see normalize_project. Items are compared
+# by their issue IDs, so the casing of a ref never matters.
+cmd_hold() {
+  local ref="" until=false clear=false deps=() r item iid dep did ids="[]" new="[]" left
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --until) until=true ;;
+      --clear) clear=true ;;
+      -*) usage_error "unknown option for hold: $1 (see hopper hold --help)" ;;
+      *)
+        if [ "$until" = true ]; then
+          deps+=("$1")
+        else
+          [ -z "$ref" ] || usage_error "hold takes one issue ref before --until."
+          ref="$1"
+        fi
+        ;;
+    esac
+    shift
+  done
+  if [ -z "$ref" ] || [ "$until" = "$clear" ] || { [ "$until" = true ] && [ ${#deps[@]} -eq 0 ]; }; then
+    usage_error "usage: hopper hold REF (--until REF2 [REF3...] | --clear)"
+  fi
+  for r in ${deps[@]+"${deps[@]}"}; do parse_ref "$r"; done
+  parse_ref "$ref"
+  load_project
+  item="$(need_item "$REF")" || exit
+  REF="$(jget .ref "$item")"
+  iid="$(jget .content_id "$item")"
+  if [ "$clear" = true ]; then
+    hold_clear "$item"
+    return
+  fi
+
+  # Check everything before the first write.
+  ! is_pr "$item" || die "$REF is a pull request, and GitHub can only link issues; hold the issue it closes."
+  [ "$(jget '.status // "" | ascii_downcase' "$item")" != "done" ] || die "$REF is already done, so it can't wait."
+  need_option Status Todo >/dev/null || exit
+  for r in "${deps[@]}"; do
+    dep="$(need_item "$r")" || exit
+    r="$(jget .ref "$dep")"
+    did="$(jget .content_id "$dep")"
+    [ "$did" != "$iid" ] || usage_error "$REF can't wait for itself."
+    ! is_pr "$dep" || die "$r is a pull request, and GitHub can only link issues; wait for the issue it closes."
+    [ "$(jget '.status // "" | ascii_downcase' "$dep")" != "done" ] ||
+      die "$r is already done, so there is nothing to wait for."
+    [ "$(hold_reaches "$did" "$iid")" = false ] ||
+      die "$REF can't wait for $r: $r already waits for $REF (directly or through others)."
+    ids="$(jq -c --arg id "$did" --arg ref "$r" 'if any(.[]; .id == $id) then . else . + [{id: $id, ref: $ref}] end' <<<"$ids")"
+  done
+  new="$(jq -c "$WAITING_JQ"'[open_blockers[].id] as $have | $ids | map(select(.id as $i | $have | index([$i]) | not))' \
+    --argjson ids "$ids" <<<"$item")" || die "couldn't work out what $REF waits for already."
+
+  while IFS=' ' read -r did r; do
+    [ -n "$did" ] || continue
+    gh_block "$iid" "$did" ||
+      die "couldn't link $REF to $r on GitHub, so its Status wasn't changed. Run hopper hold again to finish."
+  done < <(jq -r '.[] | "\(.id) \(.ref)"' <<<"$new")
+  [ "$(jget '.board_status // "" | ascii_downcase' "$item")" = todo ] || set_status "$(jget .item_id "$item")" Todo
+  left="$(jq -r "$WAITING_JQ"'.repo as $r | [open_blockers[].ref] + ($new | map(.ref)) | short_refs($r)' \
+    --argjson new "$new" <<<"$item")"
+  say "$REF: Waiting for $left (back to Todo by itself after that)"
+}
+
+# true when the issue FROM waits for TO, through any number of open links. The visited set only
+# grows, so a loop made on GitHub's own page ends too.
+hold_reaches() { # FROM-ID TO-ID
+  pj '([.items[] | select(.content_id != null) | {key: .content_id, value: [open_blockers[].id]}] | from_entries) as $next
+    | def grow: . as $s | ($s + [$s[] | ($next[.] // [])[]] | unique)
+        | if length == ($s | length) then . else grow end;
+      [$from] | grow | index([$to]) != null' --arg from "$1" --arg to "$2"
+}
+
+hold_clear() { # ITEM-JSON
+  local iid open id r
+  iid="$(jget .content_id "$1")"
+  open="$(jq -r "$WAITING_JQ"'open_blockers[] | "\(.id) \(.ref)"' <<<"$1")"
+  if [ -z "$open" ]; then
+    say "$REF isn't waiting for anything."
+    return 0
+  fi
+  while IFS=' ' read -r id r; do
+    gh_unblock "$iid" "$id" || die "couldn't remove the link from $REF to $r on GitHub. Run hopper hold $REF --clear again to finish."
+  done <<<"$open"
+  say "$REF: no longer waiting ($(jq -r '.board_status // "Todo"' <<<"$1"))"
+}
+
+# A comment on each item that waited for the shipped ITEM and has no open blocker left. The same
+# comment is never posted twice, so a rerun, or the next car of the same train, adds nothing.
+release_waiting() { # ITEM-JSON
+  local me ids items info ref repo num line failed=0
+  local waited='.items[] | select((.archived | not) and .state == "OPEN")
+    | select((.board_status // "Todo" | ascii_downcase) == "todo")
+    | select(any((.blockers // [])[]; .id == $me))'
+  me="$(jget .content_id "$1")"
+  [ -n "$me" ] && [ -n "$(pj "$waited | .ref" --arg me "$me")" ] || return 0
+  # Read again: the cars of a train close together, and the loaded board may be from before.
+  reload_project
+  load_project
+  items="$(pj "[$waited"' | select(all(open_blockers[]; .id == $me))
+    | {ref, repo, number, content_id,
+       line: ([.blockers[].ref] | sort_by(split("#") as [$r, $n] | [$r, ($n | tonumber)])
+              | "No longer waiting: \(if length > 1 then (.[:-1] | join(", ")) + " and " + .[-1] else .[0] end) shipped.")}]' \
+    --arg me "$me")" || return 1
+  ids="$(jq -c 'map(.content_id)' <<<"$items")" || return 1
+  [ "$ids" != '[]' ] || return 0
+  info="$(lane_item_info "$ids" "$REF" 2>/dev/null)" || return 1
+  while IFS=$'\t' read -r ref repo num line; do
+    [ -n "$ref" ] || continue
+    if gh_comment "$repo" "$num" "$line"; then
+      say "$ref: no longer waiting, back to Todo"
+    else
+      failed=1
+    fi
+  done < <(jq -r --argjson info "$info" '.[] | . as $it
+    | select(any($info[] | select(.id == $it.content_id) | (.comments.nodes // [])[] | select(. != null);
+                 (.body // "" | gsub("\r"; "") | split("\n")[0]) == $it.line) | not)
+    | [.ref, .repo, (.number | tostring), .line] | @tsv' <<<"$items")
+  return "$failed"
 }
 
 # ---- queue add / rm / clear ------------------------------------------------------------

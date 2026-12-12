@@ -17,11 +17,33 @@ setup() {
   answer api-rest "$(cat "$EXAMPLE")"
   run "$HOPPER" train enable O/App
   assert_success
-  assert_output 'enabled O/App (default branch main)'
+  assert_line --index 0 'enabled O/App (default branch main)'
+  assert_line --index 1 --partial 'no local checkout found: clone O/App, or set checkout.O/App='
   assert_equal "$(cat "$STATE/o/app/enabled")" main
   assert_equal "$(cat "$STATE/o/app/block")" 'bin/deploy
 kamal deploy'
   grep -qx 'arg=repos/O/App/contents/.hopper/conductor.json?ref=main' "$MOCK_GH_LOG"
+}
+
+@test "enable: prints the checkout and the release folder, and warns about another one (#28)" {
+  answer api-rest "$(cat "$EXAMPLE")"
+  local d git
+  for d in app app-lane1; do
+    git init -q "$HOME/git/$d"
+    git -C "$HOME/git/$d" remote add origin git@github.com:o/app.git
+  done
+  git="$(cd -P "$HOME/git" && pwd -P)"
+  run "$HOPPER" train enable o/app
+  assert_success
+  assert_output "enabled o/app (default branch main)
+checkout: $git/app
+release folder: $git/app-train"
+  [ ! -e "$git/app-train" ]
+  mkdir -p "$STATE/o/app/runs/20261210-1" "$git/app-lane1-train"
+  jq -n --arg w "$git/app-lane1-train" '{status: "shipped", worktree: $w}' >"$STATE/o/app/runs/20261210-1/state.json"
+  run "$HOPPER" train enable o/app
+  assert_success
+  assert_output --partial "was built in $git/app-lane1-train, but this would build in $git/app-train"
 }
 
 @test "enable: missing, unreadable or invalid settings change nothing" {

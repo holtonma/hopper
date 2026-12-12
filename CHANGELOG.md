@@ -4,6 +4,13 @@
 
 ### Added
 
+- `hopper hold REF --until REF2 [REF3...]` (#74): an item that only waits for other issues is
+  listed as `Waiting for #N` instead of Needs you. Lanes and `next` pass it by, and it is Todo
+  again, in its old place, when the last of them ships; `shipped` and trains comment on it then.
+  It is kept as GitHub's own "blocked by" links, so it works on existing boards, and a Todo item
+  that already has such a link to an open issue now waits too. `hold REF --clear` ends it. `--json`
+  output gains `waiting_for`, and `hopper map --json` gains `waiting` and `waiting_items`, which
+  the map shows in grey.
 - Pull requests as hopper items (#16): `add` takes a PR, `add --dependabot` adds the open
   Dependabot PRs, `list` shows `PR` and `kind`, `claim`/`status`/`done`/`shipped` work on
   PRs without closing or reopening them, `brief` shows a PR's branches and files, and
@@ -123,6 +130,14 @@
 
 ### Changed
 
+- The release folder, `<checkout>-train`, is a clone with its own `.git` folder instead of a git
+  worktree, so every rex-pair reviewer can review trains in it (#28). An existing one becomes a
+  clone in place when no train is open, and a broken one is moved aside and made again.
+- `where`, and everything that looks for a repo's checkout, prefers the clone named like the repo
+  over others beside it, such as `app-lane1`, and never picks a release folder (#28).
+- A repo keeps one release folder: `train assemble` and `train worktree` refuse to use another
+  while the one its last train used exists. `train enable` prints the checkout and the release
+  folder it will use (#28).
 - `train status` works out the deploy window now, from the settings last read, instead of
   repeating the last check's answer (#38).
 - `status REF done` closes the issue as completed (`--no-close` keeps it open); moving a

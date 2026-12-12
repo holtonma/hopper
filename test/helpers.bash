@@ -112,6 +112,7 @@ STD_FIELDS='[
 # One HopperProject page from a compact item list, in board order:
 #   [{"id": "I1", "ref": "o/app#1", "title": "...", "labels": ["bug"], "priority": "P1",
 #     "status": "Todo", "queue": 2, "state": "OPEN"}, ...]
+# "blocked_by": [{"ref": "o/app#2", "state": "CLOSED"}] links it to the issues it waits for.
 # "kind": "pr" makes the item a pull request (its state may be MERGED).
 # Optional: FIELDS (default STD_FIELDS), HAS_NEXT/CURSOR for pagination.
 project_page() { # ITEMS [FIELDS] [HAS_NEXT] [CURSOR]
@@ -133,7 +134,10 @@ project_page() { # ITEMS [FIELDS] [HAS_NEXT] [CURSOR]
             state: (.state // "OPEN"),
             repository: {nameWithOwner: (.ref | split("#")[0])},
             labels: {totalCount: (.label_count // (.labels // [] | length)),
-                     nodes: [(.labels // [])[] | {name: .}]}
+                     nodes: [(.labels // [])[] | {name: .}]},
+            blockedBy: (if .kind == "pr" then null else {nodes: [(.blocked_by // [])[]
+              | if . == null then null else {id: "C_\(.ref)", number: (.ref | split("#")[1] | tonumber),
+                 state: (.state // "OPEN"), repository: {nameWithOwner: (.ref | split("#")[0])}} end]} end)
           } end),
           priority: (if .priority then {name: .priority} else null end),
           status: (if .status then {name: .status} else null end),

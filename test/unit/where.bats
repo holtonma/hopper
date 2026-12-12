@@ -78,6 +78,60 @@ real() { (cd -P "$1" && pwd -P); }
   [[ "$stderr" == *"using the worktree at"* ]]
 }
 
+@test "where: of several clones, the one named like the repo wins (#28)" {
+  mkrepo "$HOME/git/app-lane1" git@github.com:o/app.git
+  mkrepo "$HOME/git/App" git@github.com:o/app.git
+  run --separate-stderr "$HOPPER" where o/app
+  assert_success
+  assert_output "$(real "$HOME/git/App")"
+  # In a later root too.
+  mkrepo "$HOME/b/app" git@github.com:o/app.git
+  rm -rf "$HOME/git/App"
+  write_config 'root=~/git' 'root=~/b'
+  run "$HOPPER" where o/app
+  assert_output "$(real "$HOME/b/app")"
+  # The override still wins.
+  write_config 'root=~/git' 'root=~/b' "checkout.o/app=$HOME/git/app-lane1"
+  run "$HOPPER" where o/app
+  assert_output "$(real "$HOME/git/app-lane1")"
+}
+
+@test "where: a checkout override matches the repo in any case (#28 audit)" {
+  mkrepo "$HOME/git/app" git@github.com:o/app.git
+  mkrepo "$HOME/git/mine" git@github.com:o/app.git
+  write_config "checkout.O/App=$HOME/git/mine"
+  local r
+  for r in o/app O/App; do
+    run "$HOPPER" where "$r"
+    assert_output "$(real "$HOME/git/mine")"
+  done
+  # Another repo's override isn't it.
+  write_config "checkout.o/app2=$HOME/git/mine"
+  run "$HOPPER" where o/app
+  assert_output "$(real "$HOME/git/app")"
+}
+
+@test "where: with no clone named like the repo, the first by name" {
+  mkrepo "$HOME/git/app-two" git@github.com:o/app.git
+  mkrepo "$HOME/git/app-one" git@github.com:o/app.git
+  run "$HOPPER" where o/app
+  assert_success
+  assert_output "$(real "$HOME/git/app-one")"
+}
+
+@test "where: a release folder is never the checkout (#28)" {
+  mkrepo "$HOME/git/app-train" git@github.com:o/app.git
+  git -C "$HOME/git/app-train" config hopper.releaseFolder true
+  run "$HOPPER" where o/app
+  assert_failure 3
+  mkrepo "$HOME/git/app-zlane" git@github.com:o/app.git
+  run "$HOPPER" where o/app
+  assert_output "$(real "$HOME/git/app-zlane")"
+  mkrepo "$HOME/git/app" git@github.com:o/app.git
+  run "$HOPPER" where o/app
+  assert_output "$(real "$HOME/git/app")"
+}
+
 @test "where: finds ssh and https checkouts under the default root" {
   mkrepo "$HOME/git/app" git@github.com:o/app.git
   mkrepo "$HOME/git/other" https://github.com/O/Other

@@ -117,9 +117,10 @@ A lane is a rex-pair greenlight session that keeps taking items in one repo
 picks its next one.
 
 Candidates are the repo's items in **Todo** (In progress means another lane or person has
-it), without the labels `needs-owner`, `owner-task`, `store-release` or `wontfix`. In order:
+it, and Waiting means it waits for another issue to ship), without the labels `needs-owner`, `owner-task`, `store-release` or `wontfix`. In order:
 
 1. **bumped**: the newest comment's first line starts `Train bump:` (the queued ones first);
+   hopper's `No longer waiting:` comments don't count as newer;
 2. **the queue**, in queue order;
 3. the label `ready-for-claude`;
 4. everything else, in hopper priority.
@@ -142,10 +143,14 @@ in it, else the `ready-for-claude` or `needs-owner` label. `planned_at` is the S
 `Planned at:` line. A prep only orders and informs; an item without one is still taken.
 
 Comments whose first line starts `Duet prep`, `Lane park:`, `Train bump:` or `Train
-revert:`, and hopper's own `Implemented in` and `Shipped` notes, are machine comments and
-never owner answers. An owner answer is a comment starting `Owner answer:`, or, when there
+revert:`, and hopper's own `Implemented in`, `Shipped` and `No longer waiting:` notes, are
+machine comments and never owner answers. An owner answer is a comment starting `Owner answer:`, or, when there
 is a prep, any other comment after it. Comments are compared by their order, not their
 times, and the newest 100 are read.
+
+A lane that can't go on only because another issue must ship first runs `hopper hold REF --until
+REF2 [REF3...]`, not `hopper status REF needs-you`: the owner has nothing to answer. The item is
+Todo again by itself when the last of them ships, and `shipped` or the train comments on it.
 
 `--claim` takes a lock in `~/.local/state/hopper/lanes/` (or `$XDG_STATE_HOME`), reads the
 board inside it, claims the item (In progress, assigned to you, as `hopper claim`) and lets
@@ -214,7 +219,7 @@ hopper keeps its state in `${XDG_STATE_HOME:-~/.local/state}/hopper/trains/`:
 
 | Command | Who |
 |---|---|
-| `hopper train enable OWNER/REPO` | the owner: reads the committed settings, validates them, writes `block` then `enabled` |
+| `hopper train enable OWNER/REPO` | the owner: reads the committed settings, validates them, writes `block` then `enabled`, and prints the checkout and release folder |
 | `hopper train disable OWNER/REPO` | the owner |
 | `hopper train stop (OWNER/REPO \| --all) [--reason TEXT]` | anyone, any session |
 | `hopper train start (OWNER/REPO \| --all)` | the owner |
@@ -332,8 +337,8 @@ every command it checks, so it never lets one through unchecked; disable the plu
 isn't installed. A guard you added to `settings.json` by hand (below) can stay: two copies
 do no harm.
 
-Open one conductor per repo, in its release worktree, so rex-pair's audit of a train reads
-the release branch:
+Open one conductor per repo, in its [release folder](#the-release-folder), so rex-pair's audit
+of a train reads the release branch:
 
 ```sh
 rex-pair open "$(hopper train worktree o/app)" --name conductor-app -- "/hopper:conductor o/app"
@@ -419,7 +424,7 @@ One action, decided in this order:
    **assemble** when `cars_per_train` cars are ready, or at least one is and `every_hours`
    has passed since the last train (or none left today), or a car must go back to its lane
    (below); **done** when nothing is ready and
-   no item of the repo is Todo, In progress or In review; else **wait** (30 minutes when
+   no item of the repo is Todo, Waiting, In progress or In review; else **wait** (30 minutes when
    nothing is ready yet). While a car In review only waits for its CI, or for GitHub to
    work out whether it merges, the wait is at most 3 minutes, since no event says when that
    ends; `pending_ci` lists those PRs.
@@ -444,7 +449,7 @@ First it sends back to their lanes the cars no train can take (In review, not dr
 checks, and cars GitHub is still checking for conflicts, are left alone.
 
 Then it goes through the ready cars in `train check`'s order (`--skip N,N` left out), in a
-release worktree beside the repo's checkout (`<checkout>-train`), until the train has
+[release folder](#the-release-folder) (`<checkout>-train`), until the train has
 `cars_per_train` cars or none are left:
 
 1. merges each car onto the default branch with its own merge commit. A car that conflicts
@@ -460,6 +465,33 @@ release worktree beside the repo's checkout (`<checkout>-train`), until the trai
    `train-<owner>-<repo>-<id>`. The plan round reviews the cars together (overlaps,
    behavior); then a diff audit of the release branch (`--base` the default branch commit
    it was built on) reviews the whole train.
+
+### The release folder
+
+Trains are built, reviewed and deployed from `<checkout>-train`, beside the repo's checkout.
+`hopper train worktree` and `train assemble` make it when it isn't there. It is a **clone** with
+its own `.git` folder and its own copy of every object, not a git worktree: a worktree keeps its
+git data in the main checkout, and a reviewer that may read only the folder it was opened in (agy)
+can't see it there. A clone also can't break when the main checkout prunes objects.
+
+- **Settings.** These come from the checkout's local git config, as a worktree would have them: URL
+  rewrites, `core.sshCommand`, the commit identity and signing, line-ending and ignore settings,
+  and `.git/info/exclude`. They are copied once, when the clone is made. Credential settings and
+  hooks are not copied: set them globally if the release folder needs them.
+- **Reuse.** It must be clean. A broken one (a missing object, a damaged `.git`) is renamed to
+  `<checkout>-train.broken-<time>` and made again; with a train open, hopper stops and says to
+  abandon the train first.
+- **From a worktree.** A release worktree made by an older hopper becomes a clone the next time no
+  train is open. It must be clean. The folder and its ignored files stay, so sessions open in it
+  go on working.
+- **One per repo.** hopper refuses to build in another folder than the repo's last train used,
+  for as long as that one exists. To change it for good, rename the old folder.
+
+**Which checkout counts.** Lanes can work in clones of their own beside the checkout, like
+`app-lane1` and `app-lane2` beside `app`. Of several clones, hopper uses the one named like the
+repo, else the first by name; never a release folder. To choose another, set
+`checkout.OWNER/REPO=<dir>` in hopper's config. `hopper train enable` prints the checkout and the
+release folder it will use.
 
 ### `hopper train depart`
 
@@ -559,7 +591,7 @@ These are the contract with rex-pair lanes (holtonma/rex-pair#42):
 | `hopper train status [OWNER/REPO \| --all] [--json]` | each repo's state from local files only: stopped, the window now (by the settings last read), ready cars at the last check, the open train, the last train, trains today out of the budget |
 | `hopper train report OWNER/REPO [ID]` | a train's report, with how long each stop took and each car PR's verification steps |
 | `hopper train abandon OWNER/REPO ID` | close a train that hasn't merged |
-| `hopper train worktree [OWNER/REPO]` | the release worktree, `<checkout>-train`, made if needed; prints its path |
+| `hopper train worktree [OWNER/REPO]` | the release folder, `<checkout>-train` (a clone), made if needed; prints its path |
 | `hopper train statusline` | one line for Claude Code's status line (reads its JSON on stdin) |
 | `hopper train budget OWNER/REPO (N \| --clear)` | fewer trains today than `per_day` (it can only go down); it ends at local midnight |
 | `hopper events [--since N] [--wait SECS] [--repo O/R] [--kind K,K] [--as desk] [--json]` | the events log; `--end` prints the current cursor, `--desk-alive` says whether a desk is running |

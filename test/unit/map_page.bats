@@ -91,6 +91,15 @@ assert.equal(words(2, 0, 0, 0, 0), '2 ready for a lane');
 JS
 }
 
+@test "map page: a held item says what it waits for, with the repo only when it's another one" {
+  page <<'JS'
+const assert = require('node:assert');
+const words = (...refs) => waitingWords({ for: refs }, 'Orchard/Web');
+assert.equal(words('orchard/web#67'), 'Waiting for #67');
+assert.equal(words('orchard/web#67', 'orchard/api#3'), 'Waiting for #67, orchard/api#3');
+JS
+}
+
 @test "map page: only a shipped train is called shipped" {
   page <<'JS'
 const assert = require('node:assert');
