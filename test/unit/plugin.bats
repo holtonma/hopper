@@ -75,3 +75,14 @@ enable_app() {
   assert_success
   assert_output 'o/app: running'
 }
+
+@test "skills: the conductor watches for the merging event while depart runs, and the desk pushes it (#29)" {
+  local depart
+  # shellcheck disable=SC2016 # Markdown backticks, not expansions
+  depart="$(sed -n '/^- \*\*`depart`\*\*/,/^- \*\*`stopped`\*\*/p' "$REPO_ROOT/plugin/skills/conductor/SKILL.md")"
+  [[ "$depart" == *'hopper events --since <CURSOR> --wait 3600 --repo OWNER/REPO --kind merging --json'* ]] || false
+  [[ "$depart" == *'times out (exit 3) while depart still runs'*'start the waiter again'* ]] || false
+  grep -q '^   merging,shipped,' "$REPO_ROOT/plugin/skills/conductor/SKILL.md"
+  # shellcheck disable=SC2016 # Markdown backticks, not expansions
+  grep -q '^| `merging` | yes' "$REPO_ROOT/plugin/skills/desk/SKILL.md"
+}

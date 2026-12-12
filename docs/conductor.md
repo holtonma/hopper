@@ -93,7 +93,8 @@ default branch, never from a working tree, so a car can't change the rules it is
 | `notify.push` | push notifications for this repo's events (default true); `email_fallback` is reserved |
 | `deploy.on_merge` | optional: a workflow file (`deploy.yml`) that deploys by itself when the merge lands; depart waits for its run of the merge commit instead of running `deploy.command` |
 | `deploy.rollback` | optional: the command that deploys an earlier commit, with `{sha}` in its words. Without it, `deploy.command` is used when it has `{sha}` |
-| `deploy.timeout_minutes` | optional, 1 to 180 (default 30): the deploy, and the wait for `version_url` to show the commit |
+| `deploy.timeout_minutes` | optional, 1 to 180 (default 30): how long a deploy may take, and the wait for `version_url` after a rollback or a deployed revert |
+| `deploy.verify.grace_minutes` | optional, 1 to 180 (default 3): how long `version_url` may lag once the deploy has finished (caches, the CDN) before the train fails. A `deploy.command` that only *starts* a deploy finishes at once: use `deploy.on_merge`, or a grace as long as the deploy |
 | `ci.timeout_minutes` | optional, 1 to 240 (default 60): the wait for a release PR's required checks |
 | `trains.review` | optional (default true): review each train with rex-pair before it departs |
 | `trains.bump_after_failed` | optional, 1 to 5 (default 2): failed trains (train CI) before a car is bumped |
@@ -329,7 +330,7 @@ rex-pair open "$(hopper train worktree o/app)" --name conductor-app -- "/hopper:
 
 The skill loops on `hopper train next`, reviews each train with rex-pair (a HOLD bumps the
 cars it names, or stops departures if it names none), runs `hopper train depart` in the
-background, and stops when departures stop or nothing is left. It pushes its repo's train
+background (pushing its `merging` warning meanwhile), and stops when departures stop or nothing is left. It pushes its repo's train
 outcomes to the owner's phone only when no `/desk` session is running.
 
 For the status line, add to `~/.claude/settings.json`:
@@ -353,6 +354,7 @@ records the owner's answers. While it runs, conductors leave the pushes to it.
 | `parked` | `hopper status REF needs-you` (the comment's first 200 characters) |
 | `in-review` | `hopper done` (lane speed in the status line; not pushed) |
 | `stopped` | `hopper train stop`, and depart when a train fails after deploying |
+| `merging` | `train depart`, just before it merges: don't merge by hand until the train ships |
 | `assembled`, `shipped`, `bumped`, `abandoned`, `reverted`, `revert-failed`, `post-deploy-failed` | `train assemble`, `train depart`, `train bump` |
 
 An event that can't be written never fails the command; it is a note on stderr.
@@ -398,26 +400,39 @@ One action, decided in this order:
    **depart** when the window is open and today's budget isn't spent, else **wait**;
 4. with no open train: **wait** while the window is closed or the budget is spent;
    **assemble** when `cars_per_train` cars are ready, or at least one is and `every_hours`
-   has passed since the last train (or none left today); **done** when nothing is ready and
+   has passed since the last train (or none left today), or a car must go back to its lane
+   (below); **done** when nothing is ready and
    no item of the repo is Todo, In progress or In review; else **wait** (30 minutes when
-   nothing is ready yet).
+   nothing is ready yet). While a car In review only waits for its CI, or for GitHub to
+   work out whether it merges, the wait is at most 3 minutes, since no event says when that
+   ends; `pending_ci` lists those PRs.
 
 A `wait` carries `until`, the epoch time to look again (the next window opening, the timer,
 or local midnight's first opening when the budget is spent).
 
 ### `hopper train assemble`
 
-First it sends back to their lanes the cars no train can take because their required CI
-failed: In review, not drafts, with a failed, errored, cancelled or timed-out check. Each is
-bumped with `Train bump: ci-<date>` naming the failed checks. `train next` says `assemble`
-when there is such a car, even with nothing ready. Pending checks are left alone.
+First it sends back to their lanes the cars no train can take (In review, not drafts):
 
-Then it takes the ready cars (up to `cars_per_train`, `--skip N,N` left out) and, in a
-release worktree beside the repo's checkout (`<checkout>-train`):
+- their CI failed: a failed, errored, cancelled or timed-out check. Bumped with `Train bump:
+  ci-<date>`, naming the checks;
+- GitHub says they conflict with the default branch. Bumped with `Train bump:
+  conflict-<date>`.
+
+`train next` says `assemble` when there is such a car, even with nothing ready. Pending
+checks, and cars GitHub is still checking for conflicts, are left alone.
+
+Then it goes through the ready cars in `train check`'s order (`--skip N,N` left out), in a
+release worktree beside the repo's checkout (`<checkout>-train`), until the train has
+`cars_per_train` cars or none are left:
 
 1. merges each car onto the default branch with its own merge commit. A car that conflicts
-   is **bumped** (below);
-2. runs `tests`. If they fail, the last car merged is bumped and the rest rebuilt;
+   with the default branch is **bumped** (below). One that conflicts only with a car already
+   in this train is **left out** (`left_out` in the output): it stays In review, since
+   merging the default branch in couldn't help yet. Once this train has shipped, it rides
+   the next one or, if it now conflicts with the default branch, is bumped;
+2. runs `tests`. If they fail, the last car merged is bumped. The rest must pass on their own
+   before the train is filled again, so a new car isn't blamed for an older one's fault;
 3. pushes `release/<date>-<n>` and opens its PR, `Train <id>`;
 4. with `trains.review`, writes the train's plan for rex-pair:
    `~/.claude/plans/train-<owner>-<repo>-<id>.md`, with review ID
@@ -436,11 +451,20 @@ release worktree beside the repo's checkout (`<checkout>-train`):
    against each car; a car in `bump_after_failed` failed trains is bumped;
 4. **gate again**, right before merging, then **merge** with a merge commit, only if the
    default branch hasn't moved and the release head is unchanged. GitHub marks each car's
-   PR merged;
+   PR merged. A `merging` event goes out first: don't merge by hand until the train ships;
 5. **deploy** (`deploy.command` with `{sha}`, or wait for the `deploy.on_merge` run);
-6. **verify**: `version_url` shows the merge commit, `health_url` and every page answer 2xx;
-7. **finish**: `hopper shipped` for each car's item, `post_deploy`, the car and release
+6. **verify**: `version_url` shows the merge commit, or a newer commit of the default branch
+   that contains it, within `grace_minutes`; `health_url` and every page answer 2xx;
+7. **finish**: `hopper shipped` for each car's item, `post_deploy` (from a checkout of the
+   live commit, which is also its `{sha}`), the car and release
    branches deleted, a report (`hopper train report OWNER/REPO`), a `shipped` event.
+
+**When someone merges by hand during a deploy**, the deploy of the train may give way to the
+newer push's. So when a deploy fails, or the version never shows, and the default branch has
+moved on but still contains the train, depart deploys the newer head (or waits for its
+`on_merge` run) and verifies that. It reverts only when the branch hasn't moved since the last
+try. `hopper train status` says `don't merge by hand now` while a train is merging, deploying,
+verifying or reverting.
 
 **When deploy or verify fails**, depart reverts on its own, with no one present:
 `hopper train stop` for the repo, the rollback deploy of the commit before the train
@@ -454,13 +478,14 @@ the owner restarts departures, with `hopper train start`.
 These are the contract with rex-pair lanes (holtonma/rex-pair#42):
 
 - **Bumped** (`hopper train bump`, also used by assemble and depart): a comment whose first
-  line is `Train bump: <train id>` (`ci-<date>` for a car bumped because its CI failed), with the reason and what to do; the item goes to Todo
+  line is `Train bump: <train id>` (`ci-<date>` or `conflict-<date>`
+  for a car sent back before any train), with the reason and what to do; the item goes to Todo
   and first in the queue (`hopper queue add --front`). The PR stays open: the lane brings
   its branch up to date by merging the default branch in (never a rebase or force-push),
   fixes it, audits again at the new head (an audit from the new merge base counts), and
   marks it In review again.
 - **Reverted**: a comment whose first line is `Train revert: <train id>`. An issue car goes
-  back to Todo; its PR is merged and reverted, so the lane makes a new branch and a new PR.
+  back to Todo, reopened if the merge closed it; its PR is merged and reverted, so the lane makes a new branch and a new PR.
   A PR car (Dependabot) is set Done, and Dependabot or the owner makes a new PR.
 - **Machine comments**: `Lane park:`, `Train bump:` and `Train revert:` are written by lanes
   and the conductor, never by the owner. `Owner answer:` is the owner's, recorded by the

@@ -65,6 +65,9 @@ del(.ci)|settings: missing "ci"
 .deploy.command = "bin/deploy"|deploy.command must be a list of words
 .deploy.verify.health_url = "http://x"|deploy.verify.health_url must be an https:// URL
 .deploy.verify.pages = ["ftp://x"]|deploy.verify.pages must be a list of https:// URLs
+.deploy.verify.grace_minutes = 0|deploy.verify.grace_minutes must be a whole number from 1 to 180
+.deploy.verify.grace_minutes = 181|deploy.verify.grace_minutes must be a whole number from 1 to 180
+.deploy.verify.grace_minutes = "3"|deploy.verify.grace_minutes must be a whole number from 1 to 180
 .post_deploy = [["git", ""]]|post_deploy must be a list of commands
 .exclusions.paths = "app/*"|exclusions.paths must be a list of path patterns
 .exclusions.dependabot_major = "yes"|exclusions.dependabot_major must be true or false
@@ -126,7 +129,7 @@ CASES
   run "$HOPPER" train validate "$(variant '.deploy.on_merge = "deploy-production.yml"
     | .deploy.rollback = ["gh", "workflow", "run", "deploy.yml", "-f", "sha={sha}"]
     | .deploy.command = ["bin/deploy", "--sha", "{sha}"]
-    | .deploy.timeout_minutes = 20 | .ci.timeout_minutes = 90
+    | .deploy.timeout_minutes = 20 | .deploy.verify.grace_minutes = 180 | .ci.timeout_minutes = 90
     | .trains.review = false | .trains.bump_after_failed = 3')"
   assert_success
   run "$HOPPER" train validate "$(variant '.deploy.on_merge = "../x.sh"

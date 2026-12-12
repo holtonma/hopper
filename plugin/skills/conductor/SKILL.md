@@ -53,15 +53,17 @@ default branch or deploy except through `hopper train depart`.
 Run `hopper train next OWNER/REPO --json` and act on `action`. After each action, push the
 new events (below), then run `train next` again.
 
-- **`wait`**: nothing to do until `until` (epoch seconds; `until_local` is readable). Run, in
+- **`wait`**: nothing to do until `until` (epoch seconds; `until_local` is readable;
+  `pending_ci` lists PRs whose CI is still running). Run, in
   the background (`run_in_background`), `hopper events --since <CURSOR> --wait <SECONDS>
   --repo OWNER/REPO --kind in-review,stopped --json`, where SECONDS is `until` minus now, at least
   60 and at most 3600. You are woken when it ends, by an event or by the time (exit 3).
   Then tell the owner (below), which moves CURSOR past what woke you, and go on. Don't
   poll and don't sleep in the foreground.
 - **`assemble`**: `hopper train assemble OWNER/REPO`. It prints JSON: the train, its release
-  PR, `cars`, `bumped` (conflicts, failing tests) and `ci_failed` (cars sent back because
-  their CI failed). Exit 3 means no train was made; go on.
+  PR, `cars`, `bumped` (conflicts, failing tests), `left_out` (cars that conflict with one
+  in this train; they wait for a later one), and `ci_failed` and `conflicts` (cars sent back
+  because their CI failed or they conflict with the default branch). Exit 3 means no train was made; go on.
 - **`review`**: review the train with rex-pair, using `review_id` and `plan` from the JSON,
   the same way as any plan review (the rex-pair rule's loop: `next`, `review --start` for
   round 1, `wait`, read the review).
@@ -79,8 +81,16 @@ new events (below), then run `train next` again.
   - Never revise the plan or edit code to answer a HOLD.
   - A reviewer usage limit or a failed round: follow the rex-pair rule's fallback steps; if
     the review can't finish, `hopper train abandon` the train, tell the owner, and stop.
-- **`depart`**: `hopper train depart OWNER/REPO --train <train>` in the background. Wait for
-  it to finish; its last line says what happened.
+- **`depart`**: `hopper train depart OWNER/REPO --train <train>` in the background. While it
+  runs, the owner must hear at once that it is merging, so also run, in the background:
+  `hopper events --since <CURSOR> --wait 3600 --repo OWNER/REPO --kind merging --json`.
+  - The waiter finds the `merging` event: tell the owner now (below), and go on waiting for
+    depart. Don't take CURSOR from the waiter's `end`: it skips other kinds of events.
+  - The waiter times out (exit 3) while depart still runs: tell the owner (below), which
+    moves CURSOR, and start the waiter again, until it finds `merging` or depart ends.
+  - Depart ends first: stop the waiter.
+
+  Depart's last line says what happened.
   - Exit 0: the train shipped. `hopper train report OWNER/REPO` has the summary.
   - Exit 1: it refused (the train stays open; `train next` says what to do), abandoned the
     train, or a check after deploy failed. In that last case depart has already rolled
@@ -99,12 +109,13 @@ The owner's desk session (`/desk`) owns push notifications. You push only when n
 running, and only your repo's own outcomes:
 
 1. `hopper events --since <CURSOR> --repo OWNER/REPO --kind
-   shipped,bumped,abandoned,reverted,revert-failed,stopped --json`. Set CURSOR to its
+   merging,shipped,bumped,abandoned,reverted,revert-failed,stopped --json`. Set CURSOR to its
    `end` every time, also when it exits 3 (nothing matched: it still prints `end`), so the
    next `--wait` doesn't wake again on an event already seen.
 2. If `hopper events --desk-alive` exits 0, a desk is running: push nothing.
 3. Otherwise, for each event whose `notify` is not false, send a PushNotification: the
    repo, the ref, the event's text, and what the owner should do, if anything (for
+   `merging`: don't merge by hand until the train ships; for
    `reverted`, `revert-failed` and `stopped`: look, then `hopper train start`).
 
 Keep your own messages short: one line per train (assembled, reviewed, departed, shipped or
