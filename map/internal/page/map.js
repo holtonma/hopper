@@ -40,10 +40,10 @@ function repoCard(repo) {
     line('p', SIGNALS[repo.signal] || repo.signal, repo.signal in SIGNALS ? repo.signal : ''),
     line('p', `${h.queued} queued, ${h.in_progress} in progress, ${h.in_review} in review`),
   );
-  if (h.needs_you > 0) el.append(line('p', `${h.needs_you} need you`, 'stop'));
+  if (h.needs_you > 0) el.append(line('p', `Needs you: ${h.needs_you}`, 'stop'));
   if (repo.enabled) {
     const cars = repo.platform;
-    el.append(line('p', `${cars.ready.length} cars ready, ${cars.parked.length} parked`));
+    el.append(line('p', `Cars: ${cars.ready.length} ready, ${cars.parked.length} parked`));
     el.append(line('p', repo.train ? `Train ${repo.train.id} is at ${repo.train.phase}` : 'No train out'));
   }
   const to = repo.destination;
