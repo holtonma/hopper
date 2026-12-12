@@ -1,6 +1,6 @@
 # shellcheck shell=bash disable=SC2034 # REF* and CFG_* are read by the files that source this
 # Sourced by bin/hopper. Basics shared by every command: messages, config, issue refs,
-# atomic writes, review IDs. Nothing here talks to GitHub (that is gh.sh).
+# atomic writes, locks, review IDs. Nothing here talks to GitHub (that is gh.sh).
 
 # Exit codes: 0 ok, 1 error, 2 usage, 3 nothing to do.
 die() {
@@ -26,6 +26,94 @@ need_basics() {
 publish() {
   local tmp="$1.tmp.$$"
   cat >"$tmp" && mv -f "$tmp" "$1"
+}
+
+# ---- Locks -----------------------------------------------------------------------------
+# A lock is a folder holding pid.<holder's pid>. mkdir's exit code can't decide who has it:
+# Ubuntu 26.04's mkdir (uutils) exits 0 for both of two processes racing to make one folder
+# (#51). So a process writes its own mark, then lists the marks, and has the lock only if no
+# other live process has one: of two contenders, at least the later writer sees the other.
+# Marks are named by pid so that clearing a dead holder can't hit a live one: only the dead
+# process's own mark is deleted, and rmdir refuses a folder with a mark in it.
+# Marks use $$: not reentrant, and one lock attempt per process at a time.
+
+LOCK_HOW=""
+
+# 0: no other process has a mark in DIR. 1: a live one has. 2: only dead ones had; cleared.
+lock_others() { # DIR
+  local f pid rc=0
+  for f in "$1"/pid.*; do
+    [ -e "$f" ] || continue
+    pid="${f##*/pid.}"
+    [ "$pid" != "$$" ] || continue
+    if kill -0 "$pid" 2>/dev/null; then return 1; fi
+    rm -f "$f"
+    rc=2
+  done
+  return "$rc"
+}
+
+# Let go. Without our mark in DIR this does nothing: an empty folder may be another
+# process's, just made.
+lock_drop() { # DIR
+  [ -e "$1/pid.$$" ] || return 0
+  rm -f "$1/pid.$$"
+  rmdir "$1" 2>/dev/null || true
+}
+
+# 0: taken. 1: still held after TRIES polls (5 a second). 2: can't write in DIR.
+# Sets LOCK_HOW: fresh, dead (cleared a dead holder's mark) or abandoned (cleared a folder
+# that stayed empty for 5 s).
+lock_take() { # DIR TRIES
+  local polls=0 empty=0 failed=0 how=fresh pause others
+  LOCK_HOW=""
+  rm -f "$1/pid.$$" # from a dead process that had our pid
+  while :; do
+    pause=0.2
+    others=0
+    if mkdir "$1" 2>/dev/null; then
+      empty=0
+      if { : >"$1/pid.$$"; } 2>/dev/null; then
+        failed=0
+        lock_others "$1" || others=$?
+        [ "$others" -ne 2 ] || how=dead
+        if [ "$others" -ne 1 ]; then
+          LOCK_HOW="$how"
+          return 0
+        fi
+        how=fresh
+        lock_drop "$1"
+        pause="0.$((RANDOM % 4 + 1))" # both back off: don't meet again in step
+      elif [ -d "$1" ]; then
+        rmdir "$1" 2>/dev/null
+        failed=$((failed + 1))
+        [ "$failed" -lt 5 ] || return 2
+      fi # else a waiter cleared the folder before our mark: try again
+    else
+      failed=0
+      lock_others "$1" || others=$?
+      case "$others" in
+        0) empty=$((empty + 1)) ;; # just made, or left by a crash: give it 5 s
+        1)
+          empty=0
+          how=fresh
+          ;;
+        2) # its holder died: clear it now
+          rmdir "$1" 2>/dev/null
+          empty=0
+          how=dead
+          pause=0
+          ;;
+      esac
+      if [ "$empty" -gt 25 ]; then
+        rmdir "$1" 2>/dev/null && how=abandoned
+        empty=0
+      fi
+    fi
+    polls=$((polls + 1))
+    [ "$polls" -le "$2" ] || return 1
+    sleep "$pause"
+  done
 }
 
 # ---- Config ----------------------------------------------------------------------------
