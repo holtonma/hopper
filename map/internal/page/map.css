@@ -125,5 +125,8 @@ footer { margin-top: 2rem; border-top: 1px solid var(--rule); padding-top: 0.75r
   #card { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #lists { grid-template-columns: minmax(0, 1fr); }
 }
-@media (max-width: 560px) { #card { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 560px) {
+  #card { grid-template-columns: minmax(0, 1fr); }
+  #held { min-height: 4.5em; } /* the note takes up to three lines */
+}
 @media (prefers-reduced-motion: reduce) { .bump, #events .new { animation: none; } }

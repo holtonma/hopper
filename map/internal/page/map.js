@@ -166,8 +166,12 @@ function drawTrains() {
     const goal = line.stations.find((x) => x.name === station).distance;
     const key = `${repo.repo} ${repo.train.id}`;
     seen.add(key);
-    const train = trains.get(key) || { at: goal, goal };
-    if (goal !== train.goal) Object.assign(train, { from: train.at, goal, start: performance.now() });
+    const hopper = line.stations[0].distance;
+    const train = trains.get(key) || { at: goal, from: goal, goal, station, hopper };
+    // On another row the same station is at another distance: go along with the line, don't slide.
+    for (const part of ['at', 'from', 'goal']) train[part] += hopper - train.hopper;
+    train.hopper = hopper;
+    if (station !== train.station) Object.assign(train, { from: train.at, goal, station, start: performance.now() });
     trains.set(key, train);
 
     const cars = repo.train.cars;
@@ -228,7 +232,9 @@ function select(name) {
 
 // Put the repos in order, when a new sort is due and no line is held, and draw everything.
 function resort() {
+  const before = ranked ? ranked.lines.join() : '';
   ranked = arrange(ranked, repos.map((repo) => activityOf(repo, waiting(repo).length)), newest, held);
+  if (ranked.lines.join() !== before) $('bumps').replaceChildren(); // they were drawn where the lines were
   repos = [...ranked.lines, ...ranked.quiet].map((name) => repos.find((r) => r.repo === name));
   lined = repos.slice(0, ranked.lines.length);
   plan = layout(lined.length);
