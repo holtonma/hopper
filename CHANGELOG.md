@@ -55,6 +55,10 @@
     battery power or with the lid closed and no display connected.
   - `train depart --train ID` checks a `revert-failed` train again; `--revert` merges its revert
     PR and `--redeploy` deploys it again.
+- Where a train is, for the coming `hopper map` (#42): `train depart` keeps the time it came to
+  each stop, writes a `stop` event for it, and the report says how long each stop took. A `ready`
+  event says when a repo's number of ready cars changed. Neither is pushed to the owner's phone,
+  and the desk waits only for the events it pushes.
 - `hopper COMMAND --help` for an unknown command exits 2 instead of printing the full usage.
 - `hopper queue add --front REF...` puts items first in the queue (#17).
 - For contributors: `map/`, the Go module behind `hopper map`. `make check` runs its checks through `make test-map` when Go is installed,
