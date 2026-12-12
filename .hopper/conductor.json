@@ -9,7 +9,7 @@
   },
   "tests": [["make", "deps"], ["make", "check"]],
   "ci": {
-    "required": ["lint", "secrets", "test (macos-latest)", "test (ubuntu-latest)"],
+    "required": ["lint", "secrets", "test (macos-latest)", "test (ubuntu-latest)", "go (macos-latest)", "go (ubuntu-latest)"],
     "timeout_minutes": 40
   },
   "deploy": {
