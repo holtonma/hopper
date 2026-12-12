@@ -102,7 +102,7 @@ function followLog({ connect, getJSON, now, later, onEvents, onBack }) {
         if (shown && (from === null || got.reset)) open();
       }
     } catch (err) {
-      problem = String(err.message || err);
+      if (!live) problem = String(err.message || err); // else the stream came back, and no poll would clear it
     }
     asking = false;
   };

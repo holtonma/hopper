@@ -416,11 +416,11 @@ JS
 const log = await follow();
 let reply;
 answer = () => new Promise((done) => { reply = done; });
-for (let i = 0; i < 61; i++) {
+while (polls.length < 2) {
+  if (!streams.at(-1).closed) streams.at(-1).say('error');
   await pass(log, 1);
-  if (i < 50 && !streams.at(-1).closed) streams.at(-1).say('error');
 }
-assert.equal(polls.length, 2);
+while (streams.at(-1).closed) await pass(log, 1); // the next try, with the poll still under way
 const stream = streams.at(-1);
 stream.say('open');
 stream.say('event', 6, { n: 6 });
@@ -428,6 +428,23 @@ await go(50);
 reply({ end: 6, events: [{ n: 6 }], reset: false });
 await settle();
 assert.deepEqual(given.slice(1), [[[6], false, false]]);
+JS
+}
+
+@test "map page: a poll that fails after the stream came back says nothing (#43)" {
+  world <<'JS'
+const log = await follow();
+let refuse;
+answer = () => new Promise((done, fail) => { refuse = fail; });
+while (polls.length < 2) {
+  if (!streams.at(-1).closed) streams.at(-1).say('error');
+  await pass(log, 1);
+}
+while (streams.at(-1).closed) await pass(log, 1); // the next try, with the poll still under way
+streams.at(-1).say('open');
+refuse(new Error('too late'));
+await settle();
+assert.deepEqual(log.state(), { live: true, down: false, problem: '' });
 JS
 }
 

@@ -105,6 +105,19 @@ func TestLinesArriveInOrderWithTheirNumbers(t *testing.T) {
 	})
 }
 
+// hopper events reads the file itself, so a page can ask for a line that Run hasn't read yet. That
+// isn't a log that was cut short.
+func TestALineWrittenSinceTheLastRead(t *testing.T) {
+	following(t, events(1, 2), func(t *testing.T, l *Log, path string) {
+		time.Sleep(every / 2)
+		add(t, path, events(3, 3))
+		at := expect(t, l, start(t, l, 3), "")
+		add(t, path, events(4, 4))
+		tick()
+		expect(t, l, at, `4:{"n":4}`)
+	})
+}
+
 func TestAnotherLogStartsFromZero(t *testing.T) {
 	tests := []struct {
 		name   string

@@ -57,16 +57,17 @@ type Log struct {
 	mu         sync.Mutex
 	loaded     bool // the first read is done
 	err        error
-	generation int      // goes up each time the log starts again
-	dropped    int64    // lines before the first one kept
-	lines      [][]byte // nil for a line that isn't an event
-	more       chan struct{}
+	generation int           // goes up each time the log starts again
+	dropped    int64         // lines before the first one kept
+	lines      [][]byte      // nil for a line that isn't an event
+	more       chan struct{} // closed, and replaced, when there is something new
+	polled     chan struct{} // the same, after each read of the file
 }
 
 // New returns a Log for the file at path, which may not exist yet. After the first read, changed
 // is called whenever the log has changed, before any reader hears of it.
 func New(path string, changed func()) *Log {
-	return &Log{path: path, changed: changed, more: make(chan struct{})}
+	return &Log{path: path, changed: changed, more: make(chan struct{}), polled: make(chan struct{})}
 }
 
 // Run reads the log at once and then once a second, until ctx ends.
@@ -84,21 +85,26 @@ func (l *Log) Run(ctx context.Context) {
 }
 
 // Start returns the position after the given line, or at the log's end when line is negative.
-// It waits for the first read. An error means the log can't be read.
+// It waits for the first read. A line past the end may have been written since the last read, so
+// then it also waits for two more reads: the first may have begun before this call. An error
+// means the log can't be read.
 func (l *Log) Start(ctx context.Context, line int64) (Position, error) {
-	for {
+	for past := 0; ; {
 		l.mu.Lock()
-		loaded, err, more := l.loaded, l.err, l.more
+		loaded, err, polled, end := l.loaded, l.err, l.polled, l.end()
 		at := Position{generation: l.generation, line: line}
 		if line < 0 {
-			at.line = l.end()
+			at.line = end
 		}
 		l.mu.Unlock()
 		if loaded {
-			return at, err
+			if err != nil || line <= end || past == 2 {
+				return at, err
+			}
+			past++
 		}
 		select {
-		case <-more:
+		case <-polled:
 		case <-ctx.Done():
 			return Position{}, ctx.Err()
 		}
@@ -131,6 +137,12 @@ func (l *Log) end() int64 { return l.dropped + int64(len(l.lines)) }
 // poll reads what is new in the file and tells the readers.
 func (l *Log) poll() {
 	restart, lines, err := l.read()
+	defer func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		close(l.polled)
+		l.polled = make(chan struct{})
+	}()
 	if err != nil {
 		err = fmt.Errorf("can't read the events log; check the file: %w", err)
 	}

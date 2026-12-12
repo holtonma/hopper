@@ -137,6 +137,7 @@ func TestWhereAStreamStarts(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			streaming(t, lines(1, 5), tt.query, tt.last, func(t *testing.T, w *wire, _ string, leave func() bool) {
+				time.Sleep(2 * time.Second) // a line past the end waits for two more reads
 				if got := w.got(); got != tt.want {
 					t.Errorf("sent %q, want %q", got, tt.want)
 				}
