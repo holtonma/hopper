@@ -47,6 +47,14 @@
     conflict with the default branch, even when none is ready.
   - A reverted train's issues are reopened, so lanes can take them again.
   - `train next` looks again in 3 minutes while a car's CI is running (`pending_ci`).
+- Release trains and a Mac that sleeps (#36):
+  - When the deploy or rollback command fails, `train depart` first checks the workflow runs and
+    `version_url`, and reverts only when the deploy really failed.
+  - Waits try again after network errors, and time spent asleep doesn't count.
+  - `train depart` keeps the Mac awake. `train next` waits, and `depart` refuses to merge, on
+    battery power or with the lid closed and no display connected.
+  - `train depart --train ID` checks a `revert-failed` train again; `--revert` merges its revert
+    PR and `--redeploy` deploys it again.
 - `hopper COMMAND --help` for an unknown command exits 2 instead of printing the full usage.
 - `hopper queue add --front REF...` puts items first in the queue (#17).
 - For contributors: `map/`, a Go module that will become `hopper map` (it only prints its
@@ -81,6 +89,11 @@
 
 ### Fixed
 
+- On Ubuntu 26.04, two lanes claiming at once could take the same item, and two event writers
+  could write at once: its `mkdir` can report success to both, so hopper's locks no longer rely
+  on that. With three or more lanes, clearing a dead lane's lock could let two in. A writer
+  killed while appending an event no longer blocks every later event. `HOPPER_LANE_TRACE=<file>`
+  records each step of the lane lock (#51, #27).
 - `exclusions.dependabot_major: false` in `.hopper/conductor.json` was ignored, so major
   Dependabot bumps always parked (#17).
 - On macOS, a deploy window's next opening could be off by up to a minute: the time was

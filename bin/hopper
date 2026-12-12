@@ -107,7 +107,11 @@ Usage:
                                                 build the next train from the ready cars, test
                                                 it, and open its release PR
   hopper train depart [OWNER/REPO] [--train ID] merge, deploy and verify the open train; on a
-                                                failed check roll back, revert and stop
+                                                failed check roll back, revert and stop. For a
+                                                revert-failed train, check production again
+  hopper train depart OWNER/REPO --train ID (--revert | --redeploy)
+                                                finish the last train after it failed: merge
+                                                its revert PR, or deploy it again
   hopper train status [OWNER/REPO | --all] [--json]
                                                 each repo's trains, from local state only
   hopper train report OWNER/REPO [ID]           a train's report (default: the latest)

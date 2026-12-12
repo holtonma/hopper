@@ -18,7 +18,7 @@ event_text() { # TEXT
 }
 
 events_append() { # KIND REPO REF TEXT [TRAIN] [NOTIFY]
-  local f lock i line
+  local f lock line
   f="$(events_file)"
   line="$(jq -cn --arg kind "$1" --arg repo "$2" --arg ref "$3" --arg text "$4" \
     --arg train "${5:-}" --arg notify "${6:-}" --arg time "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
@@ -35,17 +35,13 @@ events_append() { # KIND REPO REF TEXT [TRAIN] [NOTIFY]
   }
   # A short lock, so two writers never interleave a line.
   lock="$f.lock"
-  for i in 1 2 3 4 5 6 7 8 9 10; do
-    mkdir "$lock" 2>/dev/null && break
-    [ "$i" -lt 10 ] || {
-      printf "hopper: couldn't record the %s event (%s is locked).\n" "$1" "$lock" >&2
-      return 0
-    }
-    sleep 1
-  done
+  lock_take "$lock" 45 || {
+    printf "hopper: couldn't record the %s event (can't lock %s).\n" "$1" "$lock" >&2
+    return 0
+  }
   printf '%s\n' "$line" >>"$f" 2>/dev/null ||
     printf "hopper: couldn't record the %s event in %s.\n" "$1" "$f" >&2
-  rmdir "$lock" 2>/dev/null || true
+  lock_drop "$lock"
   return 0
 }
 
