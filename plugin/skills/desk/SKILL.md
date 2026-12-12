@@ -29,8 +29,11 @@ changes code, trains or settings.
 Run, in the background (the Bash tool's `run_in_background`):
 
 ```sh
-hopper events --since <CURSOR> --wait 3600 --as desk --json
+hopper events --since <CURSOR> --wait 3600 --as desk --json --kind \
+  parked,merging,shipped,bumped,abandoned,reverted,revert-failed,stopped,post-deploy-failed,paused,resumed
 ```
+
+`--kind` names the kinds you push, so lanes claiming items and queue changes don't wake you.
 
 `--as desk` tells conductors a desk is running, so they leave the pushes to you; run it at
 least once an hour. When it finishes, set CURSOR to the `end` it printed (also on exit 3,
@@ -51,7 +54,7 @@ repo, the ref, the event's text, and what to do.
 | `stopped` | yes | look, then `hopper train start OWNER/REPO` |
 | `post-deploy-failed` | yes | a `post_deploy` command failed after a train shipped; the train stays shipped |
 | `paused`, `resumed` | yes | nothing; a session hit a usage limit and was resumed |
-| `in-review`, `assembled` | no | (lanes and trains doing their job) |
+| `in-review`, `assembled`, `claimed`, `queued`, `started` | no | (lanes, trains and the queue doing their job; `--kind` leaves them out) |
 
 Several events at once: one push per `revert-failed`, `reverted`, `stopped`, `parked` and
 `merging` event (skip a `merging` whose train has already shipped or failed), and one push summing up the rest.

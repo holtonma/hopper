@@ -454,6 +454,7 @@ cmd_train_switch() { # enable|disable|stop|start ARGS...
     start)
       [ -f "$f" ] || nothing "${repo:-all repos} wasn't stopped."
       rm -f "$f" || die "can't remove $f"
+      events_append started "$(lower "$repo")" "" "departures may resume for ${repo:-all repos}" "" false
       say "started ${repo:-all repos} (departures may resume)"
       ;;
   esac

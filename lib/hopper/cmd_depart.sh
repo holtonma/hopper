@@ -264,7 +264,7 @@ bump_car() { # owner/repo TRAIN CAR-JSON REASON NOTIFY
   pr="$(jq -r .pr <<<"$car")"
   (cmd_status "$item" todo --comment "Train bump: $train
 $reason") >/dev/null || printf "hopper: couldn't send %s back to Todo; do it by hand.\n" "$item" >&2
-  (queue_add --front "$item") >/dev/null || printf "hopper: couldn't put %s first in the queue.\n" "$item" >&2
+  (QUEUED_EVENT=false queue_add --front "$item") >/dev/null || printf "hopper: couldn't put %s first in the queue.\n" "$item" >&2
   events_append bumped "$repo" "$item" "$pr bumped from train $train: $reason" "$train" "$5"
 }
 

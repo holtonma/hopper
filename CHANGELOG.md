@@ -57,6 +57,10 @@
     PR and `--redeploy` deploys it again.
 - `hopper COMMAND --help` for an unknown command exits 2 instead of printing the full usage.
 - `hopper queue add --front REF...` puts items first in the queue (#17).
+- Who has what, and queue changes, for the coming `hopper map` (#41): `claimed`, `queued` and
+  `started` events, never pushed to the owner's phone, and a record of each claimed item's lane.
+  `hopper claim` and `hopper lane next --claim` take `--lane NAME` (default: the rex-pair lane or
+  the Rex pane). The desk waits only for the events it pushes.
 - For contributors: `map/`, a Go module that will become `hopper map` (it only prints its
   version so far). `make check` runs its checks through `make test-map` when Go is installed,
   and a `go` CI job runs them on macOS and Linux (#37).

@@ -321,8 +321,11 @@ depart() { run --separate-stderr "$HOPPER" train depart o/app; }
   cars_ab
   car 303 3 car-c "$HEAD_car_c" b.txt
   main_gets a.txt 'a from main' # conflicts with car-a and car-c; GitHub hasn't noticed yet
+  mkdir -p "$XDG_STATE_HOME/hopper/lanes/o/app"
+  printf '{"lane": "lane-1"}\n' >"$XDG_STATE_HOME/hopper/lanes/o/app/1.json"
   assemble
   assert_success
+  [ ! -e "$XDG_STATE_HOME/hopper/lanes/o/app/1.json" ]
   assert_equal "$(jq -c '[.cars, (.bumped | map(.pr)), .left_out]' <<<"$output")" \
     '[["o/app#302"],["o/app#301","o/app#303"],[]]'
   # Comment (merge main in, never rebase), Todo, first in the queue, event.
@@ -333,7 +336,7 @@ depart() { run --separate-stderr "$HOPPER" train depart o/app; }
   grep -qx 'arg=option=o_todo' "$MOCK_GH_LOG"
   grep -qx 'arg=item=I3' "$MOCK_GH_LOG"
   grep -qx 'arg=number=1' "$MOCK_GH_LOG"
-  assert_equal "$(kinds)" bumped,bumped,assembled
+  assert_equal "$(kinds)" bumped,bumped,assembled # the queue change adds no queued event
   assert_equal "$(jq -r 'select(.kind == "bumped") | .ref' "$XDG_STATE_HOME/hopper/events.jsonl" | paste -sd, -)" o/app#1,o/app#3
 }
 

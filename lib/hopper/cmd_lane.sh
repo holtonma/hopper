@@ -61,6 +61,63 @@ lane_lock() { # owner/repo
   lane_trace "lock $LOCK_HOW"
 }
 
+# ---- who has what --------------------------------------------------------------------------
+# One file per claimed item, <lanes_dir>/<owner>/<repo>/<number>.json: {lane, ref, claimed_at}.
+# Written by a claim, removed when the item leaves In progress. For hopper map.
+
+valid_lane() { # NAME
+  [ "${#1}" -le 64 ] || return 1
+  case "$1" in '' | -* | *[!A-Za-z0-9._:-]*) return 1 ;; esac
+}
+
+# The lane's name: the first valid one of NAME (--lane), rex-pair's lane number, the Rex pane
+# and HOPPER_LANE; else nothing.
+lane_name() { # [NAME]
+  local n
+  for n in "${1:-}" "${REX_PAIR_LANE:+lane-$REX_PAIR_LANE}" "${REX_BLOCK:-}" "${HOPPER_LANE:-}"; do
+    if valid_lane "$n"; then
+      printf '%s' "$n"
+      return 0
+    fi
+  done
+}
+
+lane_records_dir() { printf '%s/%s' "$(lanes_dir)" "$(lower "$1")"; } # owner/repo
+
+# Record that LANE (may be empty) has REF, in place of what that lane had in the same repo.
+# The lock keeps two claims under one name from removing each other's record. Never fails the
+# caller: a problem is a note on stderr.
+lane_record_set() { # REF LANE
+  local dir own f line
+  dir="$(lane_records_dir "${1%#*}")"
+  own="$dir/${1##*#}.json"
+  line="$(jq -cn --arg lane "$2" --arg ref "$1" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    '{lane: (if $lane == "" then null else $lane end), ref: $ref, claimed_at: $at}')"
+  if [ -z "$line" ] || ! mkdir -p "$dir" 2>/dev/null || ! lock_take "$dir/.lock" 45; then
+    printf "hopper: couldn't record which lane has %s in %s.\n" "$1" "$dir" >&2
+    return 0
+  fi
+  if ! { printf '%s\n' "$line" | publish "$own"; } 2>/dev/null; then
+    printf "hopper: couldn't record which lane has %s in %s.\n" "$1" "$dir" >&2
+  elif [ -n "$2" ]; then
+    for f in "$dir"/*.json; do
+      [ "$f" != "$own" ] && [ -f "$f" ] || continue
+      [ "$(jq -r '.lane // empty' "$f" 2>/dev/null)" != "$2" ] || rm -f "$f"
+    done
+  fi
+  lock_drop "$dir/.lock"
+  return 0
+}
+
+# No lane has REF any more. Needs no lock: it touches no other record.
+lane_record_clear() { # REF
+  local f
+  f="$(lane_records_dir "${1%#*}")/${1##*#}.json"
+  [ -e "$f" ] || return 0
+  rm -f "$f" 2>/dev/null || printf "hopper: couldn't remove the lane record %s; remove it by hand.\n" "$f" >&2
+  return 0
+}
+
 # ---- picking -----------------------------------------------------------------------------
 
 # The content IDs of REPO's items a lane may take, as a JSON list.
@@ -152,11 +209,17 @@ lane_public() {
 
 # ---- lane next ---------------------------------------------------------------------------
 cmd_lane_next() {
-  local repo="" claim=false json=false ids info item
+  local repo="" claim=false json=false lane="" ids info item
   while [ $# -gt 0 ]; do
     case "$1" in
       --claim) claim=true ;;
       --json) json=true ;;
+      --lane)
+        [ $# -ge 2 ] || usage_error "--lane needs a name."
+        valid_lane "$2" || usage_error "--lane takes 1 to 64 letters, digits, dots, colons, - or _: $2"
+        lane="$2"
+        shift
+        ;;
       -*) usage_error "unknown option for lane next: $1 (see hopper lane --help)" ;;
       *)
         [ -z "$repo" ] || usage_error "lane next takes one owner/repo."
@@ -165,7 +228,8 @@ cmd_lane_next() {
     esac
     shift
   done
-  [ -n "$repo" ] || usage_error "usage: hopper lane next OWNER/REPO [--claim] [--json]"
+  [ -n "$repo" ] || usage_error "usage: hopper lane next OWNER/REPO [--claim [--lane NAME]] [--json]"
+  [ -z "$lane" ] || [ "$claim" = true ] || usage_error "--lane only goes with --claim."
   valid_repo "$repo" || usage_error "lane next takes owner/repo: $repo"
 
   [ "$claim" = false ] || lane_lock "$repo"
@@ -181,7 +245,7 @@ cmd_lane_next() {
   item="$(lane_order "$repo" "$info" | jq -c '.[0]')" || exit
   [ "$item" != null ] || nothing "no item for a lane in $repo: nothing in Todo that a lane may take."
   if [ "$claim" = true ]; then
-    claim_item "$item"
+    claim_item "$item" "$(lane_name "$lane")"
     lane_trace claimed
     item="$(jq -c '.status = "In progress" | .claimed = true' <<<"$item")"
     lane_unlock
