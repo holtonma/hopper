@@ -1,11 +1,14 @@
 # shellcheck shell=bash disable=SC2016 # jq programs are single-quoted on purpose
-# Sourced by bin/hopper. hopper map --json: one snapshot of every repo's hopper and trains, from
-# one board read and the local train state. It writes nothing. The format is in docs/map.md.
+# Sourced by bin/hopper. hopper map starts the live map: the Go server in map/, built here when
+# needed. hopper map --json is what it draws: one snapshot of every repo's hopper and trains,
+# from one board read and the local train state. It changes nothing but, with --board-max-age,
+# its own copy of the board. The format is in docs/map.md.
 
 MAP_NEXT_MAX=5 # items listed in hopper.next
+MAP_PORT=7811
 
 cmd_map() {
-  local repo="" json=false repos r all
+  local repo="" json=false age="" port="" browser=true repos r all
   while [ $# -gt 0 ]; do
     case "$1" in
       --json)
@@ -18,11 +21,32 @@ cmd_map() {
         repo="$2"
         shift 2
         ;;
+      --board-max-age)
+        [ $# -ge 2 ] || usage_error "--board-max-age needs a number of seconds."
+        [[ "$2" =~ ^(0|[1-9][0-9]{0,5})$ ]] || usage_error "--board-max-age takes seconds, like 60: $2"
+        age="$2"
+        shift 2
+        ;;
+      --port)
+        [ $# -ge 2 ] || usage_error "--port needs a number."
+        [[ "$2" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$2" -le 65535 ] || usage_error "--port takes a number from 1 to 65535: $2"
+        port="$2"
+        shift 2
+        ;;
+      --no-open)
+        browser=false
+        shift
+        ;;
       *) usage_error "unknown option for map: $1 (see hopper map --help)" ;;
     esac
   done
-  [ "$json" = true ] || usage_error "hopper map has no live view yet; use hopper map --json."
-  load_project
+  if [ "$json" = false ]; then
+    [ -z "$repo$age" ] || usage_error "--repo and --board-max-age go with --json."
+    map_serve "${port:-$MAP_PORT}" "$browser"
+  fi
+  [ -z "$port" ] && [ "$browser" = true ] || usage_error "--port and --no-open don't go with --json."
+  MAP_BOARD=null
+  if [ -n "$age" ]; then map_load_board "$age"; else load_project; fi
   repos="$(map_repos "$repo")" || die "couldn't list the repos on the board."
   all="$(
     while IFS= read -r r; do
@@ -30,8 +54,121 @@ cmd_map() {
       map_repo_json "$r" || exit
     done <<<"$repos"
   )" || exit
-  jq -s --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{v: 1, generated_at: $t, repos: .}' <<<"$all"
+  jq -s --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson board "$MAP_BOARD" '
+    {v: 1, generated_at: $t} + (if $board == null then {} else {board: $board} end) + {repos: .}' <<<"$all"
 }
+
+# The map's own folder: the built server and its copy of the board.
+map_dir() { printf '%s/hopper/map' "${XDG_STATE_HOME:-$HOME/.local/state}"; }
+
+# ---- The board, kept for a while -------------------------------------------------------
+# The server asks for a snapshot every few seconds, and each board read costs API budget that
+# the lanes and conductors share. board.json holds {owner, project, tried_at, read_at, error,
+# board}. GitHub is asked again only when the last try is more than SECS old. A failed read
+# counts as a try and keeps the last good board, so a GitHub that fails isn't asked more often.
+MAP_BOARD=null # {read_at, error} of the board in use, for the snapshot
+
+# load_project, from board.json when its last try is at most SECS old.
+map_load_board() { # SECS
+  local f now saved out board err=""
+  load_project_config
+  f="$(map_dir)/board.json"
+  now="$(date +%s)"
+  saved="$(jq -ce --arg owner "$CFG_OWNER" --arg project "$CFG_PROJECT" '
+    select(type == "object" and .owner == $owner and .project == $project and (.tried_at | type) == "number")
+    | select((.board == null and (.error | type) == "string")
+             or ((.board.items | type) == "array" and (.read_at | type) == "number"))' "$f" 2>/dev/null)" ||
+    saved=null
+  if ! jq -e --argjson now "$now" --argjson age "$1" \
+    '. != null and $now - .tried_at >= 0 and $now - .tried_at <= $age' <<<"$saved" >/dev/null; then
+    # In a subshell, since load_project dies. Its notes come first; the board is the last line.
+    if out="$(
+      load_project 2>&1
+      printf '\n%s' "$PROJECT"
+    )"; then
+      board="${out##*$'\n'}"
+      out="${out%$'\n'*}"
+      [ -z "$out" ] || printf '%s\n' "$out" >&2
+    else
+      board="$(jq -c '.board?' <<<"$saved")"
+      err="${out##*$'\n'}"
+      err="${err#hopper: }"
+      [ -n "$err" ] || err="can't read the board. Check: hopper doctor"
+    fi
+    saved="$(jq -c --arg owner "$CFG_OWNER" --arg project "$CFG_PROJECT" --arg err "$err" --argjson now "$now" \
+      --argjson read "$(jq '.read_at?' <<<"$saved")" '
+      {owner: $owner, project: $project, tried_at: $now,
+       read_at: (if $err == "" then $now else $read end),
+       error: (if $err == "" then null else $err end), board: .}' <<<"$board")" ||
+      die "couldn't put the board together. Check: hopper doctor"
+    (umask 077 && mkdir -p "$(map_dir)" && publish "$f" <<<"$saved") 2>/dev/null ||
+      printf "hopper: couldn't save the board in %s, so every snapshot reads it from GitHub.\n" "$f" >&2
+  fi
+  PROJECT="$(jq -c '.board' <<<"$saved")"
+  [ "$PROJECT" != null ] || die "$(jq -r '.error' <<<"$saved")"
+  MAP_BOARD="$(jq -c '{read_at: (.read_at | todate), error}' <<<"$saved")"
+}
+
+# ---- The live map ----------------------------------------------------------------------
+
+# Something on this machine answers on PORT.
+map_port_open() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; } # PORT
+
+# Become the map's server.
+map_serve() { # PORT BROWSER
+  local url="http://127.0.0.1:$1/" opener=""
+  load_project_config
+  ! map_port_open "$1" ||
+    die "port $1 is in use. If that is the map, open $url; if not, pick another with hopper map --port N."
+  map_build
+  if [ "$2" = true ]; then
+    case "$(uname -s)" in Darwin) opener=open ;; *) opener=xdg-open ;; esac
+    command -v "$opener" >/dev/null 2>&1 || opener=""
+  fi
+  if [ -n "$opener" ]; then
+    # Once the server answers; $$ is its pid after the exec below.
+    (
+      for ((i = 0; i < 100; i++)); do
+        kill -0 "$$" 2>/dev/null || exit 0
+        if map_port_open "$1"; then exec "$opener" "$url"; fi
+        sleep 0.1
+      done
+    ) </dev/null >/dev/null 2>&1 &
+  fi
+  exec "$(map_dir)/hopper-map" --hopper "$HOPPER_HOME/bin/hopper" --port "$1"
+}
+
+# The server must be built: there is none, it is of another checkout, or something in map/ is
+# newer (a folder is, after a file in it was deleted).
+map_outdated() {
+  local bin
+  bin="$(map_dir)/hopper-map"
+  [ -x "$bin" ] && [ "$(cat "$bin.src" 2>/dev/null)" = "$HOPPER_HOME" ] || return 0
+  [ -n "$(find "$HOPPER_HOME/map" -newer "$bin" 2>/dev/null | head -n 1)" ]
+}
+
+map_build() {
+  local bin new
+  map_outdated || return 0
+  command -v go >/dev/null 2>&1 ||
+    die "the map needs Go: install it (brew install go, or https://go.dev/dl) and run hopper map again."
+  bin="$(map_dir)/hopper-map"
+  new="$bin.new.$$"
+  (umask 077 && mkdir -p "$(map_dir)" && : >"$new.start") || die "can't write in $(map_dir)."
+  printf 'hopper: building the map. The first time, Go may also download the version it needs.\n' >&2
+  if ! go build -C "$HOPPER_HOME/map" -trimpath -buildvcs=false -o "$new" .; then
+    rm -f "$new" "$new.start"
+    die "couldn't build the map (see above); fix that and run hopper map again."
+  fi
+  # Dated from the build's start, so an edit made during it counts as newer. The checkout's
+  # name is gone while the server changes: cut off in between, the next run builds again.
+  if ! { touch -r "$new.start" "$new" && rm -f "$new.start" "$bin.src" && mv -f "$new" "$bin" &&
+    printf '%s\n' "$HOPPER_HOME" >"$bin.src"; }; then
+    die "couldn't put the map's server in $bin."
+  fi
+}
+
+# ---- The snapshot ----------------------------------------------------------------------
 
 # The repos to show, one per line: those with an item on the board and the enabled ones, or
 # just ONLY. GitHub ignores case in names; the board's casing wins.

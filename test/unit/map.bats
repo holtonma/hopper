@@ -233,6 +233,7 @@ govulncheck ./..."
   assert_success
   local tool="$REPO/.deps/go/go9.8.7/govulncheck@v1.11.0/govulncheck"
   [ -x "$tool" ] || false
+  # shellcheck disable=SC2016 # for the script to expand
   printf '#!/bin/bash\nprintf "%%s" "$PATH" >"%s"\n' "$BATS_TEST_TMPDIR/path" >"$tool"
   run make_map test-map
   assert_success

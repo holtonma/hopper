@@ -113,6 +113,14 @@ cmd_doctor() {
   }
   if command -v gh >/dev/null 2>&1; then ok "gh"; else problem "gh is missing (https://cli.github.com)"; fi
   if command -v jq >/dev/null 2>&1; then ok "jq"; else problem "jq is missing (brew install jq)"; fi
+  # The map is optional, so this never fails doctor.
+  if ! map_outdated; then
+    ok "map (built)"
+  elif command -v go >/dev/null 2>&1; then
+    ok "map (hopper map builds it)"
+  else
+    printf 'note     hopper map needs Go (brew install go, or https://go.dev/dl)\n'
+  fi
   [ "$bad" -eq 0 ] || return 1
   if reason="$(check_auth)"; then ok "gh auth (project scope)"; else problem "$reason"; fi
   if ! project_configured; then

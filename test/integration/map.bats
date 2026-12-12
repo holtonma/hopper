@@ -226,17 +226,313 @@ pick() { jq -c "$1" <<<"$output"; }
   [[ "$stderr" == "hopper: can't read the train state of o/web in "* ]] || false
 }
 
-@test "usage: --json is needed, and bad options stop before any read" {
+# ---- --board-max-age -----------------------------------------------------------------
+
+board_file() { printf '%s' "$XDG_STATE_HOME/hopper/map/board.json"; }
+board_reads() { count_op HopperProject; }
+# Make the saved board's last try, and its last good read, SECS older.
+age_board() { # SECS
+  local f
+  f="$(board_file)"
+  jq -c --argjson s "$1" '.tried_at -= $s | .read_at |= (if . == null then null else . - $s end)' "$f" >"$f.x" && mv "$f.x" "$f"
+}
+
+@test "--board-max-age: a second snapshot runs no gh at all, and local train state is still fresh (#39)" {
+  with_project '[{"id": "I1", "ref": "o/app#1", "title": "One", "status": "Todo", "queue": 1}]'
+  enable o/app
+  map --board-max-age 60
+  assert_success
+  assert_equal "$(board_reads)" 1
+  assert_equal "$(pick '[.board.error, .repos[0].hopper.queued, .repos[0].signal]')" '[null,1,"go"]'
+  [[ "$(pick .board.read_at)" =~ ^\"[0-9-]{10}T[0-9:]{8}Z\"$ ]] || false
+  [[ "$(ls -l "$(board_file)")" == -rw-------* ]] || false
+  : >"$MOCK_GH_LOG"
+  printf 'why\n' >"$STATE/o/app/stop"
+  age_board 50
+  map --board-max-age 60
+  assert_success
+  assert_equal "$(cat "$MOCK_GH_LOG")" ''
+  assert_equal "$(pick '[.repos[0].hopper.queued, .repos[0].signal]')" '[1,"stop"]'
+}
+
+@test "--board-max-age: an old, future, damaged or other project's board is read again (#39)" {
+  map --board-max-age 60
+  age_board 70
+  map --board-max-age 60
+  assert_equal "$(board_reads)" 2
+  age_board -500
+  map --board-max-age 60
+  assert_equal "$(board_reads)" 3
+  local bad
+  for bad in '{"own' '[]' '{"owner": "o", "project": "1", "tried_at": 9999999999}'; do
+    printf '%s' "$bad" >"$(board_file)"
+    map --board-max-age 60
+    assert_success
+  done
+  assert_equal "$(board_reads)" 6
+  HOPPER_PROJECT=2 map --board-max-age 60
+  assert_success
+  assert_equal "$(board_reads)" 7
+}
+
+@test "--board-max-age: a failing board is asked once, and the last good one is used (#39)" {
+  with_project '[{"id": "I1", "ref": "o/app#1", "title": "One", "status": "Todo", "queue": 1}]'
+  enable o/app
+  map --board-max-age 60
+  local read
+  age_board 100
+  read="$(jq .read_at "$(board_file)")"
+  answer_exit HopperProject 1 'no network'
+  printf 'why\n' >"$STATE/o/app/stop"
+  : >"$MOCK_GH_LOG"
+  map --board-max-age 60
+  assert_success
+  map --board-max-age 60
+  assert_success
+  assert_equal "$(board_reads)" 1
+  assert_equal "$(pick '[.repos[0].hopper.queued, .repos[0].signal]')" '[1,"stop"]'
+  assert_equal "$(pick .board)" "$(jq -nc --argjson r "$read" \
+    '{read_at: ($r | todate), error: "can'\''t read project 1 of o. Check: hopper doctor"}')"
+  # It works again once the next try is due.
+  rm "$MOCK_GH_DIR/HopperProject.exit"
+  age_board 61
+  map --board-max-age 60
+  assert_equal "$(pick .board.error)" null
+}
+
+@test "--board-max-age: with no good board yet, a failure is repeated without asking again (#39)" {
+  answer_exit HopperProject 1 'no network'
+  for _ in 1 2; do
+    map --board-max-age 60
+    assert_failure 1
+    assert_output ''
+    assert_equal "$stderr" "hopper: can't read project 1 of o. Check: hopper doctor"
+  done
+  assert_equal "$(board_reads)" 1
+}
+
+@test "--board-max-age: a board that can't be saved is a note (#39)" {
+  mkdir -p "$XDG_STATE_HOME/hopper"
+  : >"$XDG_STATE_HOME/hopper/map"
+  map --board-max-age 60
+  assert_success
+  [[ "$stderr" == *"couldn't save the board"* ]] || false
+  assert_equal "$(pick .v)" 1
+}
+
+@test "without --board-max-age the saved board is neither used nor written, nor named (#39)" {
+  map --board-max-age 60
+  local before
+  before="$(cksum "$(board_file)")"
+  map
+  assert_success
+  assert_equal "$(board_reads)" 2
+  assert_equal "$(pick 'has("board")')" false
+  assert_equal "$(cksum "$(board_file)")" "$before"
+}
+
+# ---- The live map --------------------------------------------------------------------
+
+# A copy of hopper with its own map/ folder, and fake go, open and xdg-open commands. go logs
+# its arguments and builds a server that logs its own.
+live() {
+  COPY="$(cd "$BATS_TEST_TMPDIR" && pwd -P)/copy"
+  BIN="$XDG_STATE_HOME/hopper/map/hopper-map"
+  LOG="$BATS_TEST_TMPDIR/live.log"
+  FAKES="$BATS_TEST_TMPDIR/fakes"
+  export LOG
+  # A port nothing listens on.
+  PORT="$(perl -MIO::Socket::INET -e 'print IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1")->sockport')"
+  mkdir -p "$COPY/map/internal" "$FAKES"
+  cp -R "$REPO_ROOT/bin" "$REPO_ROOT/lib" "$COPY/"
+  : >"$COPY/map/main.go"
+  : >"$COPY/map/internal/x.go"
+  find "$COPY/map" -exec touch -t 202601010000 {} +
+  : >"$LOG"
+  cat >"$FAKES/go" <<'GO'
+#!/bin/bash
+printf 'go %s\n' "$*" >>"$LOG"
+[ ! -e "$LOG.broken" ] || { echo 'main.go:1: broken' >&2; exit 1; }
+while [ "$1" != -o ]; do shift; done
+cat >"$2" <<'SERVER'
+#!/bin/bash
+printf 'server %s\n' "$*" >>"$LOG"
+[ ! -e "$LOG.listen" ] || exec perl -MIO::Socket::INET -e '
+  my $s = IO::Socket::INET->new(Listen => 5, ReuseAddr => 1, LocalAddr => "127.0.0.1:$ARGV[0]") or die;
+  alarm 5; while (!-e "$ENV{LOG}.opened") { select undef, undef, undef, 0.05 }' "$4"
+SERVER
+chmod +x "$2"
+GO
+  cat >"$FAKES/open" <<'OPEN'
+#!/bin/bash
+printf '%s %s\n' "${0##*/}" "$*" >>"$LOG"
+: >"$LOG.opened"
+OPEN
+  cp "$FAKES/open" "$FAKES/xdg-open"
+  chmod +x "$FAKES"/*
+  export PATH="$FAKES:$PATH"
+}
+start() { run --separate-stderr "$COPY/bin/hopper" map --port "$PORT" "$@"; }
+# Run COMMAND as if this machine had no go, wherever it is on PATH.
+without_go() { # COMMAND...
+  # shellcheck disable=SC2016 # for the inner shell to expand
+  run --separate-stderr bash -c 'command() { if [ "${2:-}" = go ]; then return 1; fi; builtin command "$@"; }
+    export -f command; exec "$@"' _ "$@"
+}
+builds() { grep -c '^go ' "$LOG" || true; }
+
+@test "hopper map builds the server and becomes it (#39)" {
+  live
+  start --no-open
+  assert_success
+  local new
+  new="$(sed -n 's/^go build .* -o \([^ ]*\) \.$/\1/p' "$LOG")"
+  assert_equal "$(cat "$LOG")" "go build -C $COPY/map -trimpath -buildvcs=false -o $new .
+server --hopper $COPY/bin/hopper --port $PORT"
+  [[ "$new" == "$BIN.new."* ]] || false
+  assert_equal "$(cd "${BIN%/*}" && printf '%s ' *)" 'hopper-map hopper-map.src '
+  assert_equal "$(cat "$MOCK_GH_LOG")" ''
+}
+
+@test "hopper map builds again only when map/ changed or the checkout is another (#39)" {
+  live
+  start --no-open
+  start --no-open
+  assert_equal "$(builds)" 1
+  touch -t 203001010000 "$COPY/map/internal/x.go" # changed
+  start --no-open
+  assert_equal "$(builds)" 2
+  touch -t 202601010000 "$COPY/map/internal/x.go"
+  start --no-open
+  assert_equal "$(builds)" 2
+  rm "$COPY/map/internal/x.go" # deleted
+  touch -t 203001010000 "$COPY/map/internal"
+  start --no-open
+  assert_equal "$(builds)" 3
+  touch -t 202601010000 "$COPY/map/internal"
+  mv "$COPY" "$COPY-2" # another checkout
+  COPY="$COPY-2"
+  start --no-open
+  assert_equal "$(builds)" 4
+  rm "$BIN.src" # a build cut off halfway
+  start --no-open
+  assert_equal "$(builds)" 5
+}
+
+@test "hopper map: an edit made during a build is built the next time (#39)" {
+  live
+  # go takes its time, and the file changes meanwhile.
+  # shellcheck disable=SC2016 # for the script to expand
+  printf '%s\n' 'sleep 1.1; touch "$COPY/map/main.go"; sleep 1.1' >"$BATS_TEST_TMPDIR/edit"
+  sed -i.bak "2r $BATS_TEST_TMPDIR/edit" "$FAKES/go"
+  export COPY
+  start --no-open
+  assert_success
+  mv "$FAKES/go.bak" "$FAKES/go"
+  chmod +x "$FAKES/go"
+  start --no-open
+  assert_equal "$(builds)" 2
+}
+
+@test "hopper map: a failed build starts nothing and keeps the old server (#39)" {
+  live
+  start --no-open
+  touch -t 203001010000 "$COPY/map/main.go"
+  touch "$LOG.broken"
+  start --no-open
+  assert_failure 1
+  [[ "$stderr" == *'main.go:1: broken'*"couldn't build the map"* ]] || false
+  assert_equal "$(grep -c '^server ' "$LOG")" 1
+  assert_equal "$(cd "${BIN%/*}" && printf '%s ' *)" 'hopper-map hopper-map.src '
+}
+
+@test "hopper map without Go says how to get it, unless the server is built (#39)" {
+  live
+  without_go "$COPY/bin/hopper" map --port "$PORT" --no-open
+  assert_failure 1
+  assert_equal "$stderr" 'hopper: the map needs Go: install it (brew install go, or https://go.dev/dl) and run hopper map again.'
+  start --no-open
+  assert_success
+  without_go "$COPY/bin/hopper" map --port "$PORT" --no-open
+  assert_success
+}
+
+@test "hopper map opens the browser once the server answers, on macOS and Linux (#39)" {
+  live
+  touch "$LOG.listen"
+  local os opener
+  for os in Darwin Linux; do
+    opener=xdg-open
+    [ "$os" = Linux ] || opener=open
+    printf '#!/bin/bash\necho %s\n' "$os" >"$FAKES/uname"
+    chmod +x "$FAKES/uname"
+    rm -f "$LOG.opened"
+    : >"$LOG"
+    start
+    assert_success
+    wait_for_file "$LOG.opened"
+    assert_equal "$(tail -n 1 "$LOG")" "$opener http://127.0.0.1:$PORT/"
+  done
+}
+
+@test "hopper map doesn't open a browser for a server that didn't start (#39)" {
+  live
+  start
+  assert_success
+  sleep 0.5
+  [ ! -e "$LOG.opened" ] || false
+}
+
+@test "hopper map on a port in use says so, and builds nothing (#39)" {
+  live
+  perl -MIO::Socket::INET -e 'my $s = IO::Socket::INET->new(Listen => 5, LocalAddr => "127.0.0.1:$ARGV[0]") or die;
+    open my $f, ">", $ARGV[1]; alarm 20; sleep 20' "$PORT" "$LOG.up" 3>&- &
+  local pid=$!
+  wait_for_file "$LOG.up"
+  start --no-open
+  kill "$pid"
+  assert_failure 1
+  [[ "$stderr" == "hopper: port $PORT is in use."*'--port N.' ]] || false
+  assert_equal "$(cat "$LOG")" ''
+}
+
+@test "hopper map without a project says to run init, before building (#39)" {
+  live
+  rm "$XDG_CONFIG_HOME/hopper/config"
+  start --no-open
+  assert_failure 1
+  [[ "$stderr" == *'Run: hopper init'* ]] || false
+  assert_equal "$(cat "$LOG")" ''
+}
+
+@test "doctor says whether the map can run, and never fails for it (#39)" {
+  live
+  run "$COPY/bin/hopper" doctor
+  assert_success
+  assert_line 'ok       map (hopper map builds it)'
+  start --no-open
+  run "$COPY/bin/hopper" doctor
+  assert_line 'ok       map (built)'
+  rm "$BIN"
+  without_go "$COPY/bin/hopper" doctor
+  assert_success
+  assert_line --partial 'note     hopper map needs Go'
+}
+
+@test "usage: bad options stop before any read or build" {
+  live
   local args
-  for args in '' '--repo o/app' '--json --repo' '--json --repo nope' '--json --all' '--json o/app'; do
+  for args in '--repo o/app' '--board-max-age 60' '--json --repo' '--json --repo nope' '--json --all' '--json o/app' \
+    '--json --board-max-age' '--json --board-max-age x' '--json --board-max-age -1' '--json --board-max-age 08' \
+    '--json --port 80' '--json --no-open' '--port' '--port 0' '--port 65536' '--port x' '--lan'; do
     # shellcheck disable=SC2086 # several words on purpose
-    run "$HOPPER" map $args
+    run "$COPY/bin/hopper" map $args
     assert_failure 2
   done
   [ ! -s "$MOCK_GH_LOG" ] || false
-  run "$HOPPER" map
-  assert_output --partial 'use hopper map --json'
+  [ ! -s "$LOG" ] || false
   run "$HOPPER" map --help
   assert_success
+  assert_output --partial 'hopper map [--port N] [--no-open]'
   assert_output --partial 'hopper map --json [--repo O/R]'
 }
