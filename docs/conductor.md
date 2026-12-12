@@ -160,8 +160,8 @@ A claim (here or with `hopper claim`) also records who has the item, in
 is the first of `--lane`, `lane-N` from `REX_PAIR_LANE`, `REX_BLOCK` and `HOPPER_LANE` that is
 1 to 64 letters, digits, `.`, `_`, `:` or `-`; with none, `lane` is null. A lane's next claim in
 the same repo replaces its record, and `done`, `shipped` and `status` with anything but
-`in-progress` remove it. An item finished outside hopper can leave its record behind, so check
-that the board still says In progress.
+`in-progress` remove it. An item finished outside hopper can leave its record behind, so
+`hopper map` lists a record under `lanes` only while the board says In progress.
 
 ## When a car is ready
 

@@ -127,6 +127,18 @@ lane_record_clear() { # REF
   return 0
 }
 
+# REPO's records as a JSON list, in no particular order. A damaged record, or one removed while
+# this reads, is skipped. A record can outlive the claim: ask the board if the item is still In
+# progress.
+lane_records() { # owner/repo
+  local f
+  for f in "$(lane_records_dir "$1")"/*.json; do
+    jq -c 'select(type == "object" and (.ref | type) == "string" and (.claimed_at | type) == "string"
+                  and (.lane | type == "string" or . == null))
+           | {lane, ref, claimed_at}' "$f" 2>/dev/null || true
+  done | jq -sc .
+}
+
 # ---- picking -----------------------------------------------------------------------------
 
 # The content IDs of REPO's items a lane may take, as a JSON list.
