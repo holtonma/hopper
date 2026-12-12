@@ -148,3 +148,58 @@ valid_id() { [[ "$1" =~ ^[a-z0-9-]{8,64}$ ]]; }
   run review_id o/a 3 x
   assert_failure 2
 }
+
+# ---- locks -------------------------------------------------------------------------------
+
+# In its own process, as every contender must be: marks are named by $$.
+take() { # DIR TRIES; prints LOCK_HOW
+  bash -c '. "$1/lib/hopper/common.sh"; lock_take "$2" "$3" || exit; printf "%s\n" "$LOCK_HOW"; lock_drop "$2"' \
+    _ "$REPO_ROOT" "$1" "$2"
+}
+
+@test "lock: one at a time when mkdir reports success to everyone (#51)" {
+  use_lying_mkdir
+  local d="$BATS_TEST_TMPDIR" p pids=()
+  for p in 1 2 3 4; do
+    bash -c '. "$1/lib/hopper/common.sh"
+      for _ in {1..10}; do
+        lock_take "$2/l" 300 || exit 1
+        (set -C; : >"$2/inside") 2>/dev/null || { echo overlap; exit 1; }
+        sleep 0.02
+        rm "$2/inside"
+        echo round
+        lock_drop "$2/l"
+      done' _ "$REPO_ROOT" "$d" >"$d/out$p" &
+    pids+=($!)
+  done
+  for p in "${pids[@]}"; do wait "$p"; done
+  assert_equal "$(cat "$d"/out* | sort | uniq -c | tr -s ' ')" ' 40 round'
+  [ ! -e "$d/l" ]
+}
+
+@test "lock: a folder cleared before the mark is written is made again" {
+  local l="$BATS_TEST_TMPDIR/l"
+  use_pausing_mkdir "$l"
+  take "$l" 10 >"$BATS_TEST_TMPDIR/out" &
+  local taker=$!
+  wait_for_file "$GATE/made"
+  rmdir "$l"
+  : >"$GATE/go"
+  wait "$taker"
+  assert_equal "$(cat "$BATS_TEST_TMPDIR/out")" fresh
+  [ ! -e "$l" ]
+}
+
+@test "lock: a mark left by a dead process with our pid doesn't block us" {
+  mkdir "$BATS_TEST_TMPDIR/l"
+  run bash -c '. "$1/lib/hopper/common.sh"; : >"$2/pid.$$"; lock_take "$2" 40 && echo "$LOCK_HOW"' \
+    _ "$REPO_ROOT" "$BATS_TEST_TMPDIR/l"
+  assert_success
+  assert_output abandoned
+}
+
+@test "lock: letting go of a lock we don't have leaves an empty folder alone" {
+  mkdir "$BATS_TEST_TMPDIR/l"
+  lock_drop "$BATS_TEST_TMPDIR/l"
+  [ -d "$BATS_TEST_TMPDIR/l" ]
+}

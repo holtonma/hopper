@@ -217,38 +217,108 @@ pick() { jq -r "$1" <<<"$output"; }
   assert_output --partial 'claimed'
 }
 
-@test "two lanes claiming at once get different items" {
-  local items='[{"id": "I1", "ref": "o/app#1", "priority": "P1"}, {"id": "I2", "ref": "o/app#2", "priority": "P2"}]'
+# Run N lanes at once on N Todo items; each must claim a different one, and by the trace no
+# lane may take the lock before the last one let go.
+race_lanes() { # N
+  local n="$1" i items pids=()
   export WRAP="$BATS_TEST_TMPDIR/wrap"
+  export HOPPER_LANE_TRACE="$WRAP/trace"
   mkdir -p "$WRAP"
-  project_page "$items" >"$WRAP/page1"
-  project_page "$(jq -c '.[0].status = "In Progress"' <<<"$items")" >"$WRAP/page2"
-  # A gh whose board read is slow and shows I1 claimed once its Status was written: without
-  # the lock both lanes would read the board before either claimed, and both take o/app#1.
+  items="$(jq -nc --argjson n "$n" '[range(1; $n + 1) | {id: "I\(.)", ref: "o/app#\(.)", priority: "P1", status: "Todo"}]')"
+  project_page "$items" >"$WRAP/page"
+  # A gh whose board read is slow and shows an item claimed once its Status was written:
+  # without the lock the lanes would read the board before any claimed, and take the same one.
   cat >"$WRAP/gh" <<'SH'
 #!/bin/bash
 for a in "$@"; do
   case "$a" in
     'query=query HopperProject'*)
       sleep 0.5
-      if [ -f "$WRAP/claimed" ]; then cat "$WRAP/page2"; else cat "$WRAP/page1"; fi
+      claimed="$(cd "$WRAP" && ls | sed -n 's/^claimed\.//p' | jq -Rnc '[inputs]')"
+      jq --argjson c "$claimed" '.data.repositoryOwner.projectV2.items.nodes[]
+        |= if .id as $id | $c | index($id) then .status = {name: "In Progress"} else . end' "$WRAP/page"
       exit 0
       ;;
-    item=I1) : >"$WRAP/claimed" ;;
+    item=I*) : >"$WRAP/claimed.${a#item=}" ;;
   esac
 done
 exec "$REPO_ROOT/test/fixtures/bin/gh" "$@"
 SH
   chmod +x "$WRAP/gh"
   export HOPPER_GH="$WRAP/gh"
-  "$HOPPER" lane next o/app --claim --json >"$WRAP/a" 2>&1 &
-  local pa=$!
-  "$HOPPER" lane next o/app --claim --json >"$WRAP/b" 2>&1 &
-  local pb=$!
-  wait "$pa"
-  wait "$pb"
-  assert_equal "$(jq -r .ref "$WRAP/a" "$WRAP/b" | sort | tr '\n' ' ')" 'o/app#1 o/app#2 '
+  for ((i = 1; i <= n; i++)); do
+    "$HOPPER" lane next o/app --claim --json >"$WRAP/out$i" 2>"$WRAP/err$i" &
+    pids+=($!)
+  done
+  for i in "${pids[@]}"; do wait "$i"; done
+  cat "$WRAP/trace"
+  assert_equal "$(cat "$WRAP"/out* | jq -r .ref | sort | tr '\n' ' ')" \
+    "$(for ((i = 1; i <= n; i++)); do printf 'o/app#%s ' "$i"; done)"
+  assert_equal "$(grep -c ' lock ' "$WRAP/trace")" "$n"
+  awk '$3 == "lock" { if (held) bad = 1; held = $2 }
+    $3 != "lock" && $2 != held { bad = 1 }
+    $3 == "release" { held = "" }
+    END { exit bad || held }' "$WRAP/trace"
   [ ! -e "$LOCK" ]
+}
+
+@test "two lanes claiming at once get different items" {
+  race_lanes 2
+}
+
+@test "two lanes at once get different items when mkdir reports success to both (#51)" {
+  use_lying_mkdir
+  race_lanes 2
+}
+
+@test "three lanes at once and a dead holder's lock: one at a time (#27)" {
+  local dead
+  sleep 0 &
+  dead=$!
+  wait "$dead"
+  mkdir -p "$LOCK"
+  : >"$LOCK/pid.$dead"
+  use_lying_mkdir
+  race_lanes 3
+}
+
+@test "lock: a live holder keeps the lock when mkdir reports success (#51)" {
+  with_project '[{"id": "I1", "ref": "o/app#1"}]'
+  use_lying_mkdir
+  export HOPPER_LANE_TRACE="$BATS_TEST_TMPDIR/trace"
+  mkdir -p "$LOCK"
+  : >"$LOCK/pid.$$"
+  HOPPER_LANE_LOCK_WAIT=1 run "$HOPPER" lane next o/app --claim --json
+  assert_failure 1
+  assert_output --partial "another lane is holding the lock for o/app"
+  assert_equal "$(ls "$LOCK")" "pid.$$"
+  [ "$(count_op HopperProject)" = 0 ]
+  # It never had the lock, so it traces neither taking it nor letting go.
+  assert_equal "$(cut -d ' ' -f 3- "$HOPPER_LANE_TRACE")" gave-up
+}
+
+@test "lock: a lane whose new lock was cleared and retaken before its mark backs off (#27)" {
+  with_project '[{"id": "I1", "ref": "o/app#1"}]'
+  use_pausing_mkdir "$LOCK"
+  HOPPER_LANE_LOCK_WAIT=1 "$HOPPER" lane next o/app --claim --json >"$BATS_TEST_TMPDIR/out" 2>&1 &
+  local lane=$! rc=0
+  wait_for_file "$GATE/made"
+  # Another waiter clears the folder as a dead lane's, and a third lane takes the lock.
+  rmdir "$LOCK"
+  mkdir "$LOCK"
+  : >"$LOCK/pid.$$"
+  : >"$GATE/go"
+  wait "$lane" || rc=$?
+  assert_equal "$rc" 1
+  assert_equal "$(ls "$LOCK")" "pid.$$"
+  [ "$(count_op HopperProject)" = 0 ]
+}
+
+@test "lock: a trace that can't be written doesn't stop the claim" {
+  with_project '[{"id": "I1", "ref": "o/app#1"}]'
+  HOPPER_LANE_TRACE="$BATS_TEST_TMPDIR/none/trace" run --separate-stderr "$HOPPER" lane next o/app --claim --json
+  assert_success
+  assert_equal "$stderr" ""
 }
 
 @test "lock: a live holder makes a lane wait, then give up without touching the lock" {

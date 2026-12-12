@@ -32,12 +32,8 @@ test-integration: $(BATS) ## Integration tests (mock gh).
 test: $(BATS) ## All tests.
 	@$(BATS) $(BATS_FLAGS) -r test
 
-test-map: ## go vet and go test in map/ (skipped without Go).
-	@if command -v go >/dev/null 2>&1; then \
-	  cd map && go vet ./... && go test ./...; \
-	else \
-	  echo 'test-map: Go is not installed; skipping the checks in map/ (CI runs them).'; \
-	fi
+test-map: ## gofmt, vet, race tests, staticcheck and govulncheck in map/ (skipped without Go).
+	@scripts/go-checks
 
 check: lint test test-map ## Everything CI runs, locally.
 

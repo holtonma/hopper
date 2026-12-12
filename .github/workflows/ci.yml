@@ -58,9 +58,6 @@ jobs:
       matrix:
         os: [macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        working-directory: map
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -70,8 +67,8 @@ jobs:
         with:
           go-version-file: map/go.mod
           cache: false # no dependencies to cache
-      - run: go vet ./...
-      - run: go test ./...
+      - run: go version # fails without Go, which make test-map would skip
+      - run: make test-map
 
   secrets:
     # Scans every commit on every ref, not just the pushed range, so a secret added and
