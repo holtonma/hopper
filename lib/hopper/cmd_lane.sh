@@ -3,8 +3,17 @@
 # lane next picks the next item for a lane and, with --claim, claims it under a local lock
 # so two lanes never take the same item. See docs/conductor.md.
 
-# Labels a lane never takes.
-LANE_SKIP_LABELS='["needs-owner", "owner-task", "store-release", "wontfix"]'
+# What a lane takes, in one place: lane next and hopper map both use these, so they agree.
+# A lane takes the lane_todo items whose lane_hold is null. lane_hold is the label that holds
+# an item back; when it has several, the first in this order.
+LANE_JQ='
+  def lane_hold: (.labels | map(ascii_downcase)) as $l
+    | first(("owner-task", "needs-owner", "store-release", "wontfix")
+            | select(. as $h | $l | index($h) != null)) // null;
+  def lane_todo($repo): .items[] | select(.archived | not) | select(isdone | not)
+    | select((.repo | ascii_downcase) == ($repo | ascii_downcase))
+    | select(statusname == "todo");
+'
 
 cmd_lane() {
   local sub="${1:-}"
@@ -86,11 +95,8 @@ lane_lock() { # owner/repo
 
 # The content IDs of REPO's items a lane may take, as a JSON list.
 lane_candidate_ids() { # owner/repo
-  pj '[.items[] | select(.archived | not) | select(isdone | not)
-       | select((.repo | ascii_downcase) == ($repo | ascii_downcase))
-       | select(statusname == "todo")
-       | select(.labels | map(ascii_downcase) | any(. as $l | $skip | index($l)) | not)
-       | .content_id | select(. != null)]' --arg repo "$1" --argjson skip "$LANE_SKIP_LABELS"
+  pj "$LANE_JQ"'[lane_todo($repo) | select(lane_hold == null)
+       | .content_id | select(. != null)]' --arg repo "$1"
 }
 
 # Comments and open PRs of the items in IDS-JSON, as one JSON list of nodes (100 per call).
@@ -113,7 +119,7 @@ lane_item_info() { # IDS-JSON owner/repo
 # REPO's eligible items in lane order, each with why, bump, prep, owner_answers and pr, plus
 # the internal fields claim needs (item_id, state, content_id).
 lane_order() { # owner/repo INFO-JSON
-  pj "$OPEN_PRS_JQ"'
+  pj "$OPEN_PRS_JQ$LANE_JQ"'
     def body0: (.body // "") | gsub("\r"; "");
     def firstline: body0 | sub("^\\s+"; "") | split("\n")[0] // "" | sub("\\s+$"; "");
     def isprep: test("^Duet prep( \\(supersedes the one from [0-9]{4}-[0-9]{2}-[0-9]{2}\\))?:\\s*$");
@@ -151,10 +157,7 @@ lane_order() { # owner/repo INFO-JSON
                else null end)
         };
     ($info | map({key: (.id // ""), value: .}) | from_entries) as $by
-    | [.items[] | select(.archived | not) | select(isdone | not)
-       | select((.repo | ascii_downcase) == ($repo | ascii_downcase))
-       | select(statusname == "todo")
-       | select(.labels | map(ascii_downcase) | any(. as $l | $skip | index($l)) | not)
+    | [lane_todo($repo) | select(lane_hold == null)
        | annotate($by[.content_id // ""] // {})
        | .why = (if .bump != null then "bump"
                  elif .queue != null then "queue"
@@ -163,7 +166,7 @@ lane_order() { # owner/repo INFO-JSON
        | .claimed = false]
     | sort_by([({"bump": 0, "queue": 1, "ready-for-claude": 2, "priority": 3}[.why]),
                (.queue == null), (.queue // 0), prank, .position])
-  ' --arg repo "$1" --argjson info "$2" --argjson skip "$LANE_SKIP_LABELS"
+  ' --arg repo "$1" --argjson info "$2"
 }
 
 lane_public() {
