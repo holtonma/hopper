@@ -62,9 +62,9 @@ svg .small { font-size: 11px; }
 svg .mono { font-size: 11px; }
 svg .host { font-size: 17px; font-weight: 700; }
 svg text.muted { fill: var(--muted); }
-svg text.go { fill: var(--go); }
-svg text.wait { fill: var(--wait); }
-svg text.stop { fill: var(--stop); font-weight: 700; }
+svg .go { fill: var(--go); }
+svg .wait { fill: var(--wait); }
+svg .stop { fill: var(--stop); font-weight: 700; }
 svg text.white { fill: #fff; font-weight: 700; }
 .zone { fill: var(--github); }
 .zone.mac { fill: var(--mac); }

@@ -137,3 +137,36 @@ assert.equal(why(snap({ board: { ...board, error: 'rate limit' } }), 0), 'rate l
 assert.equal(freshness({ ...snap({ board }), opened: t, problem: '' }, t).text, 'Updated 4 s ago, board read 40 s ago');
 JS
 }
+
+@test "map page: a long event text is cut to its first line and 200 characters" {
+  page <<'JS'
+const assert = require('node:assert');
+assert.equal(brief('#5 bumped: tests failed\nline 1\nline 2'), '#5 bumped: tests failed');
+assert.equal(brief('x'.repeat(200)), 'x'.repeat(200));
+assert.equal(brief('x'.repeat(201)), `${'x'.repeat(199)}…`);
+assert.equal(brief(null), '');
+JS
+}
+
+@test "map page: cars that left with a train are not at the platform" {
+  page <<'JS'
+const assert = require('node:assert');
+const platform = { checked_at: '2026-12-12T10:00:00Z', ready: [{ pr: 1 }, { pr: 2 }, { pr: 3 }] };
+const past = (status, when = '2026-12-12T11:00:00Z') => ({ id: 'a', status, when });
+const left = (repo, seen = [['a', [1, 2]]]) => waitingCars({ platform, train: null, last_train: null, ...repo }, new Map(seen)).map((c) => c.pr);
+assert.deepEqual(left({}), [1, 2, 3]);
+assert.deepEqual(left({ train: { id: 'b', cars: [3] } }), [1, 2]);
+assert.deepEqual(left({ last_train: past('shipped') }), [3]);
+assert.deepEqual(left({ last_train: past('shipped', '2026-12-12T09:00:00Z') }), [1, 2, 3]);
+assert.deepEqual(left({ last_train: past('reverted') }), [1, 2, 3]);
+assert.deepEqual(left({ last_train: past('shipped') }, []), [1, 2, 3]);
+JS
+}
+
+@test "map page: the tone classes colour every SVG element, a tspan too" {
+  local tone
+  for tone in go wait stop; do
+    run grep -E "^svg \\.$tone \{ fill: var\(--$tone\)" "$REPO_ROOT/map/internal/page/map.css"
+    [ "$status" -eq 0 ] || fail "map.css has no svg .$tone rule with a fill."
+  done
+}

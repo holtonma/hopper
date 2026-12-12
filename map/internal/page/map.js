@@ -17,12 +17,13 @@ const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const opened = Date.now();
 let last = null; // the newest snapshot and when it came
 let repos = []; // its repos, those with trains on first
-let drawn = ''; // the repos on the page, as JSON
+let drawn = ''; // the day and the repos on the page, as JSON
 let plan = layout(0);
 let selected = null; // a repo's name
 let cursor = null; // the events log's line we have read to
 let events = []; // newest first
 const bumped = new Map(); // why an item was last bumped, by its ref in lower case
+const seenCars = new Map(); // by repo, the cars of each train this page saw, by train id
 const problems = { snapshot: '', events: '' };
 const trains = new Map(); // where each train is drawn, by repo and train id
 
@@ -63,8 +64,7 @@ function redraw(el, ...children) {
 const number = (ref) => `#${String(ref).split('#').pop()}`;
 const colour = (repo) => `line${repos.indexOf(repo) % COLOURS}`;
 const find = (name) => repos.find((r) => sameRepo(r.repo, name));
-// The cars at the platform. Until the next check, the open train's own cars are in the list too.
-const waiting = (repo) => repo.platform.ready.filter((car) => !(repo.train && repo.train.cars.includes(car.pr)));
+const waiting = (repo) => waitingCars(repo, seenCars.get(repo.repo) || new Map());
 function short(name) {
   const base = String(name).split('/').pop();
   return repos.filter((r) => sameRepo(r.repo.split('/').pop(), base)).length > 1 ? name : base;
@@ -201,14 +201,13 @@ function slide(now) {
   if (moving) frame = requestAnimationFrame(slide);
 }
 
-function drawBump(event) {
-  const repo = find(event.repo);
-  if (!repo) return;
+// One arc for all the cars of a repo that were bumped together.
+function drawBump(repo, refs) {
   const { stations, y } = plan.lines[repos.indexOf(repo)];
   const [to, from] = stations;
   const middle = (from.x + to.x) / 2;
   const el = s('g', { class: 'bump' }, s('path', { d: `M${from.x} ${y - 10}Q${middle} ${y - 84} ${to.x} ${y - 24}` }),
-    label(middle, y - 58, `${number(event.ref)} bumped`, 'middle stop'));
+    label(middle, y - 58, `${refs.map(number).join(', ')} bumped`, 'middle stop'));
   $('bumps').append(el);
   setTimeout(() => el.remove(), BUMP_MS);
 }
@@ -296,7 +295,7 @@ function drawEvents(fresh) {
   $('events').replaceChildren(...events.map((event) => h('li', { class: fresh.includes(event) ? 'new' : '' },
     h('span', { class: 'mono muted' }, clock(event.time, Date.now())), ' ',
     h('span', { class: Object.hasOwn(TONES, event.kind) ? TONES[event.kind] : 'muted' }, h('span', { class: 'dot' }), ` ${event.kind || 'event'}`), ' ',
-    h('strong', {}, event.repo ? short((find(event.repo) || event).repo) : ''), ` ${event.text || ''}`)));
+    h('strong', {}, event.repo ? short((find(event.repo) || event).repo) : ''), ` ${brief(event.text)}`)));
 }
 
 // ---- Reading: the snapshot and the events each at their own pace ----
@@ -320,9 +319,13 @@ async function getJSON(url) {
 async function readSnapshot() {
   const snap = await getJSON('/snapshot.json');
   last = { snap, at: Date.now() };
-  const now = JSON.stringify(snap.repos);
+  const now = new Date().toDateString() + JSON.stringify(snap.repos); // the day, since times from other days show theirs
   if (now === drawn) return;
   repos = [...snap.repos].sort((a, b) => b.enabled - a.enabled);
+  for (const { repo, train } of repos.filter((r) => r.train)) {
+    if (!seenCars.has(repo)) seenCars.set(repo, new Map());
+    seenCars.get(repo).set(train.id, train.cars);
+  }
   plan = layout(repos.length);
   if (!find(selected)) selected = repos.length > 0 ? repos[0].repo : null;
   draw();
@@ -337,12 +340,16 @@ async function readEvents() {
   if (got.reset) events = [];
   if (got.events.length === 0 && !got.reset) return;
   const bumps = got.events.filter((e) => e.kind === 'bumped' && e.ref);
-  for (const event of bumps) bumped.set(String(event.ref).toLowerCase(), event.text);
+  for (const event of bumps) bumped.set(String(event.ref).toLowerCase(), brief(event.text));
   const fresh = shownEvents(got.events).reverse();
   events = [...fresh, ...events].slice(0, EVENTS_SHOWN);
   drawEvents(first || got.reset ? [] : fresh);
   if (bumps.length > 0) drawCard();
-  if (!first && !got.reset) bumps.forEach(drawBump);
+  if (first || got.reset) return;
+  for (const repo of repos) {
+    const refs = bumps.filter((e) => sameRepo(e.repo, repo.repo)).map((e) => e.ref);
+    if (refs.length > 0) drawBump(repo, refs);
+  }
 }
 
 function showFreshness() {

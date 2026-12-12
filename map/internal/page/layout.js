@@ -113,6 +113,23 @@ const shownEvents = (events) => events.filter((e) => !QUIET.includes(e.kind));
 // Events name a repo in lower case, the snapshot as the board does.
 const sameRepo = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
 
+// The first line of an event's text, at most 200 characters: a bump can carry a whole test log.
+function brief(text) {
+  const line = String(text || '').trim().split(/[\r\n]/)[0];
+  return line.length > 200 ? `${line.slice(0, 199)}…` : line;
+}
+
+// The cars at the platform. The list is from the last train check, so until the next one it can
+// still hold the open train's cars, or those of a train that shipped after it. `seen` holds the
+// cars of the trains this page saw, by train id.
+function waitingCars({ platform, train, last_train: past }, seen) {
+  const gone = new Set(train ? train.cars : []);
+  if (past && past.status === 'shipped' && seen.has(past.id) && Date.parse(platform.checked_at) < Date.parse(past.when)) {
+    for (const pr of seen.get(past.id)) gone.add(pr);
+  }
+  return platform.ready.filter((car) => !gone.has(car.pr));
+}
+
 function ago(seconds) {
   const s = Math.max(0, Math.round(seconds));
   return s < 120 ? `${s} s ago` : `${Math.round(s / 60)} min ago`;
