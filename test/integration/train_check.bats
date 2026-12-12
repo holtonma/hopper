@@ -1,4 +1,6 @@
 #!/usr/bin/env bats
+# Each test edits its own copy of CARS.
+# shellcheck disable=SC2030,SC2031
 # hopper train check: the departure gate. A real checkout of o/app (main, plus PR branches),
 # rex-pair review records in a temp plans folder, and the mock gh for GitHub.
 
@@ -345,4 +347,42 @@ fly deploy'
   assert_equal "$(cat "$STATE/o/app/block")" 'bin/deploy
 kamal deploy
 fly deploy'
+}
+
+# The ready events so far, as [repo, ref, text, notify] lines.
+ready_events() {
+  jq -c 'select(.kind == "ready") | [.repo, .ref, .text, .notify]' "$XDG_STATE_HOME/hopper/events.jsonl" 2>/dev/null
+}
+
+@test "check: a ready event only when the ready count changes, from train next too (#42)" {
+  ready_pair
+  check
+  assert_success
+  assert_equal "$(ready_events)" '["o/app",null,"2 cars ready",false]'
+  check
+  run "$HOPPER" train next o/app --json
+  assert_equal "$(ready_events | wc -l | tr -d ' ')" 1
+  # One goes back to draft: train next sees it first, then check has nothing new.
+  CARS="$(jq -c '(.[] | select(.number == 300)) |= (.isDraft = true)' <<<"$CARS")"
+  answer HopperCars "$(jq -c '{data: {repository: {defaultBranchRef: {name: "main"}, pullRequests: {nodes: .}}}}' <<<"$CARS")"
+  run "$HOPPER" train next o/app --json
+  assert_equal "$(ready_events | tail -n 1)" '["o/app",null,"1 car ready",false]'
+  check
+  assert_equal "$(ready_events | wc -l | tr -d ' ')" 2
+  CARS='[]'
+  check
+  assert_failure 3
+  assert_equal "$(ready_events | tail -n 1)" '["o/app",null,"0 cars ready",false]'
+}
+
+@test "check: nothing ready at the first check is no news; a broken last check counts as none (#42)" {
+  with_project '[]'
+  check
+  assert_failure 3
+  assert_equal "$(ready_events)" ''
+  ready_pair
+  printf 'not json\n' >"$STATE/o/app/last-check.json"
+  check
+  assert_success
+  assert_equal "$(ready_events)" '["o/app",null,"2 cars ready",false]'
 }
