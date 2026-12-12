@@ -116,9 +116,10 @@ A lane is a rex-pair greenlight session that keeps taking items in one repo
 (holtonma/rex-pair#42). `hopper lane next OWNER/REPO [--claim] [--json]` picks its next one.
 
 Candidates are the repo's items in **Todo** (In progress means another lane or person has
-it), without the labels `needs-owner`, `owner-task`, `store-release` or `wontfix`. In order:
+it, and Waiting means it waits for another issue to ship), without the labels `needs-owner`, `owner-task`, `store-release` or `wontfix`. In order:
 
 1. **bumped**: the newest comment's first line starts `Train bump:` (the queued ones first);
+   hopper's `No longer waiting:` comments don't count as newer;
 2. **the queue**, in queue order;
 3. the label `ready-for-claude`;
 4. everything else, in hopper priority.
@@ -141,10 +142,14 @@ in it, else the `ready-for-claude` or `needs-owner` label. `planned_at` is the S
 `Planned at:` line. A prep only orders and informs; an item without one is still taken.
 
 Comments whose first line starts `Duet prep`, `Lane park:`, `Train bump:` or `Train
-revert:`, and hopper's own `Implemented in` and `Shipped` notes, are machine comments and
-never owner answers. An owner answer is a comment starting `Owner answer:`, or, when there
+revert:`, and hopper's own `Implemented in`, `Shipped` and `No longer waiting:` notes, are
+machine comments and never owner answers. An owner answer is a comment starting `Owner answer:`, or, when there
 is a prep, any other comment after it. Comments are compared by their order, not their
 times, and the newest 100 are read.
+
+A lane that can't go on only because another issue must ship first runs `hopper hold REF --until
+REF2 [REF3...]`, not `hopper status REF needs-you`: the owner has nothing to answer. The item is
+Todo again by itself when the last of them ships, and `shipped` or the train comments on it.
 
 `--claim` takes a lock in `~/.local/state/hopper/lanes/` (or `$XDG_STATE_HOME`), reads the
 board inside it, claims the item (In progress, assigned to you, as `hopper claim`) and lets
@@ -403,7 +408,7 @@ One action, decided in this order:
    **assemble** when `cars_per_train` cars are ready, or at least one is and `every_hours`
    has passed since the last train (or none left today), or a car must go back to its lane
    (below); **done** when nothing is ready and
-   no item of the repo is Todo, In progress or In review; else **wait** (30 minutes when
+   no item of the repo is Todo, Waiting, In progress or In review; else **wait** (30 minutes when
    nothing is ready yet). While a car In review only waits for its CI, or for GitHub to
    work out whether it merges, the wait is at most 3 minutes, since no event says when that
    ends; `pending_ci` lists those PRs.

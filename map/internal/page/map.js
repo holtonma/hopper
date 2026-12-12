@@ -32,6 +32,12 @@ async function getJSON(url) {
   return body;
 }
 
+// #12 for an item of the card's own repo, else the whole ref.
+function shortRef(ref, repo) {
+  const [owner, number] = ref.split('#');
+  return owner.toLowerCase() === repo.toLowerCase() ? `#${number}` : ref;
+}
+
 function repoCard(repo) {
   const el = document.createElement('article');
   const h = repo.hopper;
@@ -41,6 +47,9 @@ function repoCard(repo) {
     line('p', `${h.queued} queued, ${h.in_progress} in progress, ${h.in_review} in review`),
   );
   if (h.needs_you > 0) el.append(line('p', `Needs you: ${h.needs_you}`, 'stop'));
+  for (const item of h.waiting_items || []) {
+    el.append(line('p', `${shortRef(item.ref, repo.repo)} Waiting for ${item.for.map((ref) => shortRef(ref, repo.repo)).join(', ')}`, 'muted'));
+  }
   if (repo.enabled) {
     const cars = repo.platform;
     el.append(line('p', `Cars: ${cars.ready.length} ready, ${cars.parked.length} parked`));

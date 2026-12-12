@@ -145,6 +145,16 @@ away and asked you to keep going), post the question on the issue and move on:
 hopper status REF needs-you --comment "<the question, self-contained>"
 ```
 
+An item that needs nobody, only another issue to ship first, is held instead:
+
+```sh
+hopper hold REF --until REF2 [REF3...]
+```
+
+It shows as "Waiting for #N" (`"status": "Waiting"` and `waiting_for` in `--json`), no lane takes
+it, and it goes back to Todo by itself when the last of them ships. Never use needs-you for that.
+`hopper hold REF --clear` stops the waiting. Only issues can wait or be waited for.
+
 An item waiting only on an owner step (a setting, a key, a manual check) stays needs-you,
 not done: `status done` and `shipped` close the issue.
 

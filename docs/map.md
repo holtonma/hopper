@@ -31,6 +31,8 @@ It reads the board once and otherwise only local train state (see
  "repos": [{"repo": "o/app", "enabled": true, "signal": "go",
    "window": {"open": true, "reason": null}, "budget": {"today": 3, "per_day": 5},
    "hopper": {"queued": 12, "in_progress": 1, "in_review": 5, "needs_you": 22,
+              "waiting": 1,
+              "waiting_items": [{"ref": "o/app#43", "title": "...", "for": ["o/app#67"], "url": "..."}],
               "todo": {"takeable": 12, "held": {"needs-owner": 23, "owner-task": 9,
                                                "store-release": 1, "wontfix": 0}},
               "next": [{"ref": "o/app#285", "title": "...", "why": "queue", "url": "..."}]},
@@ -56,6 +58,8 @@ gives one entry, even for a repo hopper knows nothing about.
 | `budget` | trains that merged today, and how many may (`train budget` can lower it). Null when off or unknown |
 | `hopper.queued` | Todo items in the queue. A claimed item no longer counts, though it keeps its place |
 | `hopper.in_progress`, `in_review`, `needs_you` | items with that status |
+| `hopper.waiting` | items that wait for other issues to ship (`hopper hold`). They need nobody, so they aren't in `needs_you`, and they aren't in `queued` or `todo` either |
+| `hopper.waiting_items` | those items; `for` lists the open issues each one waits for |
 | `hopper.todo.takeable` | Todo items a lane may take, by the same rule as `hopper lane next` |
 | `hopper.todo.held` | Todo items a lane may not take, by the label that holds them. An item with several counts once, under the first of `owner-task`, `needs-owner`, `store-release`, `wontfix`. `takeable` plus these is every Todo item |
 | `hopper.next` | the first 5 takeable items, in lane order; `why` is `queue`, `ready-for-claude` or `priority` |

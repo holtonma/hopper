@@ -137,7 +137,7 @@ cmd_brief() {
   fi
   if [ "$item" != null ]; then
     priority="$(jq -r '.priority // "-"' <<<"$item")"
-    status="$(jq -r '.status // "Todo"' <<<"$item")"
+    status="$(jq -r "$WAITING_JQ"'status_text' <<<"$item")"
   fi
   jq -r --arg ref "$REF" --arg priority "$priority" --arg status "$status" --arg kind "$kind" '
     "\($ref): \(.title)",

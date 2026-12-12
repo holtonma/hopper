@@ -103,7 +103,8 @@ lane_order() { # owner/repo INFO-JSON
     def firstline: body0 | sub("^\\s+"; "") | split("\n")[0] // "" | sub("\\s+$"; "");
     def isprep: test("^Duet prep( \\(supersedes the one from [0-9]{4}-[0-9]{2}-[0-9]{2}\\))?:\\s*$");
     def ismachine: startswith("Duet prep") or startswith("Lane park:") or startswith("Train bump:")
-      or startswith("Train revert:") or startswith("Implemented in ") or startswith("Shipped");
+      or startswith("Train revert:") or startswith("Implemented in ") or startswith("Shipped")
+      or startswith("No longer waiting:");
     def lines: split("\n")[];
     def verdict_line: [lines | capture("^[\\s>*_`-]*Verdict[*_]*:[*_`\\s]*(?<v>[A-Za-z0-9-]+)")] | .[0].v // null;
     def planned_line: [lines | capture("^[\\s>*_`-]*Planned at[*_]*:[*_`\\s]*(?<s>[0-9a-fA-F]{7,40})(?![0-9A-Za-z])")]
@@ -116,7 +117,8 @@ lane_order() { # owner/repo INFO-JSON
       | [($n.comments.nodes // [])[] | select(. != null)]
       | to_entries | map({i: .key, at: (.value.createdAt // null), body: (.value | body0),
                           first: (.value | firstline)}) as $cs
-      | ($cs | last) as $newest
+      # The comment of a hold that ended says nothing about the bump before it.
+      | ($cs | map(select(.first | startswith("No longer waiting:") | not)) | last) as $newest
       | ($cs | map(select(.first | isprep)) | last) as $prep
       | $it + {
           bump: (if $newest != null and ($newest.first | startswith("Train bump:"))
