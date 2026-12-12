@@ -64,6 +64,75 @@ last_departed() { # owner/repo
 
 now() { date +%s; }
 
+# ---- waiting -----------------------------------------------------------------------------
+
+# Every wait counts awake time: wait_start, then wait_tick between polls, and WAITED holds the
+# seconds so far. A gap much longer than the pause means the machine slept (or its clock was
+# set), and then only the pause counts. `wait_tick unread` is for a poll that got no answer:
+# the pause doubles, up to 4 times POLL_SECONDS, until a poll is answered again.
+WAITED=0
+WAIT_AT=0
+WAIT_DELAY=0
+wait_start() {
+  WAITED=0
+  WAIT_AT="$(now)"
+  WAIT_DELAY="$POLL_SECONDS"
+}
+
+wait_tick() { # [unread]
+  local t gap
+  [ "${1:-}" = unread ] || WAIT_DELAY="$POLL_SECONDS"
+  sleep "$WAIT_DELAY"
+  t="$(now)"
+  gap=$((t - WAIT_AT))
+  WAIT_AT="$t"
+  if [ "$gap" -gt $((WAIT_DELAY + 60)) ]; then
+    printf 'hopper: %s seconds passed between two checks; this machine probably slept, so they do not count\n' "$gap" >>"${DLOG:-/dev/null}"
+    gap="$WAIT_DELAY"
+  fi
+  [ "$gap" -ge "$WAIT_DELAY" ] || gap="$WAIT_DELAY"
+  WAITED=$((WAITED + gap))
+  if [ "${1:-}" = unread ] && [ "$WAIT_DELAY" -lt $((POLL_SECONDS * 4)) ]; then
+    WAIT_DELAY=$((WAIT_DELAY * 2))
+  fi
+}
+
+# Run a command that needs the network up to 4 times, with growing pauses.
+retry() { # CMD...
+  local i
+  for i in 1 2 3 4; do
+    "$@" && return 0
+    [ "$i" -eq 4 ] || sleep $((POLL_SECONDS * i))
+  done
+  return 1
+}
+
+# ---- keeping the Mac awake ---------------------------------------------------------------
+
+# Why this Mac could sleep during a departure whatever hopper does, or nothing. caffeinate -s
+# works only on AC power, and nothing keeps a closed lid awake unless a display is connected.
+# An answer that can't be read doesn't count.
+awake_problem() {
+  local lid
+  [ "$(uname -s)" = Darwin ] || return 0
+  case "$(pmset -g batt 2>/dev/null)" in
+    *"'Battery Power'"* | *"'UPS Power'"*)
+      printf 'this Mac is on battery power and could sleep during the deploy; plug it in'
+      return 0
+      ;;
+  esac
+  lid="$(ioreg -r -k AppleClamshellState -d 1 2>/dev/null)" || return 0
+  if [[ "$lid" == *'"AppleClamshellState" = Yes'* && "$lid" == *'"AppleClamshellCausesSleep" = Yes'* ]]; then
+    printf "this Mac's lid is closed and it could sleep during the deploy; open it"
+  fi
+}
+
+# Keep this Mac awake until this process ends.
+keep_awake() {
+  [ "$(uname -s)" = Darwin ] && command -v caffeinate >/dev/null 2>&1 || return 0
+  caffeinate -i -s -w $$ </dev/null >/dev/null 2>&1 &
+}
+
 # YYYY-MM-DD for EPOCH in TZ.
 local_day() { date_at "$1" "$2" '%Y-%m-%d'; } # EPOCH TZ
 
@@ -300,9 +369,9 @@ ci_state() { # PULL-STATE-JSON REQUIRED-JSON
 
 # Wait until PR's required checks are green: 0 green, 1 failed or timed out (WHY_FAILED).
 wait_ci() { # owner/repo PR REQUIRED-JSON TIMEOUT-MINUTES HEAD
-  local deadline st s
-  deadline=$(($(now) + $4 * 60))
+  local st s
   WHY_FAILED=""
+  wait_start
   while :; do
     s="$(gh_pull_state "$1" "$2")" || s=""
     if [ -n "$s" ]; then
@@ -319,113 +388,224 @@ wait_ci() { # owner/repo PR REQUIRED-JSON TIMEOUT-MINUTES HEAD
           ;;
       esac
     fi
-    if [ "$(now)" -ge "$deadline" ]; then
+    if [ "$WAITED" -ge $(($4 * 60)) ]; then
       WHY_FAILED="CI didn't finish within $4 minutes"
       return 1
     fi
-    sleep "$POLL_SECONDS"
+    if [ -n "$s" ]; then wait_tick; else wait_tick unread; fi
   done
 }
 
 # ---- deploy and verify ------------------------------------------------------------------
 
-http_code() { curl -sS -o /dev/null -w '%{http_code}' --max-time 20 "$1" 2>/dev/null || printf '000'; }
+# The status code a URL answers with, or 000 when there was no whole answer. curl prints 000
+# itself then, and also fails.
+http_code() { # URL
+  local code
+  code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 "$1" 2>/dev/null)" || code=000
+  printf '%s' "${code:-000}"
+}
 
-# Poll the version URL until it shows SHA (whole, or its first 7 characters).
-wait_version() { # URL SHA TIMEOUT-MINUTES
-  local deadline body
-  deadline=$(($(now) + $3 * 60))
+# http_code, trying again for MINUTES while there is no answer at all.
+http_code_wait() { # URL MINUTES
+  local code
+  wait_start
   while :; do
-    body="$(curl -fsS --max-time 20 "$1" 2>/dev/null)" || body=""
-    case "$body" in *"$2"* | *"${2:0:7}"*) return 0 ;; esac
-    [ "$(now)" -lt "$deadline" ] || return 1
-    sleep "$POLL_SECONDS"
+    code="$(http_code "$1")"
+    [ "$code" = 000 ] && [ "$WAITED" -lt $(($2 * 60)) ] || break
+    wait_tick unread
+  done
+  printf '%s' "$code"
+}
+
+# Read the version URL once: 0 when it shows SHA (whole, or its first 7 characters).
+# VERSION_BODY is the answer, empty when there was none.
+VERSION_BODY=""
+probe_version() { # URL SHA
+  VERSION_BODY="$(curl -fsS --max-time 20 "$1" 2>/dev/null)" || VERSION_BODY=""
+  case "$VERSION_BODY" in *"$2"* | *"${2:0:7}"*) return 0 ;; esac
+  return 1
+}
+
+# The pause after a version URL poll: longer each time when there was no answer.
+version_tick() { if [ -n "$VERSION_BODY" ]; then wait_tick; else wait_tick unread; fi; }
+
+# Poll the version URL until it shows SHA.
+wait_version() { # URL SHA TIMEOUT-MINUTES
+  wait_start
+  while :; do
+    ! probe_version "$1" "$2" || return 0
+    [ "$WAITED" -lt $(($3 * 60)) ] || return 1
+    version_tick
   done
 }
 
-# Like wait_version, but a newer commit of the default branch that contains SHA counts too:
+# Like probe_version, but a newer commit of the default branch that contains SHA counts too:
 # someone may have merged by hand since. Sets LIVE_SHA to the commit that is live. Not for a
-# rollback: the train being rolled back contains the commit before it.
+# rollback: the train being rolled back contains the commit before it. LIVE_SEEN is the last
+# answer already looked at.
 LIVE_SHA=""
-wait_live() { # URL SHA TIMEOUT-MINUTES DEFAULT DIR
-  local deadline body seen="" word c
-  deadline=$(($(now) + $3 * 60))
+LIVE_SEEN=""
+probe_live() { # URL SHA DEFAULT DIR
+  local word c
   LIVE_SHA=""
-  while :; do
-    body="$(curl -fsS --max-time 20 "$1" 2>/dev/null)" || body=""
-    case "$body" in *"$2"* | *"${2:0:7}"*)
-      LIVE_SHA="$2"
+  if probe_version "$1" "$2"; then
+    LIVE_SHA="$2"
+    return 0
+  fi
+  [ -n "$VERSION_BODY" ] && [ "$VERSION_BODY" != "$LIVE_SEEN" ] || return 1
+  ! fetch_origin "$4" "$DLOG" || LIVE_SEEN="$VERSION_BODY"
+  while IFS= read -r word; do
+    c="$(git -C "$4" rev-parse -q --verify "$word^{commit}" 2>/dev/null)" || continue
+    if git -C "$4" merge-base --is-ancestor "$2" "$c" 2>/dev/null &&
+      git -C "$4" merge-base --is-ancestor "$c" "refs/remotes/origin/$3" 2>/dev/null; then
+      LIVE_SHA="$c"
       return 0
-      ;;
-    esac
-    if [ -n "$body" ] && [ "$body" != "$seen" ]; then
-      ! fetch_origin "$5" "$DLOG" || seen="$body"
-      while IFS= read -r word; do
-        c="$(git -C "$5" rev-parse -q --verify "$word^{commit}" 2>/dev/null)" || continue
-        if git -C "$5" merge-base --is-ancestor "$2" "$c" 2>/dev/null &&
-          git -C "$5" merge-base --is-ancestor "$c" "refs/remotes/origin/$4" 2>/dev/null; then
-          LIVE_SHA="$c"
-          return 0
-        fi
-      done < <(printf '%s\n' "$body" | grep -oE '[0-9a-f]{7,40}' | head -n 50)
     fi
-    [ "$(now)" -lt "$deadline" ] || return 1
-    sleep "$POLL_SECONDS"
+  done < <(printf '%s\n' "$VERSION_BODY" | grep -oE '[0-9a-f]{7,40}' | head -n 50)
+  return 1
+}
+
+wait_live() { # URL SHA TIMEOUT-MINUTES DEFAULT DIR
+  LIVE_SEEN=""
+  wait_start
+  while :; do
+    ! probe_live "$1" "$2" "$4" "$5" || return 0
+    [ "$WAITED" -lt $(($3 * 60)) ] || return 1
+    version_tick
   done
 }
 
 # Wait for the on-merge deploy workflow's run of SHA to succeed.
 wait_workflow() { # owner/repo WORKFLOW SHA TIMEOUT-MINUTES
-  local appear deadline runs st
-  appear=$(($(now) + 300))
-  deadline=$(($(now) + $4 * 60))
+  local none_since="" runs st
   WHY_FAILED=""
+  wait_start
   while :; do
-    runs="$(gh_workflow_runs "$1" "$2" "$3" 2>/dev/null)" || runs="[]"
+    runs="$(gh_workflow_runs "$1" "$2" "$3" 2>/dev/null)" || runs=""
     st="$(jq -r 'if length == 0 then "none"
       elif any(.[]; .status != "completed") then "running"
       elif any(.[]; .conclusion == "success") then "success"
-      else "failed: \(.[0].conclusion)" end' <<<"$runs" 2>/dev/null)" || st=none
+      else "failed: \(.[0].conclusion)" end' <<<"$runs" 2>/dev/null)" && [ -n "$st" ] || st=unread
     case "$st" in
       success) return 0 ;;
       failed:*)
         WHY_FAILED="the $2 run ${st#failed: }"
         return 1
         ;;
-      none)
-        if [ "$(now)" -ge "$appear" ]; then
+      none) # 5 minutes for it to appear, from the first answer that had none
+        [ -n "$none_since" ] || none_since="$WAITED"
+        if [ $((WAITED - none_since)) -ge 300 ]; then
           WHY_FAILED="no $2 run started for ${3:0:7}"
           return 1
         fi
         ;;
     esac
-    if [ "$(now)" -ge "$deadline" ]; then
+    if [ "$WAITED" -ge $(($4 * 60)) ]; then
       WHY_FAILED="the $2 run didn't finish within $4 minutes"
       return 1
     fi
-    sleep "$POLL_SECONDS"
+    if [ "$st" = unread ]; then wait_tick unread; else wait_tick; fi
   done
 }
 
+# The workflow file a command starts (gh workflow run FILE, in this repo), or nothing: a
+# script's workflow isn't known.
+command_workflow() { # owner/repo COMMAND-JSON
+  jq -r --arg repo "$1" '
+    . as $w
+    | ([range(0; length) | select(($w[.] == "-R" or $w[.] == "--repo")) | $w[. + 1]]
+       + [$w[] | select(startswith("--repo=")) | ltrimstr("--repo=")]) as $r
+    | if (($w[0] // "") | split("/") | last) == "gh" and $w[1:3] == ["workflow", "run"]
+        and (($w[3] // "-") | startswith("-") | not)
+        and all($r[]; (. // "" | ascii_downcase) == ($repo | ascii_downcase))
+      then $w[3] else empty end' <<<"$2"
+}
+
+# jq: the runs that could be a deploy, so not scheduled ones or those of a PR.
+JQ_DEPLOY_RUNS='map(select(.event as $e | ["schedule", "pull_request", "pull_request_target"] | index($e) | not))'
+
+# What really happened to a deploy whose command failed: the command may only have lost sight
+# of it (the Mac slept, the network dropped). 0 when production shows SHA once every run that
+# could be deploying has finished; 1 when it didn't, or (MODE deploy) when the run the command
+# started failed. Runs count when they are of COMMIT, or on the default branch since SINCE.
+# Other workflows' results prove nothing, so they only say how long to wait.
+settle_deploy() { # owner/repo SETTINGS SHA COMMIT SINCE DEFAULT MODE COMMAND-JSON DIR
+  local s="$2" sha="$3" mode="$7" why="$WHY_FAILED" url tmo grace wf runs st mark=0
+  url="$(jq -r .deploy.verify.version_url <<<"$s")"
+  tmo="$(jq -r '.deploy.timeout_minutes // 30' <<<"$s")"
+  grace="$(jq -r '.deploy.verify.grace_minutes // 3' <<<"$s")"
+  wf=""
+  [ "$mode" != deploy ] || wf="$(command_workflow "$1" "$8")"
+  printf 'hopper: checking on GitHub and %s what really happened\n' "$url" >>"$DLOG"
+  settled() {
+    if [ "$mode" = deploy ]; then probe_live "$url" "$sha" "$6" "$9"; else probe_version "$url" "$sha"; fi
+  }
+  LIVE_SEEN=""
+  wait_start
+  while :; do
+    st=unread
+    if runs="$(gh_runs_since "$1" "$6" $(($5 - 60)) "$4" 2>>"$DLOG")"; then
+      st="$(jq -r --arg wf "$wf" --argjson since $(($5 - 60)) "$JQ_DEPLOY_RUNS"'
+        | . as $all
+        | ([.[] | select($wf != "" and ((.path // "") | split("@")[0] | split("/") | last) == $wf
+              and (.created_at | fromdateiso8601) >= $since)] | max_by(.id)) as $own
+        | if $own != null and $own.status == "completed" and $own.conclusion != "success"
+          then "failed: \($own.conclusion)"
+          elif any($all[]; .status != "completed") then "running"
+          else "quiet" end' <<<"$runs" 2>>"$DLOG")" && [ -n "$st" ] || st=unread
+    fi
+    case "$st" in
+      failed:*)
+        WHY_FAILED="the $wf run ended as ${st#failed: }"
+        return 1
+        ;;
+      quiet)
+        ! settled "$@" || return 0
+        if [ $((WAITED - mark)) -ge $((grace * 60)) ]; then
+          WHY_FAILED="${why:-$url did not show ${sha:0:7} within $grace minutes of the deploy finishing}"
+          return 1
+        fi
+        ;;
+      *) mark="$WAITED" ;;
+    esac
+    if [ "$WAITED" -ge $((tmo * 60)) ]; then
+      ! settled "$@" || return 0
+      WHY_FAILED="${why:+$why; }$url didn't show ${sha:0:7} within $tmo minutes"
+      return 1
+    fi
+    if [ "$st" = unread ]; then wait_tick unread; else wait_tick; fi
+  done
+}
+
+# git in DIR against origin, never asking for a password.
+git_origin() { # DIR GIT-ARGS...
+  local dir="$1" fetch_env=()
+  shift
+  no_prompt_env "$dir"
+  env "${fetch_env[@]}" git -C "$dir" "$@"
+}
+
 fetch_origin() { # DIR LOG
-  local fetch_env=()
-  no_prompt_env "$1"
-  env "${fetch_env[@]}" git -C "$1" fetch -q origin >>"$2" 2>&1
+  git_origin "$1" fetch -q origin >>"$2" 2>&1
 }
 
 # Put DIR on exactly SHA (detached), fetched from origin, so a command run there sees that
 # commit's files.
 checkout_sha() { # DIR SHA LOG
-  fetch_origin "$1" "$3" &&
+  retry fetch_origin "$1" "$3" &&
     git -C "$1" switch -q --discard-changes --detach "$2" >>"$3" 2>&1
 }
 
 # Deploy SHA: wait for the on-merge workflow, or run deploy.command from a checkout of SHA.
+# REDEPLOY (train depart --redeploy) always runs the command: the on-merge run of SHA is an old
+# one.
+REDEPLOY=false
 deploy_sha() { # owner/repo SETTINGS SHA DIR LOG
   local s="$2" wf tmo
   wf="$(jq -r '.deploy.on_merge // empty' <<<"$s")"
   tmo="$(jq -r '.deploy.timeout_minutes // 30' <<<"$s")"
-  if [ -n "$wf" ]; then
+  if [ -n "$wf" ] && [ "$REDEPLOY" != true ]; then
     wait_workflow "$1" "$wf" "$3" "$tmo"
   else
     WHY_FAILED="couldn't check out ${3:0:7} to deploy it (see the train log)"
@@ -455,13 +635,30 @@ newer_head() { # owner/repo DEFAULT SHA DIR
 
 # Deploy SHA. When that fails but the default branch has moved on and still contains SHA, the
 # deploy was most likely superseded by the newer push's: deploy (or wait for) the newer head
-# instead. Tries again only while the branch keeps moving. Sets DEPLOYED_SHA.
+# instead. Tries again only while the branch keeps moving. A failed deploy.command is believed
+# only after settle_deploy has looked. Sets DEPLOYED_SHA.
 DEPLOYED_SHA=""
 deploy_current() { # owner/repo ID SETTINGS SHA DIR DEFAULT
-  local target="$4" head
+  local s="$3" target="$4" head since cmd commit ok
+  cmd="$(jq -c .deploy.command <<<"$s")"
   while :; do
     state_edit "$1" "$2" '.deploying = $h' --arg h "$target"
-    if deploy_sha "$1" "$3" "$target" "$5" "$DLOG"; then
+    since="$(now)"
+    ok=false
+    if deploy_sha "$1" "$s" "$target" "$5" "$DLOG"; then
+      ok=true
+      # A redeploy has no on-merge run to wait for, and its command may only start one.
+      if [ "$REDEPLOY" = true ]; then
+        WHY_FAILED=""
+        settle_deploy "$1" "$s" "$target" "" "$since" "$6" deploy "$cmd" "$5" || ok=false
+      fi
+    elif ! head="$(newer_head "$1" "$6" "$target" "$5")" &&
+      { [ "$REDEPLOY" = true ] || [ -z "$(jq -r '.deploy.on_merge // empty' <<<"$s")" ]; }; then
+      commit="$target"
+      [ "$REDEPLOY" != true ] || commit="" # its earlier runs are old news
+      ! settle_deploy "$1" "$s" "$target" "$commit" "$since" "$6" deploy "$cmd" "$5" || ok=true
+    fi
+    if [ "$ok" = true ]; then
       DEPLOYED_SHA="$target"
       return 0
     fi
@@ -486,7 +683,7 @@ verify_sha() { # SETTINGS SHA DEFAULT DIR
     WHY_FAILED="$v didn't show ${2:0:7} within $grace minutes of the deploy finishing"
     return 1
   }
-  code="$(http_code "$h")"
+  code="$(http_code_wait "$h" "$grace")"
   case "$code" in 2??) ;; *)
     WHY_FAILED="$h answered $code"
     return 1
@@ -494,7 +691,7 @@ verify_sha() { # SETTINGS SHA DEFAULT DIR
   esac
   while IFS= read -r url; do
     [ -n "$url" ] || continue
-    code="$(http_code "$url")"
+    code="$(http_code_wait "$url" "$grace")"
     case "$code" in 2??) ;; *)
       WHY_FAILED="$url answered $code"
       return 1
@@ -778,9 +975,14 @@ train_plan() { # owner/repo ID DEFAULT BASE CARS MANIFEST
 # ---- depart -------------------------------------------------------------------------------
 
 cmd_train_depart() {
-  local repo="" id=""
+  local repo="" id="" recover="" why
   while [ $# -gt 0 ]; do
     case "$1" in
+      --revert | --redeploy)
+        [ -z "$recover" ] || [ "$recover" = "${1#--}" ] || usage_error "use either --revert or --redeploy."
+        recover="${1#--}"
+        shift
+        ;;
       --train)
         [ $# -ge 2 ] || usage_error "--train needs a train ID."
         [[ "$2" =~ ^[0-9]{8}-[0-9]+$ ]] || usage_error "--train takes a train ID like 20261210-1: $2"
@@ -797,12 +999,29 @@ cmd_train_depart() {
   done
   repo_or_current depart "$repo"
   repo="$REPO_ARG"
+  [ -z "$recover" ] || [ -n "$id" ] || usage_error "--$recover needs the train: --train ID."
   [ -n "$id" ] || id="$(open_train "$repo")"
+  [ -n "$id" ] || id="$(last_departed "$repo" | jq -r 'select(.status == "revert-failed") | .id')"
   [ -n "$id" ] || nothing "$repo has no open train; run hopper train assemble $repo first."
   local st
   st="$(state_read "$repo" "$id")" || die "no train $id for $repo."
-  [ "$(jq -r .status <<<"$st")" = open ] || nothing "train $id of $repo is $(jq -r .status <<<"$st")."
   DLOG="$(runs_dir "$repo")/$id/train.log"
+  case "$(jq -r .status <<<"$st")" in
+    open)
+      [ -z "$recover" ] || die "train $id is still open; finish it with hopper train depart $repo."
+      ;;
+    revert-failed) ;;
+    reverted) [ -n "$recover" ] || nothing "train $id of $repo is reverted." ;;
+    *) nothing "train $id of $repo is $(jq -r .status <<<"$st")." ;;
+  esac
+  keep_awake
+  if [ "$(jq -r .status <<<"$st")" != open ]; then
+    depart_recover "$repo" "$id" "${recover:-check}"
+    [ -n "$recover" ] || return 0
+    st="$(state_read "$repo" "$id")" # open again
+  elif [ -n "$(jq -r '.merge // empty' <<<"$st")" ] && why="$(awake_problem)" && [ -n "$why" ]; then
+    printf 'hopper: %s. Train %s has merged, so depart goes on.\n' "$why" "$id" >&2
+  fi
   if [ -z "$(jq -r '.merge // empty' <<<"$st")" ] && [ "$(jq -r .phase <<<"$st")" = merge ]; then
     # The merge may have happened before a crash: ask GitHub.
     local ps
@@ -831,8 +1050,10 @@ cmd_train_depart() {
 
 # Gate refusals leave the train open; a stale car abandons it.
 depart_gate() { # owner/repo ID
-  local repo="$1" id="$2" st s stale
+  local repo="$1" id="$2" st s stale why
   state_phase "$repo" "$id" gate
+  why="$(awake_problem)"
+  [ -z "$why" ] || die "train $id can't depart: $why. It stays open."
   train_gate "$repo"
   [ "$(jq -r 'length' <<<"$GATE_HARD")" -eq 0 ] ||
     die "train $id can't depart: $(jq -r 'join("; ")' <<<"$GATE_HARD"). It stays open."
@@ -948,6 +1169,7 @@ depart_deploy_verify() { # owner/repo ID
   def="$(jq -r .default_branch <<<"$st")"
   wt="$(jq -r .worktree <<<"$st")"
   deployed="$(jq -r '.deployed // false' <<<"$st")"
+  REDEPLOY="$(jq -r '.redeploy // false' <<<"$st")"
   target="$(jq -r '.deploying // .merge' <<<"$st")" # a newer head, if an earlier run got that far
   if [ "$deployed" != true ] && [ "$(jq -r .phase <<<"$st")" = deploy ] &&
     wait_live "$(jq -r .deploy.verify.version_url <<<"$s")" "$target" 0 "$def" "$wt"; then
@@ -982,9 +1204,47 @@ depart_deploy_verify() { # owner/repo ID
   fi
 }
 
+# DIR on branch revert/ID: DEFAULT with MERGE reverted, pushed. One already on origin is used as
+# it is: an earlier try pushed it.
+revert_branch() { # DIR ID DEFAULT MERGE
+  local b="revert/$2"
+  retry fetch_origin "$1" "$DLOG" || return 1
+  if git_origin "$1" ls-remote --exit-code origin "refs/heads/$b" >>"$DLOG" 2>&1; then
+    git_origin "$1" fetch -q origin "$b" >>"$DLOG" 2>&1 &&
+      git -C "$1" switch -q --discard-changes -C "$b" FETCH_HEAD >>"$DLOG" 2>&1
+    return
+  fi
+  git -C "$1" switch -q --discard-changes -C "$b" "origin/$3" >>"$DLOG" 2>&1 &&
+    git -C "$1" revert -m 1 --no-edit "$4" >>"$DLOG" 2>&1 &&
+    retry push_branch "$1" "$b"
+}
+
+push_branch() { git_origin "$1" push -q -u origin "$2" >>"$DLOG" 2>&1; } # DIR BRANCH
+
+# The revert PR's URL: the open one, when an earlier try made it, else a new one.
+revert_pr_url() { # owner/repo ID DEFAULT BODY
+  local i url
+  for i in 1 2 3 4; do
+    if { url="$(gh_pr_for_branch "$1" "revert/$2" "$3" 2>>"$DLOG")" && [ -n "$url" ]; } ||
+      url="$(gh_pr_create "$1" "$3" "revert/$2" "Revert train $2" "$4")"; then
+      printf '%s' "$url"
+      return 0
+    fi
+    [ "$i" -eq 4 ] || sleep $((POLL_SECONDS * i))
+  done
+  return 1
+}
+
+# Merge a PR. A merge whose answer got lost counts.
+merge_or_merged() { # owner/repo PR HEAD
+  gh_pr_merge "$1" "$2" "$3" >>"$DLOG" 2>&1 ||
+    [ "$(gh_pull_state "$1" "$2" 2>>"$DLOG" | jq -r '.state // empty' 2>/dev/null)" = MERGED ]
+}
+
 # Roll back, revert, stop departures, send the cars back. Exits 1.
 depart_revert() { # owner/repo ID WHY
-  local repo="$1" id="$2" why="$3" st s m before def wt notify rb ok=false rpr url rm="" fetch_env=()
+  local repo="$1" id="$2" why="$3" st s m before def wt notify rb ok=false rpr url rm="" since
+  REDEPLOY=false
   st="$(state_read "$repo" "$id")"
   s="$(jq -c .settings <<<"$st")"
   m="$(jq -r .merge <<<"$st")"
@@ -1002,25 +1262,24 @@ depart_revert() { # owner/repo ID WHY
   rb="$(jq -c 'if .deploy.rollback then .deploy.rollback
     elif any(.deploy.command[]; contains("{sha}")) then .deploy.command else null end' <<<"$s")"
   if [ "$(jq -r '.rolled_back // false' <<<"$st")" != true ] && [ "$rb" != null ]; then
-    if checkout_sha "$wt" "$before" "$DLOG" &&
-      run_commands "$wt" "$DLOG" "[$rb]" "$before" &&
-      wait_version "$(jq -r .deploy.verify.version_url <<<"$s")" "$before" "$(jq -r '.deploy.timeout_minutes // 30' <<<"$s")"; then
-      state_edit "$repo" "$id" '.rolled_back = true'
-      ok=true
+    since="$(now)"
+    if checkout_sha "$wt" "$before" "$DLOG" && run_commands "$wt" "$DLOG" "[$rb]" "$before"; then
+      ! wait_version "$(jq -r .deploy.verify.version_url <<<"$s")" "$before" "$(jq -r '.deploy.timeout_minutes // 30' <<<"$s")" || ok=true
+    else
+      # The command failed, but the rollback may be going on without it. The train's own runs
+      # count too: one that is still deploying would undo the rollback.
+      ! settle_deploy "$repo" "$s" "$before" "$m" "$since" "$def" rollback "$rb" "$wt" || ok=true
     fi
+    [ "$ok" != true ] || state_edit "$repo" "$id" '.rolled_back = true'
   elif [ "$(jq -r '.rolled_back // false' <<<"$st")" = true ]; then
     ok=true
   fi
 
   # 2. A revert PR on the default branch, merged once its CI is green.
   rpr="$(jq -r '.revert_pr // empty' <<<"$st")"
-  no_prompt_env "$wt"
   if [ -z "$rpr" ]; then
-    if env "${fetch_env[@]}" git -C "$wt" fetch -q origin "$def" >>"$DLOG" 2>&1 &&
-      git -C "$wt" switch -q --discard-changes -C "revert/$id" "origin/$def" >>"$DLOG" 2>&1 &&
-      git -C "$wt" revert -m 1 --no-edit "$m" >>"$DLOG" 2>&1 &&
-      env "${fetch_env[@]}" git -C "$wt" push -q -u origin "revert/$id" >>"$DLOG" 2>&1 &&
-      url="$(gh_pr_create "$repo" "$def" "revert/$id" "Revert train $id" "Train $id failed after deploying: $why. This reverts its merge ${m:0:7}.")"; then
+    if revert_branch "$wt" "$id" "$def" "$m" &&
+      url="$(revert_pr_url "$repo" "$id" "$def" "Train $id failed after deploying: $why. This reverts its merge ${m:0:7}.")"; then
       rpr="${url##*/}"
       state_edit "$repo" "$id" '.revert_pr = ($p | tonumber) | .revert_head = $h' --arg p "$rpr" \
         --arg h "$(git -C "$wt" rev-parse HEAD)"
@@ -1036,7 +1295,7 @@ depart_revert() { # owner/repo ID WHY
       [ -z "$rm" ] || state_edit "$repo" "$id" '.revert_merge = $m' --arg m "$rm"
     fi
     if [ -z "$rm" ] && wait_ci "$repo" "$rpr" "$(jq -c .ci.required <<<"$s")" "$(jq -r '.ci.timeout_minutes // 60' <<<"$s")" "$(jq -r .revert_head <<<"$st")" &&
-      gh_pr_merge "$repo" "$rpr" "$(jq -r .revert_head <<<"$st")" >>"$DLOG" 2>&1; then
+      retry merge_or_merged "$repo" "$rpr" "$(jq -r .revert_head <<<"$st")"; then
       rm="$(gh_pull_state "$repo" "$rpr" | jq -r '.mergeCommit.oid // empty')" || rm=""
       [ -z "$rm" ] || state_edit "$repo" "$id" '.revert_merge = $m' --arg m "$rm"
     fi
@@ -1061,20 +1320,118 @@ depart_revert() { # owner/repo ID WHY
   text="train $id failed ($why)"
   if [ "$ok" = true ]; then
     text="$text and was rolled back"
-    [ -n "$rm" ] && text="$text; revert PR #$rpr merged" || text="$text; the revert PR${rpr:+ #$rpr} needs the owner (not merged)"
+    [ -n "$rm" ] && text="$text; revert PR #$rpr merged" || text="$text; the revert PR${rpr:+ #$rpr} needs the owner (not merged): see hopper train report $repo $id"
     state_edit "$repo" "$id" '.status = "reverted" | .reverting = false'
     events_append reverted "$repo" "$repo#$(jq -r .release.pr <<<"$st")" "$text. Departures are stopped; the owner runs hopper train start $repo." "$id" "$notify"
   else
     text="$text and production could NOT be shown back on a good commit${rpr:+ (revert PR #$rpr)}"
     state_edit "$repo" "$id" '.status = "revert-failed" | .reverting = false'
     events_append revert-failed "$repo" "$repo#$(jq -r .release.pr <<<"$st")" "$text. The owner must act now." "$id" "$notify"
+    write_report "$repo" "$id"
+    die "$text. Departures for $repo are stopped. When nothing is deploying any more, check production again with hopper train depart $repo --train $id."
   fi
   write_report "$repo" "$id"
   die "$text. Departures for $repo are stopped."
 }
 
+# The ways on for a train whose revert isn't merged: production is back on the commit before it,
+# and the default branch still holds it.
+ways_on() { # owner/repo ID DEFAULT
+  printf '%s still holds the train. Revert it: hopper train depart %s --train %s --revert. Or put it back: hopper train start %s, then hopper train depart %s --train %s --redeploy' \
+    "$3" "$1" "$2" "$1" "$1" "$2"
+}
+
+# After a failed train: MODE check looks at production again and records a rollback that worked
+# after all; revert and redeploy reopen the train so that depart finishes it that way.
+depart_recover() { # owner/repo ID check|revert|redeploy
+  local repo="$1" id="$2" mode="$3" st s m before def wt url rpr rm ps why runs since notify
+  st="$(state_read "$repo" "$id")"
+  s="$(jq -c .settings <<<"$st")"
+  m="$(jq -r .merge <<<"$st")"
+  before="$(jq -r .before <<<"$st")"
+  def="$(jq -r .default_branch <<<"$st")"
+  wt="$(jq -r .worktree <<<"$st")"
+  url="$(jq -r .deploy.verify.version_url <<<"$s")"
+  notify="$(jq -r '.notify.push != false' <<<"$s")"
+  [ "$(last_departed "$repo" | jq -r .id)" = "$id" ] ||
+    die "a later train of $repo has left since train $id; it can't be finished any more."
+  [ -z "$(open_train "$repo")" ] || die "train $(open_train "$repo") of $repo is open; depart or abandon it first."
+
+  # Is the revert merged? GitHub knows better than the state.
+  rpr="$(jq -r '.revert_pr // empty' <<<"$st")"
+  rm="$(jq -r '.revert_merge // empty' <<<"$st")"
+  if [ -n "$rpr" ] && [ -z "$rm" ]; then
+    ps="$(gh_pull_state "$repo" "$rpr")" && [ -n "$ps" ] || die "can't read the revert PR #$rpr; try again when GitHub answers."
+    rm="$(jq -r 'select(.state == "MERGED") | .mergeCommit.oid // empty' <<<"$ps")"
+  fi
+  if [ "$mode" = revert ] && [ -n "$rm" ] && [ "$(jq -r .status <<<"$st")" = reverted ]; then
+    nothing "the revert of train $id is already merged."
+  fi
+  [ "$mode" != redeploy ] || [ -z "$rm" ] ||
+    die "the revert of train $id is merged, so $def no longer holds it; bring its changes back with new PRs."
+  if [ "$mode" = redeploy ]; then
+    train_gate "$repo"
+    [ "$GATE_HARD" = "[]" ] || die "train $id can't be redeployed: $(jq -r 'join("; ")' <<<"$GATE_HARD")."
+    why="$(awake_problem)"
+    [ -z "$why" ] || die "train $id can't be redeployed: $why."
+    fetch_origin "$wt" "$DLOG" || die "couldn't fetch $repo; check your network and try again."
+    git -C "$wt" merge-base --is-ancestor "$m" "refs/remotes/origin/$def" 2>/dev/null ||
+      die "$def of $repo doesn't contain train $id's merge ${m:0:7}; it can't be redeployed."
+  fi
+
+  # Never over a deploy or rollback that is still going: it would change production afterwards.
+  since="$(jq -r '.merged_at | fromdateiso8601' <<<"$st")"
+  runs="$(gh_runs_since "$repo" "$def" "$since" "$m" 2>>"$DLOG")" ||
+    die "can't read $repo's workflow runs, so a deploy may still be going; nothing was changed. Try again."
+  why="$(jq -r "$JQ_DEPLOY_RUNS"' | map(select(.status != "completed") | .name // .path) | unique | join(", ")' <<<"$runs")" ||
+    die "can't read $repo's workflow runs, so a deploy may still be going; nothing was changed. Try again."
+  [ -z "$why" ] || die "a workflow run of $repo hasn't finished ($why); nothing was changed. Try again when it has."
+
+  if [ "$mode" = redeploy ]; then
+    # An earlier rollback says nothing about this deploy, so every result starts over.
+    state_edit "$repo" "$id" '.status = "open" | .redeploy = true | .rolled_back = false
+      | .reverting = false | .deployed = false | .verified = false | del(.deploying, .live, .failure)'
+    say "putting train $id back: deploying ${m:0:7} again"
+    return 0
+  fi
+
+  # What is production on?
+  local i good=""
+  for i in 1 2 3 4; do
+    if probe_version "$url" "$before"; then
+      good="$before"
+    elif [ -n "$rm" ] && probe_live "$url" "$rm" "$def" "$wt"; then
+      good="$LIVE_SHA"
+    fi
+    [ -z "$good$VERSION_BODY" ] && [ "$i" -lt 4 ] || break
+    sleep $((POLL_SECONDS * i))
+  done
+  if [ "$mode" = revert ]; then
+    state_edit "$repo" "$id" '.status = "open" | .reverting = true | .rolled_back = $ok
+      | if $rm == "" then . else .revert_merge = $rm end' --argjson ok "$([ -n "$good" ] && echo true || echo false)" --arg rm "$rm"
+    return 0
+  fi
+  if [ -z "$good" ]; then
+    why="$url shows neither ${before:0:7} nor the revert"
+    [ -n "$VERSION_BODY" ] || why="$url doesn't answer"
+    ! probe_version "$url" "$m" || why="production is still on the train (${m:0:7})"
+    die "train $id is still revert-failed: $why. The owner must act now: $(ways_on "$repo" "$id" "$def")."
+  fi
+  state_edit "$repo" "$id" '.status = "reverted" | .rolled_back = true
+    | if $rm == "" then . else .revert_merge = $rm end' --arg rm "$rm"
+  write_report "$repo" "$id"
+  if [ -n "$rm" ]; then
+    why="the revert PR #$rpr is merged. The owner runs hopper train start $repo"
+  else
+    why="$(ways_on "$repo" "$id" "$def")"
+  fi
+  events_append reverted "$repo" "$repo#$(jq -r .release.pr <<<"$st")" \
+    "train $id: production is back on ${good:0:7} after all$([ -n "$rm" ] || printf ', but %s still holds the train: revert it or redeploy it' "$def"); see hopper train report $repo $id" "$id" "$notify"
+  say "train $id: production is back on ${good:0:7}; $why."
+}
+
 depart_finish() { # owner/repo ID
-  local repo="$1" id="$2" st s m def wt notify car item live fetch_env=()
+  local repo="$1" id="$2" st s m def wt notify car item live rpr fetch_env=()
   st="$(state_read "$repo" "$id")"
   s="$(jq -c .settings <<<"$st")"
   m="$(jq -r .merge <<<"$st")"
@@ -1098,6 +1455,12 @@ depart_finish() { # owner/repo ID
     fi
     state_edit "$repo" "$id" '.post_deployed = true'
   fi
+  # After a redeploy, the revert PR isn't wanted any more.
+  rpr="$(jq -r '.revert_pr // empty' <<<"$st")"
+  if [ -n "$rpr" ]; then
+    gh_pr_close "$repo" "$rpr" "Train $id was deployed again and shipped, so it isn't reverted." 2>>"$DLOG" ||
+      printf "hopper: couldn't close the revert PR #%s; close it by hand.\n" "$rpr" >&2
+  fi
   # Branches: the cars' and the release branch on origin (never the default), then local.
   no_prompt_env "$wt"
   while IFS= read -r b; do
@@ -1106,6 +1469,7 @@ depart_finish() { # owner/repo ID
   done < <(
     jq -r '.cars[].head_branch' <<<"$st"
     jq -r .release.branch <<<"$st"
+    [ -z "$rpr" ] || printf 'revert/%s\n' "$id"
   )
   git -C "$wt" checkout -q --detach "origin/$def" >>"$DLOG" 2>&1 || git -C "$wt" checkout -q --detach >>"$DLOG" 2>&1 || true
   git -C "$wt" branch -q -D "$(jq -r .release.branch <<<"$st")" >>"$DLOG" 2>&1 || true
@@ -1146,6 +1510,14 @@ write_report() { # owner/repo ID
       (if .shipped_at then "- Shipped: \(.shipped_at)" else empty end),
       (if .failure then "- Failure: \(.failure)" else empty end),
       (if .revert_pr then "- Revert PR: #\(.revert_pr)\(if .revert_merge then " (merged \(.revert_merge[:7]))" else " (not merged)" end)" else empty end),
+      (if (.status == "reverted" or .status == "revert-failed") and .revert_merge == null then
+        "", "## What next", "",
+        (if .status == "revert-failed" then
+          "Production could not be shown back on a good commit. When nothing is deploying any more, check it again: `hopper train depart \(.repo) --train \(.id)`.", "" else empty end),
+        "\(.default_branch) still holds the train. Either:", "",
+        "- revert it: `hopper train depart \(.repo) --train \(.id) --revert`, or",
+        "- put it back: `hopper train start \(.repo)`, then `hopper train depart \(.repo) --train \(.id) --redeploy`"
+       else empty end),
       "", "## Cars", "",
       (.cars[] | "- \(.pr) (item \(.item)): \(.title)"),
       (if (.bumped | length) > 0 then "", "## Bumped", "", (.bumped[] | "- \(.pr): \(.reason | split("\n")[0])") else empty end)' <<<"$st"
@@ -1214,7 +1586,12 @@ train_next_json() { # owner/repo
   fi
   train_gate "$repo"
   if [ "$(jq length <<<"$GATE_HARD")" -gt 0 ]; then
-    decision stopped "$(jq -r 'join("; ")' <<<"$GATE_HARD")" "" "$id" ""
+    local why
+    why="$(jq -r 'join("; ")' <<<"$GATE_HARD")"
+    st="$(last_departed "$repo")"
+    [ "$(jq -r '.status // empty' <<<"$st")" != revert-failed ] ||
+      why="$why. Check production again with hopper train depart $repo --train $(jq -r .id <<<"$st")"
+    decision stopped "$why" "" "$id" ""
     return
   fi
   s="$GATE_SETTINGS"
@@ -1236,7 +1613,12 @@ train_next_json() { # owner/repo
     if [ -n "$(jq -r '.review_id // empty' <<<"$st")" ] && ! review_done "$repo" "$st"; then
       decision review "train $id needs its rex-pair review" "" "$id" "$st"
     elif [ "$wopen" = true ] && [ "$today" -lt "$budget" ]; then
-      decision depart "train $id is assembled and reviewed" "" "$id" "$st"
+      t="$(awake_problem)"
+      if [ -n "$t" ]; then
+        decision wait "train $id waits: $t" "$((now_s + 300))" "$id" "$st"
+      else
+        decision depart "train $id is assembled and reviewed" "" "$id" "$st"
+      fi
     else
       t="$(later)"
       decision wait "train $id waits: $(window_or_budget)" "$t" "$id" "$st"

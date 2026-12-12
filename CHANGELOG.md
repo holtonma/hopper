@@ -47,6 +47,14 @@
     conflict with the default branch, even when none is ready.
   - A reverted train's issues are reopened, so lanes can take them again.
   - `train next` looks again in 3 minutes while a car's CI is running (`pending_ci`).
+- Release trains and a Mac that sleeps (#36):
+  - When the deploy or rollback command fails, `train depart` first checks the workflow runs and
+    `version_url`, and reverts only when the deploy really failed.
+  - Waits try again after network errors, and time spent asleep doesn't count.
+  - `train depart` keeps the Mac awake. `train next` waits, and `depart` refuses to merge, on
+    battery power or with the lid closed and no display connected.
+  - `train depart --train ID` checks a `revert-failed` train again; `--revert` merges its revert
+    PR and `--redeploy` deploys it again.
 - `hopper COMMAND --help` for an unknown command exits 2 instead of printing the full usage.
 - `hopper queue add --front REF...` puts items first in the queue (#17).
 - Lane selection (#21): `hopper lane next OWNER/REPO [--claim]` picks a lane's next item

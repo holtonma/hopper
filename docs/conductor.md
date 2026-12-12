@@ -93,7 +93,7 @@ default branch, never from a working tree, so a car can't change the rules it is
 | `notify.push` | push notifications for this repo's events (default true); `email_fallback` is reserved |
 | `deploy.on_merge` | optional: a workflow file (`deploy.yml`) that deploys by itself when the merge lands; depart waits for its run of the merge commit instead of running `deploy.command` |
 | `deploy.rollback` | optional: the command that deploys an earlier commit, with `{sha}` in its words. Without it, `deploy.command` is used when it has `{sha}` |
-| `deploy.timeout_minutes` | optional, 1 to 180 (default 30): how long a deploy may take, and the wait for `version_url` after a rollback or a deployed revert |
+| `deploy.timeout_minutes` | optional, 1 to 180 (default 30): how long a deploy may take, and the wait for `version_url` after a rollback or a deployed revert. Time the machine spends asleep doesn't count, here or in `ci.timeout_minutes` |
 | `deploy.verify.grace_minutes` | optional, 1 to 180 (default 3): how long `version_url` may lag once the deploy has finished (caches, the CDN) before the train fails. A `deploy.command` that only *starts* a deploy finishes at once: use `deploy.on_merge`, or a grace as long as the deploy |
 | `ci.timeout_minutes` | optional, 1 to 240 (default 60): the wait for a release PR's required checks |
 | `trains.review` | optional (default true): review each train with rex-pair before it departs |
@@ -407,6 +407,10 @@ One action, decided in this order:
    work out whether it merges, the wait is at most 3 minutes, since no event says when that
    ends; `pending_ci` lists those PRs.
 
+On a Mac, an assembled and reviewed train also **waits** while the Mac could sleep during the
+deploy: on battery power, or with its lid closed and no display connected. The reason says what
+to do; look again in 5 minutes.
+
 A `wait` carries `until`, the epoch time to look again (the next window opening, the timer,
 or local midnight's first opening when the budget is spent).
 
@@ -466,12 +470,41 @@ moved on but still contains the train, depart deploys the newer head (or waits f
 try. `hopper train status` says `don't merge by hand now` while a train is merging, deploying,
 verifying or reverting.
 
+**A failed command isn't a failed deploy.** The command may only have lost sight of the deploy
+(the Mac slept, the network dropped). So when `deploy.command` or the rollback command fails,
+depart looks at what really happened before it acts. It reads the repo's workflow runs (those of
+the train's commit, and those on the default branch since the command started; never scheduled or
+PR runs) and waits while one is unfinished, up to `timeout_minutes`. Then `version_url` must show
+the commit within `grace_minutes`. A failed run counts as proof only when the command is `gh
+workflow run FILE` and the run is FILE's; after a script, only production decides. So a deploy
+that really failed is rolled back after the grace, not at once.
+
+**Keeping the Mac awake.** depart runs `caffeinate` while it works, and won't merge a train while
+the Mac could sleep anyway (see `train next`). A train that has merged always goes on. Waits try
+again after network errors, with longer pauses, and don't count time spent asleep.
+
 **When deploy or verify fails**, depart reverts on its own, with no one present:
 `hopper train stop` for the repo, the rollback deploy of the commit before the train
 (checked on `version_url`), a revert PR merged once its CI is green (with no rollback, the
 revert is deployed instead), and the cars sent back. The event is `reverted` when
 production is shown back on a good commit, else `revert-failed`: the owner must act. Only
 the owner restarts departures, with `hopper train start`.
+
+**Finishing a failed train.** These work on the last train that left:
+
+- `hopper train depart OWNER/REPO --train ID` on a `revert-failed` train checks production
+  again, and deploys nothing. If the rollback worked after all, the train becomes `reverted`.
+- `... --train ID --revert` makes (or finds) the revert PR and merges it once its CI is green. It
+  rolls back first if production isn't on a good commit. Like every revert, it exits 1 and leaves
+  departures stopped.
+- `... --train ID --redeploy` puts the train back: it runs `deploy.command`, verifies and ships
+  as usual, and closes the revert PR. The owner runs `hopper train start` first. It doesn't work
+  once the revert is merged. Its cars went back to their lanes when the train failed, so check
+  that no lane is redoing them.
+
+All three refuse while a workflow run that could be deploying is unfinished, or when the runs
+can't be read: an old rollback would change production afterwards. Hopper can't see deploys
+outside GitHub Actions; make sure those have ended.
 
 ### Handing cars back to lanes
 
