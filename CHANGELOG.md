@@ -59,7 +59,9 @@
 - `hopper queue add --front REF...` puts items first in the queue (#17).
 - For contributors: `map/`, a Go module that will become `hopper map` (it only prints its
   version so far). `make check` runs its checks through `make test-map` when Go is installed,
-  and a `go` CI job runs them on macOS and Linux (#37).
+  and a `go` CI job runs them on macOS and Linux (#37). The checks are gofmt, `go vet`, race
+  tests, staticcheck, govulncheck and a test that keeps the module free of dependencies, and
+  the module needs Go 1.27.5, which Go 1.21 or later downloads by itself (#55).
 - Lane selection (#21): `hopper lane next OWNER/REPO [--claim]` picks a lane's next item
   (bumped cars, the queue, `ready-for-claude`, then priority; skips `needs-owner`,
   `owner-task`, `store-release`, `wontfix` and anything not in Todo), with its Duet prep,
