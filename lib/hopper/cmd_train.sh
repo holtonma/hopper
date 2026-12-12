@@ -330,6 +330,11 @@ window_state() { # SETTINGS-JSON EPOCH
       end' <<<"$1"
 }
 
+# window_state's text as {open, reason}.
+window_json() { # STATE
+  jq -nc --arg w "$1" '{open: ($w == "open"), reason: (if $w == "open" then null else ($w | sub("^closed: "; "")) end)}'
+}
+
 cmd_train_window() {
   local file="" at="" text errs
   while [ $# -gt 0 ]; do
@@ -687,7 +692,7 @@ train_gate() { # owner/repo
   if [ -z "$errs" ]; then
     local w
     w="$(window_state "$SETTINGS_TEXT" "$(date +%s)")" || w="closed: couldn't work out the deploy window"
-    window="$(jq -nc --arg w "$w" '{open: ($w == "open"), reason: (if $w == "open" then null else ($w | sub("^closed: "; "")) end)}')"
+    window="$(window_json "$w")"
     [ "$w" = open ] || addp "window ${w}"
   fi
 

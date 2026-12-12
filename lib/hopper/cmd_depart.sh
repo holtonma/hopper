@@ -1837,6 +1837,16 @@ decision() { # ACTION REASON UNTIL TRAIN STATE
 
 # ---- status, report, abandon, budget, bump --------------------------------------------------
 
+# The enabled repos (owner/repo, lower-case), one per line.
+enabled_repos() {
+  local f
+  for f in "$(trains_dir)"/*/*/enabled; do
+    [ -f "$f" ] || continue
+    f="${f%/enabled}"
+    printf '%s\n' "${f#"$(trains_dir)/"}"
+  done
+}
+
 cmd_train_status() {
   local repo="" all=false json=false
   while [ $# -gt 0 ]; do
@@ -1858,15 +1868,11 @@ cmd_train_status() {
         ;;
     esac
   done
-  local repos="" f cur
+  local repos="" cur
   if [ -n "$repo" ]; then
     repos="$repo"
   elif [ "$all" = true ] || ! cur="$(origin_repo "$(git config --get remote.origin.url 2>/dev/null)")"; then
-    for f in "$(trains_dir)"/*/*/enabled; do
-      [ -f "$f" ] || continue
-      f="${f%/enabled}"
-      repos="$repos${repos:+$'\n'}${f#"$(trains_dir)/"}"
-    done
+    repos="$(enabled_repos)"
   else
     repos="$(lower "$cur")"
   fi
@@ -1891,13 +1897,16 @@ cmd_train_status() {
   fi
 }
 
-# One repo's status from local state only (never gh).
+# One repo's status from local state only (never gh). The window is the one now, by the cached
+# settings, as are today and budget. When the last check found the settings broken, the cached
+# ones are out of date, so that check's (closed) window stands.
 repo_status_json() { # owner/repo
-  local r="$1" d stopped check s id open="null" last="null" today=null budget=null st
+  local r="$1" d stopped check s id open="null" last="null" today=null budget=null window st w
   d="$(repo_dir "$r")"
   stopped="$(stop_json "$r")"
   check="$(cat "$d/last-check.json" 2>/dev/null)" || check=null
-  jq -e . >/dev/null 2>&1 <<<"$check" || check=null
+  jq -e 'type == "object"' >/dev/null 2>&1 <<<"$check" || check=null
+  window="$(jq -c 'if . then .window else null end' <<<"$check")"
   s="$(cat "$d/settings.json" 2>/dev/null)" || s=""
   id="$(open_train "$r")"
   if [ -n "$id" ]; then
@@ -1912,12 +1921,15 @@ repo_status_json() { # owner/repo
   if [ -n "$s" ] && jq -e .windows.timezone >/dev/null 2>&1 <<<"$s"; then
     today="$(trains_today "$r" "$s")"
     budget="$(budget_today "$r" "$s")"
+    if jq -e '(.settings_errors // []) | length == 0' >/dev/null <<<"$check"; then
+      w="$(window_state "$s" "$(now)" 2>/dev/null)" || w="closed: couldn't work out the deploy window"
+      window="$(window_json "$w")"
+    fi
   fi
   jq -n --arg r "$r" --argjson en "$([ -f "$d/enabled" ] && echo true || echo false)" \
     --argjson stopped "$stopped" --argjson check "$check" --argjson open "$open" --argjson last "$last" \
-    --argjson today "$today" --argjson budget "$budget" '
-    {repo: $r, enabled: $en, stopped: $stopped,
-     window: (if $check then $check.window else null end),
+    --argjson today "$today" --argjson budget "$budget" --argjson window "$window" '
+    {repo: $r, enabled: $en, stopped: $stopped, window: $window,
      ready: (if $check then $check.ready else null end),
      checked_at: (if $check then $check.checked_at else null end),
      open_train: $open, last_train: $last, today: $today, budget: $budget}'

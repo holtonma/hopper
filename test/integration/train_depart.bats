@@ -760,6 +760,25 @@ next_action() {
   assert_output --partial "o/app: running, window open, 2 ready, train $(train_id) assembled, 0/10 today"
 }
 
+@test "status: the window is the one now, not the last check's; broken settings keep it closed" {
+  cars_ab
+  assemble
+  local d="$STATE/o/app" open
+  open="$(cat "$d/settings.json")"
+  jq -c '.windows.blackouts = [{"from": "2020-01-01T00:00", "to": "2099-01-01T00:00"}]' \
+    <<<"$open" >"$d/settings.json"
+  assert_equal "$(jq .window.open "$d/last-check.json")" true
+  run "$HOPPER" train status o/app
+  assert_output --partial "window closed"
+  printf '%s\n' "$open" >"$d/settings.json"
+  run "$HOPPER" train status o/app
+  assert_output --partial "window open"
+  printf '%s\n' '{"window": {"open": false, "reason": "settings not read"}, "settings_errors": ["bad"], "ready": 0, "cars": []}' \
+    >"$d/last-check.json"
+  run "$HOPPER" train status o/app
+  assert_output --partial "window closed"
+}
+
 # ---- audit 1 regressions ---------------------------------------------------------------
 
 @test "depart: a plain deploy command runs from the merge commit (audit 1)" {
