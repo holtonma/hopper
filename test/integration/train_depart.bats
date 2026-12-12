@@ -1012,6 +1012,27 @@ assert_release_clone() {
   still_worktree
 }
 
+@test "release folder: migrating never overwrites an ignored file that origin now tracks (#28 audit)" {
+  old_worktree
+  local wt="$HOME/git/app-train"
+  printf 'local.env\n' >>"$HOME/git/app/.git/info/exclude"
+  echo precious >"$wt/local.env"
+  main_gets local.env template
+  release_folder
+  assert_failure 1
+  [[ "$stderr" == *"move that file away"* ]] || false
+  assert_equal "$(cat "$wt/local.env")" precious
+  [ -f "$wt/.git" ] || false
+  assert_equal "$(git -C "$wt" rev-parse HEAD)" "$BASE"
+  assert_equal "$(worktree_entries)" 2
+  run ! compgen -G "$HOME/git/app-train.??????"
+  mv "$wt/local.env" "$HOME/kept"
+  release_folder
+  assert_success
+  assert_release_clone
+  assert_equal "$(cat "$wt/local.env")" template
+}
+
 @test "release folder: with an open train, a worktree is left as it is" {
   cars_ab
   assemble

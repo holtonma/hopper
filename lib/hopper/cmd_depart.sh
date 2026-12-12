@@ -420,9 +420,16 @@ migrate_release_folder() { # CHECKOUT WT
   no_prompt_env "$co"
   if ! def="$(default_branch "$tmp/clone")" ||
     ! h="$(git -C "$tmp/clone" rev-parse -q --verify "refs/remotes/origin/$def^{commit}")" ||
-    ! env "${fetch_env[@]}" git -C "$co" fetch -q origin "$def" >/dev/null 2>&1 ||
-    ! git -C "$wt" switch -q --detach "$h" >/dev/null 2>&1 ||
-    ! git -C "$tmp/clone" update-ref --no-deref HEAD "$h" >/dev/null 2>&1 ||
+    ! env "${fetch_env[@]}" git -C "$co" fetch -q origin "$def" >/dev/null 2>&1; then
+    rm -rf "$tmp"
+    die "couldn't fetch $def to turn the worktree $wt into a clone; it is still a worktree. Try again."
+  fi
+  # Never over an ignored file: git would replace it without a word when H has that path.
+  if ! git -C "$wt" switch -q --no-overwrite-ignore --detach "$h" >/dev/null 2>&1; then
+    rm -rf "$tmp"
+    die "couldn't move the release folder $wt to origin/$def; nothing in it changed. If git switch --no-overwrite-ignore --detach ${h:0:12} there names an ignored file, move that file away, then try again."
+  fi
+  if ! git -C "$tmp/clone" update-ref --no-deref HEAD "$h" >/dev/null 2>&1 ||
     ! git -C "$tmp/clone" read-tree "$h" >/dev/null 2>&1 ||
     ! dirty="$(git --git-dir="$tmp/clone/.git" --work-tree="$wt" status --porcelain 2>/dev/null)"; then
     rm -rf "$tmp"
