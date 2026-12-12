@@ -1,0 +1,31 @@
+#!/bin/bash
+# build-site SHA DIR: write the GitHub Pages site for commit SHA into the new folder DIR.
+# `version` is the commit, `health` is ok; release trains check both after a deploy.
+set -eu
+
+sha="${1:-}"
+dir="${2:-}"
+if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]] || [ -z "$dir" ]; then
+  echo "usage: build-site FULL-COMMIT-SHA DIR" >&2
+  exit 2
+fi
+if [ -e "$dir" ]; then
+  echo "build-site: $dir already exists; remove it or name another folder." >&2
+  exit 1
+fi
+
+mkdir -p "$dir"
+printf '%s\n' "$sha" >"$dir/version"
+echo ok >"$dir/health"
+cat >"$dir/index.html" <<HTML
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>hopper</title>
+<h1>hopper</h1>
+<p>A queue of GitHub issues for Claude Code, and the release trains that ship them.</p>
+<p><a href="https://github.com/holtonma/hopper">Source and docs on GitHub</a></p>
+<p>Live commit: <code>$sha</code></p>
+</html>
+HTML

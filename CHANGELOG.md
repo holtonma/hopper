@@ -62,6 +62,8 @@
 - `hopper shipped REF [--commit SHA] [--comment TEXT]`: it's live. Done, off the queue,
   "Shipped in SHA" on the issue, issue closed. Each step is skipped when already done, so
   it is safe to run again (#10).
+- hopper ships through its own release trains: `.hopper/conductor.json`, and a small GitHub
+  Pages site (`/version`, `/health`) that the trains check after each deploy.
 
 ### Fixed
 
