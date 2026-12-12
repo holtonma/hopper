@@ -965,6 +965,64 @@ EOF
   assert_equal "$(state | jq -r .live)" "$(cat "$HOME/hand")"
 }
 
+# The train's commit goes live but unhealthy, its deploy fails, and someone has merged by hand.
+# The newer commit's deploy works, and shows (healthy) a minute after it finished.
+unhealthy_then_newer() {
+  export -f main_gets
+  cat >"$HOME/bin/deploy" <<'EOF'
+#!/bin/bash
+echo "$1" >>"$HOME/site/tried"
+if [ -f "$HOME/hand" ]; then
+  echo "$1" >"$HOME/site/next"
+  echo $(($(cat "$HOME/slept") + 60)) >"$HOME/site/next-at"
+  exit 0
+fi
+main_gets d.txt hand >"$HOME/hand"
+echo "$1" >"$HOME/site/version"
+echo 500 >"$HOME/site/health"
+exit 1
+EOF
+  mv "$HOME/bin/curl" "$HOME/bin/curl-now"
+  cat >"$HOME/bin/curl" <<'EOF'
+#!/bin/bash
+if [ -f "$HOME/site/next-at" ] && [ "$(cat "$HOME/slept")" -ge "$(cat "$HOME/site/next-at")" ]; then
+  cp "$HOME/site/next" "$HOME/site/version"
+  echo 200 >"$HOME/site/health"
+fi
+exec "$HOME/bin/curl-now" "$@"
+EOF
+  chmod +x "$HOME/bin/curl"
+}
+
+@test "depart: the newer head is what gets verified, not the superseded commit still live (audit 1, #29)" {
+  cars_ab
+  fake_clock
+  unhealthy_then_newer
+  assemble
+  depart
+  assert_success
+  assert_equal "$(state | jq -r '[.status, .live] | join(" ")')" "shipped $(cat "$HOME/hand")"
+  [ ! -f "$STATE/o/app/stop" ] || false
+}
+
+@test "depart: interrupted while deploying the newer head, it deploys that, whatever is live (audit 1, #29)" {
+  cars_ab
+  fake_clock
+  unhealthy_then_newer
+  assemble
+  bash "$MOCK_GH_DIR/pr-merge.sh" pr merge 900 -R o/app --merge --match-head-commit "$(state | jq -r .release.head)"
+  local f m n
+  m="$(cat "$HOME/prs/900.merged")"
+  "$HOME/bin/deploy" "$m" || true # the failed deploy of the merge, and the hand merge
+  n="$(cat "$HOME/hand")"
+  f="$STATE/o/app/runs/$(train_id)/state.json"
+  jq --arg m "$m" --arg n "$n" '.phase = "deploy" | .merge = $m | .before = .base | .deploying = $n' "$f" >"$f.x" && mv "$f.x" "$f"
+  depart
+  assert_success
+  assert_equal "$(paste -sd, - <"$HOME/site/tried")" "$m,$n"
+  assert_equal "$(state | jq -r .live)" "$n"
+}
+
 @test "depart: with on_merge, a cancelled run is followed to the newer head's run (#29)" {
   cars_ab
   export -f main_gets

@@ -950,7 +950,7 @@ depart_deploy_verify() { # owner/repo ID
   deployed="$(jq -r '.deployed // false' <<<"$st")"
   target="$(jq -r '.deploying // .merge' <<<"$st")" # a newer head, if an earlier run got that far
   if [ "$deployed" != true ] && [ "$(jq -r .phase <<<"$st")" = deploy ] &&
-    wait_live "$(jq -r .deploy.verify.version_url <<<"$s")" "$m" 0 "$def" "$wt"; then
+    wait_live "$(jq -r .deploy.verify.version_url <<<"$s")" "$target" 0 "$def" "$wt"; then
     deployed=true # an interrupted deploy that finished
     state_edit "$repo" "$id" '.deployed = true'
   fi
@@ -963,7 +963,7 @@ depart_deploy_verify() { # owner/repo ID
       state_edit "$repo" "$id" '.deployed = true'
     fi
     state_phase "$repo" "$id" verify
-    ! verify_sha "$s" "$m" "$def" "$wt" || break
+    ! verify_sha "$s" "$target" "$def" "$wt" || break # the commit deployed, not the merge
     # A deploy that stepped aside for a newer push can also finish without an error.
     if [ "$VERSION_MISSING" = true ] && head="$(newer_head "$repo" "$def" "$target" "$wt")"; then
       say "${target:0:7} never went live, but $def has moved on to ${head:0:7}; deploying that"
