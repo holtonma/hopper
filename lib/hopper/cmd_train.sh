@@ -440,6 +440,16 @@ cmd_train_switch() { # enable|disable|stop|start ARGS...
       d="$(repo_dir "$repo")"
       printf '%s\n' "$def" | publish "$d/enabled" || die "can't write $d/enabled"
       say "enabled $repo (default branch $def)"
+      # Where its trains will be built, so a wrong checkout is noticed now.
+      local co why
+      if co="$(find_checkout "$repo" 2>/dev/null)"; then
+        say "checkout: $co"
+        say "release folder: $co-train"
+        why="$(release_folder_problem "$(lower "$repo")" "$co")"
+        [ -z "$why" ] || printf 'hopper: %s\n' "$why" >&2
+      else
+        say "no local checkout found: clone $repo, or set checkout.$repo=<dir> in $(config_file), before its first train."
+      fi
       ;;
     disable)
       d="$(repo_dir "$repo")"

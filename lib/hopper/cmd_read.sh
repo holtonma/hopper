@@ -259,8 +259,9 @@ is_main_checkout() { # DIR
   [ "$git_dir" = "$common" ]
 }
 
-# The absolute path of a local checkout of owner/repo, or exit 3. A main checkout wins over
-# a linked worktree of the same repo; within each kind, the first in scan order wins.
+# The absolute path of a local checkout of owner/repo, or exit 3. Of several main checkouts,
+# one named like the repo wins, else the first in scan order (app-lane1 sorts before app); a
+# linked worktree is used only when there is no main checkout. Never a release folder.
 cmd_where() {
   [ $# -eq 1 ] || usage_error "where takes one issue ref or owner/repo (see hopper where --help)"
   local repo
@@ -278,8 +279,8 @@ cmd_where() {
 # with || exit $?.
 find_checkout() { # REPO
   local LC_ALL=C # bytewise glob order, whatever the user's locale
-  local repo="$1" override root d url found worktree=""
-  override="$(config_get "checkout.$repo" || true)"
+  local repo="$1" override root d url found first="" worktree=""
+  override="$(checkout_override "$repo" || true)"
   if [ -n "$override" ]; then
     override="$(expand_tilde "$override")"
     [ -d "$override" ] || die "the checkout set for $repo in $(config_file) doesn't exist: $override"
@@ -293,13 +294,23 @@ find_checkout() { # REPO
       url="$(git -C "$d" remote get-url origin 2>/dev/null)" || continue
       found="$(origin_repo "$url")" || continue
       [ "$(lower "$found")" = "$(lower "$repo")" ] || continue
+      # A clone hopper made for release trains isn't anyone's checkout.
+      [ "$(git -C "$d" config --local --get hopper.releaseFolder 2>/dev/null)" != true ] || continue
       if is_main_checkout "$d"; then
-        (cd -P "$d" && pwd -P)
-        return 0
+        if [ "$(lower "$(basename "$d")")" = "$(lower "${repo##*/}")" ]; then
+          (cd -P "$d" && pwd -P)
+          return 0
+        fi
+        [ -n "$first" ] || first="$(cd -P "$d" && pwd -P)"
+        continue
       fi
       [ -n "$worktree" ] || worktree="$(cd -P "$d" && pwd -P)"
     done
   done < <(config_roots)
+  if [ -n "$first" ]; then
+    printf '%s\n' "$first"
+    return 0
+  fi
   if [ -n "$worktree" ]; then
     printf 'hopper: no main checkout of %s found; using the worktree at %s\n' "$repo" "$worktree" >&2
     printf '%s\n' "$worktree"
