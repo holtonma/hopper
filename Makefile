@@ -5,7 +5,7 @@ SHELL := /bin/bash
 BATS := .deps/bats-core/bin/bats
 BATS_FLAGS ?= --print-output-on-failure
 
-.PHONY: help deps hooks lint test test-unit test-integration check clean
+.PHONY: help deps hooks lint test test-unit test-integration test-map check clean
 
 help: ## Show this help.
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-18s %s\n", $$1, $$2}'
@@ -32,7 +32,14 @@ test-integration: $(BATS) ## Integration tests (mock gh).
 test: $(BATS) ## All tests.
 	@$(BATS) $(BATS_FLAGS) -r test
 
-check: lint test ## Everything CI runs, locally.
+test-map: ## go vet and go test in map/ (skipped without Go).
+	@if command -v go >/dev/null 2>&1; then \
+	  cd map && go vet ./... && go test ./...; \
+	else \
+	  echo 'test-map: Go is not installed; skipping the checks in map/ (CI runs them).'; \
+	fi
+
+check: lint test test-map ## Everything CI runs, locally.
 
 clean: ## Remove fetched dependencies and scratch output.
 	@rm -rf .deps .tmp

@@ -51,6 +51,28 @@ jobs:
       - run: make deps
       - run: make test
 
+  go:
+    name: go (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: map
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Installs the minimum version map/go.mod names, so that version is the one tested.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: map/go.mod
+          cache: false # no dependencies to cache
+      - run: go vet ./...
+      - run: go test ./...
+
   secrets:
     # Scans every commit on every ref, not just the pushed range, so a secret added and
     # later removed is still caught.
