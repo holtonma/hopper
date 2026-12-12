@@ -1,15 +1,30 @@
 # hopper map
 
-`hopper map` will be a live, read-only picture of every repo's hopper and release trains. So
-far it has its data: `hopper map --json` prints one JSON document, a snapshot of every repo.
+`hopper map` is a live, read-only picture of every repo's hopper and release trains, on this
+machine. For now it is a plain page of text; the drawn transit map comes next.
 
 ```sh
-hopper map --json                # every repo
-hopper map --json --repo o/app   # just one
+hopper map                       # build and start it, and open http://127.0.0.1:7811/
+hopper map --port 8080 --no-open # another port, and no browser
+```
+
+It runs until Ctrl-C. It needs Go the first time, and again after `map/` changed, to build its
+server into hopper's state folder (`~/.local/state/hopper/map/`). `hopper doctor` says whether it
+can run. The page says how old its data is, and turns amber with the reason when a refresh or the
+last board read failed. The server is described in [map/README.md](../map/README.md).
+
+## The snapshot
+
+`hopper map --json` prints what the map draws: one JSON document, a snapshot of every repo.
+
+```sh
+hopper map --json                    # every repo
+hopper map --json --repo o/app       # just one
+hopper map --json --board-max-age 60 # ask GitHub for the board at most once a minute
 ```
 
 It reads the board once and otherwise only local train state (see
-[conductor.md](conductor.md)), and it writes nothing. Without `--json` it exits 2 for now.
+[conductor.md](conductor.md)), and it writes nothing, except with `--board-max-age`.
 
 ```json
 {"v": 1, "generated_at": "2026-12-12T03:55:00Z",
@@ -49,6 +64,33 @@ gives one entry, even for a repo hopper knows nothing about.
 | `train` | the open train: its phase, its cars' PR numbers and its release PR. Null when there is none |
 | `last_train` | the latest finished train: `shipped`, `reverted`, `abandoned`, or `revert-failed` (production may be broken, and the owner must act). Null when there is none |
 | `destination` | where the repo deploys, from its settings. `host` is null when the URL has none, and `commit` is always null here. Null when no settings are known |
+
+### `--board-max-age SECS`
+
+The map asks for a snapshot every few seconds, and each board read costs API budget that the lanes
+and conductors share. With this option hopper keeps the board in
+`~/.local/state/hopper/map/board.json` (readable only by you) and asks GitHub again only when the
+last try is more than SECS old. A failed read counts as a try, and the last good board is used, so
+a GitHub that fails isn't asked more often. Train state is always read fresh. The snapshot then
+has one more field: `"board": {"read_at": "2026-12-12T03:55:00Z", "error": null}`, where `error`
+says why the last read failed. With no good board yet, the command fails.
+
+### What the server adds
+
+`/snapshot.json` is the same document with:
+
+- `destination.commit`: the commit the live site's `version_url` names, asked at most once a
+  minute. It is the first whole 40-character commit on that page, else the first shorter one that
+  has both letters and digits and no `-` beside it, so a date or a part of a UUID isn't taken for
+  one (nor is the short commit in `main-abc1234`). Null when there is none or the site doesn't
+  answer within 5 seconds.
+- `age_seconds`, `stale` and `error`: how old the snapshot is, and whether and why the last refresh
+  failed. The last good one is served until a refresh works.
+
+A `gh` that hangs instead of failing holds up the whole refresh: after 60 seconds it is stopped, and
+the map shows the last snapshot as stale.
+
+### Limits
 
 Comments aren't read, so `hopper.next` can't tell a bumped car (`why` is never `bump`). A bump
 puts the car first in the queue, but if the queue is edited after that, `hopper lane next` still

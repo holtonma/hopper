@@ -227,6 +227,19 @@ govulncheck ./..."
   assert_output --partial 'loading packages: broken'
 }
 
+@test "test-map: govulncheck finds the Go that map/ uses first on PATH, not an older one (#39)" {
+  fake_go
+  run make_map test-map
+  assert_success
+  local tool="$REPO/.deps/go/go9.8.7/govulncheck@v1.11.0/govulncheck"
+  [ -x "$tool" ] || false
+  # shellcheck disable=SC2016 # for the script to expand
+  printf '#!/bin/bash\nprintf "%%s" "$PATH" >"%s"\n' "$BATS_TEST_TMPDIR/path" >"$tool"
+  run make_map test-map
+  assert_success
+  [[ "$(cat "$BATS_TEST_TMPDIR/path")" == "$BATS_TEST_TMPDIR/goroot/bin:"* ]] || false
+}
+
 @test "test-map: a known hole fails, and says how to fix one in the standard library" {
   fake_go
   broken 'govulncheck ./...' 3 'Vulnerability #1: GO-2026-0001'

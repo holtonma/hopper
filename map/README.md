@@ -1,11 +1,39 @@
 # hopper map
 
-This folder will hold the server behind `hopper map`, a live, read-only map of every repo's
-hopper and release trains. For now it's a skeleton that prints its version. It's its own Go
-module, standard library only. Build it with `go build -C map` from the repo root, or
-`go build` in this folder; both write the binary to `map/map`, which git ignores.
+This folder holds the server behind `hopper map`, a live, read-only map of every repo's hopper and
+release trains. It's its own Go module, standard library only, and one binary: the page is
+embedded. `hopper map` builds and starts it; see [docs/map.md](../docs/map.md) for that and for the
+snapshot's format.
 
-The data it will draw is what `hopper map --json` prints; see [docs/map.md](../docs/map.md).
+To work on it without touching the real board, start it with any script that answers like hopper:
+
+```sh
+go run . --hopper /full/path/to/a/script --port 7899
+```
+
+## What it serves
+
+Only on 127.0.0.1, and only GET and HEAD.
+
+| Route | What |
+|---|---|
+| `/`, `/map.css`, `/map.js` | the page |
+| `/snapshot.json` | `hopper map --json` with the live commits, refreshed when it is asked for and 5 seconds have passed. 502 and `{"error": ...}` when there has been none yet |
+| `/events.json` | `{"end": 153, "events": [...], "reset": false}`: the newest 50 events, oldest first |
+| `/events.json?since=N` | the events after line N; ask again with `since` set to the last `end`. When the log is shorter than N, the newest 50 and `"reset": true` |
+
+## Rules it keeps
+
+- It changes nothing. `internal/hopper` is the only package that starts a process, and it can run
+  only `hopper map --json --board-max-age 60`, `hopper events --json --since N` and `hopper events
+  --end`. Tests (`readonly_test.go` and the package's own) fail on anything else. A new command
+  must be read-only, and goes into both the package and its test.
+- When the map stops, or a command takes too long, the command's whole process group is killed, so
+  no `gh` is left running.
+- The snapshot can hold titles of private issues. So a request must name this machine in its Host
+  header (or any web page could read the map through DNS rebinding), and the page may load and
+  send nothing elsewhere. Both are in `secure` in `internal/server`.
+- Text from the board and the events log is data: the page sets it with `textContent`.
 
 ## Go version
 

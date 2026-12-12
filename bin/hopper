@@ -140,8 +140,12 @@ Usage:
                                                 the next item for a lane: bumped cars, the
                                                 queue, ready-for-claude, then priority; --claim
                                                 claims it under a lock so lanes never collide
-  hopper map --json [--repo O/R]                a snapshot of every repo's hopper and trains as
-                                                one JSON document (see docs/map.md)
+  hopper map [--port N] [--no-open]             the live map in your browser, on this machine
+                                                only (needs Go; port 7811 unless --port)
+  hopper map --json [--repo O/R] [--board-max-age SECS]
+                                                a snapshot of every repo's hopper and trains as
+                                                one JSON document (see docs/map.md), with a board
+                                                read from GitHub at most once every SECS
 
   hopper --version | --help | COMMAND --help
 

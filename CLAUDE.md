@@ -40,7 +40,7 @@ pushed commit is published.
 - One package runs outside commands. It takes an argument list, never a shell string, and
   always a context with a timeout.
 - The map is read-only. The only commands it may run are `hopper map --json` and
-  `hopper events`, and a test must prove it (it comes with the code that runs them, #39).
+  `hopper events`, and tests prove it (`map/readonly_test.go` and `map/internal/hopper`).
 - Every wait can be cancelled through its context. Code that depends on the time takes a
   clock, so tests don't sleep.
 - No ignored errors. Messages are one plain sentence that says what to do next.
