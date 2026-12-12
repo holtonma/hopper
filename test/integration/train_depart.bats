@@ -1012,6 +1012,52 @@ assert_release_clone() {
   still_worktree
 }
 
+@test "release folder: made from a partial clone, and whatever the default remote name (#28 audit)" {
+  local co="$HOME/git/app"
+  git -C "$HOME/origin.git" config uploadpack.allowFilter true
+  rm -rf "$co"
+  git clone -q --no-checkout --filter=blob:none "file://$HOME/origin.git" "$co"
+  git -C "$co" remote set-url origin git@github.com:o/app.git
+  git -C "$co" config "url.file://$HOME/origin.git.insteadOf" git@github.com:o/app.git
+  git config --global clone.defaultRemoteName upstream
+  release_folder
+  assert_success
+  assert_release_clone
+  assert_equal "$(git -C "$HOME/git/app-train" remote)" origin
+}
+
+@test "release folder: a symlink to one is the same folder for the next train (#28 audit)" {
+  release_folder
+  mkdir "$HOME/big"
+  mv "$HOME/git/app-train" "$HOME/big/app-train"
+  ln -s "$HOME/big/app-train" "$HOME/git/app-train"
+  cars_ab
+  assemble
+  assert_success
+  "$HOPPER" train abandon o/app "$(train_id)"
+  release_folder
+  assert_success
+}
+
+@test "release folder: a worktree with a relative .git file leaves git's list too (#28 audit)" {
+  old_worktree
+  printf 'gitdir: ../app/.git/worktrees/app-train\n' >"$HOME/git/app-train/.git"
+  release_folder
+  assert_success
+  [[ "$stderr" != *"could not remove"* ]] || false
+  assert_release_clone
+}
+
+@test "release folder: a locked worktree becomes a clone, and hopper names the entry left over" {
+  old_worktree
+  git -C "$HOME/git/app" worktree lock "$HOME/git/app-train"
+  release_folder
+  assert_success
+  [ -d "$HOME/git/app-train/.git" ] || false
+  [[ "$stderr" == *"delete the folder "*"/app/.git/worktrees/app-train by hand"* ]] || false
+  [ -d "$HOME/git/app/.git/worktrees/app-train" ] || false
+}
+
 @test "release folder: migrating never overwrites an ignored file that origin now tracks (#28 audit)" {
   old_worktree
   local wt="$HOME/git/app-train"

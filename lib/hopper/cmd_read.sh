@@ -280,7 +280,7 @@ cmd_where() {
 find_checkout() { # REPO
   local LC_ALL=C # bytewise glob order, whatever the user's locale
   local repo="$1" override root d url found first="" worktree=""
-  override="$(config_get "checkout.$repo" || true)"
+  override="$(checkout_override "$repo" || true)"
   if [ -n "$override" ]; then
     override="$(expand_tilde "$override")"
     [ -d "$override" ] || die "the checkout set for $repo in $(config_file) doesn't exist: $override"

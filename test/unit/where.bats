@@ -96,6 +96,21 @@ real() { (cd -P "$1" && pwd -P); }
   assert_output "$(real "$HOME/git/app-lane1")"
 }
 
+@test "where: a checkout override matches the repo in any case (#28 audit)" {
+  mkrepo "$HOME/git/app" git@github.com:o/app.git
+  mkrepo "$HOME/git/mine" git@github.com:o/app.git
+  write_config "checkout.O/App=$HOME/git/mine"
+  local r
+  for r in o/app O/App; do
+    run "$HOPPER" where "$r"
+    assert_output "$(real "$HOME/git/mine")"
+  done
+  # Another repo's override isn't it.
+  write_config "checkout.o/app2=$HOME/git/mine"
+  run "$HOPPER" where o/app
+  assert_output "$(real "$HOME/git/app")"
+}
+
 @test "where: with no clone named like the repo, the first by name" {
   mkrepo "$HOME/git/app-two" git@github.com:o/app.git
   mkrepo "$HOME/git/app-one" git@github.com:o/app.git

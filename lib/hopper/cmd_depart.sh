@@ -348,7 +348,7 @@ release_folder_problem() { # owner/repo CHECKOUT
   done
   [ -n "$old" ] && [ -d "$old" ] || return 0
   old="$(cd -P "$old" && pwd -P)" || return 0
-  [ "$old" != "$2-train" ] || return 0
+  [ ! "$old" -ef "$2-train" ] || return 0 # the same folder, even through a symlink
   printf "%s's last train, %s, was built in %s, but this would build in %s. Set checkout.%s=%s in %s, or rename the old folder to change it for good." \
     "$1" "$last" "$old" "$2-train" "$1" "${old%-train}" "$(config_file)"
 }
@@ -371,8 +371,13 @@ clone_release() { # CHECKOUT DEST [GIT-CLONE-OPTION...]
   done < <(git -C "$co" config --local --includes -z --get-regexp \
     '^(url\..*\.(insteadof|pushinsteadof)|remote\.origin\.pushurl|core\.(sshcommand|excludesfile|attributesfile|autocrlf|eol)|user\.(name|email|signingkey)|commit\.gpgsign|gpg\.format)$' 2>/dev/null)
   no_prompt_env "$co"
-  if ! CLONE_ERROR="$(env "${fetch_env[@]}" git clone -q --reference-if-able "$co" --dissociate \
-    "${conf[@]}" "$@" -- "$url" "$dest" 2>&1 >/dev/null)"; then
+  conf+=(--origin origin) # whatever clone.defaultRemoteName says
+  # Borrowing the checkout's objects only saves time. When it lacks some (a partial clone), that
+  # fails, and a plain clone works.
+  if ! env "${fetch_env[@]}" git clone -q --reference-if-able "$co" --dissociate \
+    "${conf[@]}" "$@" -- "$url" "$dest" >/dev/null 2>&1 &&
+    ! { rm -rf "$dest" && CLONE_ERROR="$(env "${fetch_env[@]}" git clone -q \
+      "${conf[@]}" "$@" -- "$url" "$dest" 2>&1 >/dev/null)"; }; then
     CLONE_ERROR="$(grep -E '^(fatal|error):' <<<"$CLONE_ERROR" | head -n 1)"
     return 1
   fi
@@ -449,9 +454,10 @@ migrate_release_folder() { # CHECKOUT WT
     rm -rf "$tmp"
     die "couldn't move the clone into $wt; it is still a worktree."
   fi
+  printf 'gitdir: %s\n' "$git_dir" >"$tmp/old/.git" # absolute: a relative one is wrong here
   git -C "$co" worktree repair "$tmp/old" >/dev/null 2>&1 || true
   git -C "$co" worktree remove --force "$tmp/old" >/dev/null 2>&1 ||
-    printf 'hopper: %s is a clone now, but git still lists its old worktree; run git worktree prune in %s.\n' "$wt" "$co" >&2
+    printf 'hopper: %s is a clone now, but git could not remove its old worktree entry; delete the folder %s by hand.\n' "$wt" "$git_dir" >&2
   rm -rf "$tmp"
   printf 'hopper: the release folder %s is a clone now, not a worktree.\n' "$wt" >&2
 }

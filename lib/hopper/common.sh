@@ -149,6 +149,22 @@ config_get() { # KEY
   [ "$found" -eq 0 ] && printf '%s' "$val"
 }
 
+# The folder set with checkout.REPO=DIR, whatever case either is written in (GitHub ignores it);
+# the last one wins. Fails when there is none.
+checkout_override() { # owner/repo
+  local f line want val="" found=1
+  want="$(lower "checkout.$1")"
+  f="$(config_file)"
+  [ -f "$f" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in checkout.*=*) ;; *) continue ;; esac
+    [ "$(lower "${line%%=*}")" = "$want" ] || continue
+    val="${line#*=}"
+    found=0
+  done <"$f"
+  [ "$found" -eq 0 ] && printf '%s' "$val"
+}
+
 # Set KEY=VALUE in the config, replacing any KEY= lines and keeping the rest.
 config_set() { # KEY VALUE
   local f dir line out=""
