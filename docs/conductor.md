@@ -150,7 +150,8 @@ times, and the newest 100 are read.
 board inside it, claims the item (In progress, assigned to you, as `hopper claim`) and lets
 go. A second lane waits for the first (up to `HOPPER_LANE_LOCK_WAIT` seconds, default 60),
 then sees its claim and takes another item. A lock whose holder has died is taken over. The
-lock is per machine: run a repo's lanes on one machine. Nothing to take exits 3.
+lock is per machine: run a repo's lanes on one machine. Nothing to take exits 3. To see which
+lane held the lock when, set `HOPPER_LANE_TRACE` to a file: each step is appended to it.
 
 ## When a car is ready
 
