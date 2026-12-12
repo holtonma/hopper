@@ -90,6 +90,15 @@ function todoWords(todo) {
   ].join('; ');
 }
 
+// #12 for an item of this repo, else the whole ref.
+function shortRef(ref, repo) {
+  const [owner, number] = ref.split('#');
+  return sameRepo(owner, repo) ? `#${number}` : ref;
+}
+
+// What a held item waits for: other items, never the owner.
+const waitingWords = (item, repo) => `Waiting for ${item.for.map((ref) => shortRef(ref, repo)).join(', ')}`;
+
 // 14:05 today, Dec 11 14:05 on another day, and nothing for a time that can't be read.
 function clock(time, now) {
   const t = new Date(time);

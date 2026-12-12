@@ -485,6 +485,10 @@ depart() { run --separate-stderr "$HOPPER" train depart o/app; }
   jq -n '{outcome: "ok", verdict: "SHIP", plan_sha: "T"}' >"$d/round-1.status.json"
   jq -n --arg h "$head" --arg b "$BASE" '{outcome: "ok", verdict: "SHIP", head: $h, dirty: false, base_commit: $b, plan_sha: "T"}' \
     >"$d/diff-1.status.json"
+  # The main checkout doesn't have the release head: the review check reads the release folder.
+  run ! git -C "$HOME/git/app" cat-file -e "$head"
+  run "$HOPPER" train next o/app --json
+  assert_equal "$(jq -r .action <<<"$output")" depart
   depart
   assert_success
   assert_equal "$(state | jq -r .status)" shipped
@@ -702,6 +706,10 @@ next_action() {
   with_project '[{"id": "I1", "ref": "o/app#1", "status": "Done"}, {"id": "X", "ref": "o/web#1", "status": "Todo"}]'
   next_action
   [[ "$NA" == "done|"* ]] || false
+  # A waiting item comes back by itself, so there is work left (#74).
+  with_project '[{"id": "I5", "ref": "o/app#5", "status": "Todo", "blocked_by": [{"ref": "o/web#1"}]}]'
+  next_action
+  [[ "$NA" == "wait|"* ]] || false
 }
 
 @test "next: one car ready waits for the timer after a train today; a closed window waits for it" {
@@ -900,28 +908,268 @@ EOF
   run ! grep -qx 'arg=item=I3' "$MOCK_GH_LOG"
 }
 
-# ---- PR 2: the release worktree and the status line ------------------------------------
+# ---- the release folder (#28) -----------------------------------------------------------
 
-@test "worktree: made beside the checkout, then reused; a dirty one is refused" {
+worktree_entries() { git -C "$HOME/git/app" worktree list | wc -l | tr -d ' '; }
+inode() { find "$1" -maxdepth 0 -printf '%i' 2>/dev/null || stat -f %i "$1"; }
+release_folder() { run --separate-stderr "$HOPPER" train worktree o/app; }
+# The release folder as hopper made it before #28.
+old_worktree() { git -C "$HOME/git/app" worktree add -q --detach "$HOME/git/app-train"; }
+# app-train is a whole clone of its own, and nothing is left beside it.
+assert_release_clone() {
   local wt
+  wt="$(cd -P "$HOME/git/app-train" && pwd -P)"
+  [ -d "$wt/.git" ] || false
+  assert_equal "$(cd "$wt" && cd -P "$(git rev-parse --git-common-dir)" && pwd -P)" "$wt/.git"
+  [ ! -e "$wt/.git/objects/info/alternates" ] || false
+  git -C "$wt" fsck --connectivity-only
+  git -C "$wt" fetch -q origin # the checkout's local URL rewrite came along
+  assert_equal "$(git -C "$wt" status --porcelain)" ""
+  assert_equal "$(worktree_entries)" 1
+  run ! compgen -G "$HOME/git/app-train.??????"
+}
+
+@test "release folder: a clone beside the checkout, then reused; a dirty one is refused" {
+  local wt n
   wt="$(cd -P "$HOME/git" && pwd -P)/app-train"
-  run "$HOPPER" train worktree o/app
+  git -C "$HOME/git/app" config core.sshCommand 'ssh -i key=1'
+  git -C "$HOME/git/app" config user.email only@here
+  release_folder
   assert_success
   assert_output "$wt"
-  git -C "$HOME/git/app-train" rev-parse --git-dir >/dev/null
-  run "$HOPPER" train worktree o/app
+  assert_release_clone
+  assert_equal "$(git -C "$wt" config --local core.sshCommand)" 'ssh -i key=1'
+  assert_equal "$(git -C "$wt" config --local user.email)" only@here
+  n="$(inode "$wt")"
+  release_folder
   assert_success
-  : >"$HOME/git/app-train/junk"
-  run "$HOPPER" train worktree o/app
+  assert_equal "$(inode "$wt")" "$n"
+  : >"$wt/junk"
+  release_folder
   assert_failure 1
-  assert_output --partial "has uncommitted changes"
-  rm "$HOME/git/app-train/junk"
-  # assemble uses the same worktree.
+  [[ "$stderr" == *"has uncommitted changes"* ]] || false
+  rm "$wt/junk"
+  # assemble uses the same folder.
   cars_ab
   assemble
   assert_success
-  assert_equal "$(cd -P "$(jq -r .worktree <<<"$output")" && pwd -P)" "$wt"
+  assert_equal "$(jq -r .worktree <<<"$output")" "$wt"
 }
+
+@test "release folder: a failed clone leaves nothing behind" {
+  mv "$HOME/origin.git" "$HOME/away.git"
+  release_folder
+  assert_failure 1
+  [[ "$stderr" == *"couldn't clone the release folder"* ]] || false
+  run ! compgen -G "$HOME/git/app-train*"
+}
+
+@test "release folder: a worktree becomes a clone in place, keeping ignored files" {
+  old_worktree
+  local wt="$HOME/git/app-train" n
+  printf 'local.env\n' >>"$HOME/git/app/.git/info/exclude"
+  printf 'other.env\n' >"$HOME/ignore"
+  git -C "$HOME/git/app" config core.excludesFile "$HOME/ignore"
+  echo one >"$wt/local.env"
+  echo two >"$wt/other.env"
+  main_gets b.txt 'newer' # the worktree is behind origin
+  n="$(inode "$wt")"
+  cars_ab
+  edit_car 302 '.isDraft = true'
+  cd "$wt" # as the conductor's session is
+  assemble
+  assert_success
+  [[ "$stderr" == *"is a clone now"* ]] || false
+  cd "$HOME"
+  assert_release_clone
+  assert_equal "$(inode "$wt")" "$n"
+  assert_equal "$(cat "$wt/local.env" "$wt/other.env" "$wt/b.txt")" $'one\ntwo\nnewer'
+  "$HOPPER" train abandon o/app "$(train_id)"
+  release_folder
+  assert_success
+  [ -z "$stderr" ] || false
+}
+
+@test "release folder: a worktree that can't be migrated stays a working worktree" {
+  old_worktree
+  local wt="$HOME/git/app-train"
+  still_worktree() {
+    assert_failure 1
+    [ -f "$wt/.git" ] || false
+    git -C "$wt" status >/dev/null
+    assert_equal "$(worktree_entries)" 2
+    run ! compgen -G "$HOME/git/app-train.??????"
+  }
+  : >"$wt/junk"
+  release_folder
+  [[ "$stderr" == *"has uncommitted changes"* ]] || false
+  still_worktree
+  [ -f "$wt/junk" ] || false
+  # Ignored only by a setting the clone doesn't have: found before anything is swapped.
+  printf 'junk\n' >"$HOME/ignore"
+  git -C "$HOME/git/app" config extensions.worktreeConfig true
+  git -C "$wt" config --worktree core.excludesFile "$HOME/ignore"
+  release_folder
+  [[ "$stderr" == *"would have uncommitted changes as a clone (junk)"* ]] || false
+  still_worktree
+  rm "$wt/junk"
+  mv "$HOME/origin.git" "$HOME/away.git"
+  release_folder
+  [[ "$stderr" == *"couldn't clone the release folder"* ]] || false
+  still_worktree
+}
+
+@test "release folder: made from a partial clone, and whatever the default remote name (#28 audit)" {
+  local co="$HOME/git/app"
+  git -C "$HOME/origin.git" config uploadpack.allowFilter true
+  rm -rf "$co"
+  git clone -q --no-checkout --filter=blob:none "file://$HOME/origin.git" "$co"
+  git -C "$co" remote set-url origin git@github.com:o/app.git
+  git -C "$co" config "url.file://$HOME/origin.git.insteadOf" git@github.com:o/app.git
+  git config --global clone.defaultRemoteName upstream
+  release_folder
+  assert_success
+  assert_release_clone
+  assert_equal "$(git -C "$HOME/git/app-train" remote)" origin
+}
+
+@test "release folder: a symlink to one is the same folder for the next train (#28 audit)" {
+  release_folder
+  mkdir "$HOME/big"
+  mv "$HOME/git/app-train" "$HOME/big/app-train"
+  ln -s "$HOME/big/app-train" "$HOME/git/app-train"
+  cars_ab
+  assemble
+  assert_success
+  "$HOPPER" train abandon o/app "$(train_id)"
+  release_folder
+  assert_success
+}
+
+@test "release folder: a worktree with a relative .git file leaves git's list too (#28 audit)" {
+  old_worktree
+  printf 'gitdir: ../app/.git/worktrees/app-train\n' >"$HOME/git/app-train/.git"
+  release_folder
+  assert_success
+  [[ "$stderr" != *"could not remove"* ]] || false
+  assert_release_clone
+}
+
+@test "release folder: a locked worktree becomes a clone, and hopper names the entry left over" {
+  old_worktree
+  git -C "$HOME/git/app" worktree lock "$HOME/git/app-train"
+  release_folder
+  assert_success
+  [ -d "$HOME/git/app-train/.git" ] || false
+  [[ "$stderr" == *"delete the folder "*"/app/.git/worktrees/app-train by hand"* ]] || false
+  [ -d "$HOME/git/app/.git/worktrees/app-train" ] || false
+}
+
+@test "release folder: migrating never overwrites an ignored file that origin now tracks (#28 audit)" {
+  old_worktree
+  local wt="$HOME/git/app-train"
+  printf 'local.env\n' >>"$HOME/git/app/.git/info/exclude"
+  echo precious >"$wt/local.env"
+  main_gets local.env template
+  release_folder
+  assert_failure 1
+  [[ "$stderr" == *"move that file away"* ]] || false
+  assert_equal "$(cat "$wt/local.env")" precious
+  [ -f "$wt/.git" ] || false
+  assert_equal "$(git -C "$wt" rev-parse HEAD)" "$BASE"
+  assert_equal "$(worktree_entries)" 2
+  run ! compgen -G "$HOME/git/app-train.??????"
+  mv "$wt/local.env" "$HOME/kept"
+  release_folder
+  assert_success
+  assert_release_clone
+  assert_equal "$(cat "$wt/local.env")" template
+}
+
+@test "release folder: with an open train, a worktree is left as it is" {
+  cars_ab
+  assemble
+  rm -rf "$HOME/git/app-train"
+  old_worktree
+  release_folder
+  assert_success
+  [ -f "$HOME/git/app-train/.git" ] || false
+  "$HOPPER" train abandon o/app "$(train_id)"
+  release_folder
+  assert_success
+  assert_release_clone
+}
+
+@test "release folder: a broken clone is moved aside and made again; not with an open train" {
+  local wt="$HOME/git/app-train" o how
+  for how in object head; do
+    release_folder
+    assert_success
+    if [ "$how" = head ]; then
+      rm "$wt/.git/HEAD"
+    else
+      git -C "$wt" repack -q -a -d
+      mv "$wt"/.git/objects/pack/*.pack "$HOME/one.pack"
+      git -C "$wt" unpack-objects -q <"$HOME/one.pack" || true
+      rm -f "$wt"/.git/objects/pack/* "$HOME/one.pack"
+      o="$(git -C "$HOME/git/app" rev-parse "$BASE^{tree}")"
+      rm -f "$wt/.git/objects/${o:0:2}/${o:2}"
+    fi
+    release_folder
+    assert_success
+    [[ "$stderr" == *"was broken; it is now"* ]] || false
+    assert_release_clone
+    compgen -G "$wt.broken-*"
+    rm -rf "$wt".broken-*
+  done
+  cars_ab
+  assemble
+  assert_success
+  rm "$wt/.git/HEAD"
+  release_folder
+  assert_failure 1
+  [[ "$stderr" == *"is broken, and train $(train_id) is open in it"* ]] || false
+  run ! compgen -G "$wt.broken-*"
+}
+
+@test "release folder: someone else's folder there is refused" {
+  git clone -q "$HOME/origin.git" "$HOME/git/app-train"
+  release_folder
+  assert_failure 1
+  [[ "$stderr" == *"isn't a release folder that hopper made"* ]] || false
+  rm -rf "$HOME/git/app-train"
+  mkdir "$HOME/git/app-train"
+  release_folder
+  assert_failure 1
+  [[ "$stderr" == *"isn't a git checkout"* ]] || false
+}
+
+@test "release folder: a repo keeps the one its last train used" {
+  cars_ab
+  assemble
+  assert_success
+  "$HOPPER" train abandon o/app "$(train_id)"
+  local git
+  git="$(cd -P "$HOME/git" && pwd -P)"
+  cp -R "$HOME/git/app" "$HOME/git/app-lane1"
+  write_config owner=o project=1 "checkout.o/app=$HOME/git/app-lane1"
+  edit_car 301 '.mergeable = "CONFLICTING"' # would be sent back, if it got that far
+  : >"$MOCK_GH_LOG"
+  assemble
+  assert_failure 1
+  [[ "$stderr" == *"was built in $git/app-train, but this would build in $git/app-lane1-train. Set checkout.o/app=$git/app in"* ]] || false
+  run ! grep -q 'mutation' "$MOCK_GH_LOG"
+  assert_equal "$(find "$STATE/o/app/runs" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" 1
+  release_folder
+  assert_failure 1
+  [ ! -e "$git/app-lane1-train" ] || false
+  mv "$git/app-train" "$git/gone"
+  release_folder
+  assert_success
+  assert_output "$git/app-lane1-train"
+}
+
+# ---- the status line -------------------------------------------------------------------
 
 @test "statusline: ready, next, last train, today and lane speed, from local state only" {
   statusline() { jq -nc --arg d "$1" '{workspace: {current_dir: $d}}' | "$HOPPER" train statusline; }
@@ -1185,6 +1433,45 @@ EOF
   [ ! -f "$HOME/post1" ] || false
   assert_equal "$(state | jq -r .status)" shipped
   [[ "$(kinds)" == *post-deploy-failed,shipped ]] || false
+}
+
+@test "depart: an item held on its cars while the train was out is released, with one comment (#74)" {
+  cars_ab
+  project_page '[{"id": "I1", "ref": "o/app#1", "status": "In review"},
+    {"id": "I2", "ref": "o/app#2", "status": "In review"}]' >"$MOCK_GH_DIR/open.json"
+  project_page '[{"id": "I1", "ref": "o/app#1", "status": "Done", "state": "CLOSED"},
+    {"id": "I2", "ref": "o/app#2", "status": "Done", "state": "CLOSED"},
+    {"id": "I5", "ref": "o/app#5", "blocked_by": [{"ref": "o/app#2", "state": "CLOSED"}, {"ref": "o/app#1", "state": "CLOSED"}]}]' \
+    >"$MOCK_GH_DIR/closed.json"
+  cat >"$MOCK_GH_DIR/HopperProject.sh" <<'EOF'
+if [ -f "$HOME/prs/900.merged" ]; then cat "$MOCK_GH_DIR/closed.json"; else cat "$MOCK_GH_DIR/open.json"; fi
+EOF
+  # The comments as they are now: the release comment, once it was posted.
+  cat >"$MOCK_GH_DIR/HopperLaneItems.sh" <<'EOF'
+grep '^arg=No longer waiting' "$MOCK_GH_LOG" | sed 's/^arg=//' | jq -Rnc '
+  {data: {nodes: [{id: "C_o/app#5", comments: {nodes: [inputs | {body: ., createdAt: "2026-12-12T10:00:00Z"}]}}]}}'
+EOF
+  assemble
+  depart
+  assert_success
+  assert_equal "$(grep '^arg=No longer waiting' "$MOCK_GH_LOG")" 'arg=No longer waiting: o/app#1 and o/app#2 shipped.'
+}
+
+@test "depart: a board that can't be read after the deploy doesn't keep the cars from shipping (#74)" {
+  cars_ab
+  project_page '[{"id": "I1", "ref": "o/app#1", "status": "In review"},
+    {"id": "I2", "ref": "o/app#2", "status": "In review"}]' >"$MOCK_GH_DIR/open.json"
+  cat >"$MOCK_GH_DIR/HopperProject.sh" <<'EOF'
+[ ! -f "$HOME/prs/900.merged" ] || exit 1
+cat "$MOCK_GH_DIR/open.json"
+EOF
+  assemble
+  depart
+  assert_success
+  assert_equal "$(grep -c "^arg=Shipped in $(cat "$HOME/prs/900.merged").$" "$MOCK_GH_LOG")" 2
+  # The reason is in the train's log, not on the conductor's screen.
+  [[ "$output${stderr:-}" != *"can't read project"* ]] || false
+  grep -rq "can't read project" "$STATE/o/app/runs"
 }
 
 @test "depart: a revert reopens the issues the merge closed (#29)" {

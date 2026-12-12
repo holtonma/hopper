@@ -65,6 +65,7 @@ Q_PROJECT='query HopperProject($owner: String!, $number: Int!, $cursor: String) 
                 id number title url state
                 repository { nameWithOwner }
                 labels(first: 100) { totalCount nodes { name } }
+                blockedBy(first: 50) { nodes { id number state repository { nameWithOwner } } }
               }
               ... on PullRequest {
                 id number title url state
@@ -129,6 +130,15 @@ M_MOVE='mutation HopperMove($project: ID!, $item: ID!, $after: ID) {
   }
 }'
 
+# "Blocked by" links between issues (GitHub has none for pull requests; at most 50 per issue).
+M_BLOCK='mutation HopperBlock($issue: ID!, $blocker: ID!) {
+  addBlockedBy(input: {issueId: $issue, blockingIssueId: $blocker}) { issue { id } }
+}'
+
+M_UNBLOCK='mutation HopperUnblock($issue: ID!, $blocker: ID!) {
+  removeBlockedBy(input: {issueId: $issue, blockingIssueId: $blocker}) { issue { id } }
+}'
+
 # These two take a list of option objects, so they are sent whole with gql_json.
 M_CREATE_FIELD='mutation HopperCreateField($project: ID!, $name: String!, $type: ProjectV2CustomFieldType!, $options: [ProjectV2SingleSelectFieldOptionInput!]) {
   createProjectV2Field(input: {projectId: $project, name: $name, dataType: $type,
@@ -187,6 +197,9 @@ gh_add_item() { gql "$M_ADD" -f project="$1" -f content="$2" --jq '.data.addProj
 gh_set_option() { gql "$M_SET_OPTION" -f project="$1" -f item="$2" -f field="$3" -f option="$4" >/dev/null; }
 gh_set_number() { gql "$M_SET_NUMBER" -f project="$1" -f item="$2" -f field="$3" -F number="$4" >/dev/null; }
 gh_clear() { gql "$M_CLEAR" -f project="$1" -f item="$2" -f field="$3" >/dev/null; }
+
+gh_block() { gql "$M_BLOCK" -f issue="$1" -f blocker="$2" >/dev/null; }     # ISSUE-ID BLOCKER-ID
+gh_unblock() { gql "$M_UNBLOCK" -f issue="$1" -f blocker="$2" >/dev/null; } # ISSUE-ID BLOCKER-ID
 
 gh_move() { # PROJECT ITEM [AFTER]  (no AFTER: to the top)
   if [ -n "${3:-}" ]; then

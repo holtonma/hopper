@@ -31,7 +31,7 @@ default branch or deploy except through `hopper train depart`.
 
 1. `hopper train status OWNER/REPO --json`. If `enabled` is false, tell the owner to run
    `! hopper train enable OWNER/REPO` and stop.
-2. This session must be in the repo's release worktree, so that rex-pair's audit of a train
+2. This session must be in the repo's release folder, so that rex-pair's audit of a train
    reads the release branch. Run `hopper train worktree OWNER/REPO` and compare it with the
    current folder (`pwd -P`). With train reviews on (`hopper train settings OWNER/REPO
    --json`: `.settings.trains.review` is not false), the session must also be a rex-pair

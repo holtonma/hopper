@@ -68,3 +68,7 @@ The owner may answer a parked item here, from the phone through Remote Control. 
 
 The answer is now in the item's comments, and the next lane that takes it reads it. Confirm
 in one line. If the answer is unclear, ask before recording it.
+
+If a parked item needs nothing from the owner, only another issue to ship first (or the owner
+answers "after #N"), run `hopper hold REF --until REF2 [REF3...]` instead. It stops counting as
+"needs you" and goes back to Todo by itself when the last of them ships: don't track it yourself.

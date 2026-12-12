@@ -213,6 +213,9 @@ map_repo_json() { # owner/repo
     | def in_status($s): $statuses | map(select(. == $s)) | length;
       [lane_todo($repo)] as $todo
     | [$todo[] | lane_hold] as $holds
+    | [.items[] | select(.archived | not) | select(statusname == "waiting")
+       | select((.repo | ascii_downcase) == ($repo | ascii_downcase))
+       | {ref, title, for: waiting_for, url}] as $waiting
     | def held($l): $holds | map(select(. == $l)) | length;
       def car: {pr: (.pr | split("#")[1] | tonumber), url};
       (if $st.enabled then $check.cars // [] else [] end) as $platform
@@ -227,7 +230,8 @@ map_repo_json() { # owner/repo
         hopper: {
           queued: ($todo | map(select(.queue != null)) | length),
           in_progress: in_status("in progress"), in_review: in_status("in review"),
-          needs_you: in_status("needs you"),
+          needs_you: in_status("needs you"), waiting: in_status("waiting"),
+          waiting_items: $waiting,
           todo: {takeable: ($holds | map(select(. == null)) | length),
                  held: {"needs-owner": held("needs-owner"), "owner-task": held("owner-task"),
                         "store-release": held("store-release"), wontfix: held("wontfix")}},

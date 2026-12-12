@@ -59,7 +59,7 @@ pick() { jq -c "$1" <<<"$output"; }
   assert_equal "$(jq -S '.repos[0]' <<<"$output")" "$(jq -nS '{
     repo: "o/app", enabled: true, signal: "go", window: {open: true, reason: null},
     budget: {today: 0, per_day: 10},
-    hopper: {queued: 1, in_progress: 1, in_review: 1, needs_you: 1,
+    hopper: {queued: 1, in_progress: 1, in_review: 1, needs_you: 1, waiting: 0, waiting_items: [],
       todo: {takeable: 1, held: {"needs-owner": 0, "owner-task": 0, "store-release": 0, wontfix: 0}},
       next: [{ref: "o/app#1", title: "One", why: "queue", url: "https://github.com/o/app/issues/1"}]},
     lanes: [],
@@ -103,7 +103,7 @@ pick() { jq -c "$1" <<<"$output"; }
     '["o/app","off",null,null,null,null,null,1]'
   map --repo o/other
   assert_success
-  assert_equal "$(pick '[.repos[] | [.repo, .enabled, .signal, (.hopper | del(.todo, .next) | add), .hopper.next]]')" \
+  assert_equal "$(pick '[.repos[] | [.repo, .enabled, .signal, (.hopper | del(.todo, .next, .waiting_items) | add), .hopper.next]]')" \
     '[["o/other",false,"off",0,[]]]'
 }
 
@@ -619,4 +619,13 @@ server --hopper $COPY/bin/hopper --port $PORT"
   assert_success
   assert_output --partial 'hopper map [--port N] [--no-open]'
   assert_output --partial 'hopper map --json [--repo O/R]'
+}
+
+@test "waiting items have their own count, apart from needs_you and Todo" {
+  with_project '[{"id": "I1", "ref": "o/app#1", "title": "One", "queue": 1, "blocked_by": [{"ref": "o/app#2"}, {"ref": "o/web#3"}]},
+    {"id": "I2", "ref": "o/app#2", "status": "Needs you"}]'
+  map --repo O/App
+  assert_success
+  assert_equal "$(pick '.repos[0].hopper | [.queued, .needs_you, .waiting, .todo.takeable, .next, .waiting_items]')" \
+    '[0,1,1,0,[],[{"ref":"o/app#1","title":"One","for":["o/app#2","o/web#3"],"url":"https://github.com/o/app/issues/1"}]]'
 }
