@@ -1,4 +1,6 @@
 #!/usr/bin/env bats
+# Each test edits its own copy of SETTINGS, which comes from setup.
+# shellcheck disable=SC2030,SC2031
 # hopper map --json: the snapshot of every repo, from the board and a fake trains folder.
 
 load '../helpers'
@@ -201,6 +203,16 @@ pick() { jq -c "$1" <<<"$output"; }
   map
   assert_success
   assert_equal "$(pick '.repos[0] | [.signal, .destination]')" '["wait",null]'
+}
+
+@test "a version URL without a host keeps the repo; a failed revert shows as the last train" {
+  SETTINGS="$(jq -c '.deploy.verify.version_url = "https:///version"' <<<"$SETTINGS")"
+  enable o/app
+  train o/app 20261211-1 '{"status": "revert-failed", "updated": "2026-12-11T10:00:00Z"}'
+  map
+  assert_success
+  assert_equal "$(pick '.repos[0] | [.destination.host, .last_train]')" \
+    '[null,{"id":"20261211-1","status":"revert-failed","when":"2026-12-11T10:00:00Z"}]'
 }
 
 @test "a damaged train state fails, naming the repo, with nothing on stdout" {

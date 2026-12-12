@@ -104,7 +104,7 @@ map_repo_json() { # owner/repo
         last_train: ($st.last_train | if . == null then null else {id, status, when} end),
         destination: ($settings.deploy.verify.version_url? // null
           | if . == null then null
-            else {host: (capture("^https://(?<h>[^/?#]+)").h), version_url: ., commit: null} end)
+            else {host: ([capture("^https://(?<h>[^/?#]+)").h][0]), version_url: ., commit: null} end)
       }
   ' --arg repo "$1" --argjson st "$st" --argjson cars "$cars" --argjson check "$check" \
     --argjson settings "$settings" --argjson next "$next" ||

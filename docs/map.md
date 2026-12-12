@@ -47,8 +47,8 @@ gives one entry, even for a repo hopper knows nothing about.
 | `lanes` | always empty for now |
 | `platform` | the cars at the last `train check`, made at `checked_at` (null: never): `ready` to depart, or `parked` with the reasons. Empty when off. A car that has since boarded or shipped stays listed until the next check |
 | `train` | the open train: its phase, its cars' PR numbers and its release PR. Null when there is none |
-| `last_train` | the latest finished train: `shipped`, `reverted` or `abandoned`. Null when there is none |
-| `destination` | where the repo deploys, from its settings. `commit` is always null here. Null when no settings are known |
+| `last_train` | the latest finished train: `shipped`, `reverted`, `abandoned`, or `revert-failed` (production may be broken, and the owner must act). Null when there is none |
+| `destination` | where the repo deploys, from its settings. `host` is null when the URL has none, and `commit` is always null here. Null when no settings are known |
 
 Comments aren't read, so `hopper.next` can't tell a bumped car (`why` is never `bump`). A bump
 puts the car first in the queue, but if the queue is edited after that, `hopper lane next` still
