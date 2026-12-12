@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "why": "hopper's own release trains. A train's deploy publishes the Pages site, whose /version names the live commit; post_deploy then updates the local checkout that the hopper command runs from. The guard stays the owner's to merge.",
+  "lanes": {"count": 1, "reviewer": "agy", "fallback": ["codex"]},
+  "trains": {"cars_per_train": 3, "every_hours": 1, "per_day": 10, "review": true},
+  "windows": {
+    "timezone": "America/New_York",
+    "open": [{"days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], "from": "00:00", "to": "24:00"}]
+  },
+  "tests": [["make", "deps"], ["make", "check"]],
+  "ci": {
+    "required": ["lint", "secrets", "test (macos-latest)", "test (ubuntu-latest)"],
+    "timeout_minutes": 40
+  },
+  "deploy": {
+    "on_merge": "pages.yml",
+    "command": ["gh", "workflow", "run", "pages.yml", "-R", "holtonma/hopper", "-f", "sha={sha}"],
+    "rollback": ["gh", "workflow", "run", "pages.yml", "-R", "holtonma/hopper", "-f", "sha={sha}"],
+    "timeout_minutes": 15,
+    "verify": {
+      "version_url": "https://holtonma.github.io/hopper/version",
+      "health_url": "https://holtonma.github.io/hopper/health",
+      "pages": ["https://holtonma.github.io/hopper/"]
+    }
+  },
+  "post_deploy": [["git", "-C", "~/git/hopper", "pull", "--ff-only"]],
+  "exclusions": {
+    "paths": ["plugin/hooks/*", "plugin/bin/hopper-guard", "lib/hopper/guard.sh"],
+    "labels": ["needs-owner"],
+    "markers": [],
+    "dependabot_major": true
+  },
+  "notify": {"push": true}
+}

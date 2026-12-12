@@ -3,3 +3,5 @@
 # Scratch output from tests and local runs.
 /.tmp/
 .DS_Store
+# The Pages site, when built locally.
+/_site/
