@@ -9,21 +9,26 @@ const EVENTS_SHOWN = 8;
 const CARS_DRAWN = 8;
 const READY_DRAWN = 6;
 const PARKED_DRAWN = 4;
-const COLOURS = 6;
+const PARKED_LISTED = 5;
 const $ = (id) => document.getElementById(id);
 const svg = document.querySelector('svg');
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 
 const opened = Date.now();
 let last = null; // the newest snapshot and when it came
-let repos = []; // its repos, those with trains on first
+let repos = []; // its repos, the busiest first
+let lined = []; // those with a line on the map; the rest are quiet
+let ranked = null; // their order, from arrange()
+let newest = new Map(); // the time of each repo's newest event
 let drawn = ''; // the day and the repos on the page, as JSON
 let plan = layout(0);
 let selected = null; // a repo's name
+let held = false; // the reader clicked it, so the order holds still
 let cursor = null; // the events log's line we have read to
 let events = []; // newest first
 const bumped = new Map(); // why an item was last bumped, by its ref in lower case
 const seenCars = new Map(); // by repo, the cars of each train this page saw, by train id
+const unfolded = new Set(); // what the reader opened on the card, by key
 const problems = { snapshot: '', events: '' };
 const trains = new Map(); // where each train is drawn, by repo and train id
 
@@ -62,7 +67,7 @@ function redraw(el, ...children) {
 }
 
 const number = (ref) => `#${String(ref).split('#').pop()}`;
-const colour = (repo) => `line${repos.indexOf(repo) % COLOURS}`;
+const colour = (repo) => (ranked.colours.has(repo.repo) ? `line${ranked.colours.get(repo.repo)}` : 'noline');
 const find = (name) => repos.find((r) => sameRepo(r.repo, name));
 const waiting = (repo) => waitingCars(repo, seenCars.get(repo.repo) || new Map());
 function short(name) {
@@ -81,7 +86,7 @@ function drawMap() {
   const { x, y, w, h: high } = plan.desk;
   redraw($('board'), ...zones.flat(),
     label(10, 24, 'Production', 'muted'), label(plan.width - 10, 24, 'Production', 'muted end'),
-    ...repos.map((repo, i) => drawLine(repo, plan.lines[i])),
+    ...lined.map((repo, i) => drawLine(repo, plan.lines[i])),
     s('rect', { class: 'desk', x, y, width: w, height: high, rx: 14 }),
     label(x + w / 2, y + 33, 'Desk', 'middle desk-words'), label(x + w / 2, y + 53, 'you are here', 'middle desk-note'));
 }
@@ -93,7 +98,9 @@ function drawLine(repo, line) {
   const el = s('g', { class: `repo ${colour(repo)}${repo.repo === selected ? ' selected' : ''}` },
     s('path', { class: 'hit', d: path }), s('path', { class: 'casing', d: path }), s('path', { class: 'track', d: path }),
     repo.enabled ? null : s('path', { class: 'closed', d: path }));
-  el.addEventListener('click', () => select(repo.repo));
+  el.addEventListener('click', (event) => {
+    if (!event.target.closest('a')) select(repo.repo); // a car's link only opens its page
+  });
 
   for (const station of line.stations.slice(1, -1)) {
     el.append(s('circle', { class: 'station', cx: station.x, cy: y, r: 6 }));
@@ -113,7 +120,7 @@ function drawLine(repo, line) {
     const from = at + right * 30;
     const end = at + right * 92;
     el.append(s('path', { class: 'siding', d: `M${from} ${y}L${from + right * 14} ${y + 36}H${end}M${end} ${y + 28}V${y + 44}` }));
-    parked.slice(0, PARKED_DRAWN).forEach((car, i) => el.append(box(car, `${car.reasons.join('; ')}`, 'parked', end - right * (9 + 13 * i), y + 36)));
+    parked.slice(0, PARKED_DRAWN).forEach((car, i) => el.append(box(car, plainReasons(car.reasons).join('; '), 'parked', end - right * (9 + 13 * i), y + 36)));
     if (parked.length > PARKED_DRAWN) el.append(label(end + right * 5, y + 40, `+${parked.length - PARKED_DRAWN}`, right > 0 ? 'small' : 'small end'));
   }
   // Ready cars wait beside the line.
@@ -152,7 +159,7 @@ function drawTerminus(el, repo, { stations, right, y }) {
 
 function drawTrains() {
   const seen = new Set();
-  const groups = repos.flatMap((repo, i) => {
+  const groups = lined.flatMap((repo, i) => {
     if (!repo.train) return [];
     const line = plan.lines[i];
     const { station } = stationOf(repo.train.phase);
@@ -203,7 +210,7 @@ function slide(now) {
 
 // One arc for all the cars of a repo that were bumped together.
 function drawBump(repo, refs) {
-  const { stations, y } = plan.lines[repos.indexOf(repo)];
+  const { stations, y } = plan.lines[lined.indexOf(repo)];
   const [to, from] = stations;
   const middle = (from.x + to.x) / 2;
   const el = s('g', { class: 'bump' }, s('path', { d: `M${from.x} ${y - 10}Q${middle} ${y - 84} ${to.x} ${y - 24}` }),
@@ -215,16 +222,56 @@ function drawBump(repo, refs) {
 // ---- Under the map ----
 
 function select(name) {
-  selected = name;
+  ({ selected, held } = clicked({ selected, held }, name));
+  resort();
+}
+
+// Put the repos in order, when a new sort is due and no line is held, and draw everything.
+function resort() {
+  ranked = arrange(ranked, repos.map((repo) => activityOf(repo, waiting(repo).length)), newest, held);
+  repos = [...ranked.lines, ...ranked.quiet].map((name) => repos.find((r) => r.repo === name));
+  lined = repos.slice(0, ranked.lines.length);
+  plan = layout(lined.length);
+  if (selected === null && repos.length > 0) selected = repos[0].repo;
   draw();
 }
 
 function drawTabs() {
-  redraw($('tabs'), ...repos.map((repo) => {
-    const tab = h('button', { type: 'button', class: colour(repo), 'data-key': repo.repo, 'aria-pressed': repo.repo === selected, title: repo.repo }, short(repo.repo));
-    tab.addEventListener('click', () => select(repo.repo));
-    return tab;
-  }));
+  const tab = (repo) => {
+    const chosen = repo.repo === selected;
+    const button = h('button', { type: 'button', class: colour(repo), 'data-key': repo.repo, 'aria-current': chosen, 'aria-pressed': chosen && held, title: repo.repo },
+      short(repo.repo), repo.signal === 'stop' ? ' · stopped' : null);
+    button.addEventListener('click', () => select(repo.repo));
+    return button;
+  };
+  const quiet = repos.slice(lined.length);
+  redraw($('tabs'), ...lined.map(tab), ...(quiet.length > 0
+    ? [h('div', { id: 'quiet', role: 'group', 'aria-label': 'Quiet repos' }, h('span', { class: 'muted' }, `Quiet (${quiet.length})`), quiet.map(tab))] : []));
+  const note = held ? `The order is held while you read ${short(selected)}. Click it again or press Escape to let go.` : '';
+  if ($('held').textContent !== note) $('held').textContent = note;
+}
+
+// A part of the card behind a tap. It stays open when the card is drawn again.
+function fold(key, summary, ...inside) {
+  const el = h('details', unfolded.has(key) ? { open: '' } : {}, h('summary', { 'data-key': key }, summary), ...inside);
+  el.addEventListener('toggle', () => {
+    if (!el.isConnected) return;
+    if (el.open) unfolded.add(key);
+    else unfolded.delete(key);
+  });
+  return el;
+}
+
+function parkedList(repo) {
+  const row = (car) => {
+    const [first, ...more] = plainReasons(car.reasons);
+    return h('li', {}, link(h, car.url, `#${car.pr}`), more.length === 0 ? h('span', {}, first || '')
+      : fold(`${repo.repo} ${car.pr}`, [first, ' ', h('span', { class: 'muted' }, `+${more.length} more`)], h('ul', {}, more.map((why) => h('li', {}, why)))));
+  };
+  const { parked } = repo.platform;
+  const rest = parked.slice(PARKED_LISTED);
+  return [h('ul', { class: 'parked-cars' }, parked.slice(0, PARKED_LISTED).map(row)),
+    rest.length > 0 ? fold(`${repo.repo} rest`, `${rest.length} more parked car${rest.length === 1 ? '' : 's'}`, h('ul', { class: 'parked-cars' }, rest.map(row))) : null];
 }
 
 function drawCard() {
@@ -243,14 +290,17 @@ function drawCard() {
         const why = bumped.get(item.ref.toLowerCase());
         return h('li', {}, link(h, item.url, number(item.ref)), ` ${item.title}`, why ? p(why, 'stop') : null);
       }))),
-    h('div', {}, h('h3', {}, 'Parked, needs you'), p(hopper.needs_you, hopper.needs_you > 0 ? 'big stop' : 'big'), p(todoWords(hopper.todo))),
+    h('div', {}, h('h3', {}, 'Needs you'), p(hopper.needs_you, hopper.needs_you > 0 ? 'big stop' : 'big'),
+      p(`item${hopper.needs_you === 1 ? '' : 's'} with the status Needs you`),
+      p('Still in Todo, not counted above:', 'muted'), h('ul', {}, todoWords(hopper.todo).map((words) => h('li', {}, words)))),
     h('div', {}, h('h3', {}, 'On the line'),
       signals[repo.signal] ? p(...signals[repo.signal]) : null,
       repo.enabled ? [
         p(place), p(`${waiting(repo).length} car${waiting(repo).length === 1 ? '' : 's'} at the platform`),
         open ? p(open.open ? 'Window open' : `Window closed${open.reason ? `: ${open.reason}` : ''}`, open.open ? 'go' : 'wait') : null,
         budget ? p(`${budget.today} of ${budget.per_day} trains today`) : null,
-        h('ul', {}, platform.parked.map((car) => h('li', {}, link(h, car.url, `#${car.pr}`), ` ${car.reasons.join('; ')}`))),
+        platform.parked.length > 0 ? p(`${platform.parked.length} parked car${platform.parked.length === 1 ? '' : 's'}`) : null,
+        ...parkedList(repo),
       ] : null),
     h('div', {}, h('h3', {}, 'Destination'), to ? [h('p', {}, h('strong', {}, to.host || 'live site')), p(to.commit ? to.commit.slice(0, 7) : 'commit unknown', 'mono')] : p('Not known', 'muted'),
       past ? p(past.text, past.tone) : null));
@@ -321,14 +371,16 @@ async function readSnapshot() {
   last = { snap, at: Date.now() };
   const now = new Date().toDateString() + JSON.stringify(snap.repos); // the day, since times from other days show theirs
   if (now === drawn) return;
-  repos = [...snap.repos].sort((a, b) => b.enabled - a.enabled);
+  repos = snap.repos;
   for (const { repo, train } of repos.filter((r) => r.train)) {
     if (!seenCars.has(repo)) seenCars.set(repo, new Map());
     seenCars.get(repo).set(train.id, train.cars);
   }
-  plan = layout(repos.length);
-  if (!find(selected)) selected = repos.length > 0 ? repos[0].repo : null;
-  draw();
+  if (!repos.some((r) => r.repo === selected)) {
+    selected = null;
+    held = false;
+  }
+  resort();
   drawEvents([]);
   drawn = now;
 }
@@ -337,16 +389,25 @@ async function readEvents() {
   const first = cursor === null;
   const got = await getJSON(first ? '/events.json' : `/events.json?since=${cursor}`);
   cursor = got.end;
-  if (got.reset) events = [];
+  if (got.reset) {
+    events = [];
+    newest = new Map();
+  }
+  newest = newestEvents(newest, got.events);
   if (got.events.length === 0 && !got.reset) return;
   const bumps = got.events.filter((e) => e.kind === 'bumped' && e.ref);
   for (const event of bumps) bumped.set(String(event.ref).toLowerCase(), brief(event.text));
   const fresh = shownEvents(got.events).reverse();
   events = [...fresh, ...events].slice(0, EVENTS_SHOWN);
   drawEvents(first || got.reset ? [] : fresh);
-  if (bumps.length > 0) drawCard();
+  if (first && ranked) { // the snapshot came first and was sorted without any event: sort once more
+    ranked.groups.clear();
+    resort();
+  } else if (bumps.length > 0) {
+    drawCard();
+  }
   if (first || got.reset) return;
-  for (const repo of repos) {
+  for (const repo of lined) {
     const refs = bumps.filter((e) => sameRepo(e.repo, repo.repo)).map((e) => e.ref);
     if (refs.length > 0) drawBump(repo, refs);
   }
@@ -380,6 +441,9 @@ function every(name, read) {
   turn();
 }
 
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && held) select(selected);
+});
 setInterval(showFreshness, 1000);
 every('snapshot', readSnapshot);
 every('events', readEvents);

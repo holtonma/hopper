@@ -18,6 +18,7 @@
 .line3 { --line: #c22f80; }
 .line4 { --line: #0f7c86; }
 .line5 { --line: #8456d8; }
+.noline { --line: #6b7480; } /* a quiet repo */
 
 * { box-sizing: border-box; }
 body {
@@ -97,10 +98,17 @@ svg .desk-note { fill: #c8ced6; }
   font: inherit;
   cursor: pointer;
 }
-#tabs button[aria-pressed="true"] { background: var(--line); color: #fff; }
+#tabs button[aria-current="true"] { background: var(--line); color: #fff; }
+#tabs button[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--ground), 0 0 0 4px var(--line); }
+#quiet { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; width: 100%; }
+#held { min-height: 1.5em; margin-top: 0.5rem; font-size: 0.85rem; }
 
 #card { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1.5rem; margin: 1.25rem 0 2rem; }
 #card div { border-top: 3px solid var(--ink); padding-top: 0.5rem; overflow-wrap: anywhere; }
+#card summary { cursor: pointer; }
+.parked-cars > li { display: flex; gap: 0.5rem; }
+.parked-cars > li > :last-child { flex: 1; min-width: 0; }
+.parked-cars details li { padding-left: 1rem; }
 #lists { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2rem; }
 table { width: 100%; border-collapse: collapse; }
 th { text-align: left; font-size: 0.8rem; color: var(--muted); }

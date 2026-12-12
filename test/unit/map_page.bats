@@ -84,9 +84,9 @@ JS
   page <<'JS'
 const assert = require('node:assert');
 const words = (takeable, a, b, c, d) => todoWords({ takeable, held: { 'needs-owner': a, 'owner-task': b, 'store-release': c, wontfix: d } });
-assert.equal(words(0, 23, 9, 1, 0), '0 ready for a lane; 23 need your answer; 9 are your tasks; 1 waits for the store release');
-assert.equal(words(4, 1, 1, 2, 3), "4 ready for a lane; 1 needs your answer; 1 is your task; 2 wait for the store release; 3 won't be done");
-assert.equal(words(2, 0, 0, 0, 0), '2 ready for a lane');
+assert.deepEqual(words(0, 23, 9, 1, 0), ['0 ready for a lane', '23 waiting for your answer', '9 your own tasks', '1 waiting for the store release']);
+assert.deepEqual(words(4, 1, 1, 2, 3), ['4 ready for a lane', '1 waiting for your answer', '1 your own task', '2 waiting for the store release', "3 won't be done"]);
+assert.deepEqual(words(2, 0, 0, 0, 0), ['2 ready for a lane']);
 JS
 }
 
@@ -169,4 +169,162 @@ JS
     run grep -E "^svg \\.$tone \{ fill: var\(--$tone\)" "$REPO_ROOT/map/internal/page/map.css"
     [ "$status" -eq 0 ] || fail "map.css has no svg .$tone rule with a fill."
   done
+}
+
+@test "map page: how active a repo is, for each group" {
+  page <<'JS'
+const assert = require('node:assert');
+const of = ({ hopper, todo, parked = [], ready = 0, ...more } = {}) => activityOf({
+  repo: 'o/a', signal: 'go', train: null, last_train: null, platform: { ready: [], parked },
+  hopper: { queued: 0, in_progress: 0, in_review: 0, needs_you: 0, todo: { takeable: 0, held: { 'needs-owner': 0, 'owner-task': 0, 'store-release': 0, wontfix: 0, ...todo } }, ...hopper }, ...more,
+}, ready);
+const group = (repo) => of(repo).group;
+for (const phase of ['assembled', 'deploy']) assert.equal(group({ train: { id: 't', phase, cars: [] } }), 1);
+assert.equal(group({ hopper: { in_progress: 1 } }), 2);
+assert.equal(group({ hopper: { in_review: 1 } }), 2);
+assert.equal(group({ ready: 1 }), 2);
+assert.equal(group({ hopper: { in_review: 1 }, parked: [{ pr: 1, reasons: ['draft'] }] }), 2);
+assert.equal(of({ hopper: { in_progress: 2, in_review: 3 }, ready: 2 }).moving, 5);
+assert.equal(of({ hopper: { in_review: 1 }, ready: 2 }).moving, 2);
+for (const repo of [{ hopper: { queued: 1 } }, { hopper: { needs_you: 1 } }, { todo: { 'needs-owner': 1 } }, { todo: { 'owner-task': 1 } },
+  { parked: [{ pr: 1, reasons: ['draft'] }] }, { last_train: { id: 't', status: 'revert-failed' } }]) assert.equal(group(repo), 3, JSON.stringify(repo));
+assert.equal(group(), 4);
+assert.equal(group({ todo: { 'store-release': 2, wontfix: 1 } }), 4);
+assert.equal(group({ hopper: { todo: { takeable: 9 } } }), 4);
+assert.equal(group({ last_train: { id: 't', status: 'shipped' } }), 4);
+assert.equal(group({ signal: 'stop' }), 4);
+assert.equal(group({ signal: 'stop', hopper: { queued: 1 } }), 3);
+JS
+}
+
+@test "map page: the busiest repo is first, ties go by the newest event, then by name" {
+  page <<'JS'
+const assert = require('node:assert');
+const a = (repo, group, moving = 0) => ({ repo, group, moving });
+const order = (list, newest = []) => rank(list, new Map(newest)).map((x) => x.repo);
+assert.deepEqual(order([a('o/a', 4), a('o/b', 3), a('o/c', 2, 1), a('o/d', 1)], [['o/a', 9]]), ['o/d', 'o/c', 'o/b', 'o/a']);
+assert.deepEqual(order([a('o/a', 2, 1), a('o/b', 2, 5)], [['o/a', 9]]), ['o/b', 'o/a']);
+assert.deepEqual(order([a('o/a', 2, 2), a('O/B', 2, 2), a('o/c', 2, 2)], [['o/b', 9], ['o/c', 5]]), ['O/B', 'o/c', 'o/a']);
+assert.deepEqual(order([a('o/a', 1, 1), a('o/b', 1, 7)], [['o/a', 9]]), ['o/a', 'o/b'], 'moving counts only in group 2');
+assert.deepEqual(order([a('o/c', 3), a('O/b', 3), a('o/a', 3)]), ['o/a', 'O/b', 'o/c']);
+
+const event = (kind, repo, time) => ({ kind, repo, time });
+const first = newestEvents(new Map(), [event('ready', 'O/A', '2026-12-12T10:00:00Z'), event('paused', null, '2026-12-12T11:00:00Z'), event('shipped', 'o/b', 'soon')]);
+assert.deepEqual([...first], [['o/a', Date.parse('2026-12-12T10:00:00Z')]]);
+const later = newestEvents(first, [event('stop', 'o/a', '2026-12-12T12:00:00Z'), event('stop', 'o/a', '2026-12-12T09:00:00Z')]);
+assert.equal(later.get('o/a'), Date.parse('2026-12-12T12:00:00Z'));
+assert.equal(first.get('o/a'), Date.parse('2026-12-12T10:00:00Z'));
+JS
+}
+
+@test "map page: the order changes only when a repo changes group, and never while a line is held" {
+  page <<'JS'
+const assert = require('node:assert');
+const none = new Map();
+const repos = (groups) => Object.entries(groups).map(([repo, g]) => ({ repo, group: Math.floor(g), moving: Math.round((g % 1) * 10) }));
+const names = ({ lines, quiet }) => `${lines.join('')}|${quiet.join('')}`;
+const start = arrange(null, repos({ a: 4, b: 2.1, c: 2.3, d: 3 }), none, false);
+assert.equal(names(start), 'cbd|a');
+const step = (before, groups, held = false, newest = none) => arrange(before, repos(groups), newest, held);
+// Counts and events inside a group move nothing.
+assert.equal(names(step(start, { a: 4, b: 2.9, c: 2.3, d: 3 }, false, new Map([['b', 9]]))), 'cbd|a');
+assert.equal(names(step(start, { a: 1, b: 2.9, c: 2.3, d: 3 })), 'abcd|');
+// Held: nothing moves, and letting go does what was due.
+const held = step(start, { a: 1, b: 2.9, c: 4, d: 3 }, true);
+assert.equal(names(held), 'cbd|a');
+assert.equal(names(step(held, { a: 1, b: 2.9, c: 4, d: 3 })), 'abd|c');
+// There and back while held leaves nothing due.
+assert.equal(names(step(held, { a: 4, b: 2.9, c: 2.3, d: 3 })), 'cbd|a');
+// A page that opens held still sorts.
+assert.equal(names(step(null, { a: 4, b: 1 }, true)), 'b|a');
+// Repos that come and go.
+assert.equal(names(step(start, { a: 4, b: 2.9, d: 3 })), 'bd|a');
+const added = step(start, { a: 4, b: 2.1, c: 2.3, d: 3, e: 1 }, true);
+assert.equal(names(added), 'cbd|ae');
+assert.equal(names(step(added, { a: 4, b: 2.1, c: 2.3, d: 3, e: 1 }, true)), 'cbd|ae');
+assert.equal(names(step(added, { a: 4, b: 2.1, c: 2.3, d: 3, e: 1 })), 'ecbd|a');
+const gone = step(start, { a: 4, b: 2.1, d: 3 }, true);
+assert.equal(names(step(gone, { a: 4, b: 2.1, c: 2.3, d: 3 })), 'cbd|a');
+// The page empties the groups when the first events come after the first snapshot.
+start.groups.clear();
+assert.equal(names(step(start, { a: 4, b: 3, d: 3, c: 3 }, false, new Map([['d', 9]]))), 'dbc|a');
+assert.equal(names(step(null, { b: 4, a: 4 })), '|ab');
+assert.equal(names(step(null, {})), '|');
+JS
+}
+
+@test "map page: the first six lines have colours of their own, and keep them" {
+  page <<'JS'
+const assert = require('node:assert');
+const abc = [...'abcdefghijkl'];
+const own = (lines, given) => {
+  const top = lines.slice(0, COLOURS).map((n) => given.get(n));
+  assert.equal(new Set(top).size, top.length, JSON.stringify([...given]));
+  for (const n of lines) assert(Number.isInteger(given.get(n)) && given.get(n) >= 0 && given.get(n) < COLOURS);
+};
+for (let n = 0; n <= 12; n++) own(abc.slice(0, n), giveColours(abc.slice(0, n), new Map()));
+const before = giveColours(abc.slice(0, 8), new Map());
+assert.deepEqual(giveColours(abc.slice(0, 8), before), before);
+const turned = giveColours([...'fedcba'], before);
+for (const n of 'abcdef') assert.equal(turned.get(n), before.get(n));
+const up = [...'gabcdefh'];
+own(up, giveColours(up, before)); // g comes up from past the sixth
+own([...'bcdefgh'], giveColours([...'bcdefgh'], before)); // a left
+// A quiet repo has no colour to keep, and gets one with its line.
+const two = (a) => [{ repo: 'a', group: a, moving: 0 }, { repo: 'b', group: 3, moving: 0 }];
+const quiet = arrange(null, two(4), new Map(), false);
+assert.deepEqual([quiet.colours.has('a'), quiet.colours.get('b')], [false, 0]);
+const line = arrange(quiet, two(1), new Map(), false);
+assert.deepEqual([line.colours.get('a'), line.colours.get('b')], [1, 0]);
+JS
+  run grep -cE '^\.line[0-5] \{ --line: #[0-9a-f]{6}; \}$' "$REPO_ROOT/map/internal/page/map.css"
+  [ "$output" = 6 ]
+}
+
+@test "map page: a click holds a line, and a second one lets go" {
+  page <<'JS'
+const assert = require('node:assert');
+const own = { selected: 'a', held: false }; // the page's own pick
+assert.deepEqual(clicked(own, 'a'), { selected: 'a', held: true });
+assert.deepEqual(clicked({ selected: 'a', held: true }, 'a'), { selected: 'a', held: false });
+assert.deepEqual(clicked({ selected: 'a', held: true }, 'b'), { selected: 'b', held: true });
+assert.deepEqual(clicked(own, 'b'), { selected: 'b', held: true });
+JS
+}
+
+@test "map page: why a car is parked, in plain words" {
+  page <<'JS'
+const assert = require('node:assert');
+const words = {
+  'CI: image failure': 'CI failed: image',
+  'CI: go (macos-latest) is failure': 'CI failed: go (macos-latest)',
+  'CI: test is failure/success': 'CI failed: test',
+  'CI: test is cancelled/pending': 'CI was cancelled: test',
+  'CI: test startup_failure': 'CI failed: test',
+  'CI: test error': 'CI failed: test',
+  'CI: test timed_out': 'CI timed out: test',
+  'CI: test action_required': 'CI needs your action: test',
+  'CI: test is pending/success': 'CI is still running: test',
+  'CI: test is skipped': 'CI was skipped: test',
+  'CI: test is neutral': 'CI gave no result: test',
+  'CI: test is stale': 'CI is out of date: test',
+  'CI: test is strange': 'CI: test is strange',
+  'CI: build and test has not run': "CI hasn't run: build and test",
+  'hopper item is Needs you, not In review': 'Its item is Needs you, not In review',
+  'touches .github/workflows/ci.yml': 'Touches .github/workflows/ci.yml, which trains never carry',
+  'label do-not-merge': 'Has the label do-not-merge',
+  'marker DO NOT MERGE': 'Its text says DO NOT MERGE',
+  'review: no rex-pair review found for hopper-app-37': 'Review: no rex-pair review found for hopper-app-37',
+  'closes several hopper issues': 'Closes several hopper issues',
+  draft: 'Still a draft',
+  'from a fork': 'Comes from a fork',
+  'conflicts with the default branch': 'Conflicts with the default branch',
+  'Dependabot major version bump (or a title hopper cannot read)': "A major Dependabot bump, or a title hopper can't read",
+  'GitHub is still checking whether it merges': 'GitHub is still checking whether it merges',
+  'db/001.sql adds a DROP': 'db/001.sql adds a DROP',
+};
+for (const [reason, plain] of Object.entries(words)) assert.equal(plainReason(reason), plain);
+assert.deepEqual(plainReasons(['draft', 'CI: test failure', 'CI: test is failure/success']), ['Still a draft', 'CI failed: test']);
+assert.deepEqual(plainReasons([]), []);
+JS
 }
