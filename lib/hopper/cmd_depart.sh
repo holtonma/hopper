@@ -1551,10 +1551,11 @@ depart_finish() { # owner/repo ID
     # The loaded board can be from before CI and the deploy: read it again, so cmd_shipped sees
     # the holds made since. The old one will do if that fails.
     if fresh="$(
+      exec 2>>"$DLOG"
       reload_project
       load_project >&2
       printf '%s' "$PROJECT"
-    )" 2>>"$DLOG" && [ -n "$fresh" ]; then PROJECT="$fresh"; fi
+    )" && [ -n "$fresh" ]; then PROJECT="$fresh"; fi
     while IFS= read -r car; do
       item="$(jq -r .item <<<"$car")"
       (cmd_shipped "$item" --commit "$m") >>"$DLOG" 2>&1 ||

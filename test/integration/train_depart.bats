@@ -1197,6 +1197,9 @@ EOF
   depart
   assert_success
   assert_equal "$(grep -c "^arg=Shipped in $(cat "$HOME/prs/900.merged").$" "$MOCK_GH_LOG")" 2
+  # The reason is in the train's log, not on the conductor's screen.
+  [[ "$output${stderr:-}" != *"can't read project"* ]] || false
+  grep -rq "can't read project" "$STATE/o/app/runs"
 }
 
 @test "depart: a revert reopens the issues the merge closed (#29)" {
