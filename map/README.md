@@ -17,7 +17,7 @@ Only on 127.0.0.1, and only GET and HEAD.
 
 | Route | What |
 |---|---|
-| `/`, `/map.css`, `/map.js` | the page |
+| `/`, `/map.css`, `/layout.js`, `/map.js` | the page. `layout.js` holds the geometry and the wording as pure functions, which `test/unit/map_page.bats` runs in Node; `map.js` reads the data and draws |
 | `/snapshot.json` | `hopper map --json` with the live commits, refreshed when it is asked for and 5 seconds have passed. 502 and `{"error": ...}` when there has been none yet |
 | `/events.json` | `{"end": 153, "events": [...], "reset": false}`: the newest 50 events, oldest first |
 | `/events.json?since=N` | the events after line N; ask again with `since` set to the last `end`. When the log is shorter than N, the newest 50 and `"reset": true` |
@@ -33,7 +33,8 @@ Only on 127.0.0.1, and only GET and HEAD.
 - The snapshot can hold titles of private issues. So a request must name this machine in its Host
   header (or any web page could read the map through DNS rebinding), and the page may load and
   send nothing elsewhere. Both are in `secure` in `internal/server`.
-- Text from the board and the events log is data: the page sets it with `textContent`.
+- Text from the board and the events log is data: the page sets it with `textContent`. Its only
+  outside addresses are links to GitHub and the footer's two links.
 
 ## Go version
 

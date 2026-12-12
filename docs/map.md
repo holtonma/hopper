@@ -1,7 +1,7 @@
 # hopper map
 
 `hopper map` is a live, read-only picture of every repo's hopper and release trains, on this
-machine. For now it is a plain page of text; the drawn transit map comes next.
+machine, drawn as a transit map.
 
 ```sh
 hopper map                       # build and start it, and open http://127.0.0.1:7811/
@@ -10,8 +10,26 @@ hopper map --port 8080 --no-open # another port, and no browser
 
 It runs until Ctrl-C. It needs Go the first time, and again after `map/` changed, to build its
 server into hopper's state folder (`~/.local/state/hopper/map/`). `hopper doctor` says whether it
-can run. The page says how old its data is, and turns amber with the reason when a refresh or the
-last board read failed. The server is described in [map/README.md](../map/README.md).
+can run. The server is described in [map/README.md](../map/README.md).
+
+## The page
+
+- **The map**: your desk in the middle and one line per repo, dashed when its trains are off. A line
+  runs from the hopper (its queued items) past the platform, review, CI, merge, deploy and verify to
+  the live site. Trains slide to their station as their phase changes. Ready cars wait at the
+  platform; parked ones stand on the siding, with the reason in their tooltip. "N need you" in red
+  counts the items whose status is Needs you. A car bumped while you watch rolls back to the hopper.
+- **The selected line**: click a line or its button. The card shows its next items, what waits for
+  you (counts only: the snapshot doesn't list those items), its train and parked cars, and what is live.
+- **Departures**: the open train or the ready cars, and the last train, of every repo with trains on.
+- **Events**: the newest 8. The frequent kinds that are never pushed (`stop`, `ready`, `claimed`,
+  `queued`, `started`, `in-review`) are left out.
+
+Item, pull request and train numbers link to GitHub. The page loads nothing from outside.
+
+The light by the clock is green while the data is fresh. It turns amber, with the reason, when a
+refresh or the last board read failed, or when the snapshot is more than 30 seconds old. "Merged
+today" counts trains, also one that was reverted later.
 
 ## The snapshot
 

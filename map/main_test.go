@@ -176,3 +176,45 @@ func TestSignalsStopTheMap(t *testing.T) {
 		})
 	}
 }
+
+// nohup hopper map outlives its terminal: a SIGHUP that was ignored at the start stays ignored.
+func TestNohupKeepsTheMap(t *testing.T) {
+	binary := filepath.Join(t.TempDir(), "hopper-map")
+	if out, err := exec.CommandContext(t.Context(), "go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", `trap "" HUP; exec "$0" "$@"`,
+		binary, "--hopper", binary, "--port", "0")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	said, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Process.Signal(syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	// A map that took the signal would be shutting down; give that time to show.
+	time.Sleep(300 * time.Millisecond)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet,
+		regexp.MustCompile(`http://127\.0\.0\.1:\d+/`).FindString(said), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := http.DefaultClient.Do(req); err != nil {
+		t.Errorf("the map stopped on SIGHUP: %v", err)
+	} else if err := res.Body.Close(); err != nil {
+		t.Error(err)
+	}
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Errorf("the map ended with %v", err)
+	}
+}

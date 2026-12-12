@@ -29,8 +29,13 @@ const (
 )
 
 func main() {
-	// SIGHUP too: closing the terminal window is a normal way to stop the map.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	signals := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	// Closing the terminal window is a normal way to stop the map too, but not under nohup:
+	// asking for SIGHUP would undo its ignore.
+	if !signal.Ignored(syscall.SIGHUP) {
+		signals = append(signals, syscall.SIGHUP)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), signals...)
 	defer stop()
 	if err := run(ctx, os.Args[1:], os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "hopper map:", err)

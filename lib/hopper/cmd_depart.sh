@@ -28,8 +28,15 @@ state_edit() { # owner/repo ID JQ [jq args...]
   printf '%s\n' "$new" | publish "$f" || die "couldn't write $f."
 }
 
+# Move a train to a stop. The first time there, `stops` keeps when, and a quiet event says so;
+# a second gate, a resume or a step back to ci changes neither.
 state_phase() { # owner/repo ID PHASE
-  state_edit "$1" "$2" '.phase = $p | .updated = $t' --arg p "$3" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  local pr
+  pr="$(state_read "$1" "$2" | jq -r --arg p "$3" 'select(.stops[$p] == null) | .release.pr')" || pr=""
+  state_edit "$1" "$2" '.phase = $p | .updated = $t | .stops[$p] //= $t' --arg p "$3" \
+    --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  # After the state: a crash in between loses the event, and never repeats it.
+  [ -z "$pr" ] || events_append stop "$1" "$1#$pr" "train $2 at $3" "$2" false
 }
 
 # Train IDs of REPO, oldest first.
@@ -1419,11 +1426,13 @@ depart_revert() { # owner/repo ID WHY
       text="$text; the revert PR${rpr:+ #$rpr} needs the owner (not merged). $(ways_on "$repo" "$id" "$def")"
       event="train $id was rolled back, but $def still holds it: revert it or redeploy it, see hopper train report $repo $id. Departures are stopped. It failed: $why"
     fi
-    state_edit "$repo" "$id" '.status = "reverted" | .reverting = false'
+    state_edit "$repo" "$id" '.status = "reverted" | .reverting = false | .failed_at //= $t' \
+      --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     events_append reverted "$repo" "$repo#$(jq -r .release.pr <<<"$st")" "$event" "$id" "$notify"
   else
     text="$text and production could NOT be shown back on a good commit${rpr:+ (revert PR #$rpr)}"
-    state_edit "$repo" "$id" '.status = "revert-failed" | .reverting = false'
+    state_edit "$repo" "$id" '.status = "revert-failed" | .reverting = false | .failed_at //= $t' \
+      --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     events_append revert-failed "$repo" "$repo#$(jq -r .release.pr <<<"$st")" "train $id: production could NOT be shown back on a good commit. The owner must act now. Check again: hopper train depart $repo --train $id. It failed: $why" "$id" "$notify"
     write_report "$repo" "$id"
     die "$text. Departures for $repo are stopped. When nothing is deploying any more, check production again with hopper train depart $repo --train $id."
@@ -1498,7 +1507,8 @@ depart_recover() { # owner/repo ID check|revert|redeploy
   if [ "$mode" = redeploy ]; then
     # An earlier rollback says nothing about this deploy, so every result starts over.
     state_edit "$repo" "$id" '.status = "open" | .redeploy = true | .rolled_back = false
-      | .reverting = false | .deployed = false | .verified = false | del(.deploying, .live, .failure)'
+      | .reverting = false | .deployed = false | .verified = false | del(.deploying, .live, .failure)
+      | del(.stops.deploy, .stops.verify, .stops.revert, .stops.finish, .failed_at)'
     say "putting train $id back: deploying ${m:0:7} again"
     return 0
   fi
@@ -1617,6 +1627,17 @@ write_report() { # owner/repo ID
   f="$(runs_dir "$repo")/$id/report.md"
   {
     jq -r '
+      def took: if . < 60 then "\(.)s" elif . < 3600 then "\(. / 60 | floor)m \(. % 60)s"
+        else "\(. / 3600 | floor)h \(. % 3600 / 60 | floor)m" end;
+      # Stops are in the order the train came to them. Each lasts until the next one, the last
+      # until the train ended, and merge until it merged: a redeploy may be days later.
+      def stop_lines: . as $st | (.stops // {} | to_entries) as $s | range($s | length)
+        | $s[.] as $stop
+        | ((if $stop.key == "merge" then $st.merged_at else null end)
+           // $s[. + 1].value // $st.shipped_at // $st.failed_at) as $end
+        | "- \($stop.key): " + (if $end then
+            "\([($end | fromdateiso8601) - ($stop.value | fromdateiso8601), 0] | max | took) (from \($stop.value))"
+          else "from \($stop.value)" end);
       "# Train \(.id) of \(.repo): \(.status)", "",
       "- Release PR: \(.release.url)",
       (if .merge then "- Merge commit: \(.merge)" else empty end),
@@ -1634,6 +1655,7 @@ write_report() { # owner/repo ID
         "- revert it: `hopper train depart \(.repo) --train \(.id) --revert`, or",
         "- put it back: `hopper train start \(.repo)`, then `hopper train depart \(.repo) --train \(.id) --redeploy`"
        else empty end),
+      (if (.stops // {} | length) > 0 then "", "## Stops", "", stop_lines else empty end),
       "", "## Cars", "",
       (.cars[] | "- \(.pr) (item \(.item)): \(.title)"),
       (if (.bumped | length) > 0 then "", "## Bumped", "", (.bumped[] | "- \(.pr): \(.reason | split("\n")[0])") else empty end)' <<<"$st"

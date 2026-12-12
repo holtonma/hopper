@@ -62,6 +62,10 @@
     battery power or with the lid closed and no display connected.
   - `train depart --train ID` checks a `revert-failed` train again; `--revert` merges its revert
     PR and `--redeploy` deploys it again.
+- Where a train is, for the coming `hopper map` (#42): `train depart` keeps the time it came to
+  each stop, writes a `stop` event for it, and the report says how long each stop took. A `ready`
+  event says when a repo's number of ready cars changed. Neither is pushed to the owner's phone,
+  and the desk waits only for the events it pushes.
 - `hopper COMMAND --help` for an unknown command exits 2 instead of printing the full usage.
 - `hopper queue add --front REF...` puts items first in the queue (#17).
 - For contributors: `map/`, the Go module behind `hopper map`. `make check` runs its checks through `make test-map` when Go is installed,
@@ -72,8 +76,8 @@
   trains, from one board read and local state, including how many Todo items a lane could take
   and which labels hold the rest. See `docs/map.md`.
 - `hopper map [--port N] [--no-open]` (#39): builds and starts a small read-only server on this
-  machine and opens it in the browser. For now it's a plain page of every repo's hopper, cars, train
-  and live commit, plus the newest events; the drawn map comes next. It needs Go, and `hopper
+  machine and opens it in the browser: a transit map with a line per repo, its hopper, cars, train
+  and live commit, with departures and the newest events (#67). It needs Go, and `hopper
   doctor` says whether it can run. `hopper map --json --board-max-age SECS` asks GitHub for the
   board at most once every SECS, also while GitHub fails.
 - Lane selection (#21): `hopper lane next OWNER/REPO [--claim]` picks a lane's next item

@@ -287,7 +287,21 @@ edit_car() { # NUMBER JQ
 train_id() { find "$STATE/o/app/runs" -mindepth 1 -maxdepth 1 -exec basename {} \; | sort | tail -n 1; }
 state() { cat "$STATE/o/app/runs/$(train_id)/state.json"; }
 events() { cat "$XDG_STATE_HOME/hopper/events.jsonl"; }
-kinds() { jq -r .kind "$XDG_STATE_HOME/hopper/events.jsonl" | paste -sd, -; }
+# The kinds in order, without the quiet stop and ready events.
+kinds() { jq -r '.kind | select(. != "stop" and . != "ready")' "$XDG_STATE_HOME/hopper/events.jsonl" | paste -sd, -; }
+
+stops() { jq -r 'select(.kind == "stop") | .text | sub(".* at "; "")' "$XDG_STATE_HOME/hopper/events.jsonl" | paste -sd, -; }
+stop_keys() { state | jq -r '.stops | keys_unsorted | join(",")'; }
+# The report's Stops section, without its heading.
+report_stops() {
+  "$HOPPER" train report o/app | awk '/^## / { on = ($0 == "## Stops"); next } on && NF'
+}
+# Edit the train's state.json with JQ.
+edit_state() { # JQ
+  local f
+  f="$STATE/o/app/runs/$(train_id)/state.json"
+  jq "$1" "$f" >"$f.x" && mv "$f.x" "$f"
+}
 
 assemble() { run --separate-stderr "$HOPPER" train assemble o/app; }
 depart() { run --separate-stderr "$HOPPER" train depart o/app; }
@@ -471,6 +485,17 @@ depart() { run --separate-stderr "$HOPPER" train depart o/app; }
   depart
   assert_success
   assert_equal "$(state | jq -r .status)" shipped
+  # One event and one time for each stop, in order; the second gate adds nothing (#42).
+  assert_equal "$(stops)" gate,review,ci,merge,deploy,verify,finish
+  assert_equal "$(events | jq -c 'select(.kind == "stop") | [.repo, .ref, .train, .notify]' | sort -u)" \
+    "[\"o/app\",\"o/app#900\",\"$(train_id)\",false]"
+  assert_equal "$(events | jq -r 'select(.kind == "stop") | .text' | head -n 1)" "train $(train_id) at gate"
+  assert_equal "$(stop_keys)" gate,review,ci,merge,deploy,verify,finish
+  assert_equal "$(state | jq '[.stops[] | fromdateiso8601] | length')" 7
+  assert_equal "$(report_stops | sed -E 's/^- ([a-z]+): [0-9]+[smh].* \(from .*Z\)$/\1/' | paste -sd, -)" \
+    gate,review,ci,merge,deploy,verify,finish
+  run "$HOPPER" train report o/app
+  [[ "$output" == *'## Stops'*'## Cars'* ]] || false
 }
 
 @test "depart: CI failure abandons the train; a car in two failed trains is bumped" {
@@ -2107,4 +2132,111 @@ EOF
 <>
 <>
 <>"
+}
+
+# ---- stop events and times (#42) ---------------------------------------------------------
+
+@test "stops: a depart refused at the gate and run again keeps the gate's first time (#42)" {
+  cars_ab
+  assemble
+  "$HOPPER" train stop o/app
+  depart
+  assert_failure 1
+  assert_equal "$(stops)" gate
+  edit_state '.stops.gate = "2026-01-01T00:00:00Z"'
+  "$HOPPER" train start o/app
+  depart
+  assert_success
+  assert_equal "$(stops)" gate,ci,merge,deploy,verify,finish
+  assert_equal "$(state | jq -r .stops.gate)" 2026-01-01T00:00:00Z
+}
+
+@test "stops: going back to ci after a refused merge adds no stop, nor does the next try (#42)" {
+  cars_ab
+  assemble
+  mv "$MOCK_GH_DIR/pr-merge.sh" "$MOCK_GH_DIR/merge-ok"
+  printf 'exit 1\n' >"$MOCK_GH_DIR/pr-merge.sh"
+  depart
+  assert_failure 1
+  assert_equal "$(state | jq -r .phase)" ci
+  assert_equal "$(stops)" gate,ci,merge
+  mv "$MOCK_GH_DIR/merge-ok" "$MOCK_GH_DIR/pr-merge.sh"
+  depart
+  assert_success
+  assert_equal "$(stops)" gate,ci,merge,deploy,verify,finish
+}
+
+@test "stops: a train from before stops were kept gets them from its next stop on (#42)" {
+  cars_ab
+  assemble
+  bash "$MOCK_GH_DIR/pr-merge.sh" pr merge 900 -R o/app --merge --match-head-commit "$(state | jq -r .release.head)"
+  edit_state '.phase = "merge"'
+  depart
+  assert_success
+  assert_equal "$(stops)" deploy,verify,finish
+  assert_equal "$(stop_keys)" deploy,verify,finish
+}
+
+@test "stops: a failed check stops at revert, once, with its time in the report (#42)" {
+  cars_ab
+  assemble
+  echo 500 >"$HOME/site/health"
+  depart
+  assert_failure 1
+  assert_equal "$(stops)" gate,ci,merge,deploy,verify,revert
+  assert_equal "$(state | jq '.failed_at | fromdateiso8601 > 0')" true
+  report_stops | grep -Eq '^- revert: [0-9]+[smh].* \(from '
+}
+
+@test "stops: --redeploy starts deploy, verify and finish over, and drops revert (#42)" {
+  revert_failed
+  assert_equal "$(stops)" gate,ci,merge,deploy,verify,revert
+  echo "$BASE" >"$HOME/site/version"
+  echo 200 >"$HOME/site/health"
+  edit_state '.stops |= map_values("2026-01-01T00:00:00Z") | .failed_at = "2026-01-01T00:00:00Z"'
+  "$HOPPER" train start o/app
+  recover --redeploy
+  assert_success
+  assert_equal "$(stops)" gate,ci,merge,deploy,verify,revert,deploy,verify,finish
+  assert_equal "$(stop_keys)" gate,ci,merge,deploy,verify,finish
+  assert_equal "$(state | jq -c '[.stops.gate, .stops.deploy > "2026-01-02", .failed_at]')" '["2026-01-01T00:00:00Z",true,null]'
+}
+
+@test "stops: --revert keeps the first revert's time and end (#42)" {
+  revert_failed
+  edit_state '.stops.revert = "2026-01-01T00:00:00Z" | .failed_at = "2026-01-01T00:05:00Z"'
+  echo "$BASE" >"$HOME/site/version"
+  echo SUCCESS >"$HOME/ci/901"
+  recover --revert
+  assert_equal "$(state | jq -r .status)" reverted
+  assert_equal "$(stops)" gate,ci,merge,deploy,verify,revert
+  report_stops | grep -qx -- '- revert: 5m 0s (from 2026-01-01T00:00:00Z)'
+}
+
+@test "stops: the report works out how long each took; none without times (#42)" {
+  revert_failed
+  # merge ends when it merged, not at the next stop; a clock set back shows 0s.
+  edit_state '.merged_at = "2026-01-01T02:03:59Z" | .failed_at = "2026-01-03T00:00:00Z" | .stops = {
+    gate: "2026-01-01T00:00:00Z", ci: "2026-01-01T00:00:45Z", merge: "2026-01-01T02:03:04Z",
+    deploy: "2026-01-02T00:00:00Z", verify: "2026-01-02T00:03:20Z", revert: "2026-01-02T00:03:19Z"}'
+  echo "$BASE" >"$HOME/site/version"
+  recover # production is back: writes the report again
+  assert_success
+  assert_equal "$(report_stops)" '- gate: 45s (from 2026-01-01T00:00:00Z)
+- ci: 2h 2m (from 2026-01-01T00:00:45Z)
+- merge: 55s (from 2026-01-01T02:03:04Z)
+- deploy: 3m 20s (from 2026-01-02T00:00:00Z)
+- verify: 0s (from 2026-01-02T00:03:20Z)
+- revert: 23h 56m (from 2026-01-02T00:03:19Z)'
+  # A train that failed under an older hopper has no end, or no stops at all.
+  edit_state '.status = "revert-failed" | del(.failed_at)'
+  recover
+  assert_success
+  assert_equal "$(report_stops | tail -n 1)" '- revert: from 2026-01-02T00:03:19Z'
+  edit_state '.status = "revert-failed" | del(.stops)'
+  recover
+  assert_success
+  run "$HOPPER" train report o/app
+  assert_success
+  refute_line '## Stops'
 }
