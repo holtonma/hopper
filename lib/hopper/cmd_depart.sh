@@ -1549,7 +1549,7 @@ depart_recover() { # owner/repo ID check|revert|redeploy
 }
 
 depart_finish() { # owner/repo ID
-  local repo="$1" id="$2" st s m def wt notify car item live rpr fetch_env=()
+  local repo="$1" id="$2" st s m def wt notify car item live rpr fresh fetch_env=()
   st="$(state_read "$repo" "$id")"
   s="$(jq -c .settings <<<"$st")"
   m="$(jq -r .merge <<<"$st")"
@@ -1558,6 +1558,14 @@ depart_finish() { # owner/repo ID
   notify="$(jq -r '.notify.push != false' <<<"$s")"
   state_phase "$repo" "$id" finish
   if [ "$(jq -r '.items_shipped // false' <<<"$st")" != true ]; then
+    # The loaded board can be from before CI and the deploy: read it again, so cmd_shipped sees
+    # the holds made since. The old one will do if that fails.
+    if fresh="$(
+      exec 2>>"$DLOG"
+      reload_project
+      load_project >&2
+      printf '%s' "$PROJECT"
+    )" && [ -n "$fresh" ]; then PROJECT="$fresh"; fi
     while IFS= read -r car; do
       item="$(jq -r .item <<<"$car")"
       (cmd_shipped "$item" --commit "$m") >>"$DLOG" 2>&1 ||
@@ -1804,10 +1812,10 @@ window_or_budget() {
   fi
 }
 
-# Board items of REPO that are Todo, In progress or In review.
+# Board items of REPO that are Todo, In progress, In review, or Waiting (Todo again by themselves).
 active_items() { # owner/repo
   pj '[.items[] | select((.ref | ascii_downcase | split("#")[0]) == $r)
-       | select((.status // "Todo" | ascii_downcase) as $s | ["todo", "in progress", "in review"] | index($s))] | length' \
+       | select((.status // "Todo" | ascii_downcase) as $s | ["todo", "waiting", "in progress", "in review"] | index($s))] | length' \
     -r --arg r "$1"
 }
 

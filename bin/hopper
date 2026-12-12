@@ -90,6 +90,11 @@ Usage:
                                                 it's live: Done, off the queue, "Shipped in SHA"
                                                 on the issue, issue closed; safe to run again
 
+  hopper hold REF (--until REF2 [REF3...] | --clear)
+                                                wait for other issues: no lane takes REF, and it
+                                                is Todo again, in its old place, when the last
+                                                of them ships; --clear stops waiting
+
   Release trains (see docs/conductor.md):
   hopper train validate [FILE] [--json]         check a .hopper/conductor.json, offline
   hopper train window FILE --at EPOCH           is the deploy window open at that time
@@ -212,6 +217,7 @@ main() {
     status) cmd_status "$@" ;;
     done) cmd_done "$@" ;;
     shipped) cmd_shipped "$@" ;;
+    hold) cmd_hold "$@" ;;
     lane) cmd_lane "$@" ;;
     map) cmd_map "$@" ;;
     *) usage_error "unknown command: $cmd (see hopper --help)" ;;

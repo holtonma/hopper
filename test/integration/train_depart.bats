@@ -702,6 +702,10 @@ next_action() {
   with_project '[{"id": "I1", "ref": "o/app#1", "status": "Done"}, {"id": "X", "ref": "o/web#1", "status": "Todo"}]'
   next_action
   [[ "$NA" == "done|"* ]] || false
+  # A waiting item comes back by itself, so there is work left (#74).
+  with_project '[{"id": "I5", "ref": "o/app#5", "status": "Todo", "blocked_by": [{"ref": "o/web#1"}]}]'
+  next_action
+  [[ "$NA" == "wait|"* ]] || false
 }
 
 @test "next: one car ready waits for the timer after a train today; a closed window waits for it" {
@@ -1185,6 +1189,45 @@ EOF
   [ ! -f "$HOME/post1" ] || false
   assert_equal "$(state | jq -r .status)" shipped
   [[ "$(kinds)" == *post-deploy-failed,shipped ]] || false
+}
+
+@test "depart: an item held on its cars while the train was out is released, with one comment (#74)" {
+  cars_ab
+  project_page '[{"id": "I1", "ref": "o/app#1", "status": "In review"},
+    {"id": "I2", "ref": "o/app#2", "status": "In review"}]' >"$MOCK_GH_DIR/open.json"
+  project_page '[{"id": "I1", "ref": "o/app#1", "status": "Done", "state": "CLOSED"},
+    {"id": "I2", "ref": "o/app#2", "status": "Done", "state": "CLOSED"},
+    {"id": "I5", "ref": "o/app#5", "blocked_by": [{"ref": "o/app#2", "state": "CLOSED"}, {"ref": "o/app#1", "state": "CLOSED"}]}]' \
+    >"$MOCK_GH_DIR/closed.json"
+  cat >"$MOCK_GH_DIR/HopperProject.sh" <<'EOF'
+if [ -f "$HOME/prs/900.merged" ]; then cat "$MOCK_GH_DIR/closed.json"; else cat "$MOCK_GH_DIR/open.json"; fi
+EOF
+  # The comments as they are now: the release comment, once it was posted.
+  cat >"$MOCK_GH_DIR/HopperLaneItems.sh" <<'EOF'
+grep '^arg=No longer waiting' "$MOCK_GH_LOG" | sed 's/^arg=//' | jq -Rnc '
+  {data: {nodes: [{id: "C_o/app#5", comments: {nodes: [inputs | {body: ., createdAt: "2026-12-12T10:00:00Z"}]}}]}}'
+EOF
+  assemble
+  depart
+  assert_success
+  assert_equal "$(grep '^arg=No longer waiting' "$MOCK_GH_LOG")" 'arg=No longer waiting: o/app#1 and o/app#2 shipped.'
+}
+
+@test "depart: a board that can't be read after the deploy doesn't keep the cars from shipping (#74)" {
+  cars_ab
+  project_page '[{"id": "I1", "ref": "o/app#1", "status": "In review"},
+    {"id": "I2", "ref": "o/app#2", "status": "In review"}]' >"$MOCK_GH_DIR/open.json"
+  cat >"$MOCK_GH_DIR/HopperProject.sh" <<'EOF'
+[ ! -f "$HOME/prs/900.merged" ] || exit 1
+cat "$MOCK_GH_DIR/open.json"
+EOF
+  assemble
+  depart
+  assert_success
+  assert_equal "$(grep -c "^arg=Shipped in $(cat "$HOME/prs/900.merged").$" "$MOCK_GH_LOG")" 2
+  # The reason is in the train's log, not on the conductor's screen.
+  [[ "$output${stderr:-}" != *"can't read project"* ]] || false
+  grep -rq "can't read project" "$STATE/o/app/runs"
 }
 
 @test "depart: a revert reopens the issues the merge closed (#29)" {

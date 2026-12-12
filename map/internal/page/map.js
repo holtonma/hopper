@@ -242,7 +242,8 @@ function drawCard() {
       h('ul', {}, hopper.next.slice(0, 3).map((item) => {
         const why = bumped.get(item.ref.toLowerCase());
         return h('li', {}, link(h, item.url, number(item.ref)), ` ${item.title}`, why ? p(why, 'stop') : null);
-      }))),
+      })),
+      (hopper.waiting_items || []).map((item) => h('p', { class: 'muted', title: item.title }, link(h, item.url, number(item.ref)), ` ${waitingWords(item, repo.repo)}`))),
     h('div', {}, h('h3', {}, 'Parked, needs you'), p(hopper.needs_you, hopper.needs_you > 0 ? 'big stop' : 'big'), p(todoWords(hopper.todo))),
     h('div', {}, h('h3', {}, 'On the line'),
       signals[repo.signal] ? p(...signals[repo.signal]) : null,

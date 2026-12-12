@@ -3,8 +3,10 @@
 # with jq: order, filters, lookups. PROJECT is the normalized document:
 #   {project_id, title, url, fields: [{id, name, type, options}],
 #    items: [{item_id, kind, ref, repo, number, title, url, state, labels, priority, status,
-#             queue, position}]}
-# kind is issue or pr. A PR's state can also be MERGED.
+#             queue, position, blockers: [{id, ref, state}]}]}
+# kind is issue or pr. A PR's state can also be MERGED. blockers are GitHub's "blocked by"
+# links, closed ones too. status is Waiting, which no board has, for a Todo item with an open
+# blocker: so nothing has to be written for it to become Todo again.
 
 PROJECT=""
 
@@ -22,6 +24,8 @@ normalize_project() {
               | .key as $i | .value
               | select(.content.__typename == "Issue" or .content.__typename == "PullRequest")
               | (.status.name // null) as $board
+              | [(.content.blockedBy.nodes // [])[] | select(. != null)
+                 | {id, state, ref: "\(.repository.nameWithOwner)#\(.number)"}] as $blockers
               | {
                   item_id: .id,
                   content_id: (.content.id // null), # the issue or PR node (internal)
@@ -38,11 +42,15 @@ normalize_project() {
                   # A closed issue (or a closed or merged PR) counts as Done, whatever the
                   # board says.
                   status: (if .content.state == "CLOSED" or .content.state == "MERGED"
-                           then "Done" else $board end),
+                           then "Done"
+                           elif ($board // "Todo" | ascii_downcase) == "todo"
+                             and any($blockers[]; .state == "OPEN") then "Waiting"
+                           else $board end),
                   board_status: $board, # what the board itself says (internal)
                   queue: (.queue.number // null),
                   archived: (.isArchived // false),
-                  position: $i
+                  position: $i,
+                  blockers: $blockers
                 }]
     }'
 }
@@ -63,11 +71,21 @@ load_project() {
 # Forget the loaded project, so the next question reads it again (after writes).
 reload_project() { PROJECT=""; }
 
+# What an item waits for. A board saved by an older hopper has no blockers.
+WAITING_JQ='
+  def open_blockers: [(.blockers // [])[] | select(.state == "OPEN")];
+  def waiting_for: if .status == "Waiting" then [open_blockers[].ref] else [] end;
+  def short_refs($repo): map(split("#") as [$r, $n]
+      | if ($r | ascii_downcase) == ($repo | ascii_downcase) then "#\($n)" else . end) | join(", ");
+  def status_text: if .status == "Waiting" then .repo as $r | "Waiting for \(waiting_for | short_refs($r))"
+    else .status // "Todo" end;
+'
+
 # jq over PROJECT with the shared definitions.
 pj() { # JQ-PROGRAM [jq args...]
   local prog="$1"
   shift
-  jq -c "$@" '
+  jq -c "$@" "$WAITING_JQ"'
     def prank: {"P0": 0, "P1": 1, "P2": 2, "P3": 3}[.priority // "" | ascii_upcase] // 4;
     def isdone: ((.status // "") | ascii_downcase) == "done" or .state == "CLOSED" or .state == "MERGED";
     def statusname: (.status // "Todo") | ascii_downcase;
@@ -116,17 +134,18 @@ OPEN_PRS_JQ='
 
 # The public JSON shape for --json output.
 public_json() {
-  jq '[.[] | {ref, kind, repo, number, title, url, state, labels, priority, status, queue, position}]'
+  jq "$WAITING_JQ"'[.[] | {ref, kind, repo, number, title, url, state, labels, priority, status, queue, position,
+    waiting_for: waiting_for}]'
 }
 
 # One line per item: "P1  owner/repo#12  Title  [a, b]  (Todo)", with "3. " in front for
 # the queue.
 text_lines() { # MODE
-  jq -r --arg mode "$1" '.[]
+  jq -r --arg mode "$1" "$WAITING_JQ"'.[]
     | (if $mode == "queue" then "\(.queue | floor). " else "" end)
       + "\(.priority // "-")  \(if .kind == "pr" then "PR " else "" end)\(.ref)  \(.title)"
       + (if (.labels | length) > 0 then "  [\(.labels | join(", "))]" else "" end)
-      + "  (\(.status // "Todo"))"'
+      + "  (\(status_text))"'
 }
 
 # The item for REF as JSON, or nothing (exit 1) when it isn't in the project. Archived
@@ -161,7 +180,8 @@ need_option() { # FIELD NAME
   printf '%s' "$id"
 }
 
-# Status slugs accepted on the command line -> the option names on the project.
+# Status slugs accepted on the command line -> the option names on the project, and Waiting,
+# which can be listed but not set.
 status_name() { # SLUG
   case "$(lower "$1")" in
     todo) printf 'Todo' ;;
@@ -169,6 +189,7 @@ status_name() { # SLUG
     needs-you | 'needs you') printf 'Needs you' ;;
     in-review | 'in review') printf 'In review' ;;
     done) printf 'Done' ;;
+    waiting) printf 'Waiting' ;;
     *) usage_error "unknown status: $1 (todo, in-progress, needs-you, in-review, done)" ;;
   esac
 }
