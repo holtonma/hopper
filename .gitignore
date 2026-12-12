@@ -5,3 +5,5 @@
 .DS_Store
 # The Pages site, when built locally.
 /_site/
+# The map server, when built locally.
+/map/map

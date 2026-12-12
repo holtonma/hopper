@@ -165,6 +165,9 @@ make hooks    # lint + unit tests on every commit
 make check    # lint and the full test suite
 ```
 
+Go is needed only for `map/`, the start of `hopper map`. Without it, `make check` skips that
+folder's checks and CI runs them.
+
 The tests never call GitHub. A mock `gh` answers each request and records it, so tests
 check exactly what would be sent. The two GitHub API behaviors Hopper relies on were
 verified against a live project: adding Status options keeps existing values, and item

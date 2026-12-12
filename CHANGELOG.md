@@ -38,6 +38,9 @@
   `paused` and `resumed` events for the desk.
 - `hopper COMMAND --help` for an unknown command exits 2 instead of printing the full usage.
 - `hopper queue add --front REF...` puts items first in the queue (#17).
+- For contributors: `map/`, a Go module that will become `hopper map` (it only prints its
+  version so far). `make check` runs its checks through `make test-map` when Go is installed,
+  and a `go` CI job runs them on macOS and Linux (#37).
 - Lane selection (#21): `hopper lane next OWNER/REPO [--claim]` picks a lane's next item
   (bumped cars, the queue, `ready-for-claude`, then priority; skips `needs-owner`,
   `owner-task`, `store-release`, `wontfix` and anything not in Todo), with its Duet prep,

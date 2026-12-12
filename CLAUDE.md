@@ -18,6 +18,7 @@ pushed commit is published.
   questions about it with jq (`pj`). Ordering and filtering live there, not in GitHub's
   filter syntax.
 - `lib/hopper/cmd_*.sh`: one file per command group.
+- `map/`: the Go module for `hopper map`, standard library only. `make test-map` checks it.
 
 ## Code rules
 
