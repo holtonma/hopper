@@ -380,3 +380,35 @@ gh_pr_close() { # owner/repo NUMBER COMMENT
 gh_workflow_runs() { # owner/repo WORKFLOW SHA
   "$GH" run list -R "$1" --workflow "$2" --commit "$3" --json databaseId,status,conclusion
 }
+
+# The workflow runs that could have changed production: those on BRANCH created at or after
+# SINCE (epoch), and those of COMMIT ("" for none). A JSON list, every page, or a failure when
+# GitHub didn't give the whole list: a missing run could be a deploy that is still going.
+gh_runs_since() { # owner/repo BRANCH SINCE COMMIT
+  local from out
+  from="$(jq -rn --argjson t "$3" '$t | todate')" || return 1
+  out="$(
+    runs_page "$1" -f branch="$2" -f created=">=$from" || exit
+    [ -z "$4" ] || runs_page "$1" -f head_sha="$4"
+  )" || return 1
+  jq -cs 'add | unique_by(.id)' <<<"$out"
+}
+
+runs_page() { # owner/repo FILTER...
+  local repo="$1" out
+  shift
+  out="$("$GH" api --paginate -X GET "repos/$repo/actions/runs" "$@" -f per_page=100 --jq '
+    {total: .total_count, runs: [.workflow_runs[] | {id, status, conclusion, event, created_at, name, path}]}')" || return 1
+  jq -cse 'if length == 0 then error("no answer")
+    else (map(.runs[]) | unique_by(.id)) as $r
+      | if ($r | length) < (map(.total) | max) then error("only \($r | length) of the workflow runs were listed") else $r end
+    end' <<<"$out"
+}
+
+# This repo's PR from branch HEAD into BASE as {number, state, url, headRefOid}: the merged one,
+# else the open one, else nothing (a closed one doesn't count).
+gh_pr_for_branch() { # owner/repo HEAD BASE
+  "$GH" pr list -R "$1" --head "$2" --base "$3" --state all --json number,state,url,headRefOid,isCrossRepository --jq '
+    map(select(.isCrossRepository != true)) as $p
+    | [($p[] | select(.state == "MERGED")), ($p[] | select(.state == "OPEN"))][0] // empty'
+}
