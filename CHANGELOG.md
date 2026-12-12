@@ -65,8 +65,8 @@
   trains, from one board read and local state, including how many Todo items a lane could take
   and which labels hold the rest. See `docs/map.md`.
 - `hopper map [--port N] [--no-open]` (#39): builds and starts a small read-only server on this
-  machine and opens it in the browser. For now it's a plain page of every repo's hopper, cars, train
-  and live commit, plus the newest events; the drawn map comes next. It needs Go, and `hopper
+  machine and opens it in the browser: a transit map with a line per repo, its hopper, cars, train
+  and live commit, with departures and the newest events (#67). It needs Go, and `hopper
   doctor` says whether it can run. `hopper map --json --board-max-age SECS` asks GitHub for the
   board at most once every SECS, also while GitHub fails.
 - Lane selection (#21): `hopper lane next OWNER/REPO [--claim]` picks a lane's next item
