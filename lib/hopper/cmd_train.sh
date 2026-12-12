@@ -856,8 +856,15 @@ $(jq -r '(.exclusions.paths // [])[]' <<<"$settings")"
   GATE_SETTINGS=""
   [ -n "$errs" ] || GATE_SETTINGS="$SETTINGS_TEXT"
   if [ -d "$d" ]; then
-    jq -c --arg t "$(date +%s)" '. + {checked_at: ($t | tonumber)}' <<<"$GATE_JSON" |
-      publish "$d/last-check.json" 2>/dev/null || true
+    # A quiet event when the ready count changed since the last check; here, because train next
+    # and depart check too. With no last check, zero isn't news.
+    local was ready
+    was="$(jq -r '.ready | numbers' "$d/last-check.json" 2>/dev/null)" || was=""
+    ready="$(jq -r .ready <<<"$GATE_JSON")"
+    if jq -c --arg t "$(date +%s)" '. + {checked_at: ($t | tonumber)}' <<<"$GATE_JSON" |
+      publish "$d/last-check.json" 2>/dev/null && [ "$ready" != "${was:-0}" ]; then
+      events_append ready "$(lower "$repo")" "" "$ready car$([ "$ready" = 1 ] || printf s) ready" "" false
+    fi
     if [ -n "$GATE_SETTINGS" ]; then
       printf '%s\n' "$GATE_SETTINGS" | publish "$d/settings.json" 2>/dev/null || true
     fi

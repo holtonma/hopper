@@ -371,6 +371,8 @@ While it runs, conductors leave the pushes to it.
 | `stopped` | `hopper train stop`, and depart when a train fails after deploying |
 | `merging` | `train depart`, just before it merges: don't merge by hand until the train ships |
 | `assembled`, `shipped`, `bumped`, `abandoned`, `reverted`, `revert-failed`, `post-deploy-failed` | `train assemble`, `train depart`, `train bump` |
+| `stop` | `train depart`, the first time a train comes to each stop (not pushed) |
+| `ready` | any check of a repo (`train check`, `next`, `assemble`, `depart`) that finds another number of ready cars than the last one (not pushed) |
 
 An event that can't be written never fails the command; it is a note on stderr.
 `notify.push: false` in a repo's settings keeps its train events off the phone (the desk still
@@ -478,6 +480,14 @@ release worktree beside the repo's checkout (`<checkout>-train`), until the trai
    live commit, which is also its `{sha}`), the car and release
    branches deleted, a report (`hopper train report OWNER/REPO`), a `shipped` event.
 
+**When the train was where.** The first time a train comes to a stop (`gate`, `review`, `ci`,
+`merge`, `deploy`, `verify`, `finish`, or `revert` after a failure), depart keeps the time under
+`stops` in the train's `state.json`, writes a `stop` event (never pushed), and the report says how
+long each stop took. Going back to a stop, or resuming, changes neither. So `gate` runs from the
+first try, however often it refuses; `ci` includes the second gate; `merge` runs from the first try
+until the train merged, with any wait after GitHub refused it; and `verify` includes deploying a
+newer head. `--redeploy` starts `deploy`, `verify`, `revert` and `finish` over.
+
 **When someone merges by hand during a deploy**, the deploy of the train may give way to the
 newer push's. So when a deploy fails, or the version never shows, and the default branch has
 moved on but still contains the train, depart deploys the newer head (or waits for its
@@ -547,7 +557,7 @@ These are the contract with rex-pair lanes (holtonma/rex-pair#42):
 | Command | What |
 |---|---|
 | `hopper train status [OWNER/REPO \| --all] [--json]` | each repo's state from local files only: stopped, the window now (by the settings last read), ready cars at the last check, the open train, the last train, trains today out of the budget |
-| `hopper train report OWNER/REPO [ID]` | a train's report, with each car PR's verification steps |
+| `hopper train report OWNER/REPO [ID]` | a train's report, with how long each stop took and each car PR's verification steps |
 | `hopper train abandon OWNER/REPO ID` | close a train that hasn't merged |
 | `hopper train worktree [OWNER/REPO]` | the release worktree, `<checkout>-train`, made if needed; prints its path |
 | `hopper train statusline` | one line for Claude Code's status line (reads its JSON on stdin) |

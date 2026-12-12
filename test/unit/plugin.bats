@@ -95,3 +95,8 @@ enable_app() {
   [ -n "$waits" ]
   assert_equal "$waits" "$pushes"
 }
+
+@test "skills: the desk's table says stop and ready aren't pushed (#42)" {
+  # shellcheck disable=SC2016 # Markdown backticks, not expansions
+  grep -q '^| .*`stop`, `ready`.* | no |' "$REPO_ROOT/plugin/skills/desk/SKILL.md"
+}

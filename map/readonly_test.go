@@ -49,7 +49,8 @@ func startsProcesses(name, src string) (problems []string, calls int, err error)
 		switch {
 		case as == ".":
 			problems = append(problems, "a dot import of "+imported)
-		case imported == "plugin" || imported == "unsafe" || imported == "C":
+		case imported == "plugin" || imported == "unsafe" || imported == "C" ||
+			imported == "net/http/cgi": // it starts programs itself
 			problems = append(problems, "an import of "+imported)
 		case imported == "os/exec" && !inRunner:
 			problems = append(problems, "an import of os/exec")
@@ -126,6 +127,7 @@ func TestStartsProcesses(t *testing.T) {
 		{"main's signals", "main.go", `"syscall"`, `_ = syscall.SIGHUP`, "[]"},
 		{"main", "main.go", `"syscall"`, `syscall.Exec("x", nil, nil)`, "[syscall.Exec]"},
 		{"plugin", out, `"plugin"`, `plugin.Open("x")`, "[an import of plugin]"},
+		{"cgi", in, `"net/http/cgi"`, `_ = cgi.Handler{Path: "x"}`, "[an import of net/http/cgi]"},
 		{"cgo", out, `"C"`, `C.system(nil)`, "[an import of C]"},
 	}
 	for _, tt := range tests {

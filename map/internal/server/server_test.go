@@ -71,6 +71,7 @@ func TestRoutes(t *testing.T) {
 		{"HEAD", "/", 200, "text/html; charset=utf-8", ""},
 		{"GET", "/map.css", 200, "text/css; charset=utf-8", "font-variant-numeric"},
 		{"GET", "/map.js", 200, "text/javascript; charset=utf-8", "textContent"},
+		{"GET", "/layout.js", 200, "text/javascript; charset=utf-8", "pointAt"},
 		{"GET", "/snapshot.json", 200, "application/json", `{"v":1}`},
 		{"HEAD", "/snapshot.json", 200, "application/json", ""},
 		{"GET", "/events.json", 200, "application/json", `{"end":2,"events":[{"n":1},{"n":2}],"reset":false}`},
