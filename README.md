@@ -130,8 +130,9 @@ checkout.owner/repo=~/work/x   # an exact path for one repo
 ```
 
 `hopper where` looks one level deep in each root for a folder whose `origin` is the repo.
-A main checkout wins over a linked worktree of it; a worktree is used only when there is no
-main checkout, and `where` says so.
+Of several clones, the one named like the repo wins, else the first by name. A main checkout wins
+over a linked worktree of it; a worktree is used only when there is no main checkout, and `where`
+says so.
 
 ## With rex-pair
 

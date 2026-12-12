@@ -325,16 +325,176 @@ not be this car's fault. $(jq -r .pr <<<"$car") is merged and reverted, so it ca
   fi
 }
 
-# The release worktree beside CHECKOUT (<checkout>-train): reused when clean, else created
-# detached. Prints its path. Trains are built there, and the conductor session runs there so
-# rex-pair's audit of the train reads the release branch.
-release_worktree() { # CHECKOUT
-  local wt="$1-train"
-  if [ -e "$wt" ]; then
-    git -C "$wt" rev-parse --git-dir >/dev/null 2>&1 || die "$wt exists and isn't a git worktree; move it away."
-    [ -z "$(git -C "$wt" status --porcelain 2>/dev/null)" ] || die "the release worktree $wt has uncommitted changes; clean it first."
+# ---- the release folder ---------------------------------------------------------------------
+# <checkout>-train: a clone of the repo's main checkout, with its own .git folder. Trains are
+# built there, and the conductor session runs there so rex-pair's audit of the train reads the
+# release branch. Not a worktree: that keeps its git data in the main checkout, where a reviewer
+# that may only read its own folder can't see it (#28).
+
+# The real path of DIR's common git dir, or fails.
+common_dir() { # DIR
+  local c
+  c="$(git -C "$1" rev-parse --git-common-dir 2>/dev/null)" && [ -n "$c" ] || return 1
+  (cd "$1" && cd -P "$c" 2>/dev/null && pwd -P)
+}
+
+# Why REPO's trains can't be built beside CHECKOUT, or nothing: a repo has one release folder,
+# the one its newest train was built in, for as long as that folder exists.
+release_folder_problem() { # owner/repo CHECKOUT
+  local id w last="" old=""
+  for id in $(train_ids "$1"); do
+    w="$(state_read "$1" "$id" | jq -r '.worktree // empty' 2>/dev/null)" || w=""
+    [ -z "$w" ] || { last="$id" old="$w"; }
+  done
+  [ -n "$old" ] && [ -d "$old" ] || return 0
+  old="$(cd -P "$old" && pwd -P)" || return 0
+  [ "$old" != "$2-train" ] || return 0
+  printf "%s's last train, %s, was built in %s, but this would build in %s. Set checkout.%s=%s in %s, or rename the old folder to change it for good." \
+    "$1" "$last" "$old" "$2-train" "$1" "${old%-train}" "$(config_file)"
+}
+
+# Clone CHECKOUT's origin into DEST (which must not exist), with its own copy of every object.
+# The checkout's local git settings that a worktree would share come along. On failure
+# CLONE_ERROR is git's first error line.
+CLONE_ERROR=""
+clone_release() { # CHECKOUT DEST [GIT-CLONE-OPTION...]
+  local co="$1" dest="$2" url common f entry fetch_env=() conf=(-c hopper.releaseFolder=true)
+  shift 2
+  CLONE_ERROR="$co has no origin"
+  url="$(git -C "$co" config --get remote.origin.url 2>/dev/null)" && [ -n "$url" ] || return 1
+  # Each entry is "key<newline>value"; a key alone means true.
+  while IFS= read -r -d '' entry; do
+    case "$entry" in
+      *$'\n'*) conf+=(-c "${entry%%$'\n'*}=${entry#*$'\n'}") ;;
+      *) conf+=(-c "$entry=true") ;;
+    esac
+  done < <(git -C "$co" config --local --includes -z --get-regexp \
+    '^(url\..*\.(insteadof|pushinsteadof)|remote\.origin\.pushurl|core\.(sshcommand|excludesfile|attributesfile|autocrlf|eol)|user\.(name|email|signingkey)|commit\.gpgsign|gpg\.format)$' 2>/dev/null)
+  no_prompt_env "$co"
+  if ! CLONE_ERROR="$(env "${fetch_env[@]}" git clone -q --reference-if-able "$co" --dissociate \
+    "${conf[@]}" "$@" -- "$url" "$dest" 2>&1 >/dev/null)"; then
+    CLONE_ERROR="$(grep -E '^(fatal|error):' <<<"$CLONE_ERROR" | head -n 1)"
+    return 1
+  fi
+  CLONE_ERROR="couldn't copy $co's ignore rules"
+  common="$(common_dir "$co")" || return 1
+  for f in exclude attributes; do
+    [ -f "$common/info/$f" ] || continue
+    mkdir -p "$dest/.git/info" && cp "$common/info/$f" "$dest/.git/info/$f" || return 1
+  done
+}
+
+# Make the release folder WT from CHECKOUT. It is built in a temp folder first, so a failure
+# leaves nothing half made.
+new_release_folder() { # CHECKOUT WT
+  local tmp def
+  tmp="$(mktemp -d "$2.XXXXXX")" || die "can't make a temp folder beside $2."
+  if ! clone_release "$1" "$tmp/clone"; then
+    rm -rf "$tmp"
+    die "git couldn't clone the release folder $2: ${CLONE_ERROR:-no reason given}"
+  fi
+  if ! def="$(default_branch "$tmp/clone")" ||
+    ! git -C "$tmp/clone" switch -q --detach "origin/$def" >/dev/null 2>&1 ||
+    [ -e "$2" ] || ! mv "$tmp/clone" "$2"; then
+    rm -rf "$tmp"
+    die "couldn't put the new release folder at $2; try again."
+  fi
+  rmdir "$tmp" 2>/dev/null || true
+}
+
+# Turn the clean worktree WT of CHECKOUT (from before #28) into a clone, in place: sessions are
+# open in the folder, and its ignored files (local config, installed packages) must stay. Only
+# .git is replaced, and only once the clone is known to see the folder as clean.
+migrate_release_folder() { # CHECKOUT WT
+  local co="$1" wt="$2" tmp def="" h="" dirty fetch_env=()
+  local git_dir
+  git_dir="$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null)" || die "git can't read $wt; move it away."
+  [ ! -e "$git_dir/modules" ] ||
+    die "the release folder $wt is a worktree with submodules, which hopper can't turn into a clone; remove it with git worktree remove."
+  tmp="$(mktemp -d "$wt.XXXXXX")" || die "can't make a temp folder beside $wt."
+  if ! clone_release "$co" "$tmp/clone" --no-checkout; then
+    rm -rf "$tmp"
+    die "git couldn't clone the release folder $wt: ${CLONE_ERROR:-no reason given}"
+  fi
+  # The folder's files become exactly commit H, then the clone's index does.
+  no_prompt_env "$co"
+  if ! def="$(default_branch "$tmp/clone")" ||
+    ! h="$(git -C "$tmp/clone" rev-parse -q --verify "refs/remotes/origin/$def^{commit}")" ||
+    ! env "${fetch_env[@]}" git -C "$co" fetch -q origin "$def" >/dev/null 2>&1 ||
+    ! git -C "$wt" switch -q --detach "$h" >/dev/null 2>&1 ||
+    ! git -C "$tmp/clone" update-ref --no-deref HEAD "$h" >/dev/null 2>&1 ||
+    ! git -C "$tmp/clone" read-tree "$h" >/dev/null 2>&1 ||
+    ! dirty="$(git --git-dir="$tmp/clone/.git" --work-tree="$wt" status --porcelain 2>/dev/null)"; then
+    rm -rf "$tmp"
+    die "couldn't turn the worktree $wt into a clone; it is still a worktree. Try again."
+  fi
+  if [ -n "$dirty" ]; then
+    rm -rf "$tmp"
+    die "the release folder $wt would have uncommitted changes as a clone ($(head -n 3 <<<"$dirty" | cut -c4- | paste -sd, - | sed 's/,/, /g')); clean it first."
+  fi
+  # The old .git file goes into an empty stand-in, for git to remove with its registration.
+  if ! mkdir "$tmp/old" || ! mv "$wt/.git" "$tmp/old/.git"; then
+    rm -rf "$tmp"
+    die "couldn't move $wt/.git; it is still a worktree."
+  fi
+  if ! mv "$tmp/clone/.git" "$wt/.git"; then
+    mv "$tmp/old/.git" "$wt/.git" || die "couldn't put $wt/.git back; it is in $tmp/old."
+    rm -rf "$tmp"
+    die "couldn't move the clone into $wt; it is still a worktree."
+  fi
+  git -C "$co" worktree repair "$tmp/old" >/dev/null 2>&1 || true
+  git -C "$co" worktree remove --force "$tmp/old" >/dev/null 2>&1 ||
+    printf 'hopper: %s is a clone now, but git still lists its old worktree; run git worktree prune in %s.\n' "$wt" "$co" >&2
+  rm -rf "$tmp"
+  printf 'hopper: the release folder %s is a clone now, not a worktree.\n' "$wt" >&2
+}
+
+# 0 when WT is a whole repo of its own: nothing borrowed, nothing missing.
+release_folder_ok() { # WT
+  [ "$(common_dir "$1")" = "$(cd -P "$1" && pwd -P)/.git" ] &&
+    [ ! -e "$1/.git/objects/info/alternates" ] &&
+    git -C "$1" status --porcelain >/dev/null 2>&1 &&
+    git -C "$1" fsck --connectivity-only --no-dangling >/dev/null 2>&1
+}
+
+release_folder_clean() { # WT
+  local out
+  out="$(git -C "$1" status --porcelain 2>/dev/null)" || die "git can't read the release folder $1; move it away."
+  [ -z "$out" ] || die "the release folder $1 has uncommitted changes; clean it first."
+}
+
+# REPO's release folder beside CHECKOUT: made if needed, else reused when clean. Prints its path.
+release_folder() { # owner/repo CHECKOUT
+  local co="$2" wt="$2-train" why open aside
+  why="$(release_folder_problem "$1" "$co")"
+  [ -z "$why" ] || die "$why"
+  open="$(open_train "$1")"
+  if [ ! -e "$wt" ]; then
+    new_release_folder "$co" "$wt"
+  elif [ -f "$wt/.git" ]; then
+    why="$(common_dir "$wt")" && [ "$why" = "$(common_dir "$co")" ] ||
+      die "$wt exists and isn't a worktree of $co; move it away."
+    release_folder_clean "$wt"
+    # An open train's release branch and review are in there: the next one gets the clone.
+    [ -n "$open" ] || migrate_release_folder "$co" "$wt"
+  elif [ -d "$wt/.git" ]; then
+    [ "$(git config --file "$wt/.git/config" --get hopper.releaseFolder 2>/dev/null)" = true ] ||
+      die "$wt exists and isn't a release folder that hopper made; move it away."
+    if release_folder_ok "$wt"; then
+      release_folder_clean "$wt"
+    else
+      [ -z "$open" ] ||
+        die "the release folder $wt is broken, and train $open is open in it; abandon it first (hopper train abandon $1 $open)."
+      # Kept, not deleted: a broken repo can't show that it had nothing to lose.
+      aside="$wt.broken-$(date +%Y%m%d%H%M%S)"
+      if [ -e "$aside" ] || ! mv "$wt" "$aside"; then
+        die "couldn't move the broken release folder $wt away; do it by hand."
+      fi
+      printf 'hopper: the release folder %s was broken; it is now %s. Reopen any session that was in it.\n' "$wt" "$aside" >&2
+      new_release_folder "$co" "$wt"
+    fi
   else
-    git -C "$1" worktree add -q --detach "$wt" >/dev/null 2>&1 || die "git couldn't create the release worktree $wt."
+    die "$wt exists and isn't a git checkout; move it away."
   fi
   printf '%s\n' "$wt"
 }
@@ -353,7 +513,7 @@ cmd_train_worktree() {
   done
   repo_or_current worktree "$repo"
   co="$(find_checkout "$REPO_ARG" 2>/dev/null)" || die "no local checkout of $REPO_ARG; clone it first."
-  release_worktree "$co" || exit
+  release_folder "$REPO_ARG" "$co" || exit
 }
 
 # ---- CI -----------------------------------------------------------------------------------
@@ -827,7 +987,9 @@ cmd_train_assemble() {
   [ "$(jq -r .ok <<<"$GATE_JSON")" = true ] ||
     die "$repo can't depart: $(jq -r '.problems | join("; ")' <<<"$GATE_JSON")"
   [ -n "$GATE_CO" ] || die "no local checkout of $repo; clone it first."
-  local s="$GATE_SETTINGS" def="$GATE_DEF" co="$GATE_CO" notify per cars
+  local s="$GATE_SETTINGS" def="$GATE_DEF" co="$GATE_CO" notify per cars why
+  why="$(release_folder_problem "$repo" "$co")" # before anything is written
+  [ -z "$why" ] || die "$why"
   notify="$(jq -r '.notify.push != false' <<<"$s")"
   per="$(jq -r .trains.cars_per_train <<<"$s")"
   local back
@@ -840,8 +1002,13 @@ cmd_train_assemble() {
     | [.[] | select(.ready) | select(.number as $n | $sk | index($n) | not)]' <<<"$GATE_CARS")"
   [ "$(jq length <<<"$cars")" -gt 0 ] || nothing "no ready cars in $repo; lanes are working."
 
-  # The train's ID and folders.
-  local tz day n id branch wt d log
+  # The release folder, beside the checkout.
+  local wt="$co-train" fetch_env=()
+  no_prompt_env "$co"
+  release_folder "$repo" "$co" >/dev/null || exit
+
+  # The train's ID and records.
+  local tz day n id branch d log
   tz="$(jq -r .windows.timezone <<<"$s")"
   day="$(local_day "$(now)" "$tz")"
   n=1
@@ -852,12 +1019,6 @@ cmd_train_assemble() {
   mkdir -p "$d" || die "can't create $d"
   log="$d/train.log"
   : >"$log"
-  wt="$co-train"
-
-  # The release worktree, beside the checkout.
-  local fetch_env=()
-  no_prompt_env "$co"
-  release_worktree "$co" >/dev/null || exit
   # shellcheck disable=SC2046 # branch names, one per word
   env "${fetch_env[@]}" git -C "$wt" fetch -q origin "$def" $(jq -r '.[].head_branch' <<<"$cars") >>"$log" 2>&1 ||
     die "couldn't fetch $repo's branches; check your network and access."
@@ -1160,7 +1321,8 @@ depart_review() { # owner/repo ID
   plans="${REX_PAIR_PLANS:-$HOME/.claude/plans}/rex-pair-reviews"
   for dir in "$plans"/*/runs/"$rid"; do
     [ -d "$dir" ] || continue
-    why="$(run_problem "$dir" "$repo" "$(jq -r .release.head <<<"$st")" "$(jq -r .default_branch <<<"$st")" "$GATE_CO")"
+    # The release head is only in the release folder.
+    why="$(run_problem "$dir" "$repo" "$(jq -r .release.head <<<"$st")" "$(jq -r .default_branch <<<"$st")" "$(jq -r .worktree <<<"$st")")"
     [ -n "$why" ] || return 0
     [ -n "$first" ] || first="$why"
   done
@@ -1817,7 +1979,7 @@ review_done() { # owner/repo STATE
   plans="${REX_PAIR_PLANS:-$HOME/.claude/plans}/rex-pair-reviews"
   for dir in "$plans"/*/runs/"$rid"; do
     [ -d "$dir" ] || continue
-    [ -n "$(run_problem "$dir" "$1" "$(jq -r .release.head <<<"$2")" "$(jq -r .default_branch <<<"$2")" "$GATE_CO")" ] || return 0
+    [ -n "$(run_problem "$dir" "$1" "$(jq -r .release.head <<<"$2")" "$(jq -r .default_branch <<<"$2")" "$(jq -r .worktree <<<"$2")")" ] || return 0
   done
   return 1
 }

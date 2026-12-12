@@ -162,7 +162,7 @@ In a repo the owner made a conductor repo, finished PRs ship in trains (see
 - "Only 3 trains today for o/app": `hopper train budget o/app 3` (it can only go down;
   `--clear` ends it).
 - "Run the trains for o/app": that's the conductor. Tell the user to open it in the release
-  worktree: `rex-pair open "$(hopper train worktree o/app)" --name conductor-app --
+  folder: `rex-pair open "$(hopper train worktree o/app)" --name conductor-app --
   "/hopper:conductor o/app"` (the hopper plugin provides `/hopper:conductor`).
 - "Stop the trains": `hopper train stop owner/repo --reason "<why>"` (`--all` for every
   repo). Any session may stop them.
