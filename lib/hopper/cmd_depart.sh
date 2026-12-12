@@ -646,6 +646,20 @@ probe_live() { # URL SHA DEFAULT DIR
   return 1
 }
 
+# Is production off SHA? 0 when it answers and shows neither SHA nor a newer commit that contains
+# it; 1 when it shows one; 2 when that can't be known after 4 tries: no answer, or no fetch to
+# look the answer up in.
+off_commit() { # URL SHA DEFAULT DIR
+  local i
+  for i in 1 2 3 4; do
+    LIVE_SEEN=""
+    ! probe_live "$@" || return 1
+    [ -z "$VERSION_BODY" ] || [ "$LIVE_SEEN" != "$VERSION_BODY" ] || return 0
+    [ "$i" -eq 4 ] || sleep $((POLL_SECONDS * i))
+  done
+  return 2
+}
+
 wait_live() { # URL SHA TIMEOUT-MINUTES DEFAULT DIR
   LIVE_SEEN=""
   wait_start
@@ -689,16 +703,27 @@ wait_workflow() { # owner/repo WORKFLOW SHA TIMEOUT-MINUTES
   done
 }
 
-# The workflow file a command starts (gh workflow run FILE, in this repo), or nothing: a
-# script's workflow isn't known.
-command_workflow() { # owner/repo COMMAND-JSON
-  jq -r --arg repo "$1" '
+# Is the command gh workflow run? It only starts a deploy, so its success proves nothing.
+command_dispatches() { # COMMAND-JSON
+  jq -e '((.[0] // "") | split("/") | last) == "gh" and .[1:3] == ["workflow", "run"]' <<<"$1" >/dev/null
+}
+
+# The workflow file a command starts (gh workflow run FILE.yml, in this repo and on the default
+# branch), or nothing when its runs can't be told from others: a script's workflow isn't known,
+# runs carry the file and not the workflow's name or ID, and those on another branch aren't listed.
+command_workflow() { # owner/repo COMMAND-JSON DEFAULT
+  command_dispatches "$2" || return 0
+  jq -r --arg repo "$1" --arg def "$3" '
     . as $w
     | ([range(0; length) | select(($w[.] == "-R" or $w[.] == "--repo")) | $w[. + 1]]
-       + [$w[] | select(startswith("--repo=")) | ltrimstr("--repo=")]) as $r
-    | if (($w[0] // "") | split("/") | last) == "gh" and $w[1:3] == ["workflow", "run"]
-        and (($w[3] // "-") | startswith("-") | not)
+       + [$w[] | select(startswith("--repo=")) | ltrimstr("--repo=")]
+       + [$w[] | select(startswith("-R") and . != "-R") | ltrimstr("-R")]) as $r
+    | ([range(0; length) | select(($w[.] == "-r" or $w[.] == "--ref")) | $w[. + 1]]
+       + [$w[] | select(startswith("--ref=")) | ltrimstr("--ref=")]
+       + [$w[] | select(startswith("-r") and . != "-r") | ltrimstr("-r")]) as $refs
+    | if (($w[3] // "-") | (startswith("-") | not) and test("\\.ya?ml$"))
         and all($r[]; (. // "" | ascii_downcase) == ($repo | ascii_downcase))
+        and all($refs[]; . == $def)
       then $w[3] else empty end' <<<"$2"
 }
 
@@ -710,9 +735,10 @@ JQ_DEPLOY_RUNS='map(select(.event as $e | ["schedule", "pull_request", "pull_req
 # could be deploying has finished; 1 when it didn't, or (MODE deploy) when the run the command
 # started failed. Runs count when they are of COMMIT, or on the default branch since SINCE.
 # Other workflows' results prove nothing, so they only say how long to wait.
-# For a redeploy, production may already show SHA from the first time (SETTLE_STALE), which
-# proves nothing either. SETTLE_NEED then asks for a run newer than run SETTLE_AFTER that
-# succeeded: one of the command's own workflow (own), or any that could be a deploy (any).
+# For a redeploy, production may already have shown SHA from the first time (SETTLE_STALE), which
+# proves nothing either. SETTLE_NEED then says what would: a run of the command's own workflow
+# newer than run SETTLE_AFTER that succeeded (own), or nothing (none). Production that changed to
+# SHA since proves it as well; for a command whose run can't be matched, only that does (change).
 SETTLE_NEED=""
 SETTLE_AFTER=0
 SETTLE_STALE=false
@@ -724,7 +750,7 @@ settle_deploy() { # owner/repo SETTINGS SHA COMMIT SINCE DEFAULT MODE COMMAND-JS
   grace="$(jq -r '.deploy.verify.grace_minutes // 3' <<<"$s")"
   wf=""
   if [ "$mode" = deploy ]; then
-    wf="$(command_workflow "$1" "$8")"
+    wf="$(command_workflow "$1" "$8" "$6")"
     need="$SETTLE_NEED"
     after="$SETTLE_AFTER"
   fi
@@ -742,9 +768,7 @@ settle_deploy() { # owner/repo SETTINGS SHA COMMIT SINCE DEFAULT MODE COMMAND-JS
         | . as $all
         | ([.[] | select($wf != "" and ((.path // "") | split("@")[0] | split("/") | last) == $wf
               and .id > $after and (.created_at | fromdateiso8601) >= $since)] | max_by(.id)) as $own
-        | (if $need == "own" then $own != null and $own.conclusion == "success"
-           elif $need == "any" then any($all[]; .id > $after and .conclusion == "success")
-           else true end) as $proven
+        | ($need == "" or ($need == "own" and $own != null and $own.conclusion == "success")) as $proven
         | if $own != null and $own.status == "completed" and $own.conclusion != "success"
           then "failed: \($own.conclusion)"
           elif any($all[]; .status != "completed") then "running \($proven)"
@@ -769,10 +793,16 @@ settle_deploy() { # owner/repo SETTINGS SHA COMMIT SINCE DEFAULT MODE COMMAND-JS
         fi
         ;;
       missing) # 5 minutes for the run to appear, from the first answer without it
+        [ "$SETTLE_STALE" = true ] || ! settled "$@" || return 0
         mark="$WAITED"
         [ -n "$none_since" ] || none_since="$WAITED"
-        if [ $((WAITED - none_since)) -ge 300 ]; then
-          WHY_FAILED="${why:+$why; }no new ${wf:-deploy} run of ${sha:0:7} succeeded"
+        # A run that can't be matched may be going on unseen, so only the timeout ends that wait.
+        if [ "$need" != change ] && [ $((WAITED - none_since)) -ge 300 ]; then
+          if [ "$need" = none ]; then
+            WHY_FAILED="${why:+$why; }production may already have shown ${sha:0:7} before the command, so nothing proves it was deployed again"
+          else
+            WHY_FAILED="${why:+$why; }no new $wf run of ${sha:0:7} succeeded"
+          fi
           return 1
         fi
         ;;
@@ -870,8 +900,7 @@ before_redeploy() { # owner/repo ID SETTINGS SHA DIR DEFAULT
   done
   SETTLE_AFTER="$(jq -r 'map(.id) | max // 0' <<<"$runs")"
   SETTLE_STALE=true
-  LIVE_SEEN=""
-  probe_live "$url" "$4" "$6" "$5" || [ -z "$VERSION_BODY" ] || SETTLE_STALE=false
+  ! off_commit "$url" "$4" "$6" "$5" || SETTLE_STALE=false
 }
 
 # Deploy SHA. When that fails but the default branch has moved on and still contains SHA, the
@@ -887,7 +916,14 @@ deploy_current() { # owner/repo ID SETTINGS SHA DIR DEFAULT
     SETTLE_NEED="" SETTLE_AFTER=0 SETTLE_STALE=false
     if [ "$REDEPLOY" = true ]; then
       before_redeploy "$1" "$2" "$s" "$target" "$5" "$6"
-      [ -z "$(command_workflow "$1" "$cmd")" ] || SETTLE_NEED=own
+      if [ -n "$(command_workflow "$1" "$cmd" "$6")" ]; then
+        SETTLE_NEED=own
+      elif command_dispatches "$cmd"; then
+        SETTLE_NEED=change
+        # depart_recover saw production off the train, so whatever shows it now is a change, even
+        # when an interrupted redeploy made it.
+        [ "$(state_read "$1" "$2" | jq -r '.redeploy_off // false')" != true ] || SETTLE_STALE=false
+      fi
     fi
     since="$(now)"
     ok=false
@@ -903,7 +939,7 @@ deploy_current() { # owner/repo ID SETTINGS SHA DIR DEFAULT
       commit="$target"
       if [ "$REDEPLOY" = true ]; then
         commit="" # its earlier runs are old news
-        [ -n "$SETTLE_NEED" ] || [ "$SETTLE_STALE" != true ] || SETTLE_NEED=any
+        [ -n "$SETTLE_NEED" ] || [ "$SETTLE_STALE" != true ] || SETTLE_NEED=none
       fi
       ! settle_deploy "$1" "$s" "$target" "$commit" "$since" "$6" deploy "$cmd" "$5" || ok=true
     fi
@@ -1623,10 +1659,19 @@ ways_on() { # owner/repo ID DEFAULT
     "$3" "$1" "$2" "$1" "$1" "$2"
 }
 
+# Refuse a redeploy that the owner must prepare first. They had to start departures to ask for it,
+# and the default branch still holds the train, so stop them again: the next train would deploy it.
+refuse_redeploy() { # owner/repo ID WHY WHAT-TO-DO
+  local stopped="Departures are stopped again."
+  (cmd_train_switch stop "$1" --reason "train $2 can't be redeployed: $3") >/dev/null 2>&1 ||
+    stopped="Departures couldn't be stopped; run hopper train stop $1 now."
+  die "train $2 can't be redeployed: $3. Nothing was deployed. $stopped $4."
+}
+
 # After a failed train: MODE check looks at production again and records a rollback that worked
 # after all; revert and redeploy reopen the train so that depart finishes it that way.
 depart_recover() { # owner/repo ID check|revert|redeploy
-  local repo="$1" id="$2" mode="$3" st s m before def wt url rpr rm ps why runs since notify
+  local repo="$1" id="$2" mode="$3" st s m before def wt url rpr rm ps why runs since notify cmd off=false rc
   st="$(state_read "$repo" "$id")"
   s="$(jq -c .settings <<<"$st")"
   m="$(jq -r .merge <<<"$st")"
@@ -1680,10 +1725,23 @@ depart_recover() { # owner/repo ID check|revert|redeploy
   [ -z "$why" ] || die "a workflow run of $repo hasn't finished ($why); nothing was changed. Try again when it has."
 
   if [ "$mode" = redeploy ]; then
+    # Only a change of production proves a run that can't be matched, so it must be off the train.
+    cmd="$(jq -c .deploy.command <<<"$s")"
+    if command_dispatches "$cmd" && [ -z "$(command_workflow "$repo" "$cmd" "$def")" ]; then
+      rc=0
+      off_commit "$url" "$m" "$def" "$wt" || rc=$?
+      case "$rc" in
+        0) off=true ;;
+        1) refuse_redeploy "$repo" "$id" "production already shows it, and hopper can't match the runs of its deploy command, so nothing would prove a new deploy" \
+          "Put production back on ${before:0:7} yourself (run your rollback command, or deploy that commit), then run hopper train start $repo and this command again. For later trains, let deploy.command name a workflow's .yml file in $repo, without another --ref or -R" ;;
+        *) refuse_redeploy "$repo" "$id" "hopper can't tell what production is on from $url, and can't match the runs of its deploy command" \
+          "When the URL answers, run hopper train start $repo and this command again" ;;
+      esac
+    fi
     # An earlier rollback says nothing about this deploy, so every result starts over.
-    state_edit "$repo" "$id" '.status = "open" | .redeploy = true | .rolled_back = false
+    state_edit "$repo" "$id" '.status = "open" | .redeploy = true | .redeploy_off = $off | .rolled_back = false
       | .reverting = false | .deployed = false | .verified = false | del(.deploying, .live, .failure)
-      | del(.stops.deploy, .stops.verify, .stops.revert, .stops.finish, .failed_at)'
+      | del(.stops.deploy, .stops.verify, .stops.revert, .stops.finish, .failed_at)' --argjson off "$off"
     say "putting train $id back: deploying ${m:0:7} again"
     return 0
   fi
