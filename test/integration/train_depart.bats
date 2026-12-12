@@ -75,16 +75,54 @@ case "$url" in
   */version) body="$(cat "$HOME/site/version" 2>/dev/null)" ;;
   */health) code="$(cat "$HOME/site/health" 2>/dev/null || echo 200)"; body=ok ;;
 esac
+# Like the real one, no connection prints 000 and fails.
+if [ "$code" = 000 ]; then [ -z "$w" ] || printf 000; exit 7; fi
 if [ -n "$w" ]; then printf '%s' "$code"; exit 0; fi
 case "$code" in 2*) printf '%s' "$body" ;; *) exit 22 ;; esac
 EOF
   chmod +x "$HOME/bin/deploy" "$HOME/bin/curl"
+  # This machine, as depart sees it: on AC power with the lid open.
+  echo "Now drawing from 'AC Power'" >"$HOME/power"
+  printf '"AppleClamshellCausesSleep" = Yes\n"AppleClamshellState" = No\n' >"$HOME/lid"
+  cat >"$HOME/bin/pmset" <<'EOF'
+#!/bin/bash
+cat "$HOME/power"
+EOF
+  cat >"$HOME/bin/ioreg" <<'EOF'
+#!/bin/bash
+cat "$HOME/lid"
+EOF
+  cat >"$HOME/bin/caffeinate" <<'EOF'
+#!/bin/bash
+echo "$*" >>"$HOME/caffeinated"
+EOF
+  chmod +x "$HOME/bin/pmset" "$HOME/bin/ioreg" "$HOME/bin/caffeinate"
+  # The REST API: the settings file, and the workflow runs that $HOME/runs prints as a list
+  # (none without it; a failure there is a failed read).
+  cat >"$MOCK_GH_DIR/api-rest.sh" <<'EOF'
+case "$*" in *actions/runs*) ;; *) exec cat "$MOCK_GH_DIR/api-rest.out" ;; esac
+runs='[]'
+[ ! -f "$HOME/runs" ] || runs="$(bash "$HOME/runs")" || exit 1
+jq -n --argjson r "$runs" --arg t "$(cat "$HOME/runs-total" 2>/dev/null)" '
+  ($r | map({event: "push", conclusion: null, created_at: (now | todate)} + .)) as $r
+  | ([range(0; ([$r | length, 1] | max); 100)][] as $i
+     | {total_count: (if $t == "" then $r | length else $t | tonumber end), workflow_runs: $r[$i:$i + 100]})'
+EOF
   cat >"$MOCK_GH_DIR/pr-create.sh" <<'EOF'
 head=""
 while [ $# -gt 0 ]; do case "$1" in --head) head="$2"; shift 2 ;; *) shift ;; esac; done
 case "$head" in release/*) n=900 ;; *) n=901 ;; esac
 printf '%s\n' "$head" >"$HOME/prs/$n"
 printf 'https://github.com/o/app/pull/%s\n' "$n"
+EOF
+  cat >"$MOCK_GH_DIR/pr-list.sh" <<'EOF'
+[ ! -f "$HOME/pr-list-fails" ] || exit 1
+head=""
+while [ $# -gt 0 ]; do case "$1" in --head) head="$2"; shift 2 ;; *) shift ;; esac; done
+[ "$(cat "$HOME/prs/901" 2>/dev/null)" = "$head" ] || { echo '[]'; exit 0; }
+h="$(cat "$HOME/prs/901.head" 2>/dev/null || git -C "$HOME/origin.git" rev-parse "refs/heads/$head")"
+jq -n --arg h "$h" --arg s "$([ -f "$HOME/prs/901.merged" ] && echo MERGED || echo OPEN)" \
+  '[{number: 901, state: $s, url: "https://github.com/o/app/pull/901", headRefOid: $h, isCrossRepository: false}]'
 EOF
   cat >"$MOCK_GH_DIR/pr-merge.sh" <<'EOF'
 n="$3" want=""
@@ -1075,6 +1113,7 @@ EOF
 
 @test "depart: a failed deploy with the default branch unmoved still reverts (#29)" {
   cars_ab
+  fake_clock
   # shellcheck disable=SC2016 # the fake deploy's own variables
   printf '#!/bin/bash\n[ "$1" = "%s" ] || exit 1\necho "$1" >"$HOME/site/version"\n' "$BASE" >"$HOME/bin/deploy"
   assemble
@@ -1307,4 +1346,703 @@ wait_in() { IN=$(($(jq -r .until <<<"$output") - $(date +%s))); }
   [[ "$NA" == "wait|1 car(s) ready; waiting for 5 or the timer; CI is still running for o/app#302" ]] || false
   wait_in
   [ "$IN" -le 180 ] || false
+}
+
+# ---- #36: a Mac that sleeps, dead watchers, and finishing a failed train -----------------
+
+# A deploy command that loses sight of its deploy: it records its run, and exits 1. Only the
+# rollback (BASE) works at once.
+blind_deploy() {
+  cat >"$HOME/bin/deploy" <<EOF
+#!/bin/bash
+echo "\$1" >>"\$HOME/site/deploys"
+[ "\$1" != "$BASE" ] || { echo "\$1" >"\$HOME/site/version"; exit 0; }
+echo "\$1" >"\$HOME/site/next"
+exit 1
+EOF
+}
+
+# The runs API answers with one run, in progress for SECONDS, which then puts the site on the
+# commit in site/next and ends as CONCLUSION.
+run_ends() { # SECONDS CONCLUSION [RUN-JSON]
+  local extra="${3:-}"
+  [ -n "$extra" ] || extra='{}'
+  cat >"$HOME/runs" <<EOF
+if [ "\$(cat "\$HOME/slept")" -lt $1 ]; then
+  jq -nc '[{id: 5, name: "Deploy", path: ".github/workflows/deploy.yml", status: "in_progress"} + $extra]'
+else
+  [ "$2" != success ] || cp "\$HOME/site/next" "\$HOME/site/version"
+  jq -nc '[{id: 5, name: "Deploy", path: ".github/workflows/deploy.yml", status: "completed", conclusion: "$2"} + $extra]'
+fi
+EOF
+}
+
+workflow_settings() { # JQ-EDIT
+  SETTINGS="$(jq -c "$1" <<<"$SETTINGS")"
+  settings '.'
+}
+
+# A train that failed its health check and whose rollback never showed: revert-failed, with
+# its revert PR #901 open and not merged.
+revert_failed() {
+  cars_ab
+  fake_clock
+  workflow_settings '.deploy.rollback = ["true", "{sha}"] | .deploy.timeout_minutes = 1'
+  assemble
+  echo 500 >"$HOME/site/health"
+  echo FAILURE >"$HOME/ci/901"
+  depart
+  assert_failure 1
+  assert_equal "$(state | jq -r .status)" revert-failed
+  TRAIN="$(train_id)"
+  M="$(cat "$HOME/prs/900.merged")"
+}
+
+recover() { run --separate-stderr "$HOPPER" train depart o/app --train "$TRAIN" "$@"; }
+
+@test "depart: a deploy command that dies while its run goes on to succeed ships, with no revert (#36)" {
+  cars_ab
+  fake_clock
+  blind_deploy
+  run_ends 600 success
+  assemble
+  depart
+  assert_success
+  assert_equal "$(state | jq -r .status)" shipped
+  [ ! -f "$STATE/o/app/stop" ] || false
+  assert_equal "$(wc -l <"$HOME/site/deploys" | tr -d ' ')" 1
+  [ "$(cat "$HOME/slept")" -ge 600 ] || false
+}
+
+@test "depart: a rollback command that fails with the earlier commit live is reverted, not revert-failed (#36)" {
+  cars_ab
+  fake_clock
+  # shellcheck disable=SC2016 # the script's own variables
+  printf '#!/bin/bash\necho "$1" >"$HOME/site/next"\nexit 1\n' >"$HOME/bin/rollback"
+  chmod +x "$HOME/bin/rollback"
+  workflow_settings ".deploy.rollback = [\"$HOME/bin/rollback\", \"{sha}\"]"
+  assemble
+  echo 500 >"$HOME/site/health"
+  run_ends 400 success '{"event": "workflow_dispatch"}'
+  depart
+  assert_failure 1
+  assert_equal "$(state | jq -r '[.status, .rolled_back] | join(" ")')" 'reverted true'
+  assert_equal "$(cat "$HOME/site/version")" "$BASE"
+  [[ "$stderr" == *"was rolled back; revert PR #901 merged"* ]] || false
+}
+
+@test "depart: a run of the deploy's own workflow that failed reverts at once (#36)" {
+  cars_ab
+  fake_clock
+  workflow_settings '.deploy.command = ["gh", "workflow", "run", "deploy.yml", "-R", "o/app", "-f", "sha={sha}"]
+    | .deploy.rollback = ["'"$HOME"'/bin/deploy", "{sha}"]'
+  answer_exit workflow-run 1 'lost the connection'
+  run_ends 0 failure
+  assemble
+  depart
+  assert_failure 1
+  [[ "$stderr" == *"deploy failed: the deploy.yml run ended as failure"* ]] || false
+  assert_equal "$(state | jq -r .status)" reverted
+  assert_equal "$(cat "$HOME/slept")" 0
+}
+
+@test "depart: an unrelated workflow's failure doesn't undo a healthy deploy whose script failed (#36)" {
+  cars_ab
+  fake_clock
+  blind_deploy
+  cat >"$HOME/runs" <<'EOF'
+cp "$HOME/site/next" "$HOME/site/version"
+echo '[{"id": 6, "name": "Docs", "path": ".github/workflows/docs.yml", "status": "completed", "conclusion": "failure"}]'
+EOF
+  assemble
+  depart
+  assert_success
+}
+
+@test "depart: PR and scheduled runs don't hold up the answer; with no deploy it reverts after the grace (#36)" {
+  cars_ab
+  fake_clock
+  blind_deploy
+  echo "echo '[{\"id\": 7, \"status\": \"in_progress\", \"event\": \"pull_request\"}, {\"id\": 8, \"status\": \"queued\", \"event\": \"schedule\"}]'" >"$HOME/runs"
+  assemble
+  depart
+  assert_failure 1
+  assert_equal "$(state | jq -r .status)" reverted
+  [ "$(cat "$HOME/slept")" -ge 180 ] && [ "$(cat "$HOME/slept")" -le 300 ] || false
+}
+
+@test "depart: runs that can't be read are asked for again (#36)" {
+  cars_ab
+  fake_clock
+  blind_deploy
+  cat >"$HOME/runs" <<'EOF'
+[ "$(cat "$HOME/slept")" -ge 500 ] || exit 1
+cp "$HOME/site/next" "$HOME/site/version"
+echo '[]'
+EOF
+  assemble
+  depart
+  assert_success
+}
+
+@test "depart: on_merge, deploy.command and rollback may be three workflows (#36)" {
+  cars_ab
+  fake_clock
+  workflow_settings '.deploy.on_merge = "auto.yml"
+    | .deploy.command = ["gh", "workflow", "run", "deploy.yml", "-f", "sha={sha}"]
+    | .deploy.rollback = ["gh", "workflow", "run", "rollback.yml", "-f", "sha={sha}"]'
+  # auto.yml fails; the rollback starts, but its command loses the answer.
+  answer run-list '[{"databaseId": 1, "status": "completed", "conclusion": "failure"}]'
+  answer_exit workflow-run 1 'lost the connection'
+  echo "$BASE" >"$HOME/site/next"
+  echo broken >"$HOME/site/version"
+  run_ends 600 success '{"path": ".github/workflows/rollback.yml", "event": "workflow_dispatch"}'
+  assemble
+  depart
+  assert_failure 1
+  assert_equal "$(state | jq -r '[.status, .rolled_back] | join(" ")')" 'reverted true'
+  [ "$(cat "$HOME/slept")" -ge 600 ] || false
+}
+
+# The machine sleeps for an hour once, during the pause that reaches SECONDS.
+sleeps_at() { # SECONDS
+  cat >"$HOME/bin/sleep" <<EOF
+#!/bin/bash
+s="\$(cat "\$HOME/slept")"
+n=\$((s + \$1))
+[ "\$s" -ge $1 ] || [ "\$n" -lt $1 ] || { n=\$((n + 3600)); touch "\$HOME/napped"; }
+echo "\$n" >"\$HOME/slept"
+EOF
+}
+
+@test "depart: time asleep doesn't use up the deploy's or CI's timeout (#36)" {
+  cars_ab
+  fake_clock
+  blind_deploy
+  workflow_settings '.deploy.timeout_minutes = 30 | .ci.timeout_minutes = 30'
+  sleeps_at 300
+  run_ends 4500 success
+  assemble
+  depart
+  assert_success
+  [ -f "$HOME/napped" ] || false
+  grep -q 'probably slept' "$STATE/o/app/runs/"*/train.log
+}
+
+@test "depart: an hour asleep during CI doesn't abandon the train (#36)" {
+  cars_ab
+  fake_clock
+  workflow_settings '.ci.timeout_minutes = 30'
+  sleeps_at 300
+  echo PENDING >"$HOME/ci/900"
+  # shellcheck disable=SC2016 # the hook's own variables
+  echo '[ "$(cat "$HOME/slept")" -lt 4500 ] || echo SUCCESS >"$HOME/ci/900"' >"$HOME/ci/900.hook"
+  assemble
+  depart
+  assert_success
+}
+
+@test "depart: with on_merge, a run list that can't be read isn't a missing run (#36)" {
+  cars_ab
+  fake_clock
+  workflow_settings '.deploy.on_merge = "deploy.yml"'
+  cat >"$MOCK_GH_DIR/run-list.sh" <<'EOF'
+[ "$(cat "$HOME/slept")" -ge 900 ] || exit 1
+cat "$HOME/prs/900.merged" >"$HOME/site/version"
+echo '[{"databaseId": 1, "status": "completed", "conclusion": "success"}]'
+EOF
+  assemble
+  depart
+  assert_success
+}
+
+@test "verify: no connection is tried again; an HTTP error isn't (#36)" {
+  cars_ab
+  fake_clock
+  mv "$HOME/bin/curl" "$HOME/bin/curl-now"
+  cat >"$HOME/bin/curl" <<'EOF'
+#!/bin/bash
+[ "$(cat "$HOME/slept")" -lt 60 ] || echo 200 >"$HOME/site/health"
+exec "$HOME/bin/curl-now" "$@"
+EOF
+  chmod +x "$HOME/bin/curl"
+  echo 000 >"$HOME/site/health"
+  assemble
+  depart
+  assert_success
+}
+
+@test "verify: a site that never answers fails after the grace, once, as 000 (#36)" {
+  cars_ab
+  fake_clock
+  echo 000 >"$HOME/site/health"
+  assemble
+  depart
+  assert_failure 1
+  [[ "$stderr" == *"https://app.test/health answered 000)"* ]] || false
+}
+
+@test "wait_tick: the pause doubles up to 4 times while there is no answer, then goes back (#36)" {
+  run bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_depart.sh"
+    POLL_SECONDS=30 T=1000
+    now() { printf "%s" "$T"; }
+    sleep() { printf "%s " "$1"; T=$((T + $1)); }
+    wait_start
+    for a in unread unread unread unread "" unread; do wait_tick $a; done
+    echo "= $WAITED"' _ "$REPO_ROOT"
+  assert_output '30 60 120 120 30 30 = 390'
+}
+
+@test "revert: a branch and PR that an earlier try made are used (#36)" {
+  cars_ab
+  assemble
+  # Creating the PR works, but its answer is lost; the list then has it.
+  mv "$MOCK_GH_DIR/pr-create.sh" "$MOCK_GH_DIR/create"
+  cat >"$MOCK_GH_DIR/pr-create.sh" <<'EOF'
+bash "$MOCK_GH_DIR/create" "$@" >/dev/null
+exit 1
+EOF
+  # And an earlier try pushed the branch, from another commit than a new revert would be.
+  cat >"$HOME/bin/rollback" <<'EOF'
+#!/bin/bash
+echo "$1" >"$HOME/site/version"
+cd "$HOME/merger" && git checkout -q -b r main && GIT_COMMITTER_DATE=2020-01-01T00:00:00Z git revert -m 1 --no-edit main >/dev/null &&
+  git push -q origin HEAD:refs/heads/revert/"$(cat "$HOME/train")" && git rev-parse HEAD >"$HOME/pushed"
+EOF
+  chmod +x "$HOME/bin/rollback"
+  train_id >"$HOME/train"
+  local f
+  f="$STATE/o/app/runs/$(train_id)/state.json"
+  jq --arg r "$HOME/bin/rollback" '.settings.deploy.rollback = [$r, "{sha}"]' "$f" >"$f.x" && mv "$f.x" "$f"
+  echo 500 >"$HOME/site/health"
+  depart
+  assert_failure 1
+  assert_equal "$(state | jq -r '[.status, .revert_pr, .revert_head] | map(tostring) | join(" ")')" "reverted 901 $(cat "$HOME/pushed")"
+  assert_equal "$(git -C "$HOME/origin.git" diff "$BASE" main --stat)" ''
+}
+
+# revert_failed, but the revert PR was made without hopper ever hearing of it.
+unrecorded_revert_pr() {
+  revert_failed
+  local f="$STATE/o/app/runs/$TRAIN/state.json"
+  jq 'del(.revert_pr, .revert_head)' "$f" >"$f.x" && mv "$f.x" "$f"
+  echo "$BASE" >"$HOME/site/version"
+  echo 200 >"$HOME/site/health"
+  "$HOPPER" train start o/app
+}
+
+@test "redeploy: a revert merged without hopper knowing its PR refuses it (audit 1, #36)" {
+  unrecorded_revert_pr
+  touch "$HOME/pr-list-fails"
+  recover --redeploy
+  assert_failure 1
+  [[ "$stderr" == *"can't tell whether train $TRAIN has a revert PR"* ]] || false
+  rm "$HOME/pr-list-fails"
+  bash "$MOCK_GH_DIR/pr-merge.sh" pr merge 901 --match-head-commit "$(git -C "$HOME/origin.git" rev-parse "revert/$TRAIN")"
+  recover --redeploy
+  assert_failure 1
+  [[ "$stderr" == *"the revert of train $TRAIN is merged"* ]] || false
+  recover
+  assert_success
+  assert_equal "$(state | jq -r '[.status, .revert_merge] | join(" ")')" "reverted $(cat "$HOME/prs/901.merged")"
+}
+
+@test "redeploy: an open revert PR hopper didn't know of is closed once the train ships (audit 1, #36)" {
+  unrecorded_revert_pr
+  recover --redeploy
+  assert_success
+  assert_equal "$(state | jq -r '[.status, .revert_pr] | map(tostring) | join(" ")')" 'shipped 901'
+  grep -q 'deployed again and shipped' "$MOCK_GH_LOG"
+}
+
+@test "revert: origin not answering isn't taken for no revert branch (audit 1, #36)" {
+  cars_ab
+  assemble
+  # The branch is there already, with another commit, and the first ls-remote fails.
+  local real
+  real="$(command -v git)"
+  cat >"$HOME/bin/git" <<EOF
+#!/bin/bash
+case " \$* " in *" ls-remote "*)
+  if [ ! -f "\$HOME/unanswered" ]; then
+    touch "\$HOME/unanswered"
+    "$real" -C "\$HOME/merger" checkout -q -b r main
+    GIT_COMMITTER_DATE=2020-01-01T00:00:00Z "$real" -C "\$HOME/merger" revert -m 1 --no-edit main >/dev/null
+    "$real" -C "\$HOME/merger" push -q origin "HEAD:refs/heads/revert/$(train_id)"
+    "$real" -C "\$HOME/merger" rev-parse HEAD >"\$HOME/pushed"
+    exit 128
+  fi
+  ;;
+esac
+exec "$real" "\$@"
+EOF
+  chmod +x "$HOME/bin/git"
+  echo 500 >"$HOME/site/health"
+  depart
+  assert_failure 1
+  assert_equal "$(state | jq -r '[.status, .revert_head, .revert_merge != null] | map(tostring) | join(" ")')" "reverted $(cat "$HOME/pushed") true"
+}
+
+@test "revert: a push that fails once is tried again (#36)" {
+  cars_ab
+  assemble
+  echo 500 >"$HOME/site/health"
+  cat >"$HOME/origin.git/hooks/pre-receive" <<'EOF'
+#!/bin/bash
+while read -r _ _ ref; do
+  case "$ref" in refs/heads/revert/*) [ -f "$HOME/refused" ] || { touch "$HOME/refused"; exit 1; } ;; esac
+done
+EOF
+  chmod +x "$HOME/origin.git/hooks/pre-receive"
+  depart
+  assert_failure 1
+  [ -f "$HOME/refused" ] || false
+  assert_equal "$(state | jq -r '[.status, .revert_merge != null] | join(" ")')" 'reverted true'
+}
+
+@test "next and depart: on battery or with the lid closed, the train waits and says why (#36)" {
+  cars_ab
+  printf '#!/bin/bash\n[ "$*" = -s ] && { echo Darwin; exit 0; }\nexec /usr/bin/env -i /usr/bin/uname "$@"\n' >"$HOME/bin/uname"
+  chmod +x "$HOME/bin/uname"
+  assemble
+  echo "Now drawing from 'Battery Power'" >"$HOME/power"
+  next_action
+  [[ "$NA" == wait\|*"on battery power"* ]] || false
+  [ "$(jq .until <<<"$output")" -gt "$(date +%s)" ] || false
+  depart
+  assert_failure 1
+  [[ "$stderr" == *"on battery power"*"It stays open."* ]] || false
+  run ! grep -qx 'arg=merge' "$MOCK_GH_LOG"
+  # A closed lid only matters when it makes the Mac sleep (no display connected).
+  echo "Now drawing from 'AC Power'" >"$HOME/power"
+  printf '"AppleClamshellCausesSleep" = Yes\n"AppleClamshellState" = Yes\n' >"$HOME/lid"
+  next_action
+  [[ "$NA" == wait\|*"lid is closed"* ]] || false
+  printf '"AppleClamshellCausesSleep" = No\n"AppleClamshellState" = Yes\n' >"$HOME/lid"
+  next_action
+  [[ "$NA" == depart\|* ]] || false
+  depart
+  assert_success
+  grep -Eq '^-i -s -w [0-9]+$' "$HOME/caffeinated"
+}
+
+@test "depart: a merged train goes on even on battery power (#36)" {
+  cars_ab
+  printf '#!/bin/bash\necho Darwin\n' >"$HOME/bin/uname"
+  chmod +x "$HOME/bin/uname"
+  assemble
+  bash "$MOCK_GH_DIR/pr-merge.sh" pr merge 900 -R o/app --merge --match-head-commit "$(state | jq -r .release.head)"
+  local f
+  f="$STATE/o/app/runs/$(train_id)/state.json"
+  jq --arg m "$(cat "$HOME/prs/900.merged")" '.phase = "deploy" | .merge = $m | .before = .base' "$f" >"$f.x" && mv "$f.x" "$f"
+  echo "Now drawing from 'Battery Power'" >"$HOME/power"
+  next_action
+  [[ "$NA" == depart\|* ]] || false
+  depart
+  assert_success
+  [[ "$stderr" == *"has merged, so depart goes on"* ]] || false
+}
+
+@test "revert-failed: checking again records a rollback that worked, and names the ways on (#36)" {
+  revert_failed
+  [[ "$stderr" == *"check production again with hopper train depart o/app --train $TRAIN"* ]] || false
+  run "$HOPPER" events --kind revert-failed --json
+  assert_output --partial "Check again: hopper train depart o/app --train $TRAIN."
+  next_action
+  [[ "$NA" == stopped\|*"Check production again with hopper train depart o/app --train $TRAIN"* ]] || false
+  # Still on the train: nothing changes.
+  recover
+  assert_failure 1
+  [[ "$stderr" == *"production is still on the train"* ]] || false
+  assert_equal "$(state | jq -r .status)" revert-failed
+  # The rollback finishes after all. Without --train too.
+  echo "$BASE" >"$HOME/site/version"
+  : >"$HOME/site/deploys"
+  depart
+  assert_success
+  [[ "$output" == *"production is back on ${BASE:0:7}"*"--train $TRAIN --revert"*"--train $TRAIN --redeploy"* ]] || false
+  assert_equal "$(state | jq -r '[.status, .rolled_back] | join(" ")')" 'reverted true'
+  [[ "$(kinds)" == *revert-failed,reverted ]] || false
+  [ ! -s "$HOME/site/deploys" ] || false
+  run "$HOPPER" train report o/app
+  assert_output --partial "hopper train depart o/app --train $TRAIN --revert"
+}
+
+@test "revert-failed: --revert merges the revert PR, without rolling back again or returning the cars twice (#36)" {
+  revert_failed
+  echo "$BASE" >"$HOME/site/version"
+  echo SUCCESS >"$HOME/ci/901"
+  : >"$MOCK_GH_LOG"
+  recover --revert
+  assert_failure 1
+  [[ "$stderr" == *"was rolled back; revert PR #901 merged"* ]] || false
+  assert_equal "$(state | jq -r '[.status, .revert_merge] | join(" ")')" "reverted $(cat "$HOME/prs/901.merged")"
+  run ! grep -q '^arg=Train revert: ' "$MOCK_GH_LOG"
+  recover --revert
+  assert_failure 3
+  run --separate-stderr "$HOPPER" train start o/app
+  recover --redeploy
+  assert_failure 1
+  [[ "$stderr" == *"the revert of train $TRAIN is merged"* ]] || false
+}
+
+@test "revert-failed: --redeploy needs trains started; it ships and closes the revert PR (#36)" {
+  revert_failed
+  echo "$BASE" >"$HOME/site/version"
+  recover
+  assert_success
+  echo 200 >"$HOME/site/health"
+  recover --redeploy
+  assert_failure 1
+  [[ "$stderr" == *"can't be redeployed: stopped: "* ]] || false
+  assert_equal "$(state | jq -r .status)" reverted
+  "$HOPPER" train start o/app
+  recover --redeploy
+  assert_success
+  assert_equal "$(state | jq -r '[.status, .live, .rolled_back] | map(tostring) | join(" ")')" "shipped $M false"
+  grep -qx 'arg=901' "$MOCK_GH_LOG"
+  grep -q 'deployed again and shipped' "$MOCK_GH_LOG"
+}
+
+@test "redeploy: one that fails is rolled back afresh, whatever the earlier rollback said (#36)" {
+  revert_failed
+  # shellcheck disable=SC2016 # the script's own variables
+  printf '#!/bin/bash\necho "$1" >>"$HOME/rollbacks"\necho "$1" >"$HOME/site/version"\n' >"$HOME/bin/rollback"
+  chmod +x "$HOME/bin/rollback"
+  echo "$BASE" >"$HOME/site/version"
+  recover
+  assert_success
+  assert_equal "$(state | jq -r .rolled_back)" true
+  local f="$STATE/o/app/runs/$TRAIN/state.json"
+  jq --arg r "$HOME/bin/rollback" '.settings.deploy.rollback = [$r, "{sha}"]' "$f" >"$f.x" && mv "$f.x" "$f"
+  "$HOPPER" train start o/app
+  recover --redeploy # live again, and still unhealthy
+  assert_failure 1
+  assert_equal "$(cat "$HOME/rollbacks")" "$BASE"
+  assert_equal "$(cat "$HOME/site/version")" "$BASE"
+  assert_equal "$(state | jq -r '[.status, .rolled_back] | join(" ")')" 'reverted true'
+  [ -f "$STATE/o/app/stop" ] || false
+}
+
+@test "redeploy: with on_merge, the old run isn't trusted and the command's own run is waited for (#36)" {
+  revert_failed
+  echo "$BASE" >"$HOME/site/version"
+  echo 200 >"$HOME/site/health"
+  recover
+  assert_success
+  local f="$STATE/o/app/runs/$TRAIN/state.json"
+  jq '.settings.deploy.on_merge = "auto.yml" | .settings.deploy.timeout_minutes = 30
+    | .settings.deploy.command = ["gh", "workflow", "run", "deploy.yml", "-f", "sha={sha}"]' "$f" >"$f.x" && mv "$f.x" "$f"
+  answer run-list '[{"databaseId": 1, "status": "completed", "conclusion": "success"}]'
+  echo "$M" >"$HOME/site/next"
+  echo 0 >"$HOME/slept"
+  # The run starts with the command, and takes 10 minutes.
+  echo "touch '$HOME/started'" >"$MOCK_GH_DIR/workflow-run.sh"
+  run_ends 600 success '{"event": "workflow_dispatch"}'
+  {
+    echo "[ -f '$HOME/started' ] || { echo '[]'; exit 0; }"
+    cat "$HOME/runs"
+  } >"$HOME/runs.x" && mv "$HOME/runs.x" "$HOME/runs"
+  "$HOPPER" train start o/app
+  recover --redeploy
+  assert_success
+  [ -f "$HOME/started" ] || false
+  [ "$(cat "$HOME/slept")" -ge 600 ] || false
+}
+
+# A revert-failed train whose site is healthy again but still on the train's merge, and whose
+# deploy.command only starts deploy.yml: $HOME/started is there once it ran.
+redeploy_over_itself() {
+  revert_failed
+  echo 200 >"$HOME/site/health"
+  assert_equal "$(cat "$HOME/site/version")" "$M"
+  local f="$STATE/o/app/runs/$TRAIN/state.json"
+  # shellcheck disable=SC2016 # jq's
+  jq --arg b "$HOME/bin/rollback" '.settings.deploy.timeout_minutes = 30 | .settings.deploy.rollback = [$b, "{sha}"]
+    | .settings.deploy.command = ["gh", "workflow", "run", "deploy.yml", "-f", "sha={sha}"]' "$f" >"$f.x" && mv "$f.x" "$f"
+  cat >"$HOME/bin/rollback" <<'EOF'
+#!/bin/bash
+echo "$1" >"$HOME/site/version"
+EOF
+  chmod +x "$HOME/bin/rollback"
+  echo 0 >"$HOME/slept"
+  # shellcheck disable=SC2016 # the script's own variables
+  echo 'cat "$HOME/slept" >>"$HOME/started"' >"$MOCK_GH_DIR/workflow-run.sh"
+  "$HOPPER" train start o/app
+}
+
+# The runs: an old one of deploy.yml that succeeded, and, from 60 seconds after the command, a
+# new one that takes 10 minutes and ends as CONCLUSION.
+late_run() { # CONCLUSION
+  cat >"$HOME/runs" <<EOF
+old='{"id": 5, "name": "Deploy", "path": ".github/workflows/deploy.yml", "status": "completed", "conclusion": "success"}'
+[ -f "\$HOME/started" ] || { echo "[\$old]"; exit 0; }
+t=\$((\$(cat "\$HOME/slept") - \$(tail -n 1 "\$HOME/started")))
+jq -nc --argjson old "\$old" --argjson t "\$t" '[\$old]
+  + if \$t < 60 then [] elif \$t < 660 then [\$old + {id: 6, status: "in_progress", conclusion: null}]
+    else [\$old + {id: 6, conclusion: "$1"}] end'
+EOF
+}
+
+@test "redeploy: with production still on the train, only the new run proves it (audit 4, #36)" {
+  redeploy_over_itself
+  late_run success
+  recover --redeploy
+  assert_success
+  [ "$(cat "$HOME/slept")" -ge 660 ] || false
+  assert_equal "$(state | jq -r .status)" shipped
+}
+
+@test "redeploy: a new run that fails, or never starts, isn't hidden by the old deployment (audit 4, #36)" {
+  redeploy_over_itself
+  late_run failure
+  # on_merge is another workflow, whose old run succeeded: the failure is deploy.yml's.
+  local f="$STATE/o/app/runs/$TRAIN/state.json"
+  jq '.settings.deploy.on_merge = "auto.yml"' "$f" >"$f.x" && mv "$f.x" "$f"
+  answer run-list '[{"databaseId": 1, "status": "completed", "conclusion": "success"}]'
+  recover --redeploy
+  assert_failure 1
+  [[ "$stderr" == *"the deploy.yml run ended as failure"* ]] || false
+  assert_equal "$(state | jq -r .status)" reverted
+  # None at all.
+  echo "$M" >"$HOME/site/version"
+  echo "echo '[]'" >"$HOME/runs"
+  "$HOPPER" train start o/app
+  recover --redeploy
+  assert_failure 1
+  [[ "$stderr" == *"no new deploy.yml run of ${M:0:7} succeeded"* ]] || false
+  assert_equal "$(state | jq -r .status)" reverted
+}
+
+@test "redeploy: an interrupted one isn't taken for finished because the old deployment is live (audit 4, #36)" {
+  redeploy_over_itself
+  late_run success
+  local f="$STATE/o/app/runs/$TRAIN/state.json"
+  jq --arg m "$M" '.status = "open" | .phase = "deploy" | .redeploy = true | .deploying = $m
+    | .reverting = false | .deployed = false | .verified = false | .rolled_back = false' "$f" >"$f.x" && mv "$f.x" "$f"
+  depart
+  assert_success
+  assert_equal "$(wc -l <"$HOME/started" | tr -d ' ')" 1
+  [ "$(cat "$HOME/slept")" -ge 660 ] || false
+}
+
+@test "redeploy: a script that fails without deploying isn't a success because the old deployment is live (audit 4, #36)" {
+  redeploy_over_itself
+  local f="$STATE/o/app/runs/$TRAIN/state.json"
+  jq --arg d "$HOME/bin/deploy" '.settings.deploy.command = [$d, "{sha}"]' "$f" >"$f.x" && mv "$f.x" "$f"
+  touch "$HOME/site/deploy-broken"
+  recover --redeploy
+  assert_failure 1
+  [[ "$stderr" == *"the deploy command failed"* ]] || false
+  assert_equal "$(state | jq -r .status)" reverted
+}
+
+@test "revert-failed: --revert takes the revert PR as it is now, or makes a new one (audit 4, #36)" {
+  revert_failed
+  echo "$BASE" >"$HOME/site/version"
+  # Its CI still fails: that is said.
+  recover --revert
+  assert_failure 1
+  [[ "$stderr" == *"the revert PR #901 wasn't merged: CI "* ]] || false
+  # The owner pushes a fix to it.
+  local w="$HOME/fix"
+  git clone -q -b "revert/$TRAIN" "$HOME/origin.git" "$w"
+  git -C "$w" commit -q --allow-empty -m fix
+  git -C "$w" push -q origin HEAD
+  echo SUCCESS >"$HOME/ci/901"
+  recover --revert
+  assert_failure 1
+  [[ "$stderr" == *"revert PR #901 merged"* ]] || false
+  assert_equal "$(state | jq -r .revert_head)" "$(git -C "$w" rev-parse HEAD)"
+}
+
+@test "revert-failed: --revert opens a new PR when the recorded one was closed (audit 4, #36)" {
+  revert_failed
+  echo "$BASE" >"$HOME/site/version"
+  echo SUCCESS >"$HOME/ci/901"
+  # GitHub has only #850, closed: the list names no merged or open PR until one is created.
+  rm "$HOME/prs/901"
+  local f="$STATE/o/app/runs/$TRAIN/state.json"
+  jq '.revert_pr = 850 | .revert_head = "0000000"' "$f" >"$f.x" && mv "$f.x" "$f"
+  recover --revert
+  assert_failure 1
+  [[ "$stderr" == *"revert PR #901 merged"* ]] || false
+}
+
+@test "depart: a rolled back train whose revert isn't merged names the ways on, also in a cut event (audit 4, #36)" {
+  cars_ab
+  local long
+  long="https://app.test/$(printf 'x%.0s' {1..200})/health"
+  workflow_settings ".deploy.verify.health_url = \"$long\""
+  assemble
+  echo 500 >"$HOME/site/health"
+  local id
+  id="$(train_id)"
+  echo FAILURE >"$HOME/ci/901"
+  depart
+  assert_failure 1
+  [[ "$stderr" == *"--train $id --revert"*"--train $id --redeploy"* ]] || false
+  run "$HOPPER" events --kind reverted --json
+  assert_output --partial "revert it or redeploy it, see hopper train report o/app $id."
+}
+
+@test "revert-failed: nothing recovers over a run that is still going, or can't be ruled out (#36)" {
+  revert_failed
+  echo "$BASE" >"$HOME/site/version"
+  "$HOPPER" train start o/app
+  local how
+  # An older rollback behind 150 newer runs, one of them a finished run of the same workflow.
+  cat >"$HOME/runs" <<'EOF'
+jq -nc '[range(1000; 850; -1) | {id: ., name: "Rollback", path: "r.yml", status: "completed", conclusion: "success"}]
+  + [{id: 2, name: "Rollback", path: "r.yml", status: "waiting", event: "workflow_dispatch"}]'
+EOF
+  for how in "" --revert --redeploy; do
+    recover ${how:+"$how"}
+    assert_failure 1
+    [[ "$stderr" == *"hasn't finished (Rollback); nothing was changed"* ]] || false
+    assert_equal "$(state | jq -r .status)" revert-failed
+  done
+  # A list GitHub cut short, and one that can't be read.
+  echo "echo '[]'" >"$HOME/runs"
+  echo 1200 >"$HOME/runs-total"
+  recover --redeploy
+  assert_failure 1
+  [[ "$stderr" == *"can't read o/app's workflow runs"* ]] || false
+  rm "$HOME/runs-total"
+  echo 'exit 1' >"$HOME/runs"
+  recover
+  assert_failure 1
+  [[ "$stderr" == *"can't read o/app's workflow runs"* ]] || false
+  # Finished: it goes on.
+  rm "$HOME/runs"
+  recover
+  assert_success
+}
+
+@test "depart: --revert and --redeploy need --train, only one, and the last train that left (#36)" {
+  revert_failed
+  run "$HOPPER" train depart o/app --revert
+  assert_failure 2
+  assert_output --partial '--revert needs the train'
+  recover --revert --redeploy
+  assert_failure 2
+  local d="$STATE/o/app/runs"
+  mkdir "$d/29991231-1"
+  jq '.id = "29991231-1" | .status = "shipped"' "$d/$TRAIN/state.json" >"$d/29991231-1/state.json"
+  recover
+  assert_failure 1
+  [[ "$stderr" == *"a later train of o/app has left"* ]] || false
+}
+
+@test "command_workflow: only a plain gh workflow run in this repo names its workflow (#36)" {
+  run bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_depart.sh"
+    for c in "[\"gh\",\"workflow\",\"run\",\"d.yml\"]" "[\"gh\",\"workflow\",\"run\",\"d.yml\",\"-R\",\"O/App\"]" \
+      "[\"gh\",\"workflow\",\"run\",\"d.yml\",\"-R\",\"o/other\"]" "[\"bin/deploy\",\"{sha}\"]" "[\"gh\",\"workflow\",\"run\"]"; do
+      echo "<$(command_workflow o/app "$c")>"
+    done' _ "$REPO_ROOT"
+  assert_output "<d.yml>
+<d.yml>
+<>
+<>
+<>"
 }

@@ -58,7 +58,8 @@ new events (below), then run `train next` again.
   the background (`run_in_background`), `hopper events --since <CURSOR> --wait <SECONDS>
   --repo OWNER/REPO --kind in-review,stopped --json`, where SECONDS is `until` minus now, at least
   60 and at most 3600. You are woken when it ends, by an event or by the time (exit 3).
-  Then tell the owner (below), which moves CURSOR past what woke you, and go on. Don't
+  Then tell the owner (below), which moves CURSOR past what woke you, and go on. When the reason
+  is that this Mac could sleep, tell the owner once what to do (plug it in, open the lid). Don't
   poll and don't sleep in the foreground.
 - **`assemble`**: `hopper train assemble OWNER/REPO`. It prints JSON: the train, its release
   PR, `cars`, `bumped` (conflicts, failing tests), `left_out` (cars that conflict with one
@@ -95,6 +96,10 @@ new events (below), then run `train next` again.
   - Exit 1: it refused (the train stays open; `train next` says what to do), abandoned the
     train, or a check after deploy failed. In that last case depart has already rolled
     back, reverted, stopped departures and sent the cars back: report it and stop.
+  - A `revert-failed` train: tell the owner at once. Then wait 10 minutes (`hopper events --since
+    <CURSOR> --wait 600 --repo OWNER/REPO --kind stopped --json` in the background), check
+    production once more with `hopper train depart OWNER/REPO --train <train>`, report what it
+    says, and stop. Never add `--revert` or `--redeploy` unless the owner asks for it.
 - **`stopped`**: tell the owner the reason (`reason`) and stop.
 - **`done`**: nothing is ready and no lane has work for this repo. Say so and stop.
 

@@ -47,7 +47,7 @@ repo, the ref, the event's text, and what to do.
 | `bumped` | yes | nothing; the car went back to its lane |
 | `abandoned` | yes | nothing, unless it keeps happening |
 | `reverted` | yes | look at the report, then `hopper train start OWNER/REPO` |
-| `revert-failed` | yes, first | production may still be on the broken train: act now |
+| `revert-failed` | yes, first | production may still be on the broken train: act now. `hopper train depart OWNER/REPO --train ID` checks production again and names the ways on |
 | `stopped` | yes | look, then `hopper train start OWNER/REPO` |
 | `post-deploy-failed` | yes | a `post_deploy` command failed after a train shipped; the train stays shipped |
 | `paused`, `resumed` | yes | nothing; a session hit a usage limit and was resumed |
