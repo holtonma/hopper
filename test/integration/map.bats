@@ -179,6 +179,90 @@ pick() { jq -c "$1" <<<"$output"; }
   assert_failure 3
 }
 
+# A lane record's file, and one as a claim leaves it.
+lane_file() { printf '%s/hopper/lanes/%s.json' "$XDG_STATE_HOME" "$1"; } # owner/repo/number
+lane_record() {                                                          # owner/repo NUMBER LANE CLAIMED-AT
+  mkdir -p "$XDG_STATE_HOME/hopper/lanes/$1"
+  jq -nc --arg lane "$3" --arg ref "$1#$2" --arg at "$4" \
+    '{lane: (if $lane == "" then null else $lane end), ref: $ref, claimed_at: $at}' >"$(lane_file "$1/$2")"
+}
+
+@test "lanes: a claimed item shows, with the board's casing, from one board read, writing nothing (#41)" {
+  with_project '[{"id": "I1", "ref": "O/App#12", "status": "Todo"}]'
+  run "$HOPPER" claim o/app#12 --lane lane-2
+  assert_success
+  # The record's own casing doesn't matter.
+  jq -c '.ref = "o/app#12"' "$(lane_file o/app/12)" >"$HOME/r" && mv "$HOME/r" "$(lane_file o/app/12)"
+  with_project '[{"id": "I1", "ref": "O/App#12", "status": "In progress"}]'
+  : >"$MOCK_GH_LOG"
+  local before at
+  before="$(find "$XDG_STATE_HOME" -type f -exec cksum {} \; | sort)"
+  at="$(jq -r .claimed_at "$(lane_file o/app/12)")"
+  map
+  assert_success
+  assert_equal "$(pick '[.repos[] | [.repo, .enabled, .lanes]]')" \
+    "[[\"O/App\",false,[{\"lane\":\"lane-2\",\"ref\":\"O/App#12\",\"claimed_at\":\"$at\"}]]]"
+  assert_equal "$(grep -c '^--- call' "$MOCK_GH_LOG")" 1
+  assert_equal "$(count_op HopperProject)" 1
+  assert_equal "$(find "$XDG_STATE_HOME" -type f -exec cksum {} \; | sort)" "$before"
+}
+
+@test "lanes: only items the board says are In progress, oldest claim first, each repo its own (#41)" {
+  with_project '[
+    {"id": "I1", "ref": "o/app#1", "status": "Todo"},
+    {"id": "I2", "ref": "o/app#2", "status": "In review"},
+    {"id": "I3", "ref": "o/app#3", "status": "Needs you"},
+    {"id": "I4", "ref": "o/app#4", "status": "Done"},
+    {"id": "I5", "ref": "o/app#5", "status": "In Progress", "archived": true},
+    {"id": "I6", "ref": "o/app#6", "status": "In Progress", "state": "CLOSED"},
+    {"id": "I7", "ref": "o/app#7", "status": "In Progress"},
+    {"id": "I9", "ref": "o/app#9", "status": "In Progress"},
+    {"id": "I10", "ref": "o/app#10", "status": "In Progress"},
+    {"id": "I11", "ref": "o/app#11", "status": "In Progress"},
+    {"id": "W7", "ref": "o/web#7", "status": "In Progress"}]'
+  local n
+  for n in 1 2 3 4 5 6 8; do lane_record o/app "$n" "lane-$n" 2026-12-12T01:00:00Z; done # 8 isn't on the board
+  lane_record o/app 7 lane-7 2026-12-12T03:00:00Z
+  lane_record o/app 10 "" 2026-12-12T02:00:00Z
+  lane_record o/app 9 lane-9 2026-12-12T02:00:00Z
+  lane_record o/web 7 lane-7 2026-12-12T04:00:00Z
+  enable o/app
+  map
+  assert_success
+  # o/app#11 has no record.
+  assert_equal "$(pick '[.repos[] | [.repo, .hopper.in_progress, (.lanes[] | [.ref, .lane])]]')" \
+    '[["o/app",4,["o/app#9","lane-9"],["o/app#10",null],["o/app#7","lane-7"]],["o/web",1,["o/web#7","lane-7"]]]'
+}
+
+@test "lanes: a damaged record is skipped, and the others still show (#41)" {
+  with_project "$(jq -nc '[range(1; 8) | {id: "I\(.)", ref: "o/app#\(.)", status: "In Progress"}]')"
+  lane_record o/app 3 lane-3 2026-12-12T01:00:00Z
+  printf '{"lane": "lane-1", "ref"' >"$(lane_file o/app/1)"
+  : >"$(lane_file o/app/2)"
+  printf '["o/app#4"]\n' >"$(lane_file o/app/4)"
+  printf '{"lane": "lane-5", "claimed_at": "2026-12-12T01:00:00Z"}\n' >"$(lane_file o/app/5)"
+  printf '{"lane": 6, "ref": "o/app#6", "claimed_at": "2026-12-12T01:00:00Z"}\n' >"$(lane_file o/app/6)"
+  printf 'junk\n' >"$(lane_file o/app/7)" # the last one read
+  map
+  assert_success
+  assert_equal "$stderr" ''
+  assert_equal "$(pick '.repos[0].lanes')" '[{"lane":"lane-3","ref":"o/app#3","claimed_at":"2026-12-12T01:00:00Z"}]'
+}
+
+@test "lanes: with a kept board, a removed record is gone without asking GitHub (#41)" {
+  with_project '[{"id": "I1", "ref": "o/app#1", "status": "In Progress"}]'
+  lane_record o/app 1 lane-1 2026-12-12T01:00:00Z
+  map --board-max-age 600
+  assert_success
+  assert_equal "$(pick '[.repos[0].lanes[].lane]')" '["lane-1"]'
+  : >"$MOCK_GH_LOG"
+  rm "$(lane_file o/app/1)"
+  map --board-max-age 600
+  assert_success
+  assert_equal "$(pick '.repos[0].lanes')" '[]'
+  assert_equal "$(cat "$MOCK_GH_LOG")" ''
+}
+
 @test "next: lane order, at most 5, and titles come out as they are" {
   # shellcheck disable=SC2016 # the title is literal text on purpose
   local title='a "b" $(touch x) `id` \n \\ q'

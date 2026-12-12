@@ -16,6 +16,7 @@ use_temp_home() {
   export HOME="$BATS_TEST_TMPDIR/home"
   export XDG_CONFIG_HOME="$HOME/.config"
   unset CLAUDE_CONFIG_DIR HOPPER_OWNER HOPPER_PROJECT
+  unset REX_BLOCK REX_PAIR_LANE HOPPER_LANE # set when the tests run in a lane's own pane
   mkdir -p "$HOME"
 }
 

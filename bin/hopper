@@ -78,7 +78,8 @@ Usage:
   hopper set REF --priority P0..P3              set the priority
   hopper move REF (--before REF2 | --after REF2 | --top)
                                                 reorder; takes REF2's priority
-  hopper claim REF                              In progress, and assign it to you
+  hopper claim REF [--lane NAME]                In progress, and assign it to you; NAME is who
+                                                has it, for the map (default: this lane)
   hopper status REF STATUS [--comment TEXT] [--no-close]
                                                 todo, in-progress, needs-you, in-review, done;
                                                 done closes the issue (unless --no-close), and
@@ -136,7 +137,7 @@ Usage:
                                                 the events log, for the conductor and the desk;
                                                 --end prints the cursor, --desk-alive checks
   Lanes (rex-pair sessions that keep picking items; see docs/conductor.md):
-  hopper lane next OWNER/REPO [--claim] [--json]
+  hopper lane next OWNER/REPO [--claim [--lane NAME]] [--json]
                                                 the next item for a lane: bumped cars, the
                                                 queue, ready-for-claude, then priority; --claim
                                                 claims it under a lock so lanes never collide

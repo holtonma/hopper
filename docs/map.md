@@ -41,7 +41,7 @@ hopper map --json --repo o/app       # just one
 hopper map --json --board-max-age 60 # ask GitHub for the board at most once a minute
 ```
 
-It reads the board once and otherwise only local train state (see
+It reads the board once and otherwise only local train state and lane records (see
 [conductor.md](conductor.md)), and it writes nothing, except with `--board-max-age`.
 
 ```json
@@ -52,7 +52,7 @@ It reads the board once and otherwise only local train state (see
               "todo": {"takeable": 12, "held": {"needs-owner": 23, "owner-task": 9,
                                                "store-release": 1, "wontfix": 0}},
               "next": [{"ref": "o/app#285", "title": "...", "why": "queue", "url": "..."}]},
-   "lanes": [],
+   "lanes": [{"lane": "lane-2", "ref": "o/app#12", "claimed_at": "2026-12-12T03:40:00Z"}],
    "platform": {"checked_at": "2026-12-12T03:50:00Z",
                 "ready": [{"pr": 256, "item": "o/app#167", "url": "..."}],
                 "parked": [{"pr": 260, "reasons": ["touches nginx/*"], "url": "..."}]},
@@ -77,7 +77,7 @@ gives one entry, even for a repo hopper knows nothing about.
 | `hopper.todo.takeable` | Todo items a lane may take, by the same rule as `hopper lane next` |
 | `hopper.todo.held` | Todo items a lane may not take, by the label that holds them. An item with several counts once, under the first of `owner-task`, `needs-owner`, `store-release`, `wontfix`. `takeable` plus these is every Todo item |
 | `hopper.next` | the first 5 takeable items, in lane order; `why` is `queue`, `ready-for-claude` or `priority` |
-| `lanes` | always empty for now |
+| `lanes` | who has what: the In progress items claimed on this machine (`hopper claim`, `hopper lane next --claim`), oldest claim first. `lane` is null for an unnamed claim, and names are per repo: `lane-1` can be in several. An item set to In progress without a claim here isn't listed, unless an earlier claim left its record behind: then that one shows |
 | `platform` | the cars at the last `train check`, made at `checked_at` (null: never): `ready` to depart, or `parked` with the reasons. Empty when off. A car that has since boarded or shipped stays listed until the next check |
 | `train` | the open train: its phase, its cars' PR numbers and its release PR. Null when there is none |
 | `last_train` | the latest finished train: `shipped`, `reverted`, `abandoned`, or `revert-failed` (production may be broken, and the owner must act). Null when there is none |
@@ -89,9 +89,10 @@ The map asks for a snapshot every few seconds, and each board read costs API bud
 and conductors share. With this option hopper keeps the board in
 `~/.local/state/hopper/map/board.json` (readable only by you) and asks GitHub again only when the
 last try is more than SECS old. A failed read counts as a try, and the last good board is used, so
-a GitHub that fails isn't asked more often. Train state is always read fresh. The snapshot then
-has one more field: `"board": {"read_at": "2026-12-12T03:55:00Z", "error": null}`, where `error`
-says why the last read failed. With no good board yet, the command fails.
+a GitHub that fails isn't asked more often. Train state and lane records are always read fresh,
+but a new claim shows under `lanes` only once the board is read again. The snapshot then has one
+more field: `"board": {"read_at": "2026-12-12T03:55:00Z", "error": null}`, where `error` says why
+the last read failed. With no good board yet, the command fails.
 
 ### What the server adds
 

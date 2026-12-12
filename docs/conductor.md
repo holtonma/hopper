@@ -113,7 +113,8 @@ GitHub and validates it: `--json` gives `{repo, branch, settings}`, so rex-pair 
 ## Lanes: which item next
 
 A lane is a rex-pair greenlight session that keeps taking items in one repo
-(holtonma/rex-pair#42). `hopper lane next OWNER/REPO [--claim] [--json]` picks its next one.
+(holtonma/rex-pair#42). `hopper lane next OWNER/REPO [--claim [--lane NAME]] [--json]`
+picks its next one.
 
 Candidates are the repo's items in **Todo** (In progress means another lane or person has
 it), without the labels `needs-owner`, `owner-task`, `store-release` or `wontfix`. In order:
@@ -152,6 +153,15 @@ go. A second lane waits for the first (up to `HOPPER_LANE_LOCK_WAIT` seconds, de
 then sees its claim and takes another item. A lock whose holder has died is taken over. The
 lock is per machine: run a repo's lanes on one machine. Nothing to take exits 3. To see which
 lane held the lock when, set `HOPPER_LANE_TRACE` to a file: each step is appended to it.
+
+A claim (here or with `hopper claim`) also records who has the item, in
+`~/.local/state/hopper/lanes/<owner>/<repo>/<number>.json` (lower case):
+`{"lane": "lane-2", "ref": "o/app#12", "claimed_at": "2026-12-12T15:04:05Z"}`. The lane's name
+is the first of `--lane`, `lane-N` from `REX_PAIR_LANE`, `REX_BLOCK` and `HOPPER_LANE` that is
+1 to 64 letters, digits, `.`, `_`, `:` or `-`; with none, `lane` is null. A lane's next claim in
+the same repo replaces its record, and `done`, `shipped` and `status` with anything but
+`in-progress` remove it. An item finished outside hopper can leave its record behind, so
+`hopper map` lists a record under `lanes` only while the board says In progress.
 
 ## When a car is ready
 
@@ -355,6 +365,9 @@ While it runs, conductors leave the pushes to it.
 |---|---|
 | `parked` | `hopper status REF needs-you` (the comment's first 200 characters) |
 | `in-review` | `hopper done` (lane speed in the status line; not pushed) |
+| `claimed` | `hopper claim` and `hopper lane next --claim`, with the lane's name (not pushed) |
+| `queued` | `hopper add`, `set`, `move`, and `queue add`, `rm` and `clear`: what changed (not pushed) |
+| `started` | `hopper train start` (not pushed) |
 | `stopped` | `hopper train stop`, and depart when a train fails after deploying |
 | `merging` | `train depart`, just before it merges: don't merge by hand until the train ships |
 | `assembled`, `shipped`, `bumped`, `abandoned`, `reverted`, `revert-failed`, `post-deploy-failed` | `train assemble`, `train depart`, `train bump` |

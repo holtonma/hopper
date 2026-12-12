@@ -54,7 +54,7 @@ repo, the ref, the event's text, and what to do.
 | `stopped` | yes | look, then `hopper train start OWNER/REPO` |
 | `post-deploy-failed` | yes | a `post_deploy` command failed after a train shipped; the train stays shipped |
 | `paused`, `resumed` | yes | nothing; a session hit a usage limit and was resumed |
-| `in-review`, `assembled`, `stop`, `ready` | no | (lanes and trains doing their job; `--kind` leaves them out) |
+| `in-review`, `assembled`, `stop`, `ready`, `claimed`, `queued`, `started` | no | (lanes, trains and the queue doing their job; `--kind` leaves them out) |
 
 Several events at once: one push per `revert-failed`, `reverted`, `stopped`, `parked` and
 `merging` event (skip a `merging` whose train has already shipped or failed), and one push summing up the rest.

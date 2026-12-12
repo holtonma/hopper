@@ -61,6 +61,11 @@
   and the desk waits only for the events it pushes.
 - `hopper COMMAND --help` for an unknown command exits 2 instead of printing the full usage.
 - `hopper queue add --front REF...` puts items first in the queue (#17).
+- Who has what, and queue changes, for `hopper map` (#41): `claimed`, `queued` and
+  `started` events, never pushed to the owner's phone, and a record of each claimed item's lane.
+  `hopper claim` and `hopper lane next --claim` take `--lane NAME` (default: the rex-pair lane or
+  the Rex pane). `hopper map --json` lists the claimed items that are still In progress under
+  `lanes`. The desk waits only for the events it pushes.
 - For contributors: `map/`, the Go module behind `hopper map`. `make check` runs its checks through `make test-map` when Go is installed,
   and a `go` CI job runs them on macOS and Linux (#37). The checks are gofmt, `go vet`, race
   tests, staticcheck, govulncheck and a test that keeps the module free of dependencies, and
