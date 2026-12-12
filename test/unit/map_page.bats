@@ -1,5 +1,6 @@
 #!/usr/bin/env bats
-# The map page's geometry and words (map/internal/page/layout.js), run in Node. Without Node
+# The map page's geometry and words (map/internal/page/layout.js) and when it reads what
+# (live.js), run in Node. Without Node
 # these are skipped, except in CI, where a missing Node is a failure.
 
 load '../helpers'
@@ -11,9 +12,9 @@ setup() {
   skip "Node is not installed; install it to test the map page."
 }
 
-# Run the test's JavaScript, from stdin, after layout.js and in the same scope.
+# Run the test's JavaScript, from stdin, after layout.js and live.js and in the same scope.
 page() {
-  cat "$REPO_ROOT/map/internal/page/layout.js" - >"$BATS_TEST_TMPDIR/page.js"
+  cat "$REPO_ROOT/map/internal/page/layout.js" "$REPO_ROOT/map/internal/page/live.js" - >"$BATS_TEST_TMPDIR/page.js"
   TZ=UTC run node "$BATS_TEST_TMPDIR/page.js"
   [ "$status" -eq 0 ] || fail "$output"
 }
@@ -116,25 +117,31 @@ assert(sameRepo('Orchard/Web', 'orchard/web') && !sameRepo('orchard/web', 'orcha
 JS
 }
 
-@test "map page: the light turns amber after 30 seconds, and for every kind of failure" {
+@test "map page: the light turns amber after 200 seconds, without the live stream, and for every kind of failure" {
   page <<'JS'
 const assert = require('node:assert');
 const t = Date.parse('2026-12-12T15:00:00Z');
-const why = (state, ms) => freshness({ last: null, opened: t, problem: '', ...state }, t + ms).why;
+const why = (state, ms) => freshness({ last: null, opened: t, problem: '', stream: { live: true, down: false }, ...state }, t + ms).why;
 const snap = (more) => ({ last: { at: t, snap: { age_seconds: 4, stale: false, error: null, ...more } } });
-assert.equal(why({}, 29000), '');
-assert.match(why({}, 31000), /more than 30 seconds/);
+assert.equal(why({}, 199000), '');
+assert.match(why({}, 201000), /more than 200 seconds/);
 assert.equal(why({ problem: 'no hopper' }, 0), 'no hopper');
-assert.equal(why(snap(), 25000), '');
-assert.equal(why(snap(), 26000), '');
-assert.match(why(snap(), 27000), /more than 30 seconds/);
+assert.equal(why(snap(), 196000), '');
+assert.match(why(snap(), 197000), /more than 200 seconds/);
+const lost = { stream: { live: false, down: true } };
+assert.match(why(lost, 0), /live stream is down/);
+assert.match(why({ ...snap(), ...lost }, 0), /live stream is down/);
+assert.equal(why({ ...snap(), ...lost, problem: 'no answer' }, 0), 'no answer');
+assert.equal(why({ ...snap(), stream: { live: false, down: false } }, 0), '');
 assert.equal(why({ ...snap(), problem: 'no answer' }, 0), 'no answer');
 assert.equal(why(snap({ stale: true, error: 'it broke' }), 0), 'it broke');
 assert.notEqual(why(snap({ stale: true }), 0), '');
 const board = { read_at: '2026-12-12T14:59:20Z', error: null };
 assert.equal(why(snap({ board }), 0), '');
 assert.equal(why(snap({ board: { ...board, error: 'rate limit' } }), 0), 'rate limit');
-assert.equal(freshness({ ...snap({ board }), opened: t, problem: '' }, t).text, 'Updated 4 s ago, board read 40 s ago');
+const text = (live) => freshness({ ...snap({ board }), opened: t, problem: '', stream: { live, down: !live } }, t).text;
+assert.equal(text(true), 'Live. Updated 4 s ago, board read 40 s ago');
+assert.equal(text(false), 'Updated 4 s ago, board read 40 s ago');
 JS
 }
 
@@ -169,4 +176,335 @@ JS
     run grep -E "^svg \\.$tone \{ fill: var\(--$tone\)" "$REPO_ROOT/map/internal/page/map.css"
     [ "$status" -eq 0 ] || fail "map.css has no svg .$tone rule with a fill."
   done
+}
+
+# The events as train assemble and depart write them; test/integration/train_depart.bats has the
+# same texts.
+EVENTS="
+const assembled = { kind: 'assembled', repo: 'o/app', ref: 'o/app#900', text: 'train 20261212-1: o/app#301, o/app#302', train: '20261212-1' };
+const stop = (phase) => ({ kind: 'stop', repo: 'o/app', ref: 'o/app#900', text: \`train 20261212-1 at \${phase}\`, train: '20261212-1' });
+const merging = { kind: 'merging', repo: 'o/app', ref: 'o/app#900', text: \"train 20261212-1 is merging and deploying; don't merge by hand until it ships\", train: '20261212-1' };
+const shipped = { kind: 'shipped', repo: 'o/app', ref: 'o/app#900', text: 'train 20261212-1 shipped abc1234: o/app#301, o/app#302', train: '20261212-1' };
+const abandoned = { kind: 'abandoned', repo: 'o/app', ref: 'o/app#900', text: 'train 20261212-1 abandoned: stopped at CI', train: '20261212-1' };
+"
+
+@test "map page: a train's events move it before the next snapshot (#43)" {
+  {
+    printf '%s' "$EVENTS"
+    cat <<'JS'
+const assert = require('node:assert');
+const none = [{ repo: 'o/two', train: null, last_train: null }, { repo: 'O/App', train: null, last_train: { id: '20261211-9' }, hopper: { queued: 2 } }];
+let repos = applyEvent(none, assembled);
+assert.deepEqual(repos[1], { ...none[1], train: { id: '20261212-1', phase: 'assembled', cars: [301, 302], release_pr: 900 } });
+assert.equal(repos[0], none[0]);
+assert.equal(none[1].train, null);
+assert.equal(applyEvent(repos, assembled), repos);
+const phase = (event) => {
+  repos = applyEvent(repos, event);
+  return repos[1].train.phase;
+};
+assert.equal(phase(stop('ci')), 'ci');
+assert.equal(applyEvent(repos, stop('ci')), repos);
+assert.equal(phase(merging), 'merge');
+assert.equal(phase(stop('paint')), 'paint');
+assert.equal(phase(shipped), 'finish');
+assert.deepEqual(repos[1].train.cars, [301, 302]);
+assert.equal(applyEvent(repos, abandoned)[1].train, null);
+
+// What doesn't fit changes nothing.
+const same = (list, event) => assert.equal(applyEvent(list, event), list, JSON.stringify(event));
+same(none, stop('ci'));
+same(none, shipped);
+same(none, { ...assembled, text: 'train 20261212-1: ' });
+same(none, { ...assembled, ref: null });
+same(none, { ...assembled, train: null });
+same([{ ...none[1], last_train: { id: '20261212-1' } }], assembled);
+for (const other of [{ ...stop('verify'), train: '20261212-2' }, { ...stop('verify'), repo: 'o/else' }, { ...stop('verify'), repo: null },
+  { ...stop('verify'), text: null }, { kind: 'bumped', repo: 'o/app', text: 'x', train: '20261212-1' }, { kind: 'toString', repo: 'o/app', train: '20261212-1' }, {}]) same(repos, other);
+JS
+  } | page
+}
+
+@test "map page: only recent events move anything, and a snapshot always has the last word (#43)" {
+  {
+    printf '%s' "$EVENTS"
+    cat <<'JS'
+const assert = require('node:assert');
+const now = Date.parse('2026-12-12T15:00:00Z');
+const at = (event, ago) => ({ ...event, time: new Date(now - ago * 1000).toISOString() });
+assert(isRecent(at({}, 90), now) && !isRecent(at({}, 91), now) && !isRecent({}, now) && !isRecent({ time: 'x' }, now));
+
+const snap = (phase) => [{ repo: 'o/app', last_train: null, train: phase && { id: '20261212-1', phase, cars: [301], release_pr: 900 } }];
+const shown = pageRepos();
+shown.asked();
+let repos = shown.got(snap('ci'), 'today');
+assert.deepEqual(repos, snap('ci'));
+shown.asked();
+assert.equal(shown.got(snap('ci'), 'today'), null);
+assert.notEqual(shown.got(snap('ci'), 'tomorrow'), null);
+assert.equal(shown.moved(repos, [at(stop('merge'), 91)], now), repos);
+assert.equal(shown.got(snap('ci'), 'tomorrow'), null);
+
+// GitHub refused the merge and hopper went back to ci without an event: the same snapshot as
+// before moves the train back.
+repos = shown.moved(repos, [at(stop('merge'), 1)], now);
+assert.equal(repos[0].train.phase, 'merge');
+shown.asked();
+assert.deepEqual(shown.got(snap('ci'), 'tomorrow'), snap('ci'));
+
+// An event that comes while a snapshot is under way isn't undone by it.
+shown.asked();
+repos = shown.moved(snap('ci'), [at(stop('merge'), 1)], now);
+assert.equal(shown.got(snap('ci'), 'tomorrow')[0].train.phase, 'merge');
+shown.asked();
+assert.deepEqual(shown.got(snap('ci'), 'tomorrow'), snap('ci'));
+JS
+  } | page
+}
+
+# A clock, timers, a server and EventSource for live.js. `pass` lets seconds go by, with a tick
+# each, as map.js does.
+WORLD="
+const assert = require('node:assert');
+let time = 1000000;
+let timers = [];
+const streams = [];
+const polls = [];
+const given = [];
+let back = 0;
+let answer = () => ({ end: 5, events: [{ n: 5 }], reset: false });
+const now = () => time;
+const later = (act, ms) => timers.push({ act, at: time + ms });
+const settle = async () => { for (let i = 0; i < 10; i++) await null; };
+const go = async (ms) => {
+  time += ms;
+  const due = timers.filter((t) => t.at <= time);
+  timers = timers.filter((t) => t.at > time);
+  due.forEach((t) => t.act());
+  await settle();
+};
+const connect = (url) => {
+  const heard = {};
+  const stream = { url, closed: false, close() { this.closed = true; }, addEventListener: (name, act) => { heard[name] = act; },
+    say: (name, id, data) => heard[name]({ lastEventId: String(id), data: JSON.stringify(data) }) };
+  streams.push(stream);
+  return stream;
+};
+const getJSON = async (url) => { polls.push(url); return answer(url); };
+const onEvents = (events, how) => given.push([events.map((e) => e.n), how.first, how.reset]);
+const pass = async (reader, seconds) => { for (let i = 0; i < seconds; i++) { await go(1000); reader.tick(); await settle(); } };
+const follow = async () => {
+  const log = followLog({ connect, getJSON, now, later, onEvents, onBack: () => { back += 1; } });
+  log.show();
+  await settle();
+  return log;
+};
+(async () => {
+"
+world() { # the test's JavaScript on stdin
+  {
+    printf '%s' "$WORLD"
+    cat
+    printf '})().catch((err) => { console.error(err); process.exit(1); });\n'
+  } | page
+}
+
+@test "map page: the stream takes over after the first events, and then nothing polls (#43)" {
+  world <<'JS'
+const log = await follow();
+assert.deepEqual(polls, ['/events.json']);
+assert.deepEqual(given, [[[5], true, false]]);
+assert.equal(streams.length, 1);
+assert.equal(streams[0].url, '/events?since=5');
+assert.deepEqual(log.state(), { live: false, down: false, problem: '' });
+streams[0].say('open');
+assert.equal(log.state().live, true);
+// A burst comes as one batch; a line we have is dropped.
+streams[0].say('event', 5, { n: 5 });
+streams[0].say('event', 6, { n: 6 });
+streams[0].say('event', 8, { n: 8 });
+streams[0].say('event', 8, { n: 8 });
+await go(50);
+assert.deepEqual(given.slice(1), [[[6, 8], false, false]]);
+for (let i = 0; i < 20; i++) {
+  await pass(log, 15);
+  streams[0].say('heartbeat', '', {});
+}
+assert.equal(streams.length, 1);
+assert.equal(polls.length, 1);
+assert.equal(log.state().live, true);
+assert.equal(back, 0);
+JS
+}
+
+@test "map page: with the stream blocked, events come by polling once a minute (#43)" {
+  world <<'JS'
+const log = await follow();
+answer = (url) => ({ end: 7, events: url.endsWith('=5') ? [{ n: 6 }, { n: 7 }] : [], reset: false });
+const block = async (seconds) => {
+  for (let i = 0; i < seconds; i++) {
+    await pass(log, 1);
+    if (!streams.at(-1).closed) streams.at(-1).say('error');
+  }
+};
+await block(59);
+assert.deepEqual(log.state(), { live: false, down: true, problem: '' });
+assert.deepEqual(polls, ['/events.json']);
+await block(1);
+assert.deepEqual(polls, ['/events.json', '/events.json?since=5']);
+assert.deepEqual(given[1], [[6, 7], false, false]);
+await block(120);
+assert.deepEqual(polls.slice(2), ['/events.json?since=7', '/events.json?since=7']);
+assert.equal(given.length, 2);
+// Opened again after 5, 10, 20, 40 and then every 60 seconds, from the line we have.
+assert.equal(streams.length, 6);
+assert.equal(streams.at(-1).url, '/events?since=7');
+// It works again: the map is told, and the next loss starts from 5 seconds.
+for (let i = 0; i < 60 && streams.at(-1).closed; i++) await pass(log, 1);
+const stream = streams.at(-1);
+assert.equal(stream.closed, false);
+stream.say('open');
+assert.equal(back, 1);
+assert.deepEqual(log.state(), { live: true, down: false, problem: '' });
+stream.say('error');
+const before = streams.length;
+await pass(log, 4);
+assert.equal(streams.length, before);
+await pass(log, 1);
+assert.equal(streams.length, before + 1);
+JS
+}
+
+@test "map page: a silent stream is down after 35 seconds, and an old one is not heard (#43)" {
+  world <<'JS'
+const log = await follow();
+streams[0].say('open');
+await pass(log, 35);
+assert.equal(log.state().live, true);
+await pass(log, 1);
+assert.deepEqual(log.state(), { live: false, down: true, problem: '' });
+assert(streams[0].closed);
+streams[0].say('event', 6, { n: 6 });
+streams[0].say('heartbeat', '', {});
+await go(50);
+assert.equal(given.length, 1);
+assert.equal(log.state().live, false);
+JS
+}
+
+@test "map page: a log that starts again clears the feed, from the stream or a poll (#43)" {
+  world <<'JS'
+const log = await follow();
+streams[0].say('open');
+streams[0].say('event', 6, { n: 6 });
+streams[0].say('reset', 0, {});
+streams[0].say('event', 1, { n: 1 });
+await go(50);
+assert.deepEqual(given[1], [[1], false, true]);
+streams[0].say('error');
+answer = () => ({ end: 0, events: [], reset: true });
+await pass(log, 60);
+assert.equal(polls.at(-1), '/events.json?since=1');
+assert.deepEqual(given[2], [[], false, true]);
+assert.equal(streams.at(-1).url, '/events?since=0');
+assert.equal(streams.at(-1).closed, false);
+JS
+}
+
+@test "map page: a poll that the stream overtook is dropped (#43)" {
+  world <<'JS'
+const log = await follow();
+let reply;
+answer = () => new Promise((done) => { reply = done; });
+for (let i = 0; i < 61; i++) {
+  await pass(log, 1);
+  if (i < 50 && !streams.at(-1).closed) streams.at(-1).say('error');
+}
+assert.equal(polls.length, 2);
+const stream = streams.at(-1);
+stream.say('open');
+stream.say('event', 6, { n: 6 });
+await go(50);
+reply({ end: 6, events: [{ n: 6 }], reset: false });
+await settle();
+assert.deepEqual(given.slice(1), [[[6], false, false]]);
+JS
+}
+
+@test "map page: the first events are asked for again after 5 seconds, and the reason shows (#43)" {
+  world <<'JS'
+answer = () => { throw new Error('no hopper'); };
+const log = await follow();
+assert.equal(log.state().problem, 'no hopper');
+await pass(log, 4);
+assert.equal(polls.length, 1);
+answer = () => ({ end: 0, events: [], reset: false });
+await pass(log, 1);
+assert.deepEqual(polls, ['/events.json', '/events.json']);
+assert.equal(log.state().problem, '');
+assert.equal(streams[0].url, '/events?since=0');
+JS
+}
+
+@test "map page: a hidden page has no stream and reads nothing, and goes on where it was (#43)" {
+  world <<'JS'
+const log = await follow();
+let reads = 0;
+const snapshots = refresher({ read: async () => { reads += 1; }, now, later });
+snapshots.show();
+await settle();
+streams[0].say('open');
+streams[0].say('event', 9, { n: 9 });
+log.hide();
+snapshots.hide();
+assert(streams[0].closed);
+await pass(log, 300);
+await pass(snapshots, 300);
+assert.equal(reads, 1);
+assert.equal(polls.length, 1);
+assert.equal(streams.length, 1);
+assert.equal(log.state().down, false);
+log.show();
+snapshots.show();
+await settle();
+assert.equal(streams[1].url, '/events?since=9');
+assert.equal(reads, 2);
+JS
+}
+
+@test "map page: the snapshot is read once a minute, and once after a burst of events (#43)" {
+  world <<'JS'
+const reads = [];
+let finish;
+const snapshots = refresher({ read: () => new Promise((done, fail) => { reads.push(time); finish = { done, fail }; }), now, later });
+snapshots.show();
+finish.done();
+await settle();
+await pass(snapshots, 59);
+assert.equal(reads.length, 1);
+await pass(snapshots, 1);
+assert.equal(reads.length, 2);
+finish.done();
+await settle();
+for (let i = 0; i < 5; i++) snapshots.soon();
+assert.equal(reads.length, 2);
+await go(1000);
+assert.equal(reads.length, 3);
+// Events during a read: one more read after it, never two at a time.
+snapshots.soon();
+await go(1000);
+snapshots.soon();
+await pass(snapshots, 70);
+assert.equal(reads.length, 3);
+finish.fail(new Error('no answer'));
+await settle();
+assert.equal(snapshots.state().problem, 'no answer');
+await go(1000);
+assert.equal(reads.length, 4);
+finish.done();
+await settle();
+assert.equal(snapshots.state().problem, '');
+await pass(snapshots, 59);
+assert.equal(reads.length, 4);
+JS
 }

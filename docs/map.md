@@ -16,7 +16,7 @@ can run. The server is described in [map/README.md](../map/README.md).
 
 - **The map**: your desk in the middle and one line per repo, dashed when its trains are off. A line
   runs from the hopper (its queued items) past the platform, review, CI, merge, deploy and verify to
-  the live site. Trains slide to their station as their phase changes. Ready cars wait at the
+  the live site. Trains slide to their station the moment hopper moves them. Ready cars wait at the
   platform; parked ones stand on the siding, with the reason in their tooltip. "N need you" in red
   counts the items whose status is Needs you. A car bumped while you watch rolls back to the hopper.
 - **The selected line**: click a line or its button. The card shows its next items, what waits for
@@ -27,9 +27,16 @@ can run. The server is described in [map/README.md](../map/README.md).
 
 Item, pull request and train numbers link to GitHub. The page loads nothing from outside.
 
-The light by the clock is green while the data is fresh. It turns amber, with the reason, when a
-refresh or the last board read failed, or when the snapshot is more than 30 seconds old. "Merged
-today" counts trains, also one that was reverted later.
+The page is live: the server follows hopper's events log and sends each new line to the open pages, so
+a train moves within about a second of the event. The rest of the page comes from the snapshot, which
+is read again after each event and once a minute. The counts from the board can lag by about a
+minute more, since the board is kept that long (see `--board-max-age`). Background tabs read nothing
+until you look at them.
+
+The light by the clock is green while the data is fresh. It turns amber, with the reason, when the
+live stream is down (the page then asks once a minute, and keeps trying to open it), when a refresh
+or the last board read failed, or when the snapshot is more than 200 seconds old. "Merged today"
+counts trains, also one that was reverted later.
 
 ## The snapshot
 
@@ -85,7 +92,7 @@ gives one entry, even for a repo hopper knows nothing about.
 
 ### `--board-max-age SECS`
 
-The map asks for a snapshot every few seconds, and each board read costs API budget that the lanes
+The map asks for a snapshot after every event and once a minute, and each board read costs API budget that the lanes
 and conductors share. With this option hopper keeps the board in
 `~/.local/state/hopper/map/board.json` (readable only by you) and asks GitHub again only when the
 last try is more than SECS old. A failed read counts as a try, and the last good board is used, so

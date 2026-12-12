@@ -4,7 +4,7 @@ package page
 
 import "embed"
 
-// Files are index.html, map.css, layout.js and map.js.
+// Files are index.html, map.css, layout.js, live.js and map.js.
 //
-//go:embed index.html map.css layout.js map.js
+//go:embed index.html map.css layout.js live.js map.js
 var Files embed.FS

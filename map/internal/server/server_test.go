@@ -60,7 +60,7 @@ func ask(t *testing.T, h http.Handler, method, host, target string) *httptest.Re
 const here = "127.0.0.1:7811"
 
 func TestRoutes(t *testing.T) {
-	h := New(7811, page.Files, fakeSnapshots{data: `{"v":1}`}, fakeLog{lines: 2})
+	h := New(7811, page.Files, fakeSnapshots{data: `{"v":1}`}, fakeLog{lines: 2}, nil)
 	tests := []struct {
 		method, target string
 		status         int
@@ -71,6 +71,7 @@ func TestRoutes(t *testing.T) {
 		{"HEAD", "/", 200, "text/html; charset=utf-8", ""},
 		{"GET", "/map.css", 200, "text/css; charset=utf-8", "font-variant-numeric"},
 		{"GET", "/map.js", 200, "text/javascript; charset=utf-8", "textContent"},
+		{"GET", "/live.js", 200, "text/javascript; charset=utf-8", "followLog"},
 		{"GET", "/layout.js", 200, "text/javascript; charset=utf-8", "pointAt"},
 		{"GET", "/snapshot.json", 200, "application/json", `{"v":1}`},
 		{"HEAD", "/snapshot.json", 200, "application/json", ""},
@@ -98,7 +99,7 @@ func TestRoutes(t *testing.T) {
 }
 
 func TestOnlyThisMachinesNames(t *testing.T) {
-	h := New(7811, page.Files, fakeSnapshots{data: `{"v":1}`}, fakeLog{})
+	h := New(7811, page.Files, fakeSnapshots{data: `{"v":1}`}, fakeLog{}, nil)
 	for host, want := range map[string]int{
 		"127.0.0.1:7811": 200, "localhost:7811": 200, "[::1]:7811": 200,
 		"127.0.0.1": 403, "localhost:80": 403, "evil.example.com:7811": 403, "": 403,
@@ -138,7 +139,7 @@ func TestEvents(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			res := ask(t, New(7811, page.Files, nil, fakeLog{lines: tt.lines}), "GET", here, "/events.json"+tt.query)
+			res := ask(t, New(7811, page.Files, nil, fakeLog{lines: tt.lines}, nil), "GET", here, "/events.json"+tt.query)
 			if res.Code != tt.status {
 				t.Fatalf("status %d, want %d", res.Code, tt.status)
 			}
@@ -166,7 +167,7 @@ func TestEvents(t *testing.T) {
 
 func TestFailuresAreSentences(t *testing.T) {
 	err := errors.New("hopper: can't read project 1 of o.")
-	h := New(7811, page.Files, fakeSnapshots{err: err}, fakeLog{err: err})
+	h := New(7811, page.Files, fakeSnapshots{err: err}, fakeLog{err: err}, nil)
 	for _, target := range []string{"/snapshot.json", "/events.json", "/events.json?since=3"} {
 		res := ask(t, h, "GET", here, target)
 		if want := `{"error":"hopper: can't read project 1 of o."}`; res.Code != 502 || res.Body.String() != want {
