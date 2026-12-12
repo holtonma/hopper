@@ -530,13 +530,25 @@ JQ_DEPLOY_RUNS='map(select(.event as $e | ["schedule", "pull_request", "pull_req
 # could be deploying has finished; 1 when it didn't, or (MODE deploy) when the run the command
 # started failed. Runs count when they are of COMMIT, or on the default branch since SINCE.
 # Other workflows' results prove nothing, so they only say how long to wait.
+# For a redeploy, production may already show SHA from the first time (SETTLE_STALE), which
+# proves nothing either. SETTLE_NEED then asks for a run newer than run SETTLE_AFTER that
+# succeeded: one of the command's own workflow (own), or any that could be a deploy (any).
+SETTLE_NEED=""
+SETTLE_AFTER=0
+SETTLE_STALE=false
 settle_deploy() { # owner/repo SETTINGS SHA COMMIT SINCE DEFAULT MODE COMMAND-JSON DIR
   local s="$2" sha="$3" mode="$7" why="$WHY_FAILED" url tmo grace wf runs st mark=0
+  local need="" after=0 proven=true none_since=""
   url="$(jq -r .deploy.verify.version_url <<<"$s")"
   tmo="$(jq -r '.deploy.timeout_minutes // 30' <<<"$s")"
   grace="$(jq -r '.deploy.verify.grace_minutes // 3' <<<"$s")"
   wf=""
-  [ "$mode" != deploy ] || wf="$(command_workflow "$1" "$8")"
+  if [ "$mode" = deploy ]; then
+    wf="$(command_workflow "$1" "$8")"
+    need="$SETTLE_NEED"
+    after="$SETTLE_AFTER"
+  fi
+  [ -z "$need" ] || proven=false
   printf 'hopper: checking on GitHub and %s what really happened\n' "$url" >>"$DLOG"
   settled() {
     if [ "$mode" = deploy ]; then probe_live "$url" "$sha" "$6" "$9"; else probe_version "$url" "$sha"; fi
@@ -546,14 +558,23 @@ settle_deploy() { # owner/repo SETTINGS SHA COMMIT SINCE DEFAULT MODE COMMAND-JS
   while :; do
     st=unread
     if runs="$(gh_runs_since "$1" "$6" $(($5 - 60)) "$4" 2>>"$DLOG")"; then
-      st="$(jq -r --arg wf "$wf" --argjson since $(($5 - 60)) "$JQ_DEPLOY_RUNS"'
+      st="$(jq -r --arg wf "$wf" --arg need "$need" --argjson after "$after" --argjson since $(($5 - 60)) "$JQ_DEPLOY_RUNS"'
         | . as $all
         | ([.[] | select($wf != "" and ((.path // "") | split("@")[0] | split("/") | last) == $wf
-              and (.created_at | fromdateiso8601) >= $since)] | max_by(.id)) as $own
+              and .id > $after and (.created_at | fromdateiso8601) >= $since)] | max_by(.id)) as $own
+        | (if $need == "own" then $own != null and $own.conclusion == "success"
+           elif $need == "any" then any($all[]; .id > $after and .conclusion == "success")
+           else true end) as $proven
         | if $own != null and $own.status == "completed" and $own.conclusion != "success"
           then "failed: \($own.conclusion)"
-          elif any($all[]; .status != "completed") then "running"
-          else "quiet" end' <<<"$runs" 2>>"$DLOG")" && [ -n "$st" ] || st=unread
+          elif any($all[]; .status != "completed") then "running \($proven)"
+          elif $proven then "quiet true"
+          else "missing false" end' <<<"$runs" 2>>"$DLOG")" && [ -n "$st" ] || st=unread
+      case "$st" in running* | quiet* | missing*)
+        proven="${st#* }"
+        st="${st%% *}"
+        ;;
+      esac
     fi
     case "$st" in
       failed:*)
@@ -567,10 +588,23 @@ settle_deploy() { # owner/repo SETTINGS SHA COMMIT SINCE DEFAULT MODE COMMAND-JS
           return 1
         fi
         ;;
-      *) mark="$WAITED" ;;
+      missing) # 5 minutes for the run to appear, from the first answer without it
+        mark="$WAITED"
+        [ -n "$none_since" ] || none_since="$WAITED"
+        if [ $((WAITED - none_since)) -ge 300 ]; then
+          WHY_FAILED="${why:+$why; }no new ${wf:-deploy} run of ${sha:0:7} succeeded"
+          return 1
+        fi
+        ;;
+      *)
+        mark="$WAITED"
+        [ "$st" = unread ] || none_since=""
+        ;;
     esac
     if [ "$WAITED" -ge $((tmo * 60)) ]; then
-      ! settled "$@" || return 0
+      if [ "$proven" = true ] || [ "$SETTLE_STALE" != true ]; then
+        ! settled "$@" || return 0
+      fi
       WHY_FAILED="${why:+$why; }$url didn't show ${sha:0:7} within $tmo minutes"
       return 1
     fi
@@ -633,6 +667,33 @@ newer_head() { # owner/repo DEFAULT SHA DIR
   return 1
 }
 
+# Before a redeploy's command runs: wait until no run of the train's is unfinished (an
+# interrupted redeploy may have left one), note the newest run, and whether production may show
+# SHA already. Nothing is deployed when that can't be known.
+before_redeploy() { # owner/repo ID SETTINGS SHA DIR DEFAULT
+  local st since m runs="" left url tmo
+  st="$(state_read "$1" "$2")"
+  m="$(jq -r .merge <<<"$st")"
+  since="$(jq -r '.merged_at | fromdateiso8601' <<<"$st")"
+  url="$(jq -r .deploy.verify.version_url <<<"$3")"
+  tmo="$(jq -r '.deploy.timeout_minutes // 30' <<<"$3")"
+  wait_start
+  while :; do
+    left=unread
+    if runs="$(gh_runs_since "$1" "$6" "$since" "$m" 2>>"$DLOG")"; then
+      left="$(jq -r "$JQ_DEPLOY_RUNS"' | map(select(.status != "completed")) | length' <<<"$runs" 2>>"$DLOG")" && [ -n "$left" ] || left=unread
+    fi
+    [ "$left" != 0 ] || break
+    [ "$WAITED" -lt $((tmo * 60)) ] ||
+      die "a workflow run of $1 hasn't finished, or its runs can't be read, so train $2 wasn't deployed again. It stays open: run hopper train depart $1 when that has passed."
+    if [ "$left" = unread ]; then wait_tick unread; else wait_tick; fi
+  done
+  SETTLE_AFTER="$(jq -r 'map(.id) | max // 0' <<<"$runs")"
+  SETTLE_STALE=true
+  LIVE_SEEN=""
+  probe_live "$url" "$4" "$6" "$5" || [ -z "$VERSION_BODY" ] || SETTLE_STALE=false
+}
+
 # Deploy SHA. When that fails but the default branch has moved on and still contains SHA, the
 # deploy was most likely superseded by the newer push's: deploy (or wait for) the newer head
 # instead. Tries again only while the branch keeps moving. A failed deploy.command is believed
@@ -643,6 +704,11 @@ deploy_current() { # owner/repo ID SETTINGS SHA DIR DEFAULT
   cmd="$(jq -c .deploy.command <<<"$s")"
   while :; do
     state_edit "$1" "$2" '.deploying = $h' --arg h "$target"
+    SETTLE_NEED="" SETTLE_AFTER=0 SETTLE_STALE=false
+    if [ "$REDEPLOY" = true ]; then
+      before_redeploy "$1" "$2" "$s" "$target" "$5" "$6"
+      [ -z "$(command_workflow "$1" "$cmd")" ] || SETTLE_NEED=own
+    fi
     since="$(now)"
     ok=false
     if deploy_sha "$1" "$s" "$target" "$5" "$DLOG"; then
@@ -655,7 +721,10 @@ deploy_current() { # owner/repo ID SETTINGS SHA DIR DEFAULT
     elif ! head="$(newer_head "$1" "$6" "$target" "$5")" &&
       { [ "$REDEPLOY" = true ] || [ -z "$(jq -r '.deploy.on_merge // empty' <<<"$s")" ]; }; then
       commit="$target"
-      [ "$REDEPLOY" != true ] || commit="" # its earlier runs are old news
+      if [ "$REDEPLOY" = true ]; then
+        commit="" # its earlier runs are old news
+        [ -n "$SETTLE_NEED" ] || [ "$SETTLE_STALE" != true ] || SETTLE_NEED=any
+      fi
       ! settle_deploy "$1" "$s" "$target" "$commit" "$since" "$6" deploy "$cmd" "$5" || ok=true
     fi
     if [ "$ok" = true ]; then
@@ -1171,7 +1240,8 @@ depart_deploy_verify() { # owner/repo ID
   deployed="$(jq -r '.deployed // false' <<<"$st")"
   REDEPLOY="$(jq -r '.redeploy // false' <<<"$st")"
   target="$(jq -r '.deploying // .merge' <<<"$st")" # a newer head, if an earlier run got that far
-  if [ "$deployed" != true ] && [ "$(jq -r .phase <<<"$st")" = deploy ] &&
+  # Not for a redeploy: production may show the commit from the first time.
+  if [ "$deployed" != true ] && [ "$REDEPLOY" != true ] && [ "$(jq -r .phase <<<"$st")" = deploy ] &&
     wait_live "$(jq -r .deploy.verify.version_url <<<"$s")" "$target" 0 "$def" "$wt"; then
     deployed=true # an interrupted deploy that finished
     state_edit "$repo" "$id" '.deployed = true'
@@ -1257,7 +1327,7 @@ merge_or_merged() { # owner/repo PR HEAD
 
 # Roll back, revert, stop departures, send the cars back. Exits 1.
 depart_revert() { # owner/repo ID WHY
-  local repo="$1" id="$2" why="$3" st s m before def wt notify rb ok=false rpr rm="" since
+  local repo="$1" id="$2" why="$3" st s m before def wt notify rb ok=false rpr rm="" since unmerged
   REDEPLOY=false
   st="$(state_read "$repo" "$id")"
   s="$(jq -c .settings <<<"$st")"
@@ -1308,10 +1378,17 @@ depart_revert() { # owner/repo ID WHY
       rm="$(gh_pull_state "$repo" "$rpr" | jq -r 'select(.state == "MERGED") | .mergeCommit.oid // empty')" || rm=""
       [ -z "$rm" ] || state_edit "$repo" "$id" '.revert_merge = $m' --arg m "$rm"
     fi
-    if [ -z "$rm" ] && wait_ci "$repo" "$rpr" "$(jq -c .ci.required <<<"$s")" "$(jq -r '.ci.timeout_minutes // 60' <<<"$s")" "$(jq -r .revert_head <<<"$st")" &&
-      retry merge_or_merged "$repo" "$rpr" "$(jq -r .revert_head <<<"$st")"; then
-      rm="$(gh_pull_state "$repo" "$rpr" | jq -r '.mergeCommit.oid // empty')" || rm=""
-      [ -z "$rm" ] || state_edit "$repo" "$id" '.revert_merge = $m' --arg m "$rm"
+    if [ -z "$rm" ]; then
+      unmerged=""
+      if ! wait_ci "$repo" "$rpr" "$(jq -c .ci.required <<<"$s")" "$(jq -r '.ci.timeout_minutes // 60' <<<"$s")" "$(jq -r .revert_head <<<"$st")"; then
+        unmerged="$WHY_FAILED"
+      elif ! retry merge_or_merged "$repo" "$rpr" "$(jq -r .revert_head <<<"$st")"; then
+        unmerged="GitHub refused the merge (see the train log)"
+      else
+        rm="$(gh_pull_state "$repo" "$rpr" | jq -r '.mergeCommit.oid // empty')" || rm=""
+        [ -z "$rm" ] || state_edit "$repo" "$id" '.revert_merge = $m' --arg m "$rm"
+      fi
+      [ -z "$unmerged" ] || printf "hopper: the revert PR #%s wasn't merged: %s.\n" "$rpr" "$unmerged" >&2
     fi
   fi
   # With no rollback, production gets back to a good state only by deploying the revert.
@@ -1330,13 +1407,20 @@ depart_revert() { # owner/repo ID WHY
     while IFS= read -r car; do revert_car "$repo" "$id" "$car" "$notify"; done < <(jq -c '.cars[]' <<<"$st")
     state_edit "$repo" "$id" '.cars_returned = true'
   fi
-  local text
+  # An event keeps only its first 200 characters, so what to do comes before why.
+  local text event
   text="train $id failed ($why)"
   if [ "$ok" = true ]; then
     text="$text and was rolled back"
-    [ -n "$rm" ] && text="$text; revert PR #$rpr merged" || text="$text; the revert PR${rpr:+ #$rpr} needs the owner (not merged): see hopper train report $repo $id"
+    if [ -n "$rm" ]; then
+      text="$text; revert PR #$rpr merged"
+      event="train $id was rolled back and revert PR #$rpr merged. Departures are stopped; the owner runs hopper train start $repo. It failed: $why"
+    else
+      text="$text; the revert PR${rpr:+ #$rpr} needs the owner (not merged). $(ways_on "$repo" "$id" "$def")"
+      event="train $id was rolled back, but $def still holds it: revert it or redeploy it, see hopper train report $repo $id. Departures are stopped. It failed: $why"
+    fi
     state_edit "$repo" "$id" '.status = "reverted" | .reverting = false'
-    events_append reverted "$repo" "$repo#$(jq -r .release.pr <<<"$st")" "$text. Departures are stopped; the owner runs hopper train start $repo." "$id" "$notify"
+    events_append reverted "$repo" "$repo#$(jq -r .release.pr <<<"$st")" "$event" "$id" "$notify"
   else
     text="$text and production could NOT be shown back on a good commit${rpr:+ (revert PR #$rpr)}"
     state_edit "$repo" "$id" '.status = "revert-failed" | .reverting = false'
@@ -1371,12 +1455,18 @@ depart_recover() { # owner/repo ID check|revert|redeploy
     die "a later train of $repo has left since train $id; it can't be finished any more."
   [ -z "$(open_train "$repo")" ] || die "train $(open_train "$repo") of $repo is open; depart or abandon it first."
 
-  # Is the revert merged? GitHub knows better than the state.
+  # Is the revert merged? GitHub knows better than the state: the owner may have pushed to the
+  # revert PR since, or closed it.
   rpr="$(jq -r '.revert_pr // empty' <<<"$st")"
   rm="$(jq -r '.revert_merge // empty' <<<"$st")"
-  if [ -z "$rpr" ]; then
+  if [ -z "$rm" ]; then
     find_revert_pr "$repo" "$id" "$def" || die "can't tell whether train $id has a revert PR; try again when GitHub answers."
-    [ -z "$REVERT_PR" ] || rpr="$(jq -r .number <<<"$REVERT_PR")"
+    if [ -n "$REVERT_PR" ]; then
+      rpr="$(jq -r .number <<<"$REVERT_PR")"
+    elif [ -n "$rpr" ]; then # closed without merging: a revert needs a new one
+      rpr=""
+      state_edit "$repo" "$id" 'del(.revert_pr, .revert_head)'
+    fi
   fi
   if [ -n "$rpr" ] && [ -z "$rm" ]; then
     ps="$(gh_pull_state "$repo" "$rpr")" && [ -n "$ps" ] || die "can't read the revert PR #$rpr; try again when GitHub answers."

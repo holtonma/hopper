@@ -494,11 +494,14 @@ the owner restarts departures, with `hopper train start`.
 
 - `hopper train depart OWNER/REPO --train ID` on a `revert-failed` train checks production
   again, and deploys nothing. If the rollback worked after all, the train becomes `reverted`.
-- `... --train ID --revert` makes (or finds) the revert PR and merges it once its CI is green. It
+- `... --train ID --revert` makes (or finds) the revert PR and merges it once its CI is green. If
+  its CI failed, push a fix to the PR and run this again; if it was closed, this opens a new one. It
   rolls back first if production isn't on a good commit. Like every revert, it exits 1 and leaves
   departures stopped.
 - `... --train ID --redeploy` puts the train back: it runs `deploy.command`, verifies and ships
-  as usual, and closes the revert PR. The owner runs `hopper train start` first. It doesn't work
+  as usual, and closes the revert PR. When the command is `gh workflow run`, only a new run of
+  that workflow that succeeds counts: production may still show the commit from the first time.
+  The owner runs `hopper train start` first. It doesn't work
   once the revert is merged. Its cars went back to their lanes when the train failed, so check
   that no lane is redoing them.
 
