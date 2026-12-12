@@ -93,7 +93,9 @@ if tool "$STATICCHECK"; then
 fi
 
 if tool "$GOVULNCHECK"; then
-  out="$("$TOOL" ./... 2>&1)"
+  # It reads the standard library as the first go on PATH would, and an older one than map/
+  # uses rejects the newer language in it.
+  out="$(PATH="$goroot/bin:$PATH" "$TOOL" ./... 2>&1)"
   status=$?
   if [[ "$status" -eq 0 ]]; then
     printf '%s\n' "$out"
