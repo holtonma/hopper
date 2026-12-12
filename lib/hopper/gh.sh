@@ -405,7 +405,10 @@ runs_page() { # owner/repo FILTER...
     end' <<<"$out"
 }
 
-# The URL of the open PR from HEAD into BASE, or nothing.
+# This repo's PR from branch HEAD into BASE as {number, state, url, headRefOid}: the merged one,
+# else the open one, else nothing (a closed one doesn't count).
 gh_pr_for_branch() { # owner/repo HEAD BASE
-  "$GH" pr list -R "$1" --head "$2" --base "$3" --state open --json url --jq '.[0].url // empty'
+  "$GH" pr list -R "$1" --head "$2" --base "$3" --state all --json number,state,url,headRefOid,isCrossRepository --jq '
+    map(select(.isCrossRepository != true)) as $p
+    | [($p[] | select(.state == "MERGED")), ($p[] | select(.state == "OPEN"))][0] // empty'
 }

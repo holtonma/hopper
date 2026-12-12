@@ -1205,34 +1205,48 @@ depart_deploy_verify() { # owner/repo ID
 }
 
 # DIR on branch revert/ID: DEFAULT with MERGE reverted, pushed. One already on origin is used as
-# it is: an earlier try pushed it.
+# it is: an earlier try pushed it, and another couldn't be pushed over it.
 revert_branch() { # DIR ID DEFAULT MERGE
-  local b="revert/$2"
+  local b="revert/$2" i rc
   retry fetch_origin "$1" "$DLOG" || return 1
-  if git_origin "$1" ls-remote --exit-code origin "refs/heads/$b" >>"$DLOG" 2>&1; then
-    git_origin "$1" fetch -q origin "$b" >>"$DLOG" 2>&1 &&
-      git -C "$1" switch -q --discard-changes -C "$b" FETCH_HEAD >>"$DLOG" 2>&1
-    return
-  fi
-  git -C "$1" switch -q --discard-changes -C "$b" "origin/$3" >>"$DLOG" 2>&1 &&
-    git -C "$1" revert -m 1 --no-edit "$4" >>"$DLOG" 2>&1 &&
-    retry push_branch "$1" "$b"
+  for i in 1 2 3 4; do
+    rc=0
+    git_origin "$1" ls-remote --exit-code origin "refs/heads/$b" >>"$DLOG" 2>&1 || rc=$?
+    case "$rc" in 0 | 2) break ;; esac # there, or certainly not; anything else is no answer
+    [ "$i" -eq 4 ] || sleep $((POLL_SECONDS * i))
+  done
+  case "$rc" in
+    0)
+      retry git_origin "$1" fetch -q origin "$b" >>"$DLOG" 2>&1 &&
+        git -C "$1" switch -q --discard-changes -C "$b" FETCH_HEAD >>"$DLOG" 2>&1
+      ;;
+    2)
+      git -C "$1" switch -q --discard-changes -C "$b" "origin/$3" >>"$DLOG" 2>&1 &&
+        git -C "$1" revert -m 1 --no-edit "$4" >>"$DLOG" 2>&1 &&
+        retry push_branch "$1" "$b"
+      ;;
+    *) return 1 ;;
+  esac
 }
 
 push_branch() { git_origin "$1" push -q -u origin "$2" >>"$DLOG" 2>&1; } # DIR BRANCH
 
-# The revert PR's URL: the open one, when an earlier try made it, else a new one.
-revert_pr_url() { # owner/repo ID DEFAULT BODY
-  local i url
-  for i in 1 2 3 4; do
-    if { url="$(gh_pr_for_branch "$1" "revert/$2" "$3" 2>>"$DLOG")" && [ -n "$url" ]; } ||
-      url="$(gh_pr_create "$1" "$3" "revert/$2" "Revert train $2" "$4")"; then
-      printf '%s' "$url"
-      return 0
-    fi
-    [ "$i" -eq 4 ] || sleep $((POLL_SECONDS * i))
-  done
-  return 1
+# Open the revert PR, unless GitHub has it: the answer to an earlier try may have got lost.
+open_revert_pr() { # owner/repo ID DEFAULT BODY
+  ! find_revert_pr "$1" "$2" "$3" || [ -z "$REVERT_PR" ] || return 0
+  gh_pr_create "$1" "$3" "revert/$2" "Revert train $2" "$4" >>"$DLOG" 2>&1 || true
+  find_revert_pr "$1" "$2" "$3" && [ -n "$REVERT_PR" ]
+}
+
+# Look on GitHub for the train's revert PR, merged or open. Sets REVERT_PR to its JSON, or ""
+# when there is none, and records it in the train's state. Fails when GitHub doesn't answer.
+REVERT_PR=""
+find_revert_pr() { # owner/repo ID DEFAULT
+  REVERT_PR="$(gh_pr_for_branch "$1" "revert/$2" "$3" 2>>"$DLOG")" || {
+    REVERT_PR=""
+    return 1
+  }
+  [ -z "$REVERT_PR" ] || state_edit "$1" "$2" '.revert_pr = $p.number | .revert_head = $p.headRefOid' --argjson p "$REVERT_PR"
 }
 
 # Merge a PR. A merge whose answer got lost counts.
@@ -1243,7 +1257,7 @@ merge_or_merged() { # owner/repo PR HEAD
 
 # Roll back, revert, stop departures, send the cars back. Exits 1.
 depart_revert() { # owner/repo ID WHY
-  local repo="$1" id="$2" why="$3" st s m before def wt notify rb ok=false rpr url rm="" since
+  local repo="$1" id="$2" why="$3" st s m before def wt notify rb ok=false rpr rm="" since
   REDEPLOY=false
   st="$(state_read "$repo" "$id")"
   s="$(jq -c .settings <<<"$st")"
@@ -1278,11 +1292,11 @@ depart_revert() { # owner/repo ID WHY
   # 2. A revert PR on the default branch, merged once its CI is green.
   rpr="$(jq -r '.revert_pr // empty' <<<"$st")"
   if [ -z "$rpr" ]; then
-    if revert_branch "$wt" "$id" "$def" "$m" &&
-      url="$(revert_pr_url "$repo" "$id" "$def" "Train $id failed after deploying: $why. This reverts its merge ${m:0:7}.")"; then
-      rpr="${url##*/}"
-      state_edit "$repo" "$id" '.revert_pr = ($p | tonumber) | .revert_head = $h' --arg p "$rpr" \
-        --arg h "$(git -C "$wt" rev-parse HEAD)"
+    if retry find_revert_pr "$repo" "$id" "$def" && {
+      [ -n "$REVERT_PR" ] || { revert_branch "$wt" "$id" "$def" "$m" &&
+        retry open_revert_pr "$repo" "$id" "$def" "Train $id failed after deploying: $why. This reverts its merge ${m:0:7}."; }
+    }; then
+      rpr="$(jq -r .number <<<"$REVERT_PR")"
     else
       printf 'hopper: could not open the revert PR for train %s; see %s\n' "$id" "$DLOG" >&2
     fi
@@ -1326,7 +1340,7 @@ depart_revert() { # owner/repo ID WHY
   else
     text="$text and production could NOT be shown back on a good commit${rpr:+ (revert PR #$rpr)}"
     state_edit "$repo" "$id" '.status = "revert-failed" | .reverting = false'
-    events_append revert-failed "$repo" "$repo#$(jq -r .release.pr <<<"$st")" "$text. The owner must act now." "$id" "$notify"
+    events_append revert-failed "$repo" "$repo#$(jq -r .release.pr <<<"$st")" "train $id: production could NOT be shown back on a good commit. The owner must act now. Check again: hopper train depart $repo --train $id. It failed: $why" "$id" "$notify"
     write_report "$repo" "$id"
     die "$text. Departures for $repo are stopped. When nothing is deploying any more, check production again with hopper train depart $repo --train $id."
   fi
@@ -1360,6 +1374,10 @@ depart_recover() { # owner/repo ID check|revert|redeploy
   # Is the revert merged? GitHub knows better than the state.
   rpr="$(jq -r '.revert_pr // empty' <<<"$st")"
   rm="$(jq -r '.revert_merge // empty' <<<"$st")"
+  if [ -z "$rpr" ]; then
+    find_revert_pr "$repo" "$id" "$def" || die "can't tell whether train $id has a revert PR; try again when GitHub answers."
+    [ -z "$REVERT_PR" ] || rpr="$(jq -r .number <<<"$REVERT_PR")"
+  fi
   if [ -n "$rpr" ] && [ -z "$rm" ]; then
     ps="$(gh_pull_state "$repo" "$rpr")" && [ -n "$ps" ] || die "can't read the revert PR #$rpr; try again when GitHub answers."
     rm="$(jq -r 'select(.state == "MERGED") | .mergeCommit.oid // empty' <<<"$ps")"

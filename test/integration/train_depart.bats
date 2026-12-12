@@ -115,6 +115,15 @@ case "$head" in release/*) n=900 ;; *) n=901 ;; esac
 printf '%s\n' "$head" >"$HOME/prs/$n"
 printf 'https://github.com/o/app/pull/%s\n' "$n"
 EOF
+  cat >"$MOCK_GH_DIR/pr-list.sh" <<'EOF'
+[ ! -f "$HOME/pr-list-fails" ] || exit 1
+head=""
+while [ $# -gt 0 ]; do case "$1" in --head) head="$2"; shift 2 ;; *) shift ;; esac; done
+[ "$(cat "$HOME/prs/901" 2>/dev/null)" = "$head" ] || { echo '[]'; exit 0; }
+h="$(cat "$HOME/prs/901.head" 2>/dev/null || git -C "$HOME/origin.git" rev-parse "refs/heads/$head")"
+jq -n --arg h "$h" --arg s "$([ -f "$HOME/prs/901.merged" ] && echo MERGED || echo OPEN)" \
+  '[{number: 901, state: $s, url: "https://github.com/o/app/pull/901", headRefOid: $h, isCrossRepository: false}]'
+EOF
   cat >"$MOCK_GH_DIR/pr-merge.sh" <<'EOF'
 n="$3" want=""
 while [ $# -gt 0 ]; do case "$1" in --match-head-commit) want="$2"; shift 2 ;; *) shift ;; esac; done
@@ -1591,7 +1600,6 @@ EOF
   mv "$MOCK_GH_DIR/pr-create.sh" "$MOCK_GH_DIR/create"
   cat >"$MOCK_GH_DIR/pr-create.sh" <<'EOF'
 bash "$MOCK_GH_DIR/create" "$@" >/dev/null
-echo '[{"url": "https://github.com/o/app/pull/901"}]' >"$MOCK_GH_DIR/pr-list.out"
 exit 1
 EOF
   # And an earlier try pushed the branch, from another commit than a new revert would be.
@@ -1611,6 +1619,68 @@ EOF
   assert_failure 1
   assert_equal "$(state | jq -r '[.status, .revert_pr, .revert_head] | map(tostring) | join(" ")')" "reverted 901 $(cat "$HOME/pushed")"
   assert_equal "$(git -C "$HOME/origin.git" diff "$BASE" main --stat)" ''
+}
+
+# revert_failed, but the revert PR was made without hopper ever hearing of it.
+unrecorded_revert_pr() {
+  revert_failed
+  local f="$STATE/o/app/runs/$TRAIN/state.json"
+  jq 'del(.revert_pr, .revert_head)' "$f" >"$f.x" && mv "$f.x" "$f"
+  echo "$BASE" >"$HOME/site/version"
+  echo 200 >"$HOME/site/health"
+  "$HOPPER" train start o/app
+}
+
+@test "redeploy: a revert merged without hopper knowing its PR refuses it (audit 1, #36)" {
+  unrecorded_revert_pr
+  touch "$HOME/pr-list-fails"
+  recover --redeploy
+  assert_failure 1
+  [[ "$stderr" == *"can't tell whether train $TRAIN has a revert PR"* ]] || false
+  rm "$HOME/pr-list-fails"
+  bash "$MOCK_GH_DIR/pr-merge.sh" pr merge 901 --match-head-commit "$(git -C "$HOME/origin.git" rev-parse "revert/$TRAIN")"
+  recover --redeploy
+  assert_failure 1
+  [[ "$stderr" == *"the revert of train $TRAIN is merged"* ]] || false
+  recover
+  assert_success
+  assert_equal "$(state | jq -r '[.status, .revert_merge] | join(" ")')" "reverted $(cat "$HOME/prs/901.merged")"
+}
+
+@test "redeploy: an open revert PR hopper didn't know of is closed once the train ships (audit 1, #36)" {
+  unrecorded_revert_pr
+  recover --redeploy
+  assert_success
+  assert_equal "$(state | jq -r '[.status, .revert_pr] | map(tostring) | join(" ")')" 'shipped 901'
+  grep -q 'deployed again and shipped' "$MOCK_GH_LOG"
+}
+
+@test "revert: origin not answering isn't taken for no revert branch (audit 1, #36)" {
+  cars_ab
+  assemble
+  # The branch is there already, with another commit, and the first ls-remote fails.
+  local real
+  real="$(command -v git)"
+  cat >"$HOME/bin/git" <<EOF
+#!/bin/bash
+case " \$* " in *" ls-remote "*)
+  if [ ! -f "\$HOME/unanswered" ]; then
+    touch "\$HOME/unanswered"
+    "$real" -C "\$HOME/merger" checkout -q -b r main
+    GIT_COMMITTER_DATE=2020-01-01T00:00:00Z "$real" -C "\$HOME/merger" revert -m 1 --no-edit main >/dev/null
+    "$real" -C "\$HOME/merger" push -q origin "HEAD:refs/heads/revert/$(train_id)"
+    "$real" -C "\$HOME/merger" rev-parse HEAD >"\$HOME/pushed"
+    exit 128
+  fi
+  ;;
+esac
+exec "$real" "\$@"
+EOF
+  chmod +x "$HOME/bin/git"
+  echo 500 >"$HOME/site/health"
+  depart
+  assert_failure 1
+  assert_equal "$(state | jq -r '[.status, .revert_head, .revert_merge != null] | map(tostring) | join(" ")')" "reverted $(cat "$HOME/pushed") true"
 }
 
 @test "revert: a push that fails once is tried again (#36)" {
@@ -1676,6 +1746,8 @@ EOF
 @test "revert-failed: checking again records a rollback that worked, and names the ways on (#36)" {
   revert_failed
   [[ "$stderr" == *"check production again with hopper train depart o/app --train $TRAIN"* ]] || false
+  run "$HOPPER" events --kind revert-failed --json
+  assert_output --partial "Check again: hopper train depart o/app --train $TRAIN."
   next_action
   [[ "$NA" == stopped\|*"Check production again with hopper train depart o/app --train $TRAIN"* ]] || false
   # Still on the train: nothing changes.
