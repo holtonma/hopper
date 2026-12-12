@@ -33,6 +33,7 @@ func New(port int, files fs.FS, snapshots Snapshots, log Log) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", file(files, "index.html", "text/html; charset=utf-8"))
 	mux.HandleFunc("GET /map.css", file(files, "map.css", "text/css; charset=utf-8"))
+	mux.HandleFunc("GET /layout.js", file(files, "layout.js", "text/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /map.js", file(files, "map.js", "text/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /snapshot.json", func(w http.ResponseWriter, r *http.Request) {
 		data, err := snapshots.Get(r.Context())

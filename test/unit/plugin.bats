@@ -86,3 +86,17 @@ enable_app() {
   # shellcheck disable=SC2016 # Markdown backticks, not expansions
   grep -q '^| `merging` | yes' "$REPO_ROOT/plugin/skills/desk/SKILL.md"
 }
+
+@test "skills: the desk waits for exactly the kinds its table pushes (#41)" {
+  local skill="$REPO_ROOT/plugin/skills/desk/SKILL.md" waits pushes
+  waits="$(sed -n '/--as desk --json --kind/{n;p;}' "$skill" | tr -d ' ' | tr ',' '\n' | sort)"
+  # shellcheck disable=SC2016 # Markdown backticks, not expansions
+  pushes="$(grep -E '^\| `.*\| yes' "$skill" | cut -d '|' -f 2 | tr -d ' `' | tr ',' '\n' | sort)"
+  [ -n "$waits" ]
+  assert_equal "$waits" "$pushes"
+}
+
+@test "skills: the desk's table says stop and ready aren't pushed (#42)" {
+  # shellcheck disable=SC2016 # Markdown backticks, not expansions
+  grep -q '^| .*`stop`, `ready`.* | no |' "$REPO_ROOT/plugin/skills/desk/SKILL.md"
+}

@@ -6,19 +6,36 @@
 <meta name="color-scheme" content="light dark">
 <title>hopper map</title>
 <link rel="stylesheet" href="/map.css">
+<script src="/layout.js" defer></script>
 <script src="/map.js" defer></script>
 </head>
 <body>
 <header>
-<h1>hopper map</h1>
-<p id="fresh" role="status">Loading…</p>
+<div>
+<h1>Conductor's desk <span class="muted">· every line, one map</span></h1>
+<p id="light"><span class="dot"></span> <span id="clock" class="mono"></span> <span id="fresh">Loading…</span></p>
+<p id="why" role="status"></p>
+</div>
+<dl id="numbers"></dl>
 </header>
 <main>
-<section id="repos" aria-label="Repos"></section>
+<div id="map"><svg role="group" aria-label="Map of every repo's line. The buttons below select a line and show its details."><g id="board"></g><g id="trains"></g><g id="bumps"></g></svg></div>
+<div id="tabs" role="group" aria-label="Lines"></div>
+<section id="card" aria-label="The selected line"></section>
+<div id="lists">
+<section aria-labelledby="departures-title">
+<h2 id="departures-title">Departures</h2>
+<table>
+<thead><tr><th>Train</th><th>Line</th><th>Cars</th><th>Status</th><th>When</th></tr></thead>
+<tbody id="departures"></tbody>
+</table>
+</section>
 <section aria-labelledby="events-title">
 <h2 id="events-title">Events</h2>
 <ol id="events"></ol>
 </section>
+</div>
 </main>
+<footer>Hopper and Conductor are open source at <a id="source" href="https://github.com/holtonma/hopper" target="_blank" rel="noopener noreferrer">holtonma/hopper</a>. By <a href="https://holtonma.github.io" target="_blank" rel="noopener noreferrer">Mark Holton</a>.</footer>
 </body>
 </html>
