@@ -3,6 +3,7 @@ package page
 import (
 	"io/fs"
 	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -15,15 +16,24 @@ func TestThePageIsSafe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(names) != 3 {
-		t.Errorf("the page has %q, want 3 files", names)
+	if len(names) != 4 {
+		t.Errorf("the page has %q, want 4 files", names)
 	}
 	for _, name := range names {
 		data, err := Files.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if found := banned.FindString(string(data)); found != "" {
+		text := string(data)
+		if name == "index.html" { // the footer's links, the only addresses the page may hold
+			for _, link := range []string{`href="https://github.com/holtonma/hopper" `, `href="https://holtonma.github.io" `} {
+				if strings.Count(text, link) != 1 {
+					t.Errorf("index.html has %s %d times, want once", link, strings.Count(text, link))
+				}
+				text = strings.Replace(text, link, "", 1)
+			}
+		}
+		if found := banned.FindString(text); found != "" {
 			t.Errorf("%s uses %q; set text with textContent, and load nothing from outside", name, found)
 		}
 	}
