@@ -67,6 +67,10 @@ kamal deploy'
   run "$HOPPER" train start --all
   assert_success
   [ ! -e "$STATE/stop-all" ]
+  # One started event each, never pushed; none for the start that had nothing to do (#41).
+  assert_equal "$(jq -c 'select(.kind == "started") | [.repo, .ref, .train, .notify, .text]' "$XDG_STATE_HOME/hopper/events.jsonl")" \
+    '["o/app",null,null,false,"departures may resume for o/app"]
+[null,null,null,false,"departures may resume for all repos"]'
 }
 
 @test "train usage errors" {
@@ -84,13 +88,13 @@ kamal deploy'
   assert_failure 2
 }
 
-@test "stop records a stopped event for the desk; start doesn't" {
+@test "stop records a stopped event for the desk; start a started one that is never pushed" {
   run "$HOPPER" train stop o/app --reason 'db work'
   assert_success
   run "$HOPPER" train stop --all
   assert_success
   run "$HOPPER" train start o/app
   assert_success
-  assert_equal "$(jq -c '[.kind, .repo, .text]' "$XDG_STATE_HOME/hopper/events.jsonl" | paste -sd ' ' -)" \
-    '["stopped","o/app","departures stopped for o/app: db work"] ["stopped",null,"departures stopped for all repos: stopped"]'
+  assert_equal "$(jq -c '[.kind, .repo, .text, .notify]' "$XDG_STATE_HOME/hopper/events.jsonl" | paste -sd ' ' -)" \
+    '["stopped","o/app","departures stopped for o/app: db work",null] ["stopped",null,"departures stopped for all repos: stopped",null] ["started","o/app","departures may resume for o/app",false]'
 }

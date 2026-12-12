@@ -1,8 +1,8 @@
 # shellcheck shell=bash disable=SC2016 # jq programs are single-quoted on purpose
 # Sourced by bin/hopper. hopper map starts the live map: the Go server in map/, built here when
 # needed. hopper map --json is what it draws: one snapshot of every repo's hopper and trains,
-# from one board read and the local train state. It changes nothing but, with --board-max-age,
-# its own copy of the board. The format is in docs/map.md.
+# from one board read, the local train state and the lane records. It changes nothing but, with
+# --board-max-age, its own copy of the board. The format is in docs/map.md.
 
 MAP_NEXT_MAX=5 # items listed in hopper.next
 MAP_PORT=7811
@@ -189,7 +189,7 @@ json_object() { # FILE
 
 # One repo of the map.
 map_repo_json() { # owner/repo
-  local r d st id cars="[]" check settings next
+  local r d st id cars="[]" check settings next lanes
   r="$(lower "$1")"
   d="$(repo_dir "$r")"
   st="$(repo_status_json "$r" 2>/dev/null)" && [ -n "$st" ] ||
@@ -203,10 +203,13 @@ map_repo_json() { # owner/repo
   settings="$(json_object "$d/settings.json")"
   next="$(lane_order "$1" '[]' | jq -c --argjson n "$MAP_NEXT_MAX" '[.[:$n][] | {ref, title, why, url}]')" &&
     [ -n "$next" ] || die "couldn't order the items of $1."
+  lanes="$(lane_records "$1")" && [ -n "$lanes" ] || die "couldn't read the lane records of $1."
   pj "$LANE_JQ"'
     (.items | map({key: (.ref | ascii_downcase), value: .ref}) | from_entries) as $refs
     | [.items[] | select(.archived | not) | select(isdone | not)
-       | select((.repo | ascii_downcase) == ($repo | ascii_downcase)) | statusname] as $statuses
+       | select((.repo | ascii_downcase) == ($repo | ascii_downcase))] as $active
+    | [$active[] | statusname] as $statuses
+    | ($lanes | map({key: (.ref | ascii_downcase), value: .}) | from_entries) as $records
     | def in_status($s): $statuses | map(select(. == $s)) | length;
       [lane_todo($repo)] as $todo
     | [$todo[] | lane_hold] as $holds
@@ -230,7 +233,9 @@ map_repo_json() { # owner/repo
                         "store-release": held("store-release"), wontfix: held("wontfix")}},
           next: $next
         },
-        lanes: [],
+        lanes: ([$active[] | select(statusname == "in progress")
+                 | .ref as $ref | $records[$ref | ascii_downcase] // empty | .ref = $ref]
+                | sort_by([.claimed_at, (.ref | split("#")[1] | tonumber)])),
         platform: {
           checked_at: (if $st.enabled and $st.checked_at != null then $st.checked_at | todate else null end),
           ready: [$platform[] | select(.ready)
@@ -244,6 +249,6 @@ map_repo_json() { # owner/repo
             else {host: ([capture("^https://(?<h>[^/?#]+)").h][0]), version_url: ., commit: null} end)
       }
   ' --arg repo "$1" --argjson st "$st" --argjson cars "$cars" --argjson check "$check" \
-    --argjson settings "$settings" --argjson next "$next" ||
+    --argjson settings "$settings" --argjson next "$next" --argjson lanes "$lanes" ||
     die "couldn't put together the map of $1 from its train state in $d."
 }

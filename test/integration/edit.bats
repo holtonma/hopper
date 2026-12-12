@@ -599,3 +599,242 @@ events_of() { jq -c "$1" "$XDG_STATE_HOME/hopper/events.jsonl"; }
   assert_output 'o/app#1: Needs you (commented)'
   [[ "$stderr" == *"couldn't record the parked event"* ]] || false
 }
+
+# ---- events and lane records for the map (#41) -----------------------------------------
+
+# Every event so far, "kind repo ref | text"; one with a train or that may be pushed stands out.
+map_events() {
+  local log="$XDG_STATE_HOME/hopper/events.jsonl"
+  [ -f "$log" ] || return 0
+  jq -r '(if .train == null and .notify == false then "" else "WRONG " end) + "\(.kind) \(.repo) \(.ref) | \(.text)"' "$log"
+}
+record() { printf '%s/hopper/lanes/%s.json' "$XDG_STATE_HOME" "$1"; } # owner/repo/number
+
+THREE='[{"id": "I1", "ref": "O/App#1", "priority": "P1", "queue": 1},
+  {"id": "I2", "ref": "o/app#2", "priority": "P2", "queue": 2},
+  {"id": "I3", "ref": "o/app#3", "priority": "P3"}, {"id": "I4", "ref": "o/app#4"}]'
+
+@test "claim: a claimed event and the lane record" {
+  with_project "$THREE"
+  run "$HOPPER" claim O/App#1 --lane lane-2
+  assert_success
+  assert_output 'O/App#1: In progress, assigned to you'
+  assert_equal "$(map_events)" 'claimed o/app O/App#1 | O/App#1 claimed by lane-2'
+  assert_equal "$(jq -c '[.kind, .train, .notify]' "$XDG_STATE_HOME/hopper/events.jsonl")" '["claimed",null,false]'
+  assert_equal "$(jq -c '[.lane, .ref]' "$(record o/app/1)")" '["lane-2","O/App#1"]'
+  jq -e '.claimed_at | fromdateiso8601' "$(record o/app/1)"
+  # No name anywhere: still recorded.
+  run "$HOPPER" claim 2
+  assert_success
+  assert_equal "$(map_events | tail -n 1)" 'claimed o/app o/app#2 | o/app#2 claimed'
+  assert_equal "$(jq -c .lane "$(record o/app/2)")" null
+  [ -e "$(record o/app/1)" ]
+}
+
+@test "claim: a bad ref, lane name or failed write leaves no event and no record" {
+  with_project "$THREE"
+  run "$HOPPER" claim 0
+  assert_failure 2
+  run "$HOPPER" claim 99
+  assert_failure 1
+  run "$HOPPER" claim 1 --lane 'a b'
+  assert_failure 2
+  run "$HOPPER" claim 1 --lane
+  assert_failure 2
+  run "$HOPPER" claim 1 2
+  assert_failure 2
+  answer_exit HopperSetOption 1
+  run "$HOPPER" claim 1
+  assert_failure 1
+  rm "$MOCK_GH_DIR/HopperSetOption.exit"
+  answer_exit issue-edit 1
+  run "$HOPPER" claim 1
+  assert_failure 1
+  assert_equal "$(map_events)" ""
+  [ ! -e "$(record o/app/1)" ]
+}
+
+@test "lane record: in-progress keeps it; any other status, done and shipped clear only that one" {
+  with_project "$THREE"
+  answer issue-view '{"state": "OPEN", "comments": []}'
+  local undo
+  "$HOPPER" claim 2 --lane lane-9
+  for undo in "status 1 todo" "status 1 needs-you" "status 1 done" "done 1" "shipped 1"; do
+    "$HOPPER" claim 1 --lane lane-1
+    "$HOPPER" status 1 in-progress
+    [ -e "$(record o/app/1)" ]
+    # shellcheck disable=SC2086 # two or three words
+    run "$HOPPER" $undo
+    assert_success
+    [ ! -e "$(record o/app/1)" ]
+    [ -e "$(record o/app/2)" ]
+  done
+  # A write that fails leaves the record: the board still says In progress.
+  "$HOPPER" claim 1 --lane lane-1
+  answer_exit HopperSetOption 1
+  run "$HOPPER" status 1 todo
+  assert_failure 1
+  [ -e "$(record o/app/1)" ]
+}
+
+@test "lane record: two claims under one name at once leave exactly one" {
+  with_project "$THREE"
+  local a b dir
+  dir="$(dirname "$(record o/app/1)")"
+  "$HOPPER" claim 3 --lane lane-1 &
+  a=$!
+  "$HOPPER" claim 4 --lane lane-1 &
+  b=$!
+  wait "$a"
+  wait "$b"
+  assert_equal "$(find "$dir" -name '*.json' | wc -l | tr -d ' ')" 1
+  [ ! -e "$dir/.lock" ]
+  assert_equal "$(map_events | wc -l | tr -d ' ')" 2
+}
+
+@test "lane record: a dead holder's lock is taken over; a live one's is a note, not a failure" {
+  with_project "$THREE"
+  local dead lock
+  lock="$(dirname "$(record o/app/1)")/.lock"
+  sleep 0 &
+  dead=$!
+  wait "$dead"
+  mkdir -p "$lock"
+  : >"$lock/pid.$dead"
+  run "$HOPPER" claim 1 --lane lane-1
+  assert_success
+  [ -e "$(record o/app/1)" ]
+  [ ! -e "$lock" ]
+  mkdir -p "$lock"
+  : >"$lock/pid.$$"
+  run --separate-stderr "$HOPPER" claim 2 --lane lane-1
+  assert_success
+  [[ "$stderr" == *"couldn't record which lane has o/app#2"* ]] || false
+  [ ! -e "$(record o/app/2)" ]
+  [ -e "$lock/pid.$$" ]
+}
+
+@test "claim: a state folder that can't be written never fails it" {
+  : >"$HOME/state-is-a-file"
+  with_project "$THREE"
+  XDG_STATE_HOME="$HOME/state-is-a-file" run --separate-stderr "$HOPPER" claim 1 --lane lane-1
+  assert_success
+  assert_output 'O/App#1: In progress, assigned to you'
+  [[ "$stderr" == *"couldn't record which lane has"*"couldn't record the claimed event"* ]] || false
+}
+
+@test "queued events: add, one per ref that changed" {
+  with_project "$THREE"
+  answer HopperItemId '{"data":{"repository":{"issueOrPullRequest":{"__typename":"Issue","id":"ISS"}}}}'
+  answer HopperAdd '{"data":{"addProjectV2ItemById":{"item":{"id":"NEW"}}}}'
+  run "$HOPPER" add 2
+  assert_success
+  run "$HOPPER" add 8 0
+  assert_failure 2
+  assert_equal "$(map_events)" ""
+  run "$HOPPER" add 2 12 --priority p0
+  assert_success
+  run "$HOPPER" add 13
+  assert_success
+  assert_equal "$(map_events)" 'queued o/app o/app#2 | o/app#2: priority P0
+queued o/app o/app#12 | o/app#12 added (priority P0)
+queued o/app o/app#13 | o/app#13 added'
+}
+
+@test "queued events: a bulk add is one event, and none when nothing is new" {
+  with_project '[{"id": "I1", "ref": "o/web#1"}]'
+  answer HopperItemId '{"data":{"repository":{"issueOrPullRequest":{"__typename":"Issue","id":"ISS"}}}}'
+  answer HopperAdd '{"data":{"addProjectV2ItemById":{"item":{"id":"NEW"}}}}'
+  answer api-rest '[{"number":1}]'
+  run "$HOPPER" add --repo o/web --open
+  assert_success
+  assert_equal "$(map_events)" ""
+  answer api-rest '[{"number":1},{"number":2},{"number":5}]'
+  run "$HOPPER" add --repo o/web --open
+  assert_success
+  assert_equal "$(map_events)" 'queued o/web null | 2 added from o/web'
+}
+
+@test "queued events: set and move" {
+  with_project "$THREE"
+  run "$HOPPER" set 99 --priority P0
+  assert_failure 1
+  run "$HOPPER" move 2 --before 99
+  assert_failure 1
+  assert_equal "$(map_events)" ""
+  run "$HOPPER" set 2 --priority p0
+  assert_success
+  run "$HOPPER" move 3 --top
+  assert_success
+  run "$HOPPER" move 3 --before 2
+  assert_success
+  run "$HOPPER" move 3 --after O/App#1
+  assert_success
+  assert_equal "$(map_events)" 'queued o/app o/app#2 | o/app#2: priority P0
+queued o/app o/app#3 | o/app#3 moved to the top
+queued o/app o/app#3 | o/app#3 moved before o/app#2
+queued o/app o/app#3 | o/app#3 moved after O/App#1'
+  answer_exit HopperMove 1
+  run "$HOPPER" move 3 --top
+  assert_failure 1
+  assert_equal "$(map_events | wc -l | tr -d ' ')" 4
+}
+
+@test "queued events: queue add, --front, rm and clear" {
+  with_project "$THREE"
+  run "$HOPPER" queue add 99
+  assert_failure 1
+  run "$HOPPER" queue add 2
+  assert_success
+  run "$HOPPER" queue add --front O/App#1
+  assert_success
+  run "$HOPPER" queue rm 3
+  assert_success
+  assert_equal "$(map_events)" ""
+  run "$HOPPER" queue add 2 3
+  assert_success
+  # 3 goes first; 1 and 2 are only renumbered behind it.
+  run "$HOPPER" queue add --front 3
+  assert_success
+  # 2 is only renumbered.
+  run "$HOPPER" queue rm O/App#1
+  assert_success
+  run "$HOPPER" queue clear
+  assert_success
+  assert_equal "$(map_events)" 'queued o/app o/app#3 | o/app#3 queued (at 3)
+queued o/app o/app#3 | o/app#3 queued (at 1)
+queued o/app O/App#1 | O/App#1 taken off the queue
+queued null null | queue cleared (2 items)'
+  with_project '[]'
+  run "$HOPPER" queue clear
+  assert_success
+  assert_equal "$(map_events | wc -l | tr -d ' ')" 4
+}
+
+@test "queued events: when the second write fails, only the first item has its event" {
+  local cmd
+  with_project "$THREE"
+  for cmd in "add 3 4" "add --front 3 4" "rm 1 2"; do
+    rm -rf "$XDG_STATE_HOME" "$MOCK_GH_DIR"/.count.*
+    answer_exit HopperSetNumber.2 1
+    answer_exit HopperClear.2 1
+    # shellcheck disable=SC2086 # separate words
+    run "$HOPPER" queue $cmd
+    assert_failure 1
+    case "$cmd" in
+      "add 3 4") assert_equal "$(map_events)" 'queued o/app o/app#3 | o/app#3 queued (at 3)' ;;
+      "add --front 3 4") assert_equal "$(map_events)" 'queued o/app o/app#3 | o/app#3 queued (at 1)' ;;
+      "rm 1 2") assert_equal "$(map_events)" 'queued o/app O/App#1 | O/App#1 taken off the queue' ;;
+    esac
+  done
+}
+
+@test "queued events: done and shipped take an item off the queue without one" {
+  with_project "$THREE"
+  answer issue-view '{"state": "OPEN", "comments": []}'
+  run "$HOPPER" "done" 2
+  assert_success
+  run "$HOPPER" shipped 2
+  assert_success
+  assert_equal "$(events_of .kind | paste -sd, -)" '"in-review"'
+}

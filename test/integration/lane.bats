@@ -361,6 +361,78 @@ SH
   assert_failure 2
 }
 
+# ---- the lane's name and record (#41) ------------------------------------------------------
+
+claims() { jq -r 'select(.kind == "claimed") | "\(.repo) \(.ref) \(.notify) | \(.text)"' "$XDG_STATE_HOME/hopper/events.jsonl"; }
+lane_of() { jq -r .lane "$XDG_STATE_HOME/hopper/lanes/$1.json"; } # owner/repo/number
+
+@test "--claim --lane: the claimed event and the record, and only JSON on stdout" {
+  with_project '[{"id": "I1", "ref": "o/app#1"}]'
+  run --separate-stderr "$HOPPER" lane next o/app --claim --lane lane-2 --json
+  assert_success
+  assert_equal "$stderr" ""
+  assert_equal "$(pick '[.ref, .claimed] | tostring')" '["o/app#1",true]'
+  assert_equal "$(claims)" 'o/app o/app#1 false | o/app#1 claimed by lane-2'
+  assert_equal "$(lane_of o/app/1)" lane-2
+  [ ! -e "$LOCK" ]
+}
+
+@test "no --claim, or nothing to take: no event and no record" {
+  with_project '[{"id": "I1", "ref": "o/app#1"}]'
+  next_json
+  assert_success
+  with_project '[]'
+  run "$HOPPER" lane next o/app --claim --lane lane-1
+  assert_failure 3
+  [ ! -e "$XDG_STATE_HOME/hopper/events.jsonl" ]
+  [ ! -e "$XDG_STATE_HOME/hopper/lanes/o/app" ]
+}
+
+@test "the lane's name: --lane, REX_PAIR_LANE, REX_BLOCK, HOPPER_LANE; an unusable one is skipped" {
+  with_project '[{"id": "I1", "ref": "o/app#1"}]'
+  export REX_PAIR_LANE=3 REX_BLOCK=block:01a-b HOPPER_LANE=mine
+  "$HOPPER" lane next o/app --claim --lane x.1
+  assert_equal "$(lane_of o/app/1)" x.1
+  "$HOPPER" lane next o/app --claim
+  assert_equal "$(lane_of o/app/1)" lane-3
+  REX_PAIR_LANE='3 4' "$HOPPER" lane next o/app --claim
+  assert_equal "$(lane_of o/app/1)" block:01a-b
+  unset REX_PAIR_LANE
+  REX_BLOCK='' "$HOPPER" lane next o/app --claim
+  assert_equal "$(lane_of o/app/1)" mine
+  unset REX_BLOCK
+  HOPPER_LANE="$(printf '%065d' 0)" "$HOPPER" lane next o/app --claim
+  assert_equal "$(lane_of o/app/1)" null
+}
+
+@test "a lane's next claim replaces its record, in that repo only" {
+  with_project '[{"id": "I1", "ref": "o/app#1"}, {"id": "I2", "ref": "o/app#2"}, {"id": "I3", "ref": "o/app#3"},
+    {"id": "I4", "ref": "o/app#4"}, {"id": "I5", "ref": "o/web#5"}]'
+  "$HOPPER" claim 2 --lane lane-2
+  "$HOPPER" claim 3
+  "$HOPPER" claim o/web#5 --lane lane-1
+  "$HOPPER" claim 4 --lane lane-1
+  "$HOPPER" lane next o/app --claim --lane lane-1
+  assert_equal "$(cd "$XDG_STATE_HOME/hopper/lanes" && find . -name '*.json' | sort | paste -sd ' ' -)" \
+    './o/app/1.json ./o/app/2.json ./o/app/3.json ./o/web/5.json'
+  # A second unnamed claim leaves the first.
+  "$HOPPER" claim 4
+  assert_equal "$(lane_of o/app/3)" null
+}
+
+@test "--lane: a bad name, a missing one, or no --claim is exit 2 before any gh call" {
+  run "$HOPPER" lane next o/app --claim --lane 'a/b'
+  assert_failure 2
+  run "$HOPPER" lane next o/app --claim --lane --json
+  assert_failure 2
+  run "$HOPPER" lane next o/app --claim --lane
+  assert_failure 2
+  run "$HOPPER" lane next o/app --lane lane-1
+  assert_failure 2
+  assert_output --partial '--lane only goes with --claim'
+  [ ! -s "$MOCK_GH_LOG" ]
+}
+
 # ---- train settings ------------------------------------------------------------------------
 
 settings_answer() { # JQ-FILTER

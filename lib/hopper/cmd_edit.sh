@@ -10,6 +10,12 @@ valid_priority() { # P -> upper-case P0..P3, or a usage error
 
 jget() { jq -r "$1 // empty" <<<"$2"; } # FILTER JSON
 
+# An event for the map: the queue or the order changed. Never pushed. A caller that isn't a
+# queue command turns it off with QUEUED_EVENT=false.
+queued_event() { # owner/repo|"" REF|"" TEXT
+  [ "${QUEUED_EVENT:-true}" = false ] || events_append queued "$(lower "$1")" "$2" "$3" "" false
+}
+
 # ---- add -------------------------------------------------------------------------------
 # New items get Status Todo. Items already there keep their Status and Queue; --priority
 # is applied to both, since it was asked for.
@@ -67,21 +73,29 @@ cmd_add() {
         added=$((added + 1))
       fi
     done
+    [ "$added" -eq 0 ] || queued_event "$repo" "" "$added added from $repo"
     say "$added added from $repo."
     return 0
   fi
   for r in "${refs[@]}"; do
     parse_ref "$r"
     add_one "$REF" "$priority"
+    [ -z "$ADDED_WHAT" ] || queued_event "$REF_REPO" "$REF" "$ADDED_WHAT"
   done
 }
 
+# Sets ADDED_WHAT to what it changed, for the event; empty when nothing.
+ADDED_WHAT=""
 add_one() { # CANONICAL-REF PRIORITY|""
   local ref="$1" item iid cid pid
+  ADDED_WHAT=""
   item="$(item_json "$ref")" || item=""
   if [ -n "$item" ]; then
     iid="$(jget .item_id "$item")"
-    [ -z "$2" ] || set_priority "$iid" "$2"
+    if [ -n "$2" ]; then
+      set_priority "$iid" "$2"
+      ADDED_WHAT="$ref: priority $2"
+    fi
     if [ "$(jget .archived "$item")" = true ]; then
       say "already present, archived: $ref${2:+ (priority $2)}. Unarchive it on the board to see it here."
     else
@@ -96,6 +110,7 @@ add_one() { # CANONICAL-REF PRIORITY|""
   iid="$(gh_add_item "$pid" "$cid")" && [ -n "$iid" ] || die "couldn't add $ref to the project."
   set_status "$iid" Todo
   [ -z "$2" ] || set_priority "$iid" "$2"
+  ADDED_WHAT="$ref added${2:+ (priority $2)}"
   say "added: $ref${2:+ (priority $2)}"
 }
 
@@ -122,6 +137,7 @@ cmd_set() {
   load_project
   item="$(need_item "$REF")" || exit
   set_priority "$(jget .item_id "$item")" "$priority"
+  queued_event "$REF_REPO" "$REF" "$REF: priority $priority"
   say "$REF: priority $priority"
 }
 
@@ -166,6 +182,7 @@ cmd_move() {
   iid="$(jget .item_id "$item")"
   if [ "$where" = top ]; then
     gh_move "$pid" "$iid" || die "couldn't move $ref."
+    queued_event "${ref%#*}" "$ref" "$ref moved to the top"
     say "moved $ref to the top"
     return 0
   fi
@@ -191,6 +208,7 @@ cmd_move() {
       gh_clear "$pid" "$iid" "$fid" || die "couldn't clear the priority of $ref."
     fi
   fi
+  queued_event "${ref%#*}" "$ref" "$ref moved $where $other"
   say "moved $ref $where $other (priority ${oprio:--})"
 }
 
@@ -241,23 +259,40 @@ wants_open() { # STATUS-NAME
 # Take ITEM off the queue only if it is on it: queue_remove renumbers the rest either way.
 unqueue() { # ITEM-JSON
   [ -n "$(jget .queue "$1")" ] || return 1
-  queue_remove "$(jget .item_id "$1")"
+  QUEUED_EVENT=false queue_remove "$(jget .item_id "$1")"
 }
 
 cmd_claim() {
-  [ $# -eq 1 ] || usage_error "claim takes one issue ref (see hopper claim --help)"
-  local item
-  parse_ref "$1"
+  local ref="" lane="" item
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --lane)
+        [ $# -ge 2 ] || usage_error "--lane needs a name."
+        valid_lane "$2" || usage_error "--lane takes 1 to 64 letters, digits, dots, colons, - or _: $2"
+        lane="$2"
+        shift 2
+        ;;
+      -*) usage_error "unknown option for claim: $1 (see hopper claim --help)" ;;
+      *)
+        [ -z "$ref" ] || usage_error "claim takes one issue ref (see hopper claim --help)"
+        ref="$1"
+        shift
+        ;;
+    esac
+  done
+  [ -n "$ref" ] || usage_error "claim takes one issue ref (see hopper claim --help)"
+  parse_ref "$ref"
   load_project
   item="$(need_item "$REF")" || exit
-  claim_item "$item"
+  claim_item "$item" "$(lane_name "$lane")"
   say "$REF: In progress, assigned to you${NOTES:+ ($NOTES)}"
 }
 
 # In progress and assigned to you, for a loaded item. Sets REF, REF_REPO and REF_NUM from the
-# item and NOTES to what it did; prints nothing (lane next --json relies on that).
-claim_item() { # ITEM-JSON
-  local item="$1"
+# item and NOTES to what it did, and records who has it, with an event; prints nothing (lane
+# next --json relies on that).
+claim_item() { # ITEM-JSON [LANE]
+  local item="$1" lane="${2:-}"
   NOTES=""
   REF_REPO="$(jget .repo "$item")"
   REF_NUM="$(jget .number "$item")"
@@ -271,6 +306,8 @@ claim_item() { # ITEM-JSON
     set_status "$(jget .item_id "$item")" "In progress"
     gh_assign_me "$REF_REPO" "$REF_NUM" || die "set $REF to In progress, but couldn't assign it to you."
   fi
+  lane_record_set "$REF" "$lane"
+  events_append claimed "$(lower "$REF_REPO")" "$REF" "$REF claimed${lane:+ by $lane}" "" false
 }
 
 cmd_status() {
@@ -309,6 +346,7 @@ cmd_status() {
   state="$(jget .state "$item")"
   if wants_open "$name" && ! is_pr "$item"; then reopen_if_closed "$state"; fi
   set_status "$(jget .item_id "$item")" "$name"
+  [ "$name" = "In progress" ] || lane_record_clear "$REF"
   if [ -n "$comment" ]; then
     comment_on "$item" "$comment" || die "set $REF to $name, but couldn't post the comment."
     note commented
@@ -354,6 +392,7 @@ cmd_done() {
   load_project
   item="$(need_item "$REF")" || exit
   set_status "$(jget .item_id "$item")" "In review"
+  lane_record_clear "$REF"
   unqueue "$item" || true
   if [ -n "$note" ]; then
     comment_on "$item" "Implemented in $note." || die "set $REF to In review, but couldn't post the PR note."
@@ -415,6 +454,7 @@ cmd_shipped() {
     set_status "$(jget .item_id "$item")" Done
     note Done
   fi
+  lane_record_clear "$REF"
   if unqueue "$item"; then note "off the queue"; fi
   if [ "$found" != true ]; then
     body="$line"
@@ -450,9 +490,13 @@ cmd_queue() {
     clear)
       [ $# -eq 0 ] || usage_error "queue clear takes no arguments."
       load_project
-      local ids id
+      local ids id n=0
       ids="$(pj '.items | queue_order | .[].item_id' -r)"
-      for id in $ids; do set_queue "$id" ""; done
+      for id in $ids; do
+        set_queue "$id" ""
+        n=$((n + 1))
+      done
+      [ "$n" -eq 0 ] || queued_event "" "" "queue cleared ($n items)"
       say "queue cleared"
       ;;
   esac
@@ -490,6 +534,7 @@ queue_add() {
     # Later refs in this call see the new value.
     PROJECT="$(jq -c --arg id "$(jget .item_id "$item")" --argjson q "$max" \
       '.items |= map(if .item_id == $id then .queue = $q else . end)' <<<"$PROJECT")"
+    queued_event "${r%#*}" "$r" "$r queued (at $max)"
     say "queued: $r (at $max)"
   done
 }
@@ -497,20 +542,22 @@ queue_add() {
 # Put REFs at the front of the queue, in the order given (moving any already queued), and
 # renumber the rest after them in their order, writing only what changes.
 queue_front() { # REF...
-  local ids="[]" r id want
+  local ids="[]" r id want ref
   for r in "$@"; do
     id="$(jget .item_id "$(item_json "$r")")"
     ids="$(jq -c --arg i "$id" 'if index([$i]) then . else . + [$i] end' <<<"$ids")"
   done
-  while IFS=' ' read -r id want; do
+  while IFS=' ' read -r id want ref; do
     [ -n "$id" ] || continue
     set_queue "$id" "$want"
+    [ -z "$ref" ] || queued_event "${ref%#*}" "$ref" "$ref queued (at $want)"
   done < <(pj '
     . as $p
     | ($ids | map(. as $i | $p.items[] | select(.item_id == $i)))
       + (.items | queue_order | map(select(.item_id as $i | $ids | index($i) | not)))
     | to_entries[] | select(.value.queue != (.key + 1))
-    | "\(.value.item_id) \(.key + 1)"' -r --argjson ids "$ids")
+    | "\(.value.item_id) \(.key + 1) \(.value | if .item_id as $i | $ids | index($i) then .ref else "" end)"' \
+    -r --argjson ids "$ids")
   for r in "$@"; do say "queued first: $r"; done
 }
 
@@ -538,11 +585,13 @@ queue_rm() {
 
 # Take ITEM-IDs off the queue and renumber the rest 1..n, writing only what changes.
 queue_remove() { # ITEM-ID...
-  local gone id want
+  local gone id want ref
   gone="$(printf '%s\n' "$@" | jq -R . | jq -sc .)"
   for id in "$@"; do
-    [ -n "$(pj '.items[] | select(.item_id == $i) | .queue // empty' -r --arg i "$id")" ] || continue
+    ref="$(pj '.items[] | select(.item_id == $i and .queue != null) | .ref' -r --arg i "$id")"
+    [ -n "$ref" ] || continue
     set_queue "$id" ""
+    queued_event "${ref%#*}" "$ref" "$ref taken off the queue"
   done
   while IFS=' ' read -r id want; do
     [ -n "$id" ] || continue
