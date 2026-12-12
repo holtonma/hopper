@@ -5,6 +5,8 @@ hopper and release trains. For now it's a skeleton that prints its version. It's
 module, standard library only. Build it with `go build -C map` from the repo root, or
 `go build` in this folder; both write the binary to `map/map`, which git ignores.
 
+The data it will draw is what `hopper map --json` prints; see [docs/map.md](../docs/map.md).
+
 ## Go version
 
 `go.mod` names Go 1.27.5. An older installed Go, 1.21 or later, downloads that version by

@@ -62,6 +62,9 @@
   and a `go` CI job runs them on macOS and Linux (#37). The checks are gofmt, `go vet`, race
   tests, staticcheck, govulncheck and a test that keeps the module free of dependencies, and
   the module needs Go 1.27.5, which Go 1.21 or later downloads by itself (#55).
+- `hopper map --json [--repo O/R]` (#38): one JSON snapshot of every repo's hopper and release
+  trains, from one board read and local state, including how many Todo items a lane could take
+  and which labels hold the rest. See `docs/map.md`.
 - Lane selection (#21): `hopper lane next OWNER/REPO [--claim]` picks a lane's next item
   (bumped cars, the queue, `ready-for-claude`, then priority; skips `needs-owner`,
   `owner-task`, `store-release`, `wontfix` and anything not in Todo), with its Duet prep,
@@ -103,6 +106,8 @@
 
 ### Changed
 
+- `train status` works out the deploy window now, from the settings last read, instead of
+  repeating the last check's answer (#38).
 - `status REF done` closes the issue as completed (`--no-close` keeps it open); moving a
   closed issue back to todo, in-progress or needs-you, or `claim`ing it, reopens it. `done
   --pr` says the issue stays open until the PR merges (#10).
