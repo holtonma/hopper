@@ -1,7 +1,7 @@
 {
   "version": 1,
   "why": "hopper's own release trains. A train's deploy publishes the Pages site, whose /version names the live commit; post_deploy then updates the local checkout that the hopper command runs from. The guard stays the owner's to merge.",
-  "lanes": {"count": 1, "reviewer": "agy", "fallback": ["codex"]},
+  "lanes": {"count": 1, "reviewer": "agy", "fallback": ["codex", "claude"]},
   "trains": {"cars_per_train": 3, "every_hours": 1, "per_day": 10, "review": true},
   "windows": {
     "timezone": "America/New_York",
@@ -9,7 +9,7 @@
   },
   "tests": [["make", "deps"], ["make", "check"]],
   "ci": {
-    "required": ["lint", "secrets", "test (macos-latest)", "test (ubuntu-latest)"],
+    "required": ["lint", "secrets", "test (macos-latest)", "test (ubuntu-latest)", "go (macos-latest)", "go (ubuntu-latest)"],
     "timeout_minutes": 40
   },
   "deploy": {
