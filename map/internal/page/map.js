@@ -337,7 +337,7 @@ function place({ line, parts, words, at, boarding }) {
     part.setAttribute('transform', `translate(${x} ${y}) rotate(${p.angle})`);
   });
   const head = pointAt(line, at);
-  const high = at <= line.stations[1].distance ? 56 : 42; // over the hopper's words, beside the platform
+  const high = at <= line.stations[1].distance + 1 ? 56 : 42; // over the hopper's words, beside the platform
   words.forEach((el, i) => {
     el.setAttribute('x', Math.max(75, Math.min(plan.width - 75, head.x)));
     el.setAttribute('y', head.y - high + 12 * i);

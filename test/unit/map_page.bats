@@ -1377,6 +1377,18 @@ assert(!trains.has(name));
 JS
 }
 
+@test "map page: a train at the platform keeps its words high when its line moved by a hair (#71)" {
+  several <<'JS'
+await reply('/snapshot.json', all(repoOf('a', trainOf('gate'))));
+const train = trains.get('o/a 20261212-1');
+const high = train.words[0].attrs.y;
+train.at += 1e-9; // the last digit, after a move to another row
+train.goal += 1e-9;
+draw();
+assert(Math.abs(train.words[0].attrs.y - high) < 1, `${high} ${train.words[0].attrs.y}`);
+JS
+}
+
 @test "map page: cars board from the platform of the line where it is now (#71)" {
   several <<'JS'
 motion.matches = false;
