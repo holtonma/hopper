@@ -29,14 +29,78 @@ state_edit() { # owner/repo ID JQ [jq args...]
 }
 
 # Move a train to a stop. The first time there, `stops` keeps when, and a quiet event says so;
-# a second gate, a resume or a step back to ci changes neither.
+# a second gate, a resume or a step back to ci changes neither. `phase_at` is when it last came
+# to the stop it is at.
 state_phase() { # owner/repo ID PHASE
   local pr
   pr="$(state_read "$1" "$2" | jq -r --arg p "$3" 'select(.stops[$p] == null) | .release.pr')" || pr=""
-  state_edit "$1" "$2" '.phase = $p | .updated = $t | .stops[$p] //= $t' --arg p "$3" \
+  state_edit "$1" "$2" '(if .phase != $p then .phase_at = $t else . end)
+    | .phase = $p | .updated = $t | .stops[$p] //= $t' --arg p "$3" \
     --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   # After the state: a crash in between loses the event, and never repeats it.
   [ -z "$pr" ] || events_append stop "$1" "$1#$pr" "train $2 at $3" "$2" false
+}
+
+# ---- who is working ----------------------------------------------------------------------
+# hopper map moves only what a process is working on now. So assemble and depart keep a record,
+# <repo dir>/busy.<pid>.json, and write a quiet busy or idle event whenever it changes. One record
+# per process: a second command in the repo can't touch the record of the one at work. None of
+# this ever fails a train.
+BUSY_FILE=""
+BUSY_SINCE=""
+BUSY_REPO=""
+BUSY_ID=""
+
+# When a process started, to tell it from a later one with the same pid.
+process_started() { LC_ALL=C TZ=UTC ps -o lstart= -p "$1" 2>/dev/null | tr -s ' '; } # PID
+
+# The process of a busy record still runs.
+busy_alive() { # FILE
+  local pid started
+  pid="$(jq -r '.pid | numbers' "$1" 2>/dev/null)" && [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || return 1
+  started="$(jq -r '.started | strings' "$1" 2>/dev/null)" && [ -n "$started" ] &&
+    [ "$started" = "$(process_started "$pid")" ]
+}
+
+# Say what this process does for a train, from now until it ends. TESTING is the numbers of the
+# PRs whose tests run now.
+train_busy() { # owner/repo ID assemble|depart TEXT [TESTING-JSON]
+  local f
+  if [ -z "$BUSY_FILE" ]; then
+    for f in "$(repo_dir "$1")"/busy.*.json; do
+      [ ! -f "$f" ] || busy_alive "$f" || rm -f "$f"
+    done
+    BUSY_FILE="$(repo_dir "$1")/busy.$$.json"
+    BUSY_SINCE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    BUSY_REPO="$1"
+    BUSY_ID="$2"
+    trap busy_end EXIT
+  fi
+  jq -cn --arg id "$2" --arg doing "$3" --arg since "$BUSY_SINCE" --argjson testing "${5:-[]}" \
+    --argjson pid "$$" --arg started "$(process_started "$$")" '
+    {train: $id, doing: $doing, since: $since, testing: $testing, pid: $pid, started: $started}' |
+    publish "$BUSY_FILE" 2>/dev/null || true
+  events_append busy "$1" "" "$4" "$2" false
+}
+
+# The exit trap of a process that called train_busy. It keeps the exit status.
+busy_end() {
+  rm -f "$BUSY_FILE" 2>/dev/null
+  events_append idle "$BUSY_REPO" "" "train $BUSY_ID: hopper stopped working on it" "$BUSY_ID" false
+}
+
+# The records of the processes that work on REPO's trains now, oldest first. One that is damaged,
+# or left by a process that was killed, doesn't count.
+train_busy_json() { # owner/repo
+  local f
+  for f in "$(repo_dir "$1")"/busy.*.json; do
+    [ ! -f "$f" ] || ! busy_alive "$f" || jq -c '
+      select((.train | type) == "string" and (.train | test("^[0-9]{8}-[0-9]+$")))
+      | select(.doing == "assemble" or .doing == "depart")
+      | select((.since | type) == "string" and (.since | fromdateiso8601? // null) != null)
+      | select((.testing | type) == "array" and all(.testing[]; type == "number"))
+      | {train, doing, since, testing}' "$f" 2>/dev/null
+  done | jq -cs 'sort_by(.since)'
 }
 
 # Train IDs of REPO, oldest first.
@@ -1391,6 +1455,7 @@ cmd_train_assemble() {
   mkdir -p "$d" || die "can't create $d"
   log="$d/train.log"
   : >"$log"
+  train_busy "$repo" "$id" assemble "train $id: assembling"
   # shellcheck disable=SC2046 # branch names, one per word
   git_origin "$wt" fetch -q origin "$def" $(jq -r '.[].head_branch' <<<"$cars") >>"$log" 2>&1 ||
     die "couldn't fetch $repo's branches; check your network and access."
@@ -1457,7 +1522,9 @@ cmd_train_assemble() {
     if [ "$set" != "$passed" ]; then # the same cars again need no second run
       printf -- '--- tests with %s\n' "$set" >>"$log"
       : >"$tlog"
+      train_busy "$repo" "$id" assemble "train $id: testing $set" "$(jq -c 'map(.number)' <<<"$merged")"
       run_commands "$wt" "$tlog" "$(jq -c .tests <<<"$s")" || ok=false
+      train_busy "$repo" "$id" assemble "train $id: assembling"
       cat "$tlog" >>"$log"
     fi
     if [ "$ok" = true ]; then
@@ -1635,6 +1702,7 @@ cmd_train_depart() {
     *) nothing "train $id of $repo is $(jq -r .status <<<"$st")." ;;
   esac
   keep_awake
+  train_busy "$repo" "$id" depart "train $id: departing"
   if [ "$(jq -r .status <<<"$st")" != open ]; then
     depart_recover "$repo" "$id" "${recover:-check}"
     [ -n "$recover" ] || return 0
@@ -2714,7 +2782,7 @@ repo_status_json() { # owner/repo
   for id in $(train_ids "$r"); do
     st="$(state_read "$r" "$id")" || continue
     [ "$(jq -r .status <<<"$st")" = open ] && continue
-    last="$(jq -c '{id, status, merge, when: (.shipped_at // .merged_at // .updated),
+    last="$(jq -c '{id, status, merge, cars: [(.cars // [])[].number], when: (.shipped_at // .merged_at // .updated),
       merge_only: (.settings.deploy.none == true)}' <<<"$st")"
   done
   if [ -n "$s" ] && jq -e .windows.timezone >/dev/null 2>&1 <<<"$s"; then

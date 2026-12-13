@@ -288,8 +288,8 @@ edit_car() { # NUMBER JQ
 train_id() { find "$STATE/o/app/runs" -mindepth 1 -maxdepth 1 -exec basename {} \; | sort | tail -n 1; }
 state() { cat "$STATE/o/app/runs/$(train_id)/state.json"; }
 events() { cat "$XDG_STATE_HOME/hopper/events.jsonl"; }
-# The kinds in order, without the quiet stop and ready events.
-kinds() { jq -r '.kind | select(. != "stop" and . != "ready")' "$XDG_STATE_HOME/hopper/events.jsonl" | paste -sd, -; }
+# The kinds in order, without the quiet stop, ready, busy and idle events.
+kinds() { jq -r '.kind | select(IN("stop", "ready", "busy", "idle") | not)' "$XDG_STATE_HOME/hopper/events.jsonl" | paste -sd, -; }
 
 stops() { jq -r 'select(.kind == "stop") | .text | sub(".* at "; "")' "$XDG_STATE_HOME/hopper/events.jsonl" | paste -sd, -; }
 stop_keys() { state | jq -r '.stops | keys_unsorted | join(",")'; }
@@ -3614,4 +3614,127 @@ EOF2
   depart
   assert_success
   run ! grep -q 'HopperCommitChecks\|HopperBranchChecks' "$MOCK_GH_LOG"
+}
+
+# ---- who is working, for the live map (#111) -------------------------------------------
+
+# A command that adds the busy records to $HOME/records: what is done, and which cars are tested.
+busy_spy() {
+  cat >"$HOME/bin/spy" <<EOF
+#!/bin/bash
+jq -r '"\(.doing) \(.testing | map(tostring) | join("+"))"' "$STATE"/o/app/busy.*.json >>"$HOME/records"
+EOF
+  chmod +x "$HOME/bin/spy"
+}
+# Let the mock gh run the spy before NAME's own script.
+spy_on() { # NAME
+  { echo spy && cat "$MOCK_GH_DIR/$1.sh"; } >"$HOME/spied" && mv "$HOME/spied" "$MOCK_GH_DIR/$1.sh"
+}
+busy_events() { events | jq -r 'select(.kind | IN("busy", "idle")) | "\(.kind)|\(.train)|\(.notify)|\(.text)"'; }
+busy_records() { find "$STATE/o/app" -name 'busy.*'; }
+
+@test "busy: assemble records exactly the set under test, and none when a passed set is reused (#111)" {
+  cars_ab
+  car 304 4 car-d "$HEAD_car_d" d.txt
+  busy_spy
+  # car-b and car-d both fail. So: a+b, a, a+d, and then a again without a run.
+  SETTINGS="$(jq -c '.trains.cars_per_train = 2
+    | .tests = [["spy"], ["grep", "-qx", "b", "b.txt"], ["test", "!", "-e", "d.txt"]]' <<<"$SETTINGS")"
+  settings '.'
+  spy_on pr-create
+  assemble
+  assert_success
+  assert_equal "$(jq -c .cars <<<"$output")" '["o/app#301"]'
+  assert_equal "$(cat "$HOME/records")" 'assemble 301+302
+assemble 301
+assemble 301+304
+assemble '
+  local id
+  id="$(train_id)"
+  assert_equal "$(busy_events)" "busy|$id|false|train $id: assembling
+busy|$id|false|train $id: testing o/app#301, o/app#302
+busy|$id|false|train $id: assembling
+busy|$id|false|train $id: testing o/app#301
+busy|$id|false|train $id: assembling
+busy|$id|false|train $id: testing o/app#301, o/app#304
+busy|$id|false|train $id: assembling
+idle|$id|false|train $id: hopper stopped working on it"
+  assert_equal "$(busy_records)" ''
+}
+
+@test "busy: an assemble or a depart that fails ends its record and keeps its exit status (#111)" {
+  cars_ab
+  cp "$MOCK_GH_DIR/pr-create.sh" "$HOME/works"
+  echo 'exit 1' >"$MOCK_GH_DIR/pr-create.sh"
+  assemble
+  assert_failure 1
+  assert_equal "$(busy_events | tail -n 1 | cut -d'|' -f1)" idle
+  assert_equal "$(busy_records)" ''
+  cp "$HOME/works" "$MOCK_GH_DIR/pr-create.sh"
+  git -C "$HOME/origin.git" branch -q -D "$(git -C "$HOME/origin.git" branch --list 'release/*' --format '%(refname:short)')"
+  assemble
+  assert_success
+  "$HOPPER" train stop o/app --reason "db work"
+  depart
+  assert_failure 1
+  assert_equal "$(busy_events | tail -n 2 | cut -d'|' -f1,4)" "busy|train $(train_id): departing
+idle|train $(train_id): hopper stopped working on it"
+  assert_equal "$(busy_records)" ''
+}
+
+@test "busy: an assemble whose cars are all bumped exits 3, as before (#111)" {
+  cars_ab
+  settings '.tests = [["false"]]'
+  assemble
+  assert_failure 3
+  assert_equal "$(busy_events | tail -n 1 | cut -d'|' -f1)" idle
+  assert_equal "$(busy_records)" ''
+}
+
+@test "busy: a retry after a refused merge is heard of, and the time at CI starts again (#111)" {
+  cars_ab
+  assemble
+  assert_success
+  cp "$MOCK_GH_DIR/pr-merge.sh" "$HOME/works"
+  # The merge is refused when the first visit to CI is long ago.
+  cat >"$MOCK_GH_DIR/pr-merge.sh" <<EOF
+f="$STATE/o/app/runs/$(train_id)/state.json"
+jq '.stops.ci = "2026-01-01T00:00:00Z"' "\$f" >"\$f.x" && mv "\$f.x" "\$f"
+exit 1
+EOF
+  depart
+  assert_failure 1
+  assert_equal "$(state | jq -c '[.phase, .stops.ci, (.phase_at >= .stops.merge)]')" '["ci","2026-01-01T00:00:00Z",true]'
+  local before
+  before="$(stops)"
+  busy_spy
+  cp "$HOME/works" "$MOCK_GH_DIR/pr-merge.sh"
+  spy_on pr-merge
+  depart
+  assert_success
+  assert_equal "$(cat "$HOME/records")" 'depart '
+  assert_equal "$(busy_events | grep -c departing)" 2
+  assert_equal "$(stops)" "$before,deploy,verify,finish" # nothing about gate, review, ci and merge
+  assert_equal "$(busy_records)" ''
+}
+
+@test "busy: a refused recovery of an older train leaves the record of the one at work alone (#111)" {
+  cars_ab
+  assemble
+  assert_success
+  local id old="$STATE/o/app/runs/20200101-1" rec="$STATE/o/app/busy.$$.json" before
+  id="$(train_id)"
+  mkdir -p "$old"
+  jq -c '.id = "20200101-1" | .status = "reverted" | .merge = .base | .merged_at = "2020-01-01T10:00:00Z"' "$STATE/o/app/runs/$id/state.json" >"$old/state.json"
+  # This test's process stands in for the departure at work.
+  jq -nc --argjson pid "$$" --arg s "$(LC_ALL=C TZ=UTC ps -o lstart= -p $$ | tr -s ' ')" --arg id "$id" \
+    '{train: $id, doing: "depart", since: "2026-12-13T10:00:00Z", testing: [], pid: $pid, started: $s}' >"$rec"
+  before="$(cat "$rec")"
+  # What a killed process left is cleared.
+  printf '{"pid": 999999999, "started": "x"}\n' >"$STATE/o/app/busy.999999999.json"
+  run --separate-stderr "$HOPPER" train depart o/app --train 20200101-1 --revert
+  assert_failure 1
+  [[ "$stderr" == *"$id"* ]] || fail "$stderr"
+  assert_equal "$(cat "$rec")" "$before"
+  assert_equal "$(busy_records)" "$rec"
 }
