@@ -4,6 +4,9 @@
 
 ### Added
 
+- Trains run the repo's commands and git hooks with `HOPPER_SLOT=train` (#58), so a repo can give
+  its train and each of its lanes their own test database or port. `docs/conductor.md` has
+  examples, under "Tests that run at the same time".
 - The move from shell to Go starts (#92, part of #56): `hopper events` and the writing of the
   events log are now in a Go program in `cli/`. hopper builds it on first use and again after an
   update, into the checkout's own `.build/`, so an update is still a `git pull`. **Go is now needed
