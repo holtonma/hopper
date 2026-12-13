@@ -14,6 +14,15 @@
   other commands work and say that the event wasn't recorded. `hopper doctor` says whether it can
   be built. The options, output, exit codes and the log stay the same, but `--since` and `--wait`
   now take numbers with leading zeros as decimal, and a log that can't be read is an error.
+- The shared core of the Go program, and the first train commands on it (#93, part of #56):
+  `hopper train validate`, `train window` and `train settings`. **Go is now needed for these, and for
+  `train enable`, `check`, `next`, `assemble` and `depart`**, which check the settings with the same
+  rules; without it the settings count as broken and no train departs. `train status`, the status line and
+  `hopper map --json` work without it. Output and exit codes stay the same, but settings with two JSON
+  values or a NUL byte, with a list inside a window's `days`, or with a time zone file that isn't a
+  zone or that counts leap seconds (`right/UTC`) are now refused. So are numbers that aren't plain whole
+  numbers of at most 9 digits (`3.0`, `3e0`, `03`; **`trains.every_hours` can't be a fraction any more**), and
+  settings nested more than 16 levels deep. A default branch with a `#`, `+` or `&` in its name now works.
 - A car that a repo's exclusions keep off every train is parked for the owner, instead of staying
   In review unnoticed (#32): `hopper train assemble` sets its item to Needs you once, with a `Train
   exclusion:` comment and a `parked` event, when no work is left for its lane. `train next` says

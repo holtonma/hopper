@@ -36,7 +36,10 @@ can't say whether there is such a PR, `worktree` stops rather than guess.
 
 Each conductor repo commits `.hopper/conductor.json`. hopper reads it from GitHub at the
 default branch, never from a working tree, so a car can't change the rules it is judged by.
-`hopper train validate [FILE] [--json]` checks a file offline; unknown keys are errors.
+`hopper train validate [FILE] [--json]` checks a file offline; unknown keys are errors. The rules are in
+hopper's Go program, for every command that checks settings: `train validate`, `window`, `settings`,
+`enable`, `check`, `next`, `assemble` and `depart` need Go. When it can't be built, the settings count as
+broken, so no train departs. `train status`, the status line and the map don't need it.
 
 ```json
 {
@@ -71,15 +74,18 @@ default branch, never from a working tree, so a car can't change the rules it is
 }
 ```
 
+Every number is a plain whole number of at most 9 digits: `3`, not `3.0`, `3e0` or `03`. Objects and lists are
+nested at most 16 levels deep. Anything else is refused, because the tools that read this file don't agree on it.
+
 | Field | Meaning and rule |
 |---|---|
 | `version` | must be 1 |
 | `lanes.count` | lanes working items at once, 1 to 20 |
 | `lanes.reviewer`, `lanes.fallback` | rex-pair reviewer names (`a-z`, `0-9`, `-`) |
 | `trains.cars_per_train` | 1 to 20 |
-| `trains.every_hours` | a number above 0 |
+| `trains.every_hours` | a whole number above 0 |
 | `trains.per_day` | 1 to 50 |
-| `windows.timezone` | a zone this machine knows, like `America/New_York` |
+| `windows.timezone` | a zone this machine knows, like `America/New_York`; not one with leap seconds (`right/...`) |
 | `windows.open` | when trains may depart: days `mon` to `sun`, `from` before `to`, both `HH:MM` (`to` may be `24:00`). An overnight window is two entries. |
 | `windows.blackouts` | no departures from `from` to `to`, local `YYYY-MM-DDTHH:MM` |
 | `tests`, `post_deploy` | commands as lists of words; never run through a shell |
