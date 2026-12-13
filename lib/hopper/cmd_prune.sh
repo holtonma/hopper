@@ -179,7 +179,7 @@ prune_in_use() {
 
 # Look at every worktree of the clone at DIR, and with YES=true remove those that can go.
 prune_clone() { # DIR YES
-  local dir="$1" yes="$2" repo def="" common main i n=0 line list="$PRUNE_TMP/list"
+  local dir="$1" yes="$2" repo def="" fetched=true common main i n=0 line list="$PRUNE_TMP/list"
   local paths=() heads=() branches=() locks=()
   repo="$(checkout_repo "$dir")" && common="$(common_dir "$dir")" || return 0
   # -z needs git 2.36. Without it a path with a line break is cut short, and so never matches.
@@ -212,7 +212,8 @@ prune_clone() { # DIR YES
   # No automatic maintenance after the fetch: it runs git worktree prune, also for a list.
   if [ -n "$def" ] &&
     ! git_origin "$main" -c maintenance.auto=false -c gc.auto=0 fetch -q origin "$def" >/dev/null 2>&1; then
-    printf "hopper: couldn't fetch origin/%s in %s; using the local copy, which may be behind.\n" "$def" "$main" >&2
+    fetched=false
+    printf "hopper: couldn't fetch origin/%s in %s, so what is merged into it stays; check git fetch there.\n" "$def" "$main" >&2
   fi
   local gone=() gone_ids=() id
   for ((i = 1; i < ${#paths[@]}; i++)); do
@@ -344,8 +345,10 @@ prune_local() { # I
   fi
 }
 
-# Whether HEAD is in origin/DEF. Sets in_default and why when it is.
+# Whether HEAD is in origin/DEF. Sets in_default and why when it is. A copy that couldn't be fetched
+# proves nothing: origin may have dropped the commit since.
 prune_in_default() { # HEAD
+  [ "$fetched" = true ] || return 1
   git -C "$main" merge-base --is-ancestor "$1" "refs/remotes/origin/$def" 2>/dev/null || return 1
   in_default=true
   why="merged into $def"
@@ -353,25 +356,37 @@ prune_in_default() { # HEAD
 
 # Whether HEAD is merged and on GitHub. Sets in_default, and says in $why what makes it so.
 prune_merged() { # I
-  local head="${heads[$1]}" b="${branches[$1]}" name up prs num state oid
+  local head="${heads[$1]}" b="${branches[$1]}" name up more prs num state oid not_in="not in origin/$def"
   if [ -z "$def" ]; then
     keep "can't tell the default branch; run git remote set-head origin --auto in $main"
     return 0
   fi
+  [ "$fetched" = true ] || not_in="couldn't fetch origin/$def"
   if [ -z "$b" ]; then
-    prune_in_default "$head" || keep "detached at a commit that isn't in origin/$def"
+    prune_in_default "$head" || {
+      [ "$fetched" = true ] || { keep "detached, and $not_in to see whether its commit is there" && return 0; }
+      keep "detached at a commit that isn't in origin/$def"
+    }
     return 0
   fi
   # GitHub first: a branch that is in origin/DEF can still have an open PR to another base, and
   # origin/DEF can move while GitHub answers.
-  name="$b"
+  # The upstream can be the branch that this one was pushed to, or only the one it started from: ask
+  # about both.
+  name=""
   if [ "$(git -C "$main" config --get "branch.$b.remote" 2>/dev/null)" = origin ]; then
     up="$(git -C "$main" config --get "branch.$b.merge" 2>/dev/null)" || up=""
     case "$up" in "refs/heads/$def") ;; refs/heads/?*) name="${up#refs/heads/}" ;; esac
   fi
-  if ! prs="$(gh_branch_prs "$repo" "$name" 2>/dev/null)"; then
-    keep "GitHub can't say whether $name has an open or a merged PR"
+  if ! prs="$(gh_branch_prs "$repo" "$b" 2>/dev/null)"; then
+    keep "GitHub can't say whether $b has an open or a merged PR"
     return 0
+  fi
+  if [ -n "$name" ] && [ "$name" != "$b" ]; then
+    if ! more="$(gh_branch_prs "$repo" "$name" 2>/dev/null)" || ! prs="$(jq -cs 'add' <<<"$prs$more")"; then
+      keep "GitHub can't say whether $name has an open or a merged PR"
+      return 0
+    fi
   fi
   num="$(jq -r '[.[] | select(.state == "OPEN")][0].number // empty' <<<"$prs")"
   if [ -n "$num" ]; then
@@ -380,7 +395,7 @@ prune_merged() { # I
   fi
   ! prune_in_default "$head" || return 0
   if [ "$prs" = '[]' ]; then
-    keep "not merged: not in origin/$def, and $name has no PR"
+    keep "not merged: $not_in, and $b has no PR"
     return 0
   fi
   # GitHub keeps a PR's commits even when its branch is deleted. origin/BRANCH proves nothing: it

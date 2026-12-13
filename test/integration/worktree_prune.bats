@@ -167,6 +167,43 @@ age_entry() { touch -t 202001010000 "$APP/.git/worktrees/$1/index"; } # ID
   assert_equal "$(item "$APP-det" '[.removable, .why]')" '[true,"merged into main"]'
 }
 
+@test "kept: an open PR of the branch itself, when it tracks the one it started from (#31)" {
+  git -C "$APP" push -q origin main:release-1.x
+  git -C "$APP" fetch -q origin release-1.x:refs/remotes/origin/release-1.x
+  git -C "$APP" worktree add -q --track -b fix "$APP-fix" origin/release-1.x && old "$APP-fix"
+  assert_equal "$(git -C "$APP" config branch.fix.merge)" refs/heads/release-1.x
+  # $HOME/open names the branch with an open PR, $HOME/fail the one GitHub doesn't answer about.
+  cat >"$MOCK_GH_DIR/HopperBranchPrs.sh" <<'SH'
+nodes='[]'
+for a in "$@"; do
+  [ "$a" != "branch=$(cat "$HOME/fail" 2>/dev/null)" ] || exit 1
+  [ "$a" != "branch=$(cat "$HOME/open" 2>/dev/null)" ] ||
+    nodes='[{"number": 7, "state": "OPEN", "headRefOid": "x", "isCrossRepository": false}]'
+done
+jq -nc --argjson n "$nodes" '{data: {repository: {pullRequests: {totalCount: ($n | length), nodes: $n}}}}'
+SH
+  assert_equal "$(item "$APP-fix" .removable)" true
+  printf 'fix' >"$HOME/open"
+  kept fix "PR #7 is open"
+  printf 'release-1.x' >"$HOME/open"
+  kept fix "PR #7 is open"
+  rm "$HOME/open"
+  printf 'fix' >"$HOME/fail"
+  kept fix "GitHub can't say whether fix has"
+  printf 'release-1.x' >"$HOME/fail"
+  kept fix "GitHub can't say whether release-1.x has"
+}
+
+@test "kept: in the local copy of main, but origin can't be fetched; a merged PR still counts (#31)" {
+  wt base
+  git worktree add -q --detach "$APP-det" origin/main && old "$APP-det"
+  mv "$ORIGIN" "$ORIGIN.away"
+  kept base "couldn't fetch origin/main, and base has no PR"
+  kept det "couldn't fetch origin/main"
+  prs "$(pr 9 MERGED "$(head_of "$APP-base")")"
+  assert_equal "$(item "$APP-base" '[.removable, .why]')" '[true,"PR #9 merged"]'
+}
+
 @test "kept: origin's main moved away from its commit while GitHub was asked" {
   wt race && commit "$APP-race" r.txt
   git -C "$APP-race" push -q "$ORIGIN" race:main

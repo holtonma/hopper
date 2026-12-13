@@ -161,7 +161,7 @@ changes nothing. With `--yes` it removes those that can go. One can go only when
 - **Clean**: nothing uncommitted or untracked, no rebase or merge under way, no other checkout inside it
   (not in an ignored folder or `node_modules` either).
 - **Merged and on GitHub**: its commit is in origin's default branch, or in a merged or closed PR of its
-  branch (a squash merge too). An open PR of its branch always keeps it.
+  branch (a squash merge too). An open PR of its branch, or of the branch it tracks, always keeps it.
 - **Idle**: no file changed in the last 24 hours (`--older-than 12h`, `7d`). Ignored files such as `.env`
   count too, but `node_modules` and the like don't.
 - **Not in use**: no process has its folder open as its working directory (`lsof`), and no pane
@@ -169,7 +169,7 @@ changes nothing. With `--yes` it removes those that can go. One can go only when
 - **Not protected**: the main checkout, a release folder (`app-train`), a rex-pair lane (`app-lane1`), a
   locked worktree, and one whose issue is In progress or In review always stay.
 
-What hopper can't find out (GitHub doesn't answer, no `lsof`) is a reason to keep it. It never uses
+What hopper can't find out (GitHub doesn't answer, `git fetch` fails, no `lsof`) is a reason to keep it. It never uses
 `--force`, and deletes the branch with `git branch -d`, so git keeps a branch it can't see is merged (a
 squash merge, usually). An entry whose folder is gone is cleared after 7 days; if you only moved the
 folder, run `git worktree repair` in it.
