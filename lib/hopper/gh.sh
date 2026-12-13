@@ -365,6 +365,44 @@ Q_BRANCH_HEAD='query HopperBranchHead($owner: String!, $name: String!, $ref: Str
   repository(owner: $owner, name: $name) { ref(qualifiedName: $ref) { target { oid } } }
 }'
 
+# What says how a commit's checks did, and which event ran them (merge-only trains).
+BRANCH_CONTEXTS='statusCheckRollup { contexts(first: 100) { nodes {
+        __typename
+        ... on CheckRun { name conclusion status steps(first: 1) { totalCount }
+          checkSuite { app { slug } workflowRun { databaseId event workflow { databaseId } } } }
+        ... on StatusContext { context state }
+      } } }'
+
+Q_COMMIT_CHECKS='query HopperCommitChecks($owner: String!, $name: String!, $oid: GitObjectID!) {
+  repository(owner: $owner, name: $name) {
+    object(oid: $oid) { ... on Commit { oid '"$BRANCH_CONTEXTS"' } }
+  }
+}'
+
+# Without the steps: 20 commits with them are often too much for GitHub (HTTP 502).
+Q_BRANCH_CHECKS='query HopperBranchChecks($owner: String!, $name: String!, $after: String) {
+  repository(owner: $owner, name: $name) { defaultBranchRef { target { ... on Commit {
+    history(first: 20, after: $after) {
+      pageInfo { hasNextPage endCursor }
+      nodes { oid parents(first: 1) { nodes { oid } } '"${BRANCH_CONTEXTS/ steps(first: 1) { totalCount \}/}"' }
+    }
+  } } } }
+}'
+
+# The checks of a commit, as a JSON list of contexts; a failure when there is no such commit.
+gh_commit_checks() { # owner/repo SHA
+  gql "$Q_COMMIT_CHECKS" -f owner="${1%%/*}" -f name="${1#*/}" -f oid="$2" |
+    jq -ce '.data.repository.object | select(.oid) | .statusCheckRollup.contexts.nodes // []'
+}
+
+# A page of the default branch's history, newest first, each commit with its checks.
+gh_branch_checks() { # owner/repo AFTER
+  local more=()
+  [ -z "$2" ] || more=(-f after="$2")
+  gql "$Q_BRANCH_CHECKS" -f owner="${1%%/*}" -f name="${1#*/}" ${more[@]+"${more[@]}"} |
+    jq -ce '.data.repository.defaultBranchRef.target.history | select(.nodes)'
+}
+
 # A PR's state, head, merge commit, body and the head commit's checks.
 gh_pull_state() { # owner/repo NUMBER
   gql "$Q_PULL_STATE" -f owner="${1%%/*}" -f name="${1#*/}" -F number="$2" --jq '.data.repository.pullRequest'

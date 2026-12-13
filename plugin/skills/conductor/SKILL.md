@@ -96,10 +96,14 @@ new events (below), then run `train next` again.
   - Exit 1: it refused (the train stays open; `train next` says what to do), abandoned the
     train, or a check after deploy failed. In that last case depart has already rolled
     back, reverted, stopped departures and sent the cars back: report it and stop.
+  - A merge-only train (the repo has nowhere to deploy) whose checks on the default branch proved
+    nothing: it is merged and not reverted, the repo is stopped and the train stays open. Tell the
+    owner what depart's last line says to fix, and stop.
   - A `revert-failed` train: tell the owner at once. Then wait 10 minutes (`hopper events --since
     <CURSOR> --wait 600 --repo OWNER/REPO --kind stopped --json` in the background), check
     production once more with `hopper train depart OWNER/REPO --train <train>`, report what it
-    says, and stop. Never add `--revert` or `--redeploy` unless the owner asks for it.
+    says, and stop. For a merge-only train it looks whether the revert has merged instead; the
+    default branch still holds the train until then. Never add `--revert` or `--redeploy` unless the owner asks for it.
 - **`stopped`**: tell the owner the reason (`reason`) and stop. When it says the train's revert
   couldn't be pushed, the repo itself isn't stopped: the owner fixes what depart printed, then
   opens a new conductor or runs `hopper train depart` again.

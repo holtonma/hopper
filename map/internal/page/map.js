@@ -142,8 +142,9 @@ function drawTerminus(el, repo, { stations, right, y }) {
   const to = repo.destination;
   if (repo.signal === 'stop') el.append(label(stop, y - 20, 'stopped', `stop ${side}`));
   if (to) el.append(label(edge, y + 67, to.host || 'live site', `host ${side}`));
+  else if (repo.merge_only) el.append(label(edge, y + 67, 'GitHub only', `host ${side}`));
   const commit = to ? (to.commit ? to.commit.slice(0, 7) : 'commit unknown') : '';
-  const line = label(edge, y + (to ? 83 : 64), commit, `mono muted ${side}`);
+  const line = label(edge, y + (to || repo.merge_only ? 83 : 64), commit, `mono muted ${side}`);
   if (past) line.append(commit ? ' · ' : '', s('tspan', { class: past.tone }, past.text));
   el.append(line);
 }
@@ -262,7 +263,7 @@ function drawCard() {
         budget ? p(`${budget.today} of ${budget.per_day} trains today`) : null,
         h('ul', {}, platform.parked.map((car) => h('li', {}, link(h, car.url, `#${car.pr}`), ` ${car.reasons.join('; ')}`))),
       ] : null),
-    h('div', {}, h('h3', {}, 'Destination'), to ? [h('p', {}, h('strong', {}, to.host || 'live site')), p(to.commit ? to.commit.slice(0, 7) : 'commit unknown', 'mono')] : p('Not known', 'muted'),
+    h('div', {}, h('h3', {}, 'Destination'), to ? [h('p', {}, h('strong', {}, to.host || 'live site')), p(to.commit ? to.commit.slice(0, 7) : 'commit unknown', 'mono')] : repo.merge_only ? [h('p', {}, h('strong', {}, 'GitHub only')), p('Trains end when they merge', 'muted')] : p('Not known', 'muted'),
       past ? p(past.text, past.tone) : null));
 }
 
@@ -293,7 +294,7 @@ function drawDepartures() {
     }
     if (repo.last_train) {
       const { id, status, when } = repo.last_train;
-      done.push([Date.parse(when) || 0, row(repo, id, '', lastTrainWords(repo.last_train, Date.now()).tone, status, clock(when, Date.now()))]);
+      done.push([Date.parse(when) || 0, row(repo, id, '', lastTrainWords(repo.last_train, Date.now()).tone, status === 'shipped' && repo.last_train.merge_only ? 'merged' : status, clock(when, Date.now()))]);
     }
   }
   redraw($('departures'), ...out, ...done.sort((a, b) => b[0] - a[0]).map(([, el]) => el));

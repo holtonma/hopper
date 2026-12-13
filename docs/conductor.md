@@ -86,6 +86,7 @@ default branch, never from a working tree, so a car can't change the rules it is
 | `env` | optional: the [environment](#the-environment) the repo's commands and git hooks need |
 | `ci.required` | the check names that must be green on a car |
 | `deploy.command` | the deploy command, as a list of words |
+| `deploy.none` | `true` for a repo with nowhere to deploy: see [Merge-only trains](#merge-only-trains). It stands alone in `deploy` |
 | `deploy.verify` | `https://` URLs checked after a deploy |
 | `exclusions.paths`, `exclusions.migrations.paths` | shell patterns; `*` matches across folders |
 | `exclusions.markers`, `exclusions.migrations.forbid` | text matched without case |
@@ -99,6 +100,47 @@ default branch, never from a working tree, so a car can't change the rules it is
 | `ci.timeout_minutes` | optional, 1 to 240 (default 60): the wait for a release PR's required checks |
 | `trains.review` | optional (default true): review each train with rex-pair before it departs |
 | `trains.bump_after_failed` | optional, 1 to 5 (default 2): failed trains (train CI) before a car is bumped |
+
+### Merge-only trains
+
+A new app in development or a library may have nowhere to deploy yet. Say so:
+
+```json
+"ci":     {"required": ["test", "lint"]},
+"deploy": {"none": true}
+```
+
+Everything before the merge is the same: the gate, the reviews, the train's tests, CI on the release
+PR, the exclusions, the window and the daily limit. After it, the train waits for the `ci.required`
+checks **on the merge commit, on the default branch**, for at most `ci.timeout_minutes`:
+
+- **Green:** the train shipped. Its items are Done with the comment `Merged in <sha>.`, and
+  `post_deploy` commands still run. Events, reports and the map say merged, never live.
+- **Red** (a required check ran and failed): the train is reverted by a PR that merges once its own
+  checks are green, the repo is stopped and the cars go back to their lanes: `reverted`. When that PR
+  can't merge it is `revert-failed`, since the default branch still holds the train.
+- **Nothing proven** (no runner, a spending limit, a cancelled or skipped check, no answer in time):
+  nothing is reverted. The repo is stopped, the owner gets a `stopped` event, and the train stays
+  open. Fix what it names, then `hopper train start` and `hopper train depart` look again. If a check
+  never ran at all, push a commit that runs it or correct `ci.required`: from then on the train uses
+  the `ci` settings committed on the default branch. Or take the train out with
+  `hopper train depart OWNER/REPO --train ID --revert`.
+
+When the default branch has moved on and still contains the train, the newer commit's checks count
+too: a newer push may have cancelled the train's, or brought the fix. A train that someone reverted by
+hand is recorded as `reverted`, never as shipped. A single car reverted by hand goes back to its lane
+and the rest ships. Hopper knows a revert by the text that git and GitHub's Revert button write
+(`This reverts commit …`, `Reverts owner/repo#N`), so keep it in the commit message. A
+default branch that was force-pushed back to before the train counts as a revert too.
+
+The required checks must run on pushes to the default branch, not only on pull requests.
+`hopper train check` reads the branch's latest commits and refuses when one never does, because the
+train would wait for nothing.
+
+`none` can't be combined with the other `deploy` settings, and leaving `deploy` out is an error, so
+no repo gets merge-only trains by accident. **When the repo gets somewhere to deploy,** replace `none`
+with the real settings, like any other settings change. A train that is already open finishes as
+merge-only, or is abandoned first.
 
 ### The environment
 
@@ -172,7 +214,7 @@ in it, else the `ready-for-claude` or `needs-owner` label. `planned_at` is the S
 `Planned at:` line. A prep only orders and informs; an item without one is still taken.
 
 Comments whose first line starts `Duet prep`, `Lane park:`, `Train bump:` or `Train
-revert:`, and hopper's own `Implemented in`, `Shipped` and `No longer waiting:` notes, are
+revert:`, and hopper's own `Implemented in`, `Shipped`, `Merged in <sha>.` and `No longer waiting:` notes, are
 machine comments and never owner answers. An owner answer is a comment starting `Owner answer:`, or, when there
 is a prep, any other comment after it. Comments are compared by their order, not their
 times, and the newest 100 are read.
@@ -403,7 +445,7 @@ While it runs, conductors leave the pushes to it.
 | `queued` | `hopper add`, `set`, `move`, and `queue add`, `rm` and `clear`: what changed (not pushed) |
 | `started` | `hopper train start` (not pushed) |
 | `push-refused` | `train depart`, when a train's revert couldn't be pushed from its session, so it wasn't merged; once until a check passes, and again when an origin that couldn't be reached turns into a refusal |
-| `stopped` | `hopper train stop`, and depart when a train fails after deploying |
+| `stopped` | `hopper train stop`, and depart when a train fails after it merged, or when a merge-only train's checks prove nothing |
 | `merging` | `train depart`, just before it merges: don't merge by hand until the train ships |
 | `assembled`, `shipped`, `bumped`, `abandoned`, `reverted`, `revert-failed`, `post-deploy-failed` | `train assemble`, `train depart`, `train bump` |
 | `stop` | `train depart`, the first time a train comes to each stop (not pushed) |
@@ -460,7 +502,8 @@ log (20 by default), so a session never has to read it by its path.
 One action, decided in this order:
 
 1. **depart** when a train has merged but not finished (deploying, verifying or reverting),
-   whatever else is true, so a revert is never left half done;
+   whatever else is true, so a revert is never left half done. Only a merge-only train whose checks
+   proved nothing is **stopped** instead, until the owner starts departures again;
 2. **stopped** when the repo is stopped, disabled or its settings are invalid;
 3. for an open train that hasn't merged: **review** until rex-pair has reviewed it, then
    **depart** when the window is open and today's budget isn't spent, else **wait**;
@@ -473,8 +516,8 @@ One action, decided in this order:
    work out whether it merges, the wait is at most 3 minutes, since no event says when that
    ends; `pending_ci` lists those PRs.
 
-On a Mac, an assembled and reviewed train also **waits** while the Mac could sleep during the
-deploy: on battery power, or with its lid closed and no display connected. The reason says what
+On a Mac, an assembled and reviewed train also **waits** while the Mac could sleep while
+the train is out: on battery power, or with its lid closed and no display connected. The reason says what
 to do; look again in 5 minutes.
 
 After a [push check](#hopper-train-depart) that failed, an open train is **stopped** in the
@@ -567,12 +610,13 @@ release folder it will use.
 5. **deploy** (`deploy.command` with `{sha}`, or wait for the `deploy.on_merge` run);
 6. **verify**: `version_url` shows the merge commit, or a newer commit of the default branch
    that contains it, within `grace_minutes`; `health_url` and every page answer 2xx;
+   A [merge-only train](#merge-only-trains) has one stop, **checks**, instead of these two;
 7. **finish**: `hopper shipped` for each car's item, `post_deploy` (from a checkout of the
    live commit, which is also its `{sha}`), the car and release
    branches deleted, a report (`hopper train report OWNER/REPO`), a `shipped` event.
 
 **When the train was where.** The first time a train comes to a stop (`gate`, `review`, `ci`,
-`merge`, `deploy`, `verify`, `finish`, or `revert` after a failure), depart keeps the time under
+`merge`, `deploy`, `verify` (or `checks`), `finish`, or `revert` after a failure), depart keeps the time under
 `stops` in the train's `state.json`, writes a `stop` event (never pushed), and the report says how
 long each stop took. Going back to a stop, or resuming, changes neither. So `gate` runs from the
 first try, however often it refuses; `ci` includes the second gate; `merge` runs from the first try
@@ -611,11 +655,12 @@ the owner restarts departures, with `hopper train start`.
 
 - `hopper train depart OWNER/REPO --train ID` on a `revert-failed` train checks production
   again, and deploys nothing. If the rollback worked after all, the train becomes `reverted`.
+  On a merge-only train it looks whether the revert is merged by now.
 - `... --train ID --revert` makes (or finds) the revert PR and merges it once its CI is green. If
   its CI failed, push a fix to the PR and run this again; if it was closed, this opens a new one. It
   rolls back first if production isn't on a good commit. Like every revert, it exits 1 and leaves
   departures stopped.
-- `... --train ID --redeploy` puts the train back: it runs `deploy.command`, verifies and ships
+- `... --train ID --redeploy` (not for a merge-only train) puts the train back: it runs `deploy.command`, verifies and ships
   as usual, and closes the revert PR. The owner runs `hopper train start` first. It doesn't work
   once the revert is merged. Its cars went back to their lanes when the train failed, so check
   that no lane is redoing them.
