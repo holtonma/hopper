@@ -532,9 +532,10 @@ verifying or reverting.
 depart looks at what really happened before it acts. It reads the repo's workflow runs (those of
 the train's commit, and those on the default branch since the command started; never scheduled or
 PR runs) and waits while one is unfinished, up to `timeout_minutes`. Then `version_url` must show
-the commit within `grace_minutes`. A failed run counts as proof only when the command is `gh
-workflow run FILE` and the run is FILE's; after a script, only production decides. So a deploy
-that really failed is rolled back after the grace, not at once.
+the commit within `grace_minutes`. A failed run counts as proof only when hopper can match it to the
+command: `gh workflow run FILE.yml` (or `.yaml`) in this repo, on the default branch. After a script,
+or a workflow's name or ID, only production decides. So a deploy that really failed is rolled back
+after the grace, not at once.
 
 **Keeping the Mac awake.** depart runs `caffeinate` while it works, and won't merge a train while
 the Mac could sleep anyway (see `train next`). A train that has merged always goes on. Waits try
@@ -556,11 +557,22 @@ the owner restarts departures, with `hopper train start`.
   rolls back first if production isn't on a good commit. Like every revert, it exits 1 and leaves
   departures stopped.
 - `... --train ID --redeploy` puts the train back: it runs `deploy.command`, verifies and ships
-  as usual, and closes the revert PR. When the command is `gh workflow run`, only a new run of
-  that workflow that succeeds counts: production may still show the commit from the first time.
-  The owner runs `hopper train start` first. It doesn't work
+  as usual, and closes the revert PR. The owner runs `hopper train start` first. It doesn't work
   once the revert is merged. Its cars went back to their lanes when the train failed, so check
   that no lane is redoing them.
+
+  Production may still show the train from the first time, so what proves the new deploy depends on
+  `deploy.command`:
+  - `gh workflow run FILE.yml` (or `.yaml`): a new run of that workflow that succeeds, or production
+    changing to the train.
+  - `gh workflow run` with a workflow's name or ID, with `--ref` another branch, or in another repo:
+    hopper can't match its run, so only production changing to the train counts, within
+    `timeout_minutes`. An unfinished run of another workflow can delay the answer. When production
+    already shows the train, or hopper can't tell, it deploys nothing, stops departures again and
+    says what to do.
+  - a script: its success is trusted. One that fails while production already showed the train is
+    handled like any failed deploy: rolled back when the settings say how, and the revert PR merged
+    once its CI is green.
 
 All three refuse while a workflow run that could be deploying is unfinished, or when the runs
 can't be read: an old rollback would change production afterwards. Hopper can't see deploys

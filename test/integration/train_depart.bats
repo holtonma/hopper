@@ -2271,6 +2271,116 @@ EOF
   assert_equal "$(state | jq -r .status)" reverted
 }
 
+# Edit the settings the train left with.
+train_settings() { # JQ-EDIT [JQ-ARGS...]
+  local f="$STATE/o/app/runs/$TRAIN/state.json" edit="$1"
+  shift
+  jq "$@" ".settings |= ($edit)" "$f" >"$f.x" && mv "$f.x" "$f"
+}
+
+@test "redeploy: a script that fails over the old deployment isn't proven by another workflow's run (#53)" {
+  redeploy_over_itself
+  # shellcheck disable=SC2016 # jq's
+  train_settings '.deploy.command = [$d, "{sha}"]' --arg d "$HOME/bin/deploy"
+  # Each look at the runs finds a newer one, of another workflow, that succeeded.
+  cat >"$HOME/runs" <<'EOF'
+echo x >>"$HOME/reads"
+jq -nc --argjson n "$(wc -l <"$HOME/reads")" '[{id: $n, name: "Lint", path: ".github/workflows/lint.yml", status: "completed", conclusion: "success"}]'
+EOF
+  touch "$HOME/site/deploy-broken"
+  recover --redeploy
+  assert_failure 1
+  [[ "$stderr" == *"the deploy command failed"*"may already have shown ${M:0:7} before the command, so nothing proves"* ]] || false
+  assert_equal "$(state | jq -r .status)" reverted
+  assert_equal "$(cat "$HOME/site/version")" "$BASE"
+}
+
+# A redeploy with production back on the commit before the train. deploy.command is COMMAND, and
+# production shows the train SECONDS after it ran; no run of it is ever listed.
+unseen_deploy() { # SECONDS COMMAND-JSON
+  redeploy_over_itself
+  # shellcheck disable=SC2016 # jq's
+  train_settings '.deploy.command = $c' --argjson c "$2"
+  echo "$BASE" >"$HOME/site/version"
+  cat >"$HOME/runs" <<EOF
+echo '[]'
+[ -f "\$HOME/started" ] || exit 0
+[ \$((\$(cat "\$HOME/slept") - \$(tail -n 1 "\$HOME/started"))) -lt $1 ] || echo "$M" >"\$HOME/site/version"
+EOF
+}
+
+@test "redeploy: a run that can't be matched is proven by production changing, with no rollback (#53)" {
+  unseen_deploy 600 '["gh", "workflow", "run", "Deploy", "-f", "sha={sha}"]'
+  local before
+  before="$(kinds)"
+  recover --redeploy
+  assert_success
+  assert_equal "$(state | jq -r '[.status, .live] | join(" ")')" "shipped $M"
+  [ "$(cat "$HOME/slept")" -ge 600 ] || false
+  assert_equal "$(wc -l <"$HOME/started" | tr -d ' ')" 1
+  local after
+  after="$(kinds)"
+  [[ "${after#"$before"}" != *revert* ]] || false
+}
+
+@test "redeploy: a run on another branch is proven by production changing (#53)" {
+  unseen_deploy 600 '["gh", "workflow", "run", "deploy.yml", "--ref", "other", "-f", "sha={sha}"]'
+  recover --redeploy
+  assert_success
+  assert_equal "$(state | jq -r .status)" shipped
+}
+
+@test "redeploy: production changing proves a named workflow too, when its run is never listed (#53)" {
+  unseen_deploy 120 '["gh", "workflow", "run", "deploy.yml", "-f", "sha={sha}"]'
+  recover --redeploy
+  assert_success
+  assert_equal "$(state | jq -r .status)" shipped
+}
+
+@test "redeploy: a run that can't be matched and never changes production is rolled back at the timeout (#53)" {
+  unseen_deploy 999999 '["gh", "workflow", "run", "Deploy", "-f", "sha={sha}"]'
+  recover --redeploy
+  assert_failure 1
+  [[ "$stderr" == *"didn't show ${M:0:7} within 30 minutes"* ]] || false
+  [ "$(cat "$HOME/slept")" -ge 1800 ] || false
+  assert_equal "$(state | jq -r .status)" reverted
+}
+
+@test "redeploy: an interrupted one whose unmatched deploy went live meanwhile still ships (#53)" {
+  unseen_deploy 0 '["gh", "workflow", "run", "Deploy", "-f", "sha={sha}"]'
+  local f="$STATE/o/app/runs/$TRAIN/state.json"
+  jq --arg m "$M" '.status = "open" | .phase = "deploy" | .redeploy = true | .redeploy_off = true | .deploying = $m
+    | .reverting = false | .deployed = false | .verified = false | .rolled_back = false' "$f" >"$f.x" && mv "$f.x" "$f"
+  echo "$M" >"$HOME/site/version"
+  depart
+  assert_success
+  assert_equal "$(state | jq -r .status)" shipped
+}
+
+@test "redeploy: one that nothing could prove is refused, and departures stop again (#53)" {
+  redeploy_over_itself
+  train_settings '.deploy.command = ["gh", "workflow", "run", "Deploy", "-f", "sha={sha}"]'
+  local f="$STATE/o/app/runs/$TRAIN/state.json"
+  local was
+  was="$(jq -S . "$f")"
+  [ ! -f "$STATE/o/app/stop" ] || false
+  recover --redeploy
+  assert_failure 1
+  [[ "$stderr" == *"production already shows it"*"Departures are stopped again. Put production back on ${BASE:0:7}"* ]] || false
+  assert_equal "$(jq -S . "$f")" "$was"
+  [ -f "$STATE/o/app/stop" ] || false
+  [ ! -f "$HOME/started" ] || false
+  # No answer: production may be on the train.
+  rm "$HOME/site/version"
+  "$HOPPER" train start o/app
+  recover --redeploy
+  assert_failure 1
+  [[ "$stderr" == *"can't tell what production is on"* ]] || false
+  assert_equal "$(jq -S . "$f")" "$was"
+  [ -f "$STATE/o/app/stop" ] || false
+  [ ! -f "$HOME/started" ] || false
+}
+
 @test "revert-failed: --revert takes the revert PR as it is now, or makes a new one (audit 4, #36)" {
   revert_failed
   echo "$BASE" >"$HOME/site/version"
@@ -2372,13 +2482,36 @@ EOF
   run bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_depart.sh"
     for c in "[\"gh\",\"workflow\",\"run\",\"d.yml\"]" "[\"gh\",\"workflow\",\"run\",\"d.yml\",\"-R\",\"O/App\"]" \
       "[\"gh\",\"workflow\",\"run\",\"d.yml\",\"-R\",\"o/other\"]" "[\"bin/deploy\",\"{sha}\"]" "[\"gh\",\"workflow\",\"run\"]"; do
-      echo "<$(command_workflow o/app "$c")>"
+      echo "<$(command_workflow o/app "$c" main)>"
     done' _ "$REPO_ROOT"
   assert_output "<d.yml>
 <d.yml>
 <>
 <>
 <>"
+}
+
+@test "command_workflow: a name, an ID, or a run on another branch or repo can't be matched (#53)" {
+  # shellcheck disable=SC2016 # the inner bash's variables, and jq's
+  run bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_depart.sh"
+    shift
+    for words in "$@"; do
+      c="$(jq -nc --arg w "gh workflow run $words" "\$w / \" \"")"
+      command_dispatches "$c" || echo "not a dispatch: $words"
+      echo "$words <$(command_workflow o/app "$c" main)>"
+    done' _ "$REPO_ROOT" "d.yaml" "d.yml --ref main" "d.yml -r main -f ref=x" "d.yml -Ro/app" \
+    "Deploy" "12345" "d.yml --ref other" "d.yml -r other" "d.yml --ref=other" "d.yml -rother" "d.yml -Ro/other"
+  assert_output "d.yaml <d.yaml>
+d.yml --ref main <d.yml>
+d.yml -r main -f ref=x <d.yml>
+d.yml -Ro/app <d.yml>
+Deploy <>
+12345 <>
+d.yml --ref other <>
+d.yml -r other <>
+d.yml --ref=other <>
+d.yml -rother <>
+d.yml -Ro/other <>"
 }
 
 # ---- stop events and times (#42) ---------------------------------------------------------
