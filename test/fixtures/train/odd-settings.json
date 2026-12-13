@@ -44,7 +44,7 @@
   {"name": "a key twice, the last one wrong", "find": "\"cars_per_train\": 5", "put": "\"cars_per_train\": 5, \"cars_per_train\": 99", "want": ["trains.cars_per_train must be a whole number from 1 to 20"]},
   {"name": "a key twice, the first one odd", "find": "\"cars_per_train\": 5", "put": "\"cars_per_train\": 5.0, \"cars_per_train\": 5", "want": ["numbers in the settings must be plain whole numbers of at most 9 digits, like 3 (see line 5)"]},
   {"name": "half a surrogate pair", "find": "\"The example from docs/conductor.md.\"", "put": "\"\\ud83d\"", "want": ["the settings are not valid JSON"]},
-  {"name": "a whole surrogate pair", "find": "\"The example from docs/conductor.md.\"", "put": "\"\ud83d\ude00\"", "want": []},
+  {"name": "a whole surrogate pair", "find": "\"The example from docs/conductor.md.\"", "put": "\"\\ud83d\\ude00\"", "want": []},
   {"name": "a byte order mark", "find": "{\n  \"version\"", "put": "\ufeff{\n  \"version\"", "want": []},
   {"name": "a control character in a text", "find": "\"The example from docs/conductor.md.\"", "put": "\"a\u0001b\"", "want": ["the settings are not valid JSON"]},
   {"name": "a comma too many", "find": "\"email_fallback\": false}", "put": "\"email_fallback\": false,}", "want": ["the settings are not valid JSON"]},
