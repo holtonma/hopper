@@ -75,6 +75,7 @@ assert.deepEqual(['assembled', 'gate', 'review', 'ci', 'merge', 'deploy', 'verif
   ['Platform', 'Platform', 'Review', 'CI', 'Merge', 'Deploy', 'Verify', 'Verify', 'Terminus']);
 assert.deepEqual(stationOf('ci'), { station: 'CI', words: 'CI' });
 assert.deepEqual(stationOf('revert'), { station: 'Verify', words: 'revert' });
+assert.deepEqual(stationOf('checks'), { station: 'Verify', words: 'checks' });
 assert.deepEqual(stationOf('paint'), { station: 'Platform', words: 'paint' });
 assert.deepEqual(stationOf('toString'), { station: 'Platform', words: 'toString' });
 JS
@@ -111,6 +112,9 @@ assert.deepEqual(words('revert-failed'), { text: 'revert failed 09:05', tone: 's
 assert.equal(words('shipped', '2026-12-11T22:10:00Z').text, 'last shipped Dec 11 22:10');
 assert.equal(words('shipped', null).text, 'last shipped');
 assert.equal(words('parked').text, 'parked 09:05');
+// Nothing was deployed (#86).
+assert.equal(lastTrainWords({ status: 'shipped', when: null, merge_only: true }, now).text, 'last merged');
+assert.equal(lastTrainWords({ status: 'reverted', when: null, merge_only: true }, now).text, 'reverted');
 JS
 }
 

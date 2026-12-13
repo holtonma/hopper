@@ -247,7 +247,8 @@ map_repo_json() { # owner/repo
           parked: [$platform[] | select(.ready | not) | car + {reasons}]
         },
         train: ($st.open_train | if . == null then null else {id, phase, cars: $cars, release_pr} end),
-        last_train: ($st.last_train | if . == null then null else {id, status, when} end),
+        last_train: ($st.last_train | if . == null then null else {id, status, when, merge_only} end),
+        merge_only: ($settings.deploy.none? == true),
         destination: ($settings.deploy.verify.version_url? // null
           | if . == null then null
             else {host: ([capture("^https://(?<h>[^/?#]+)").h][0]), version_url: ., commit: null} end)

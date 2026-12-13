@@ -18,13 +18,13 @@ const offset = (at) => FIRST + at * (LAST - FIRST);
 
 const PHASES = {
   assembled: 'Platform', gate: 'Platform', review: 'Review', ci: 'CI', merge: 'Merge',
-  deploy: 'Deploy', verify: 'Verify', revert: 'Verify', finish: 'Terminus',
+  deploy: 'Deploy', verify: 'Verify', checks: 'Verify', revert: 'Verify', finish: 'Terminus',
 };
 
 // The station a train is at. A phase this page doesn't know is shown by its own name.
 function stationOf(phase) {
   const known = Object.hasOwn(PHASES, phase);
-  return { station: known ? PHASES[phase] : 'Platform', words: known && phase !== 'revert' ? PHASES[phase] : phase };
+  return { station: known ? PHASES[phase] : 'Platform', words: known && !['revert', 'checks'].includes(phase) ? PHASES[phase] : phase };
 }
 
 // One line per repo, dealt over the four corners. In a corner, the line nearest the desk leaves
@@ -108,11 +108,12 @@ function clock(time, now) {
   return `${day}${two(t.getHours())}:${two(t.getMinutes())}`;
 }
 
-// The last train's end: only a shipped one is called shipped.
+// The last train's end: only a shipped one is called shipped, and merged when nothing was deployed.
 function lastTrainWords(last, now) {
   const known = { shipped: ['last shipped', 'go'], reverted: ['reverted', 'stop'], abandoned: ['abandoned', 'wait'], 'revert-failed': ['revert failed', 'stop'] };
   const [words, tone] = Object.hasOwn(known, last.status) ? known[last.status] : [String(last.status), 'wait'];
-  return { text: `${words} ${clock(last.when, now)}`.trim(), tone };
+  const said = last.status === 'shipped' && last.merge_only ? 'last merged' : words;
+  return { text: `${said} ${clock(last.when, now)}`.trim(), tone };
 }
 
 // Frequent kinds, never pushed to the owner. The map itself shows what they say.

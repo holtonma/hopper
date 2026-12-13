@@ -52,7 +52,7 @@ repo, the ref, the event's text, and what to do.
 | `reverted` | yes | look at the report, then `hopper train start OWNER/REPO` |
 | `revert-failed` | yes, first | production may still be on the broken train: act now. `hopper train depart OWNER/REPO --train ID` checks production again and names the ways on |
 | `push-refused` | yes | a train wasn't merged, because its revert couldn't be pushed; do what the text says (not `hopper train start`) |
-| `stopped` | yes | look, then `hopper train start OWNER/REPO` |
+| `stopped` | yes | look, then `hopper train start OWNER/REPO`. When its text says a train is merged, not reverted, first do what it says to fix |
 | `post-deploy-failed` | yes | a `post_deploy` command failed after a train shipped; the train stays shipped |
 | `paused`, `resumed` | yes | nothing; a session hit a usage limit and was resumed |
 | `in-review`, `assembled`, `stop`, `ready`, `claimed`, `queued`, `started` | no | (lanes, trains and the queue doing their job; `--kind` leaves them out) |
