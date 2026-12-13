@@ -739,6 +739,15 @@ named() { # OS
   assert_equal "$(cat "$LOG")" ''
 }
 
+@test "hopper map --new-token says so when a folder is in the token's place (#40)" {
+  live
+  mkdir -p "$(token_file)"
+  run --separate-stderr "$COPY/bin/hopper" map --new-token
+  assert_failure 1
+  assert_equal "$stderr" "hopper: $(token_file) is a folder; remove it and run this again."
+  assert_equal "$(ls -A "$(token_file)")" ''
+}
+
 @test "hopper map --lan makes the token once, and starts the server without showing the link or a browser (#40)" {
   live
   named Linux

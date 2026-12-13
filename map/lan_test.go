@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -160,6 +161,33 @@ func TestLinksArePrintedWhenAsked(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), want) {
 		t.Error("--link doesn't print the link")
+	}
+
+	// The map itself, until it has printed the link.
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	reader, writer := io.Pipe()
+	ended := make(chan error, 1)
+	go func() {
+		err := run(ctx, []string{"--hopper", "/nope", "--events", filepath.Join(t.TempDir(), "events.jsonl"), "--port", "0",
+			"--lan", "--show-link", "--token-file", file, "--name", "den.local"}, writer)
+		ended <- errors.Join(err, writer.Close())
+	}()
+	lines, shown := bufio.NewScanner(reader), false
+	for !shown && lines.Scan() {
+		shown = strings.HasSuffix(lines.Text(), "/?t="+readToken(t, file))
+	}
+	if !shown {
+		t.Errorf("--lan --show-link doesn't print the link (%v)", lines.Err())
+	}
+	stop()
+	go func() {
+		for lines.Scan() { // what is left, so that the map isn't held up
+			continue
+		}
+	}()
+	if err := <-ended; err != nil {
+		t.Error(err)
 	}
 
 	d, err := door.Open(file)

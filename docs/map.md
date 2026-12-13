@@ -25,6 +25,8 @@ remembered for 90 days. Anyone with the link can read the map, private issue tit
 nothing. This machine needs the link too while `--lan` runs. With `--port N`, give `--link` the same port.
 
 - Use it only on a network you trust: it is plain HTTP, so whoever can watch the traffic can read it.
+  Where the network gives machines public IPv6 addresses and filters nothing, the port can be reached from
+  the internet too, though nothing answers there without the link.
 - `--lan` prints the link only on a terminal. Don't run `--link` where the output is kept, such as in a
   log or a Claude session.
 - `.local` names need Bonjour, which macOS has and Linux gets from Avahi. If the name isn't found, use the

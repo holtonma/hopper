@@ -178,6 +178,7 @@ map_token_file() { printf '%s/token' "$(map_dir)"; }
 # Put 32 random bytes in the token file, as base64url, for this user only.
 map_new_token() {
   local new
+  [ ! -d "$(map_token_file)" ] || die "$(map_token_file) is a folder; remove it and run this again."
   new="$(head -c 32 /dev/urandom | base64 | tr '/+' '_-' | tr -d '=\n')"
   [[ "$new" =~ ^[A-Za-z0-9_-]{43}$ ]] || die "couldn't make a token; check that head, base64 and tr work here."
   (umask 077 && mkdir -p "$(map_dir)" && printf '%s\n' "$new" | publish "$(map_token_file)") 2>/dev/null ||
