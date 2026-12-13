@@ -30,7 +30,7 @@ Run, in the background (the Bash tool's `run_in_background`):
 
 ```sh
 hopper events --since <CURSOR> --wait 3600 --as desk --json --kind \
-  parked,merging,shipped,bumped,abandoned,reverted,revert-failed,stopped,post-deploy-failed,paused,resumed
+  parked,merging,shipped,bumped,abandoned,reverted,revert-failed,push-refused,stopped,post-deploy-failed,paused,resumed
 ```
 
 `--kind` names the kinds you push, so lanes claiming items and queue changes don't wake you.
@@ -51,12 +51,13 @@ repo, the ref, the event's text, and what to do.
 | `abandoned` | yes | nothing, unless it keeps happening |
 | `reverted` | yes | look at the report, then `hopper train start OWNER/REPO` |
 | `revert-failed` | yes, first | production may still be on the broken train: act now. `hopper train depart OWNER/REPO --train ID` checks production again and names the ways on |
+| `push-refused` | yes | a train wasn't merged, because its revert couldn't be pushed; do what the text says (not `hopper train start`) |
 | `stopped` | yes | look, then `hopper train start OWNER/REPO` |
 | `post-deploy-failed` | yes | a `post_deploy` command failed after a train shipped; the train stays shipped |
 | `paused`, `resumed` | yes | nothing; a session hit a usage limit and was resumed |
 | `in-review`, `assembled`, `stop`, `ready`, `claimed`, `queued`, `started` | no | (lanes, trains and the queue doing their job; `--kind` leaves them out) |
 
-Several events at once: one push per `revert-failed`, `reverted`, `stopped`, `parked` and
+Several events at once: one push per `revert-failed`, `reverted`, `push-refused`, `stopped`, `parked` and
 `merging` event (skip a `merging` whose train has already shipped or failed), and one push summing up the rest.
 
 ## When the owner answers

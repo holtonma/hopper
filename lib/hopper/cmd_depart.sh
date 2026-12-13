@@ -226,6 +226,47 @@ train_review_id() { # owner/repo ID
   printf 'train-%s-%s' "$slug" "$2"
 }
 
+# ---- a train's environment ------------------------------------------------------------------
+# The settings' `env`: what the repo's commands and git hooks need. Only the commands that run in
+# the release folder get it, never hopper's own process. With no settings read, it is empty.
+
+TRAIN_PATH=""
+TRAIN_SET=()
+TRAIN_GIT=git
+
+use_train_env() { # SETTINGS
+  local line
+  TRAIN_PATH=""
+  TRAIN_SET=()
+  # Found now: a folder on path_prepend mustn't change which git hopper runs.
+  TRAIN_GIT="$(type -P git)" && [ -n "$TRAIN_GIT" ] || TRAIN_GIT=git
+  while IFS= read -r line; do
+    [ -z "$line" ] || TRAIN_PATH="$TRAIN_PATH$(expand_tilde "$line"):"
+  done < <(jq -r '(.env.path_prepend // [])[]' <<<"$1")
+  while IFS= read -r line; do
+    [ -z "$line" ] || TRAIN_SET+=("${line%%=*}=$(expand_tilde "${line#*=}")")
+  done < <(jq -r '(.env.set // {}) | to_entries[] | "\(.key)=\(.value)"' <<<"$1")
+}
+
+in_train_env() ( # CMD...
+  # PATH first: a setting may be called TRAIN_PATH too.
+  [ -z "$TRAIN_PATH" ] || export PATH="$TRAIN_PATH$PATH"
+  [ "${#TRAIN_SET[@]}" -eq 0 ] || export "${TRAIN_SET[@]}"
+  "$@"
+)
+
+# git in DIR with the train's environment, for whatever can run a hook or a filter.
+train_git() { # DIR GIT-ARGS...
+  local dir="$1"
+  shift
+  in_train_env "$TRAIN_GIT" -C "$dir" "$@"
+}
+
+# A mark of this session's environment: the same for each command of one session.
+session_mark() {
+  env | LC_ALL=C sort | grep -vE '^(PWD|OLDPWD|SHLVL|_)=' | cksum | cut -d' ' -f1
+}
+
 # ---- argument helpers ----------------------------------------------------------------------
 
 # Sets REPO_ARG from the first non-option argument or the current repo.
@@ -239,7 +280,8 @@ repo_or_current() { # WHAT [REPO]
   fi
 }
 
-# Run COMMAND words with {sha} replaced and a leading ~ expanded, in DIR.
+# Run COMMAND words with {sha} replaced and a leading ~ expanded, in DIR, with the train's
+# environment.
 run_argv() { # DIR SHA WORD...
   local dir="$1" sha="$2" w words=()
   shift 2
@@ -247,7 +289,7 @@ run_argv() { # DIR SHA WORD...
     w="${w//\{sha\}/$sha}"
     words+=("$(expand_tilde "$w")")
   done
-  (cd "$dir" && "${words[@]}")
+  (cd "$dir" && in_train_env "${words[@]}")
 }
 
 # Run each command of a JSON list of argv lists in DIR, appending output to LOG.
@@ -374,9 +416,9 @@ clone_release() { # CHECKOUT DEST [GIT-CLONE-OPTION...]
   conf+=(--origin origin) # whatever clone.defaultRemoteName says
   # Borrowing the checkout's objects only saves time. When it lacks some (a partial clone), that
   # fails, and a plain clone works.
-  if ! env "${fetch_env[@]}" git clone -q --reference-if-able "$co" --dissociate \
-    "${conf[@]}" "$@" -- "$url" "$dest" >/dev/null 2>&1 &&
-    ! { rm -rf "$dest" && CLONE_ERROR="$(env "${fetch_env[@]}" git clone -q \
+  if ! (export "${fetch_env[@]}" && in_train_env "$TRAIN_GIT" clone -q --reference-if-able "$co" --dissociate \
+    "${conf[@]}" "$@" -- "$url" "$dest") >/dev/null 2>&1 &&
+    ! { rm -rf "$dest" && CLONE_ERROR="$(export "${fetch_env[@]}" && in_train_env "$TRAIN_GIT" clone -q \
       "${conf[@]}" "$@" -- "$url" "$dest" 2>&1 >/dev/null)"; }; then
     CLONE_ERROR="$(grep -E '^(fatal|error):' <<<"$CLONE_ERROR" | head -n 1)"
     return 1
@@ -399,7 +441,7 @@ new_release_folder() { # CHECKOUT WT
     die "git couldn't clone the release folder $2: ${CLONE_ERROR:-no reason given}"
   fi
   if ! def="$(default_branch "$tmp/clone")" ||
-    ! git -C "$tmp/clone" switch -q --detach "origin/$def" >/dev/null 2>&1 ||
+    ! train_git "$tmp/clone" switch -q --detach "origin/$def" >/dev/null 2>&1 ||
     [ -e "$2" ] || ! mv "$tmp/clone" "$2"; then
     rm -rf "$tmp"
     die "couldn't put the new release folder at $2; try again."
@@ -411,7 +453,7 @@ new_release_folder() { # CHECKOUT WT
 # open in the folder, and its ignored files (local config, installed packages) must stay. Only
 # .git is replaced, and only once the clone is known to see the folder as clean.
 migrate_release_folder() { # CHECKOUT WT
-  local co="$1" wt="$2" tmp def="" h="" dirty fetch_env=()
+  local co="$1" wt="$2" tmp def="" h="" dirty
   local git_dir
   git_dir="$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null)" || die "git can't read $wt; move it away."
   [ ! -e "$git_dir/modules" ] ||
@@ -422,21 +464,20 @@ migrate_release_folder() { # CHECKOUT WT
     die "git couldn't clone the release folder $wt: ${CLONE_ERROR:-no reason given}"
   fi
   # The folder's files become exactly commit H, then the clone's index does.
-  no_prompt_env "$co"
   if ! def="$(default_branch "$tmp/clone")" ||
     ! h="$(git -C "$tmp/clone" rev-parse -q --verify "refs/remotes/origin/$def^{commit}")" ||
-    ! env "${fetch_env[@]}" git -C "$co" fetch -q origin "$def" >/dev/null 2>&1; then
+    ! git_origin "$co" fetch -q origin "$def" >/dev/null 2>&1; then
     rm -rf "$tmp"
     die "couldn't fetch $def to turn the worktree $wt into a clone; it is still a worktree. Try again."
   fi
   # Never over an ignored file: git would replace it without a word when H has that path.
-  if ! git -C "$wt" switch -q --no-overwrite-ignore --detach "$h" >/dev/null 2>&1; then
+  if ! train_git "$wt" switch -q --no-overwrite-ignore --detach "$h" >/dev/null 2>&1; then
     rm -rf "$tmp"
     die "couldn't move the release folder $wt to origin/$def; nothing in it changed. If git switch --no-overwrite-ignore --detach ${h:0:12} there names an ignored file, move that file away, then try again."
   fi
   if ! git -C "$tmp/clone" update-ref --no-deref HEAD "$h" >/dev/null 2>&1 ||
     ! git -C "$tmp/clone" read-tree "$h" >/dev/null 2>&1 ||
-    ! dirty="$(git --git-dir="$tmp/clone/.git" --work-tree="$wt" status --porcelain 2>/dev/null)"; then
+    ! dirty="$(in_train_env "$TRAIN_GIT" --git-dir="$tmp/clone/.git" --work-tree="$wt" status --porcelain 2>/dev/null)"; then
     rm -rf "$tmp"
     die "couldn't turn the worktree $wt into a clone; it is still a worktree. Try again."
   fi
@@ -466,13 +507,13 @@ migrate_release_folder() { # CHECKOUT WT
 release_folder_ok() { # WT
   [ "$(common_dir "$1")" = "$(cd -P "$1" && pwd -P)/.git" ] &&
     [ ! -e "$1/.git/objects/info/alternates" ] &&
-    git -C "$1" status --porcelain >/dev/null 2>&1 &&
+    train_git "$1" status --porcelain >/dev/null 2>&1 &&
     git -C "$1" fsck --connectivity-only --no-dangling >/dev/null 2>&1
 }
 
 release_folder_clean() { # WT
   local out
-  out="$(git -C "$1" status --porcelain 2>/dev/null)" || die "git can't read the release folder $1; move it away."
+  out="$(train_git "$1" status --porcelain 2>/dev/null)" || die "git can't read the release folder $1; move it away."
   [ -z "$out" ] || die "the release folder $1 has uncommitted changes; clean it first."
 }
 
@@ -827,7 +868,10 @@ git_origin() { # DIR GIT-ARGS...
   local dir="$1" fetch_env=()
   shift
   no_prompt_env "$dir"
-  env "${fetch_env[@]}" git -C "$dir" "$@"
+  (
+    export "${fetch_env[@]}"
+    train_git "$dir" "$@"
+  )
 }
 
 fetch_origin() { # DIR LOG
@@ -838,7 +882,7 @@ fetch_origin() { # DIR LOG
 # commit's files.
 checkout_sha() { # DIR SHA LOG
   retry fetch_origin "$1" "$3" &&
-    git -C "$1" switch -q --discard-changes --detach "$2" >>"$3" 2>&1
+    train_git "$1" switch -q --discard-changes --detach "$2" >>"$3" 2>&1
 }
 
 # Deploy SHA: wait for the on-merge workflow, or run deploy.command from a checkout of SHA.
@@ -991,9 +1035,9 @@ verify_sha() { # SETTINGS SHA DEFAULT DIR
 CONFLICT_PATHS=""
 merge_car() { # DIR HEAD MESSAGE LOG
   CONFLICT_PATHS=""
-  git -C "$1" merge -q --no-ff --no-edit -m "$3" "$2" >>"$4" 2>&1 && return 0
+  train_git "$1" merge -q --no-ff --no-edit -m "$3" "$2" >>"$4" 2>&1 && return 0
   CONFLICT_PATHS="$(git -C "$1" diff --name-only --diff-filter=U 2>/dev/null | paste -sd, - | sed 's/,/, /g')"
-  git -C "$1" merge --abort >/dev/null 2>&1 || git -C "$1" reset -q --hard >/dev/null 2>&1
+  train_git "$1" merge --abort >/dev/null 2>&1 || train_git "$1" reset -q --hard >/dev/null 2>&1
   return 1
 }
 
@@ -1001,10 +1045,10 @@ merge_car() { # DIR HEAD MESSAGE LOG
 # away from BRANCH, which is checked out again afterwards.
 conflicts_alone() { # DIR DEFAULT HEAD BRANCH LOG
   local rc=1
-  git -C "$1" switch -q --discard-changes --detach "origin/$2" >>"$5" 2>&1 ||
+  train_git "$1" switch -q --discard-changes --detach "origin/$2" >>"$5" 2>&1 ||
     die "couldn't check out origin/$2 in $1; see $5."
   merge_car "$1" "$3" "Trial merge" "$5" || rc=0
-  git -C "$1" switch -q --discard-changes "$4" >>"$5" 2>&1 || die "couldn't go back to $4 in $1; see $5."
+  train_git "$1" switch -q --discard-changes "$4" >>"$5" 2>&1 || die "couldn't go back to $4 in $1; see $5."
   return "$rc"
 }
 
@@ -1037,6 +1081,7 @@ cmd_train_assemble() {
     die "$repo can't depart: $(jq -r '.problems | join("; ")' <<<"$GATE_JSON")"
   [ -n "$GATE_CO" ] || die "no local checkout of $repo; clone it first."
   local s="$GATE_SETTINGS" def="$GATE_DEF" co="$GATE_CO" notify per cars why
+  use_train_env "$s"
   why="$(release_folder_problem "$repo" "$co")" # before anything is written
   [ -z "$why" ] || die "$why"
   notify="$(jq -r '.notify.push != false' <<<"$s")"
@@ -1052,8 +1097,7 @@ cmd_train_assemble() {
   [ "$(jq length <<<"$cars")" -gt 0 ] || nothing "no ready cars in $repo; lanes are working."
 
   # The release folder, beside the checkout.
-  local wt="$co-train" fetch_env=()
-  no_prompt_env "$co"
+  local wt="$co-train"
   release_folder "$repo" "$co" >/dev/null || exit
 
   # The train's ID and records.
@@ -1069,7 +1113,7 @@ cmd_train_assemble() {
   log="$d/train.log"
   : >"$log"
   # shellcheck disable=SC2046 # branch names, one per word
-  env "${fetch_env[@]}" git -C "$wt" fetch -q origin "$def" $(jq -r '.[].head_branch' <<<"$cars") >>"$log" 2>&1 ||
+  git_origin "$wt" fetch -q origin "$def" $(jq -r '.[].head_branch' <<<"$cars") >>"$log" 2>&1 ||
     die "couldn't fetch $repo's branches; check your network and access."
 
   # Cars whose branch moved since check are stale: leave them out.
@@ -1093,7 +1137,7 @@ cmd_train_assemble() {
   #   blame it for an older car's fault.
   local merged bumped="[]" left_out with reason tail limit="$per" passed="" set n_merged
   while :; do
-    git -C "$wt" switch -q --discard-changes -C "$branch" "origin/$def" >>"$log" 2>&1 ||
+    train_git "$wt" switch -q --discard-changes -C "$branch" "origin/$def" >>"$log" 2>&1 ||
       die "couldn't start $branch from origin/$def in $wt."
     merged="[]"
     left_out="[]"
@@ -1123,8 +1167,8 @@ cmd_train_assemble() {
     done < <(jq -c '.[]' <<<"$cars")
     if [ "$(jq length <<<"$merged")" -eq 0 ]; then
       rm -rf "$d"
-      git -C "$wt" checkout -q --detach "origin/$def" >/dev/null 2>&1 || true
-      git -C "$wt" branch -q -D "$branch" >/dev/null 2>&1 || true
+      train_git "$wt" checkout -q --detach "origin/$def" >/dev/null 2>&1 || true
+      train_git "$wt" branch -q -D "$branch" >/dev/null 2>&1 || true
       events_append abandoned "$repo" "" "no train: every car was bumped" "$id" "$notify"
       nothing "no train for $repo: every car was bumped."
     fi
@@ -1164,7 +1208,7 @@ $tail
   rhead="$(git -C "$wt" rev-parse HEAD)"
   base="$(git -C "$wt" rev-parse "origin/$def")"
   manifest="$(train_manifest "$repo" "$id" "$def" "$base" "$merged" "$bumped" "$left_out")"
-  env "${fetch_env[@]}" git -C "$wt" push -q -u origin "$branch" >>"$log" 2>&1 ||
+  git_origin "$wt" push -q -u origin "$branch" >>"$log" 2>&1 ||
     die "couldn't push $branch to $repo; see $log."
   url="$(gh_pr_create "$repo" "$def" "$branch" "Train $id" "$manifest")" ||
     die "pushed $branch, but couldn't open its PR; open it by hand or run hopper train abandon $repo $id."
@@ -1292,6 +1336,7 @@ cmd_train_depart() {
   local st
   st="$(state_read "$repo" "$id")" || die "no train $id for $repo."
   DLOG="$(runs_dir "$repo")/$id/train.log"
+  use_train_env "$(jq -c .settings <<<"$st")"
   case "$(jq -r .status <<<"$st")" in
     open)
       [ -z "$recover" ] || die "train $id is still open; finish it with hopper train depart $repo."
@@ -1319,6 +1364,7 @@ cmd_train_depart() {
   fi
   if [ -z "$(jq -r '.merge // empty' <<<"$st")" ]; then
     depart_gate "$repo" "$id"
+    depart_push_check "$repo" "$id"
     depart_review "$repo" "$id"
     depart_ci "$repo" "$id"
     depart_gate "$repo" "$id" # again, right before the merge: CI may have taken an hour
@@ -1359,6 +1405,78 @@ depart_gate() { # owner/repo ID
     abandon_train "$repo" "$id" "a car changed: $stale"
     die "train $id abandoned: $stale. Assemble a new one."
   fi
+}
+
+# Could a revert of this train be committed and pushed from here? Does what revert_branch does,
+# hooks, signing and all, but pushes with --dry-run. 0 yes, 1 no, 128 origin can't be reached.
+rehearse_revert() { # DIR ID BASE HEAD BRANCH LOG
+  local b="revert/$2" m i rc=1
+  # A revert that was cut off would stop git switch.
+  train_git "$1" revert --quit >/dev/null 2>&1 || true
+  train_git "$1" reset -q --hard >>"$6" 2>&1 || true
+  # The merge as GitHub would make it, then its revert.
+  if m="$(train_git "$1" commit-tree -p "$3" -p "$4" -m "Rehearsal of train $2" "$4^{tree}" 2>>"$6")" &&
+    train_git "$1" switch -q --discard-changes --no-track -C "$b" "$m" >>"$6" 2>&1 &&
+    train_git "$1" revert -m 1 --no-edit "$m" >>"$6" 2>&1 &&
+    # What is pushed is the release head: its diff from the default branch is the train's files,
+    # as the real revert's is, so hooks limited to changed files run. The branch has no
+    # upstream, which hook managers would compare it with.
+    train_git "$1" switch -q --discard-changes --no-track -C "$b" "$4" >>"$6" 2>&1; then
+    for i in 1 2 3 4; do
+      rc=0
+      git_origin "$1" push --dry-run -q origin "$b" >>"$6" 2>&1 || rc=$?
+      [ "$rc" -eq 128 ] && [ "$i" -lt 4 ] || break
+      sleep $((POLL_SECONDS * i))
+    done
+  fi
+  train_git "$1" revert --quit >/dev/null 2>&1 || true
+  train_git "$1" reset -q --hard >/dev/null 2>&1 || true
+  train_git "$1" switch -q --discard-changes "$5" >/dev/null 2>&1 || true
+  [ "$(git -C "$1" symbolic-ref -q --short HEAD)" != "$b" ] ||
+    train_git "$1" switch -q --discard-changes --detach "$4" >/dev/null 2>&1 || true
+  train_git "$1" branch -q -D "$b" >/dev/null 2>&1 || true
+  case "$rc" in 0 | 128) return "$rc" ;; *) return 1 ;; esac
+}
+
+# A train whose revert couldn't be pushed doesn't merge. A pass counts for this release head and
+# this session's environment, so a slow hook runs once; the next session may lack its tools.
+depart_push_check() { # owner/repo ID
+  local repo="$1" id="$2" st head mark log rc=0 result=ok why next
+  st="$(state_read "$repo" "$id")"
+  head="$(jq -r .release.head <<<"$st")"
+  mark="$(session_mark)"
+  ! jq -e --arg h "$head" --arg m "$mark" '.push_check | .result == "ok" and .head == $h and .session == $m' \
+    >/dev/null <<<"$st" || return 0
+  log="$(runs_dir "$repo")/$id/push-check.log"
+  : >"$log"
+  rehearse_revert "$(jq -r .worktree <<<"$st")" "$id" "$(jq -r .base <<<"$st")" "$head" \
+    "$(jq -r .release.branch <<<"$st")" "$log" || rc=$?
+  { printf -- '--- push check\n' && cat "$log"; } >>"$DLOG"
+  case "$rc" in
+    0) ;;
+    128) result=unreachable ;;
+    *) result=refused ;;
+  esac
+  state_edit "$repo" "$id" '.push_check = {result: $r, head: $h, session: $m, at: $t,
+      refusals: (if $r == "ok" then 0 else (.push_check.refusals // 0) + (if $r == "refused" then 1 else 0 end) end),
+      announced: (if $r == "ok" then null elif $r == "refused" then $r else (.push_check.announced // $r) end)}' \
+    --arg r "$result" --arg h "$head" --arg m "$mark" --argjson t "$(now)"
+  [ "$result" != ok ] || return 0
+  if [ "$result" = refused ]; then
+    why="its revert couldn't be pushed from this session"
+    next="Fix the hook, key or tool it names, then run hopper train depart $repo"
+  else
+    why="git couldn't reach origin to check that its revert could be pushed"
+    next="Check the network and this session's access to origin, then run hopper train depart $repo"
+  fi
+  # Once for each kind of trouble; an outage that the owner let pass must not hide a refusal.
+  if [ "$(jq -r '.push_check.announced // empty' <<<"$st")" != "$(state_read "$repo" "$id" | jq -r .push_check.announced)" ]; then
+    events_append push-refused "$repo" "$repo#$(jq -r .release.pr <<<"$st")" "$next. Train $id can't depart: $why" "$id" \
+      "$(jq -r '.settings.notify.push != false' <<<"$st")"
+  fi
+  printf 'hopper: the last lines of %s:\n' "$log" >&2
+  tail -n 20 "$log" | sed 's/^/  /' >&2
+  die "train $id can't depart: $why. It stays open. $next. If the fix is a commit on $(jq -r .default_branch <<<"$st") (the settings' env, say), run hopper train abandon $repo $id and assemble a new train instead."
 }
 
 depart_review() { # owner/repo ID
@@ -1506,11 +1624,11 @@ revert_branch() { # DIR ID DEFAULT MERGE
   case "$rc" in
     0)
       retry git_origin "$1" fetch -q origin "$b" >>"$DLOG" 2>&1 &&
-        git -C "$1" switch -q --discard-changes -C "$b" FETCH_HEAD >>"$DLOG" 2>&1
+        train_git "$1" switch -q --discard-changes -C "$b" FETCH_HEAD >>"$DLOG" 2>&1
       ;;
     2)
-      git -C "$1" switch -q --discard-changes -C "$b" "origin/$3" >>"$DLOG" 2>&1 &&
-        git -C "$1" revert -m 1 --no-edit "$4" >>"$DLOG" 2>&1 &&
+      train_git "$1" switch -q --discard-changes -C "$b" "origin/$3" >>"$DLOG" 2>&1 &&
+        train_git "$1" revert -m 1 --no-edit "$4" >>"$DLOG" 2>&1 &&
         retry push_branch "$1" "$b"
       ;;
     *) return 1 ;;
@@ -1782,7 +1900,7 @@ depart_recover() { # owner/repo ID check|revert|redeploy
 }
 
 depart_finish() { # owner/repo ID
-  local repo="$1" id="$2" st s m def wt notify car item live rpr fresh fetch_env=()
+  local repo="$1" id="$2" st s m def wt notify car item live rpr fresh
   st="$(state_read "$repo" "$id")"
   s="$(jq -c .settings <<<"$st")"
   m="$(jq -r .merge <<<"$st")"
@@ -1821,17 +1939,16 @@ depart_finish() { # owner/repo ID
       printf "hopper: couldn't close the revert PR #%s; close it by hand.\n" "$rpr" >&2
   fi
   # Branches: the cars' and the release branch on origin (never the default), then local.
-  no_prompt_env "$wt"
   while IFS= read -r b; do
     [ -n "$b" ] && [ "$b" != "$def" ] || continue
-    env "${fetch_env[@]}" git -C "$wt" push -q origin --delete "$b" >>"$DLOG" 2>&1 || true
+    git_origin "$wt" push -q origin --delete "$b" >>"$DLOG" 2>&1 || true
   done < <(
     jq -r '.cars[].head_branch' <<<"$st"
     jq -r .release.branch <<<"$st"
     [ -z "$rpr" ] || printf 'revert/%s\n' "$id"
   )
-  git -C "$wt" checkout -q --detach "origin/$def" >>"$DLOG" 2>&1 || git -C "$wt" checkout -q --detach >>"$DLOG" 2>&1 || true
-  git -C "$wt" branch -q -D "$(jq -r .release.branch <<<"$st")" >>"$DLOG" 2>&1 || true
+  train_git "$wt" checkout -q --detach "origin/$def" >>"$DLOG" 2>&1 || train_git "$wt" checkout -q --detach >>"$DLOG" 2>&1 || true
+  train_git "$wt" branch -q -D "$(jq -r .release.branch <<<"$st")" >>"$DLOG" 2>&1 || true
   state_edit "$repo" "$id" '.status = "shipped" | .shipped_at = $t' --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   write_report "$repo" "$id"
   events_append shipped "$repo" "$repo#$(jq -r .release.pr <<<"$st")" \
@@ -1842,14 +1959,15 @@ depart_finish() { # owner/repo ID
 abandon_train() { # owner/repo ID WHY
   local st notify
   st="$(state_read "$1" "$2")"
+  use_train_env "$(jq -c .settings <<<"$st")"
   notify="$(jq -r '.settings.notify.push != false' <<<"$st")"
   gh_pr_close "$1" "$(jq -r .release.pr <<<"$st")" "Train $2 abandoned: $3" 2>/dev/null ||
     printf "hopper: couldn't close train %s's PR #%s; close it by hand.\n" "$2" "$(jq -r .release.pr <<<"$st")" >&2
   state_edit "$1" "$2" '.status = "abandoned" | .abandoned = $w' --arg w "$3"
   local wt
   wt="$(jq -r .worktree <<<"$st")"
-  git -C "$wt" checkout -q --detach >/dev/null 2>&1 || true
-  git -C "$wt" branch -q -D "$(jq -r .release.branch <<<"$st")" >/dev/null 2>&1 || true
+  train_git "$wt" checkout -q --detach >/dev/null 2>&1 || true
+  train_git "$wt" branch -q -D "$(jq -r .release.branch <<<"$st")" >/dev/null 2>&1 || true
   events_append abandoned "$1" "$1#$(jq -r .release.pr <<<"$st")" "train $2 abandoned: $3" "$2" "$notify"
 }
 
@@ -1981,7 +2099,16 @@ train_next_json() { # owner/repo
   }
   if [ -n "$id" ]; then
     st="$(state_read "$repo" "$id")"
-    if [ -n "$(jq -r '.review_id // empty' <<<"$st")" ] && ! review_done "$repo" "$st"; then
+    # The last push check: a refusal holds for the session it ran in, or for all after three in
+    # a row; an origin that couldn't be reached is tried again after 10 minutes.
+    t="$(jq -r --arg m "$(session_mark)" --argjson now "$now_s" '.push_check // {}
+      | if .result == "refused" and (.session == $m or .refusals >= 3) then "refused"
+        elif .result == "unreachable" and .at + 600 > $now then .at + 600 else "" end' <<<"$st")"
+    if [ "$t" = refused ]; then
+      decision stopped "train $id can't depart: its revert couldn't be pushed. Fix what hopper train depart $repo printed and run it again, or run hopper train abandon $repo $id" "" "$id" ""
+    elif [ -n "$t" ]; then
+      decision wait "train $id waits: git couldn't reach origin to check that its revert could be pushed" "$t" "$id" "$st"
+    elif [ -n "$(jq -r '.review_id // empty' <<<"$st")" ] && ! review_done "$repo" "$st"; then
       decision review "train $id needs its rex-pair review" "" "$id" "$st"
     elif [ "$wopen" = true ] && [ "$today" -lt "$budget" ]; then
       t="$(awake_problem)"

@@ -83,6 +83,7 @@ default branch, never from a working tree, so a car can't change the rules it is
 | `windows.open` | when trains may depart: days `mon` to `sun`, `from` before `to`, both `HH:MM` (`to` may be `24:00`). An overnight window is two entries. |
 | `windows.blackouts` | no departures from `from` to `to`, local `YYYY-MM-DDTHH:MM` |
 | `tests`, `post_deploy` | commands as lists of words; never run through a shell |
+| `env` | optional: the [environment](#the-environment) the repo's commands and git hooks need |
 | `ci.required` | the check names that must be green on a car |
 | `deploy.command` | the deploy command, as a list of words |
 | `deploy.verify` | `https://` URLs checked after a deploy |
@@ -98,6 +99,34 @@ default branch, never from a working tree, so a car can't change the rules it is
 | `ci.timeout_minutes` | optional, 1 to 240 (default 60): the wait for a release PR's required checks |
 | `trains.review` | optional (default true): review each train with rex-pair before it departs |
 | `trains.bump_after_failed` | optional, 1 to 5 (default 2): failed trains (train CI) before a car is bumped |
+
+### The environment
+
+A conductor session may not have the tools on `PATH` that the repo's tests, deploy or git hooks
+need. Name them:
+
+```json
+"env": {
+  "path_prepend": ["~/.asdf/shims", "~/.asdf/bin"],
+  "set": {"ANDROID_HOME": "~/Library/Android/sdk"}
+}
+```
+
+- `path_prepend` is a list of folders put first on `PATH`, in this order. Each starts with `/` or
+  `~/`. Prefer a version manager's shims to a folder with a version in its name, so the version
+  still comes only from `.tool-versions`. Shims need the version manager itself on `PATH` too.
+- `set` is names and values, one line each. A leading `~` is the home folder.
+- `train assemble` and `train depart` use it for everything they run in the release folder:
+  `tests`, `deploy.command`, `deploy.rollback`, `post_deploy`, and git with its hooks and filters.
+  A train keeps the settings it was assembled with, also for its revert. hopper itself doesn't
+  use it, nor does `train worktree`, which reads no settings.
+- **No secrets.** The file is committed, and may be public. Names that end in `_KEY` or `_TOKEN`,
+  or contain `SECRET`, `PASSWORD`, `PASSWD` or `CREDENTIAL`, are refused. Keep secrets where the
+  commands can read them themselves.
+- `PATH` (use `path_prepend`), `HOME`, `HOPPER_*`, `GH_*`, `GIT_*`, `XDG_*`, `LD_*`, `DYLD_*` and
+  the shell's own names are refused too.
+- The folders are those of the machine that runs the trains. There is no setting for a second
+  machine.
 
 `{sha}` is the only placeholder. The guard blocks a command with a placeholder by its words
 before the placeholder, without trailing flags: `gh workflow run deploy.yml -R o/app -f
@@ -373,6 +402,7 @@ While it runs, conductors leave the pushes to it.
 | `claimed` | `hopper claim` and `hopper lane next --claim`, with the lane's name (not pushed) |
 | `queued` | `hopper add`, `set`, `move`, and `queue add`, `rm` and `clear`: what changed (not pushed) |
 | `started` | `hopper train start` (not pushed) |
+| `push-refused` | `train depart`, when a train's revert couldn't be pushed from its session, so it wasn't merged; once until a check passes, and again when an origin that couldn't be reached turns into a refusal |
 | `stopped` | `hopper train stop`, and depart when a train fails after deploying |
 | `merging` | `train depart`, just before it merges: don't merge by hand until the train ships |
 | `assembled`, `shipped`, `bumped`, `abandoned`, `reverted`, `revert-failed`, `post-deploy-failed` | `train assemble`, `train depart`, `train bump` |
@@ -433,6 +463,11 @@ On a Mac, an assembled and reviewed train also **waits** while the Mac could sle
 deploy: on battery power, or with its lid closed and no display connected. The reason says what
 to do; look again in 5 minutes.
 
+After a [push check](#hopper-train-depart) that failed, an open train is **stopped** in the
+session where it was refused (in any session after three refusals in a row), so a slow hook isn't
+run in a loop. In a new session, `train next` says `depart` and the check runs again. When origin
+couldn't be reached, the train **waits** 10 minutes first.
+
 A `wait` carries `until`, the epoch time to look again (the next window opening, the timer,
 or local midnight's first opening when the budget is spent).
 
@@ -477,7 +512,9 @@ can't see it there. A clone also can't break when the main checkout prunes objec
 - **Settings.** These come from the checkout's local git config, as a worktree would have them: URL
   rewrites, `core.sshCommand`, the commit identity and signing, line-ending and ignore settings,
   and `.git/info/exclude`. They are copied once, when the clone is made. Credential settings and
-  hooks are not copied: set them globally if the release folder needs them.
+  hooks are not copied: set them globally if the release folder needs them, or let the repo's
+  `tests` install its hooks there, as husky and lefthook do. Hopper's pushes, the push check's
+  too, run the hooks git finds for the release folder: global ones, or those installed there.
 - **Reuse.** It must be clean. A broken one (a missing object, a damaged `.git`) is renamed to
   `<checkout>-train.broken-<time>` and made again; with a train open, hopper stops and says to
   abandon the train first.
@@ -497,7 +534,15 @@ release folder it will use.
 
 1. **gate**: `train check` must pass, every car must still be ready at the same head, and
    today's budget not spent. A refused gate leaves the train open for later; a car that
-   changed abandons it (its PR is closed; the cars return to the pool);
+   changed abandons it (its PR is closed; the cars return to the pool).
+
+   Then the **push check**: could this train be reverted from this session? depart makes the
+   revert commit on a temporary branch in the release folder (so signing and commit hooks are
+   tried) and does a `git push --dry-run` there, which runs the `pre-push` hook and connects to
+   origin. The hook sees the train's own files as changed. If the check fails, depart exits 1 with the
+   last lines, nothing is merged and the train stays open. It runs once per train and session:
+   only another environment, or an earlier failure, makes it run again. If the fix is a change
+   to the settings, abandon the train and assemble a new one;
 2. **review** (with `trains.review`): the train's rex-pair records must show plan SHIP and a
    clean diff audit SHIP of the release head that covers the whole branch;
 3. **ci**: the release PR's required checks green. A failure abandons the train and counts
