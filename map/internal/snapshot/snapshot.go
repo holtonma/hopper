@@ -14,7 +14,7 @@ import (
 const (
 	keep   = 5 * time.Second
 	gap    = 2 * time.Second // between refreshes, when events ask for them
-	format = 1               // the version of hopper map --json this server knows
+	format = 2               // the version of hopper map --json this server knows
 )
 
 // Cache serves the newest snapshot.

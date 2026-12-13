@@ -83,9 +83,32 @@ svg .desk-note { fill: #c8ced6; }
 .funnel, .pill, .car { fill: var(--line); stroke: var(--ground); }
 .car.ready { fill: #fff; stroke: var(--line); stroke-width: 2.5; }
 .car.parked { fill: var(--rule); stroke: var(--muted); stroke-dasharray: 3 2; }
+/* Only what hopper works on now moves: the track towards its station, and a ring around that. */
+.flow, .pulse { pointer-events: none; }
+/* Wider than the cars, which stand on this stretch and would hide it. */
+.flow { fill: none; stroke: var(--line); stroke-width: 28; stroke-dasharray: 3 9; animation: flow 0.8s linear infinite; }
+@keyframes flow { to { stroke-dashoffset: -12; } }
+.pulse { fill: none; stroke: var(--line); stroke-width: 4; transform-box: fill-box; transform-origin: center; animation: pulse 1.6s ease-out infinite; }
+@keyframes pulse { from { transform: scale(0.8); opacity: 1; } to { transform: scale(2.2); opacity: 0; } }
 .bump { animation: fade 6s forwards; }
 .bump path { fill: none; stroke: var(--stop); stroke-width: 3; stroke-dasharray: 7 6; }
 @keyframes fade { 60% { opacity: 1; } to { opacity: 0; } }
+
+#tip {
+  position: fixed;
+  z-index: 1;
+  width: max-content; /* else it is squeezed at the right edge */
+  max-width: min(26rem, calc(100vw - 16px));
+  border: 1px solid var(--muted);
+  border-radius: 8px;
+  padding: 0.4rem 0.7rem;
+  background: var(--ground);
+  box-shadow: 0 2px 10px rgb(0 0 0 / 0.25);
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+#tip[hidden] { display: none; }
+#tip > * { display: block; }
 
 #tabs { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 #tabs button {
@@ -118,4 +141,4 @@ footer { margin-top: 2rem; border-top: 1px solid var(--rule); padding-top: 0.75r
   #lists { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 560px) { #card { grid-template-columns: minmax(0, 1fr); } }
-@media (prefers-reduced-motion: reduce) { .bump, #events .new { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .bump, .flow, .pulse, #events .new { animation: none; } }
