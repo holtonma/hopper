@@ -4,6 +4,12 @@
 
 ### Added
 
+- Trains notice that the default branch moved before the review, not at departure (#75):
+  - `train assemble` looks again after its tests. New commits are merged into the release branch and
+    tested, at most twice; a car that was merged by hand meanwhile is dropped.
+  - `train next` says `assemble` as soon as an open train is out of date, and `assemble` replaces it.
+  - When the tests fail on the default branch without any car, no car is bumped. `train next` waits
+    until the branch moves or the ready cars change.
 - `hopper map` says what each car is, and shows what is moving (#111):
   - A car's tooltip opens at once, by pointer or keyboard, with the PR's title, its numbers and its state
     in words. The selected repo's card lists its travelling, ready and parked cars with their titles.

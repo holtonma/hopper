@@ -64,7 +64,10 @@ new events (below), then run `train next` again.
 - **`assemble`**: `hopper train assemble OWNER/REPO`. It prints JSON: the train, its release
   PR, `cars`, `bumped` (conflicts, failing tests), `left_out` (cars that conflict with one
   in this train; they wait for a later one), and `ci_failed` and `conflicts` (cars sent back
-  because their CI failed or they conflict with the default branch). Exit 3 means no train was made; go on.
+  because their CI failed or they conflict with the default branch). With an open train that is out
+  of date (the default branch moved), it abandons that one and builds a new one. Exit 3 means no
+  train was made: no car was ready or left, the default branch kept moving, its settings changed, or it
+  fails its own tests. Go on; `train next` knows what to do.
 - **`review`**: review the train with rex-pair, using `review_id` and `plan` from the JSON,
   the same way as any plan review (the rex-pair rule's loop: `next`, `review --start` for
   round 1, `wait`, read the review).

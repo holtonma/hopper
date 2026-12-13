@@ -1609,7 +1609,7 @@ EOF
   assemble
   assert_success
   assert_equal "$(jq -c '[.cars, (.bumped | map(.pr))]' <<<"$output")" '[["o/app#301","o/app#304"],["o/app#302"]]'
-  assert_equal "$(paste -sd, - <"$HOME/tried")" 'car-a+car-b,car-a,car-a+car-d'
+  assert_equal "$(paste -sd, - <"$HOME/tried")" 'car-a+car-b,,car-a,car-a+car-d' # the second is main without any car
 }
 
 @test "assemble: a bad first car doesn't get the cars that would fill the train bumped (#29)" {
@@ -3637,7 +3637,7 @@ busy_records() { find "$STATE/o/app" -name 'busy.*'; }
   cars_ab
   car 304 4 car-d "$HEAD_car_d" d.txt
   busy_spy
-  # car-b and car-d both fail. So: a+b, a, a+d, and then a again without a run.
+  # car-b and car-d both fail. So: a+b, main alone (once), a, a+d, and then a again without a run.
   SETTINGS="$(jq -c '.trains.cars_per_train = 2
     | .tests = [["spy"], ["grep", "-qx", "b", "b.txt"], ["test", "!", "-e", "d.txt"]]' <<<"$SETTINGS")"
   settings '.'
@@ -3646,6 +3646,7 @@ busy_records() { find "$STATE/o/app" -name 'busy.*'; }
   assert_success
   assert_equal "$(jq -c .cars <<<"$output")" '["o/app#301"]'
   assert_equal "$(cat "$HOME/records")" 'assemble 301+302
+assemble 
 assemble 301
 assemble 301+304
 assemble '
@@ -3653,6 +3654,8 @@ assemble '
   id="$(train_id)"
   assert_equal "$(busy_events)" "busy|$id|false|train $id: assembling
 busy|$id|false|train $id: testing o/app#301, o/app#302
+busy|$id|false|train $id: assembling
+busy|$id|false|train $id: testing main without cars
 busy|$id|false|train $id: assembling
 busy|$id|false|train $id: testing o/app#301
 busy|$id|false|train $id: assembling
@@ -3737,4 +3740,344 @@ EOF
   [[ "$stderr" == *"$id"* ]] || fail "$stderr"
   assert_equal "$(cat "$rec")" "$before"
   assert_equal "$(busy_records)" "$rec"
+}
+
+# ---- the default branch moves while a train is made (#75) ----------------------------------
+
+# The train's tests become a script: each run logs its cars and whether new.txt is there, then runs
+# BODY, where $N is the number of the run. It can use main_gets.
+tests_run() { # BODY
+  export -f main_gets
+  {
+    cat <<'EOF'
+#!/bin/bash
+echo "$(cat a.txt b.txt d.txt 2>/dev/null | grep -o 'car-.' | paste -sd+ -)$([ ! -f new.txt ] || echo " $(cat new.txt)")" >>"$HOME/tried"
+N="$(grep -c '' "$HOME/tried")"
+EOF
+    printf '%s\n' "$1"
+  } >"$HOME/bin/try"
+  chmod +x "$HOME/bin/try"
+  SETTINGS="$(jq -c '.tests = [["try"]]' <<<"$SETTINGS")"
+  settings '.'
+}
+tried() { paste -sd, - <"$HOME/tried"; }
+origin_main() { git -C "$HOME/origin.git" rev-parse main; }
+
+# Nothing is left of an assembly that made no train.
+no_train_left() {
+  assert_equal "$(find "$STATE/o/app/runs" -mindepth 1 2>/dev/null)" ''
+  assert_equal "$(git -C "$HOME/origin.git" for-each-ref --format='%(refname)' refs/heads/release)" ''
+  assert_equal "$(git -C "$HOME/git/app-train" for-each-ref --format='%(refname)' refs/heads/release)" ''
+  [ ! -f "$HOME/prs/900" ] || fail "a release PR was opened"
+}
+
+@test "moved: main moves once during the tests; it is merged in, tested, recorded, and the train ships (#75)" {
+  cars_ab
+  SETTINGS="$(jq -c '.trains.review = true' <<<"$SETTINGS")"
+  tests_run '[ "$N" -gt 1 ] || main_gets new.txt one'
+  assemble
+  assert_success
+  [[ "$stderr" == *"main moved to $(origin_main | cut -c1-7) while the train was tested"* ]] || fail "$stderr"
+  assert_equal "$(tried)" 'car-a+car-b,car-a+car-b one'
+  assert_equal "$(jq -r .base <<<"$output")" "$(origin_main)"
+  assert_equal "$(state | jq -r .base)" "$(origin_main)"
+  git -C "$HOME/origin.git" merge-base --is-ancestor "$(origin_main)" "$(state | jq -r .release.head)"
+  assert_equal "$(grep -c '^arg=--base$' "$MOCK_GH_LOG")" 1
+  grep -q 'the release branch also merges main itself' "$(state | jq -r .plan)"
+  edit_state '.review_id = null'
+  depart
+  assert_success
+  assert_equal "$(kinds)" assembled,merging,shipped
+}
+
+@test "moved: main moves twice; the train is on the last commit (#75)" {
+  cars_ab
+  tests_run '[ "$N" -gt 2 ] || main_gets new.txt "$N"'
+  assemble
+  assert_success
+  assert_equal "$(tried)" 'car-a+car-b,car-a+car-b 1,car-a+car-b 2'
+  assert_equal "$(state | jq -r .base)" "$(origin_main)"
+}
+
+@test "moved: main keeps moving; after two tries there is no train, and the next assemble works (#75)" {
+  cars_ab
+  tests_run '[ "$N" -gt 3 ] || main_gets new.txt "$N"'
+  assemble
+  assert_failure 3
+  [[ "$stderr" == *"no train for o/app: main kept moving while the train was tested; run hopper train assemble o/app again."* ]] || fail "$stderr"
+  no_train_left
+  assert_equal "$(kinds)" abandoned
+  assemble
+  assert_success
+  assert_equal "$(state | jq -r .base)" "$(origin_main)"
+}
+
+@test "moved: new commits that conflict with a car bump that car; the rest goes on the new base (#75)" {
+  cars_ab
+  tests_run '[ "$N" -gt 1 ] || main_gets a.txt "a from main"'
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, (.bumped | map(.pr))]' <<<"$output")" '[["o/app#302"],["o/app#301"]]'
+  [[ "$(jq -r '.bumped[0].reason' <<<"$output")" == *"conflicts with the default branch in a.txt"* ]] || fail "$output"
+  assert_equal "$(tried)" 'car-a+car-b,car-b'
+  assert_equal "$(state | jq -r .base)" "$(origin_main)"
+}
+
+@test "moved: a car that fails the tests only with the new commits is bumped; the rest passes (#75)" {
+  cars_ab
+  tests_run '[ "$N" -gt 1 ] || main_gets new.txt one
+[ ! -f new.txt ] || ! grep -q car-b b.txt'
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, (.bumped | map(.pr))]' <<<"$output")" '[["o/app#301"],["o/app#302"]]'
+  assert_equal "$(tried)" 'car-a+car-b,car-a+car-b one, one,car-a one'
+}
+
+@test "moved: a force-pushed main is built on and tested again, though the same cars fit (#75)" {
+  cars_ab
+  main_gets old.txt old >/dev/null
+  tests_run '[ "$N" -gt 1 ] || {
+  git -C "$HOME/merger" reset -q --hard HEAD^ && echo forced >"$HOME/merger/new.txt"
+  git -C "$HOME/merger" add -A && git -C "$HOME/merger" commit -q -m forced
+  git -C "$HOME/merger" push -q -f origin main
+}'
+  assemble
+  assert_success
+  assert_equal "$(tried)" 'car-a+car-b,car-a+car-b forced'
+  assert_equal "$(state | jq -r .base)" "$(origin_main)"
+  run git -C "$HOME/origin.git" cat-file -e "$(state | jq -r .release.head):old.txt"
+  assert_failure
+}
+
+@test "moved: a tracked file that the tests changed isn't taken for a conflict (#75)" {
+  car 302 2 car-b "$HEAD_car_b" b.txt
+  tests_run '[ "$N" -gt 1 ] || main_gets a.txt "a from main" >/dev/null
+echo changed >>a.txt'
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, .bumped]' <<<"$output")" '[["o/app#302"],[]]'
+  assert_equal "$(tried)" 'car-b,car-b'
+  assert_equal "$(git -C "$HOME/origin.git" show "$(state | jq -r .release.head):a.txt")" 'a from main'
+}
+
+@test "moved: a fetch by the tests doesn't hide that main moved (#75)" {
+  cars_ab
+  tests_run '[ "$N" -gt 1 ] || { main_gets new.txt one && git fetch -q origin; }'
+  assemble
+  assert_success
+  assert_equal "$(tried)" 'car-a+car-b,car-a+car-b one'
+  assert_equal "$(state | jq -r .base)" "$(origin_main)"
+}
+
+@test "broken main: new commits that fail the tests alone bump nobody; next waits until main moves (#75)" {
+  cars_ab
+  tests_run '[ "$N" -gt 1 ] || main_gets new.txt broken
+! grep -qs broken new.txt'
+  assemble
+  assert_failure 3
+  [[ "$stderr" == *"the tests fail on main at $(origin_main | cut -c1-7) without any car"* ]] || fail "$stderr"
+  assert_equal "$(tried)" 'car-a+car-b,car-a+car-b broken, broken'
+  no_train_left
+  next_action
+  [[ "$NA" == "wait|the tests fail on main at $(origin_main | cut -c1-7)"* ]] || fail "$NA"
+  [ "$(jq -r .until <<<"$output")" -ge $((ASKED + 1800)) ]
+  # By hand it can be tried again, and still bumps nobody.
+  assemble
+  assert_failure 3
+  assert_equal "$(kinds)" abandoned,abandoned
+  # A branch that can't be read ends no wait.
+  mv "$MOCK_GH_DIR/HopperBranchHead.sh" "$HOME/head.sh"
+  printf 'exit 1\n' >"$MOCK_GH_DIR/HopperBranchHead.sh"
+  next_action
+  [[ "$NA" == wait* ]] || fail "$NA"
+  mv "$HOME/head.sh" "$MOCK_GH_DIR/HopperBranchHead.sh"
+  main_gets new.txt fixed
+  next_action
+  [[ "$NA" == assemble* ]] || fail "$NA"
+  assemble
+  assert_success
+  [ ! -e "$STATE/o/app/broken-base" ]
+}
+
+@test "broken main: broken from the start, a ready car with the fix ends the wait (#75)" {
+  cars_ab
+  main_gets new.txt broken
+  tests_run '! grep -qs broken new.txt || [ -f d.txt ]'
+  assemble
+  assert_failure 3
+  assert_equal "$(tried)" 'car-a+car-b broken, broken'
+  no_train_left
+  next_action
+  [[ "$NA" == wait* ]] || fail "$NA"
+  car 304 4 car-d "$HEAD_car_d" d.txt
+  next_action
+  [[ "$NA" == assemble* ]] || fail "$NA"
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, .bumped]' <<<"$output")" '[["o/app#301","o/app#302","o/app#304"],[]]'
+  assert_equal "$(kinds)" abandoned,assembled
+}
+
+@test "broken main: a damaged record of it counts as none (#75)" {
+  cars_ab
+  printf '{"sha": \n' >"$STATE/o/app/broken-base"
+  next_action
+  [[ "$NA" == assemble* ]] || fail "$NA"
+}
+
+@test "moved: a car merged by hand meanwhile is dropped, not bumped (#75)" {
+  cars_ab
+  tests_run '[ "$N" -gt 1 ] || {
+  main_gets new.txt one && git -C "$HOME/merger" merge -q --no-ff -m "Merge car-a" origin/car-a &&
+    git -C "$HOME/merger" push -q origin main
+}'
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, .bumped]' <<<"$output")" '[["o/app#302"],[]]'
+  [[ "$stderr" == *"o/app#301 is merged into main already"* ]] || fail "$stderr"
+  assert_equal "$(kinds)" assembled
+}
+
+@test "moved: so is one merged with a squash; with no car left there is no train (#75)" {
+  cars_ab
+  tests_run '[ "$N" -gt 1 ] || {
+  main_gets a.txt "a, squashed"
+  echo car-a >"$HOME/prs/301" && git -C "$HOME/origin.git" rev-parse main >"$HOME/prs/301.merged"
+}'
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, .bumped]' <<<"$output")" '[["o/app#302"],[]]'
+  "$HOPPER" train abandon o/app "$(train_id)"
+  rm -rf "$HOME/prs/301"* "$HOME/prs/900" "$HOME/tried" "$STATE/o/app/runs"
+  git -C "$HOME/origin.git" for-each-ref --format='%(refname)' refs/heads/release | xargs -n 1 git -C "$HOME/origin.git" update-ref -d
+  CARS='[]'
+  car 302 2 car-b "$HEAD_car_b" b.txt
+  tests_run '[ "$N" -gt 1 ] || {
+  main_gets b.txt "b, squashed"
+  echo car-b >"$HOME/prs/302" && git -C "$HOME/origin.git" rev-parse main >"$HOME/prs/302.merged"
+}'
+  assemble
+  assert_failure 3
+  [[ "$stderr" == *"no car is left; merged into main by hand meanwhile: o/app#302"* ]] || fail "$stderr"
+  no_train_left
+}
+
+# The settings file as GitHub has it at a commit: what AT prints, and the usual one on main.
+settings_at() { # AT
+  cp "$MOCK_GH_DIR/api-rest.sh" "$HOME/rest.sh"
+  {
+    printf 'case "$*" in *actions/runs* | *ref=main*) exec bash "$HOME/rest.sh" "$@" ;; esac\n'
+    printf '%s\n' "$1"
+  } >"$MOCK_GH_DIR/api-rest.sh"
+}
+
+@test "moved: settings that changed or went away meanwhile stop the assembly (#75)" {
+  cars_ab
+  tests_run 'main_gets new.txt "after $(git -C "$HOME/origin.git" rev-parse main)"' # it moves every time
+  local at why="no train for o/app: .hopper/conductor.json changed on main meanwhile"
+  # Between the gate and the first fetch; during the tests; deleted during the tests.
+  for at in 'jq ".tests = [[\"false\"]]" "$MOCK_GH_DIR/api-rest.out"' \
+    'if [ -f "$HOME/tried" ]; then jq ".tests = [[\"false\"]]" "$MOCK_GH_DIR/api-rest.out"; else cat "$MOCK_GH_DIR/api-rest.out"; fi' \
+    'if [ -f "$HOME/tried" ]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; else cat "$MOCK_GH_DIR/api-rest.out"; fi'; do
+    rm -f "$HOME/tried"
+    settings_at "$at"
+    assemble
+    assert_failure 3
+    [[ "$stderr" == *"$why"* ]] || fail "$at: $stderr"
+    no_train_left
+    mv "$HOME/rest.sh" "$MOCK_GH_DIR/api-rest.sh"
+  done
+}
+
+@test "out of date: next says assemble for an open train, reviewed or not; assemble replaces it (#75)" {
+  cars_ab
+  SETTINGS="$(jq -c '.trains.review = true' <<<"$SETTINGS")"
+  settings '.'
+  assemble
+  assert_success
+  local first
+  first="$(train_id)"
+  next_action
+  [[ "$NA" == review* ]] || fail "$NA"
+  main_gets new.txt one
+  next_action
+  [[ "$NA" == "assemble|train $first is out of date: main moved"* ]] || fail "$NA"
+  assert_equal "$(jq -r .train <<<"$output")" "$first"
+  edit_state '.review_id = null' # as if reviewed
+  next_action
+  [[ "$NA" == assemble* ]] || fail "$NA"
+  # With the window closed, assemble would be refused, and changes nothing.
+  settings '.windows.blackouts = [{from: "2000-01-01T00:00", to: "2100-01-01T00:00"}]'
+  next_action
+  [[ "$NA" == "wait|train $first is out of date"* ]] || fail "$NA"
+  assemble
+  assert_failure 1
+  assert_equal "$(state | jq -r .status)" open
+  settings '.'
+  assemble
+  assert_success
+  [[ "$stderr" == *"train $first was out of date"* ]] || fail "$stderr"
+  assert_equal "$(jq -r .status "$STATE/o/app/runs/$first/state.json")" abandoned
+  [ "$(train_id)" != "$first" ]
+  assert_equal "$(state | jq -r '"\(.status) \(.base)"')" "open $(origin_main)"
+  assert_equal "$(kinds)" assembled,abandoned,assembled
+}
+
+@test "out of date: a train at merge, or a main that can't be read, changes nothing (#75)" {
+  cars_ab
+  assemble
+  assert_success
+  cp "$MOCK_GH_DIR/HopperBranchHead.sh" "$HOME/head.sh"
+  main_gets new.txt one
+  printf 'exit 1\n' >"$MOCK_GH_DIR/HopperBranchHead.sh"
+  next_action
+  [[ "$NA" == depart* ]] || fail "$NA"
+  assemble
+  assert_failure 1
+  [[ "$stderr" == *"is still open; depart or abandon it first"* ]] || fail "$stderr"
+  cp "$HOME/head.sh" "$MOCK_GH_DIR/HopperBranchHead.sh"
+  edit_state '.phase = "merge"'
+  next_action
+  [[ "$NA" == depart* ]] || fail "$NA"
+  assemble
+  assert_failure 1
+  assert_equal "$(state | jq -r .status)" open
+}
+
+@test "out of date: with no ready car the train is still abandoned, so next doesn't loop (#75)" {
+  cars_ab
+  assemble
+  assert_success
+  main_gets new.txt one
+  edit_car 301 '.isDraft = true'
+  edit_car 302 '.isDraft = true'
+  next_action
+  [[ "$NA" == assemble* ]] || fail "$NA"
+  assemble
+  assert_failure 3
+  assert_equal "$(state | jq -r .status)" abandoned
+  next_action
+  [[ "$NA" == wait* ]] || fail "$NA"
+}
+
+@test "out of date: a train that a live depart works on is left alone; a dead one's record doesn't count (#75)" {
+  cars_ab
+  assemble
+  assert_success
+  local id rec="$STATE/o/app/busy.$$.json"
+  id="$(train_id)"
+  main_gets new.txt one
+  jq -nc --argjson pid "$$" --arg s "$(LC_ALL=C TZ=UTC ps -o lstart= -p $$ | tr -s ' ')" --arg id "$id" \
+    '{train: $id, doing: "depart", since: "2026-12-13T10:00:00Z", testing: [], pid: $pid, started: $s}' >"$rec"
+  next_action
+  [[ "$NA" == "wait|train $id waits: a depart is still working on it" ]] || fail "$NA"
+  assemble
+  assert_failure 1
+  [[ "$stderr" == *"hopper train depart is still working on train $id"* ]] || fail "$stderr"
+  assert_equal "$(state | jq -r .status)" open
+  jq -c '.started = "another time"' "$rec" >"$rec.x" && mv "$rec.x" "$rec"
+  next_action
+  [[ "$NA" == assemble* ]] || fail "$NA"
+  assemble
+  assert_success
 }

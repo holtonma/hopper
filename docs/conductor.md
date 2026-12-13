@@ -509,9 +509,13 @@ One action, decided in this order:
    whatever else is true, so a revert is never left half done. Only a merge-only train whose checks
    proved nothing is **stopped** instead, until the owner starts departures again;
 2. **stopped** when the repo is stopped, disabled or its settings are invalid;
-3. for an open train that hasn't merged: **review** until rex-pair has reviewed it, then
+3. for an open train that hasn't merged: **wait** while a `train depart` is still working on it.
+   When the default branch has moved since it was assembled, the train could never merge, so
+   **assemble** (which replaces it), or **wait** while the window is closed or the budget is spent.
+   Else **review** until rex-pair has reviewed it, then
    **depart** when the window is open and today's budget isn't spent, else **wait**;
-4. with no open train: **wait** while the window is closed or the budget is spent;
+4. with no open train: **wait** while the window is closed or the budget is spent, and while the
+   default branch [fails its own tests](#when-the-default-branch-moves-or-is-broken);
    **assemble** when `cars_per_train` cars are ready, or at least one is and `every_hours`
    has passed since the last train (or none left today), or a car must go back to its lane
    (below); **done** when nothing is ready and
@@ -553,14 +557,35 @@ Then it goes through the ready cars in `train check`'s order (`--skip N,N` left 
    in this train is **left out** (`left_out` in the output): it stays In review, since
    merging the default branch in couldn't help yet. Once this train has shipped, it rides
    the next one or, if it now conflicts with the default branch, is bumped;
-2. runs `tests`. If they fail, the last car merged is bumped. The rest must pass on their own
-   before the train is filled again, so a new car isn't blamed for an older one's fault;
-3. pushes `release/<date>-<n>` and opens its PR, `Train <id>`;
-4. with `trains.review`, writes the train's plan for rex-pair:
+2. runs `tests`. If they fail, and they pass on the default branch without any car, the last car
+   merged is bumped. The rest must pass on their own before the train is filled again, so a new
+   car isn't blamed for an older one's fault;
+3. looks whether the default branch [moved](#when-the-default-branch-moves-or-is-broken) meanwhile;
+4. pushes `release/<date>-<n>` and opens its PR, `Train <id>`;
+5. with `trains.review`, writes the train's plan for rex-pair:
    `~/.claude/plans/train-<owner>-<repo>-<id>.md`, with review ID
    `train-<owner>-<repo>-<id>`. The plan round reviews the cars together (overlaps,
    behavior); then a diff audit of the release branch (`--base` the default branch commit
    it was built on) reviews the whole train.
+
+#### When the default branch moves, or is broken
+
+A train can merge only onto the commit it was tested on (its `base`).
+
+- **It moves during the tests.** assemble fetches it again before it opens the PR. New commits are
+  merged into the release branch, the tests run again, and they become the `base`. When they
+  conflict with a car, or the branch was force-pushed, the train is built again on them, and the car
+  that conflicts is bumped. A car that was merged by hand meanwhile is dropped, not bumped. This
+  happens at most twice; if the branch moves once more, no train is made (exit 3).
+- **Its settings changed.** When `.hopper/conductor.json` is another one at the new commit, no train
+  is made (exit 3): run assemble again, with the new settings.
+- **It moves once the train is assembled.** `train next` says `assemble`, and assemble abandons the
+  train (its PR is closed, its cars return to the pool) and builds a new one. An open train that is
+  up to date, or that a `train depart` is working on, is never replaced.
+- **It fails the tests without any car.** Then no car is to blame: none is bumped, and no train is made
+  (exit 3). `train next` says `wait` until the branch moves or the ready cars change, since a new
+  one may hold the fix. If the failure was a fluke, run `hopper train assemble` by hand. Do that
+  with `--skip`, too, when the car with the fix doesn't fit within `cars_per_train`.
 
 ### The release folder
 
@@ -609,7 +634,8 @@ release folder it will use.
 3. **ci**: the release PR's required checks green. A failure abandons the train and counts
    against each car; a car in `bump_after_failed` failed trains is bumped;
 4. **gate again**, right before merging, then **merge** with a merge commit, only if the
-   default branch hasn't moved and the release head is unchanged. GitHub marks each car's
+   default branch hasn't moved since assembly and the release head is unchanged. If it moved during
+   the review or CI, the train is abandoned; assemble a new one. GitHub marks each car's
    PR merged. A `merging` event goes out first: don't merge by hand until the train ships;
 5. **deploy** (`deploy.command` with `{sha}`, or wait for the `deploy.on_merge` run);
 6. **verify**: `version_url` shows the merge commit, or a newer commit of the default branch
