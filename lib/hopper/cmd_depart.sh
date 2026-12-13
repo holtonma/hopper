@@ -2806,7 +2806,8 @@ train_next_json() { # owner/repo
     decision wait "$why" "$until" "" "" | jq --argjson p "$pending" 'if $p == [] then . else . + {pending_ci: $p} end'
   }
   local broken
-  if [ "$ready" -ge 1 ] && broken="$(still_broken "$repo" "$GATE_DEF")"; then
+  # Cars to send back go first, whatever the branch does: one of them may hold its fix.
+  if [ "$ready" -ge 1 ] && [ "$back" -eq 0 ] && broken="$(still_broken "$repo" "$GATE_DEF")"; then
     wait_for "the tests fail on $GATE_DEF at ${broken:0:7} without any car; waiting for it to move or for another ready car" "$((now_s + 1800))"
   elif [ "$ready" -ge "$per" ]; then
     decision assemble "$ready cars ready" "" "" ""

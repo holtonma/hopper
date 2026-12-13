@@ -584,7 +584,7 @@ A train can merge only onto the commit it was tested on (its `base`).
   up to date, or that a `train depart` is working on, is never replaced.
 - **It fails the tests without any car.** Then no car is to blame: none is bumped, and no train is made
   (exit 3). `train next` says `wait` until the branch moves or the ready cars change, since a new
-  one may hold the fix. If the failure was a fluke, run `hopper train assemble` by hand. Do that
+  one may hold the fix. Cars that must go back to their lanes are still sent back. If the failure was a fluke, run `hopper train assemble` by hand. Do that
   with `--skip`, too, when the car with the fix doesn't fit within `cars_per_train`.
 
 ### The release folder

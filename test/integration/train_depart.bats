@@ -3918,6 +3918,26 @@ echo changed >>a.txt'
   assert_equal "$(kinds)" abandoned,assembled
 }
 
+@test "broken main: a car whose CI failed is still sent back to its lane, then next waits (#75)" {
+  cars_ab
+  main_gets new.txt broken
+  tests_run '! grep -qs broken new.txt'
+  assemble
+  assert_failure 3
+  car 304 4 car-d "$HEAD_car_d" d.txt
+  edit_car 304 '.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[0].conclusion = "FAILURE"'
+  next_action
+  [[ "$NA" == "assemble|1 car(s) failed CI"* ]] || fail "$NA"
+  assemble
+  assert_failure 3
+  assert_equal "$(events | jq -r 'select(.kind == "bumped") | .ref')" 'o/app#4'
+  # As GitHub and the board have it now.
+  with_project '[{"id": "I1", "ref": "o/app#1", "status": "In review"},
+    {"id": "I2", "ref": "o/app#2", "status": "In review"}, {"id": "I4", "ref": "o/app#4", "status": "Todo"}]'
+  next_action
+  [[ "$NA" == "wait|the tests fail on main at "* ]] || fail "$NA"
+}
+
 @test "broken main: a damaged record of it counts as none (#75)" {
   cars_ab
   printf '{"sha": \n' >"$STATE/o/app/broken-base"
