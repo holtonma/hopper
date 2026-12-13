@@ -59,6 +59,8 @@ fi
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/hopper-test.XXXXXX")" || die "can't make a temp folder."
 work="$(cd "$work" && pwd)" || exit 2 # macOS's TMPDIR ends in a slash
+workers=()
+counter=""
 
 clean_up() {
   rm -rf "$work" 2>/dev/null || {
@@ -68,9 +70,11 @@ clean_up() {
 }
 
 # Each worker leads its own process group, which also holds its tests and what they started.
+# The saved ones, because bash forgets a worker that ended, though its group may live on; and
+# jobs -p, for one that was started but not yet saved.
 signal_workers() { # SIGNAL; fails when nothing is left to signal
   local p any=1
-  for p in $(jobs -p); do
+  for p in $counter ${workers[@]+"${workers[@]}"} $(jobs -p); do
     if kill "-$1" -- "-$p" 2>/dev/null; then any=0; fi
   done
   return "$any"
@@ -165,7 +169,6 @@ SECONDS=0
 set -m # a process group for each
 "$bats" --count -r "$dir" </dev/null >"$work/counted" 2>&1 &
 counter=$!
-workers=()
 for ((i = 0; i < jobs; i++)); do
   worker </dev/null &
   workers+=("$!")
@@ -188,10 +191,10 @@ show_group() { # N
   } <"$work/group.$1"
   read -r status <"$work/exit.$1"
   # Number the tests through the whole run; bats starts every group at 1.
-  LC_ALL=C awk -v n="$ran" -v counts="$work/counts" -v failures="$work/failed" '
+  LC_ALL=C awk -v n="$ran" -v counts="$work/counts" -v failures="$work/failed.new" '
     /^1\.\.[0-9]+$/ { next }
     /^ok [0-9]+/ { ran++; sub(/^ok [0-9]+/, "ok " (n + ran)) }
-    /^not ok [0-9]+/ { ran++; bad++; sub(/^not ok [0-9]+/, "not ok " (n + ran)); print >failures ".new" }
+    /^not ok [0-9]+/ { ran++; bad++; sub(/^not ok [0-9]+/, "not ok " (n + ran)); print >failures }
     { print }
     END { print ran + 0, bad + 0 >counts }' "$work/out.$1"
   read -r group_ran group_failed <"$work/counts"

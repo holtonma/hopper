@@ -128,11 +128,11 @@ EOF
 
 # Starts the run with normal signals (bash starts background commands with INT ignored).
 # $! must be the run itself, hence become, not outside.
-stopped_by() { # SIGNAL EXIT-CODE
+stopped_by() { # SIGNAL EXIT-CODE [BODY: adds the process that must end to $RAN]
   local i runner rc=0 started
   for i in 1 2 3 4 5 6; do
     # shellcheck disable=SC2016 # for the sample to expand
-    sample a "long $i" 'sleep 300 & echo "$!" >>"$RAN"; wait'
+    sample a "long $i" "${3:-sleep 300 & echo \"\$!\" >>\"\$RAN\"; wait}"
   done
   sed -i.bak 's/^GROUP_SIZE=.*/GROUP_SIZE=1/' "$REPO/scripts/test"
   # shellcheck disable=SC2016 # perl's variables
@@ -163,10 +163,15 @@ stopped_by() { # SIGNAL EXIT-CODE
   stopped_by TERM 143
 }
 
+@test "Ctrl-C also ends what ignores TERM, after its worker is gone" {
+  # shellcheck disable=SC2016 # for the sample to expand
+  stopped_by INT 130 "bash -c 'trap \"\" TERM; echo \$\$ >>\"\$RAN\"; while :; do sleep 0.2; done'"
+}
+
 @test "make test: a failure shows its output, and JOBS and a quoted BATS_FLAGS work" {
   sample a 'two words' 'true'
   sample a 'other' 'echo "what went wrong"; false'
-  run outside make test
+  run outside make JOBS=2 test
   assert_failure
   assert_line '# what went wrong'
   assert_output --partial ' at a time'
