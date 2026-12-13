@@ -598,8 +598,8 @@ migrate_release_folder() { # CHECKOUT WT
     rm -rf "$tmp"
     die "couldn't move the release folder $wt to origin/$def; nothing in it changed. If git switch --no-overwrite-ignore --detach ${h:0:12} there names an ignored file, move that file away, then try again."
   fi
-  if ! git -C "$tmp/clone" update-ref --no-deref HEAD "$h" >/dev/null 2>&1 ||
-    ! git -C "$tmp/clone" read-tree "$h" >/dev/null 2>&1 ||
+  if ! train_git "$tmp/clone" update-ref --no-deref HEAD "$h" >/dev/null 2>&1 ||
+    ! train_git "$tmp/clone" read-tree "$h" >/dev/null 2>&1 ||
     ! dirty="$(in_train_env "$TRAIN_GIT" --git-dir="$tmp/clone/.git" --work-tree="$wt" status --porcelain 2>/dev/null)"; then
     rm -rf "$tmp"
     die "couldn't turn the worktree $wt into a clone; it is still a worktree. Try again."
@@ -631,7 +631,7 @@ release_folder_ok() { # WT
   [ "$(common_dir "$1")" = "$(cd -P "$1" && pwd -P)/.git" ] &&
     [ ! -e "$1/.git/objects/info/alternates" ] &&
     train_git "$1" status --porcelain >/dev/null 2>&1 &&
-    git -C "$1" fsck --connectivity-only --no-dangling >/dev/null 2>&1
+    train_git "$1" fsck --connectivity-only --no-dangling >/dev/null 2>&1
 }
 
 release_folder_clean() { # WT
@@ -1435,7 +1435,7 @@ CONFLICT_PATHS=""
 merge_car() { # DIR HEAD MESSAGE LOG
   CONFLICT_PATHS=""
   train_git "$1" merge -q --no-ff --no-edit -m "$3" "$2" >>"$4" 2>&1 && return 0
-  CONFLICT_PATHS="$(git -C "$1" diff --name-only --diff-filter=U 2>/dev/null | paste -sd, - | sed 's/,/, /g')"
+  CONFLICT_PATHS="$(train_git "$1" diff --name-only --diff-filter=U 2>/dev/null | paste -sd, - | sed 's/,/, /g')"
   train_git "$1" merge --abort >/dev/null 2>&1 || train_git "$1" reset -q --hard >/dev/null 2>&1
   return 1
 }
