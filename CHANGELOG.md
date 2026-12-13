@@ -165,6 +165,12 @@
 
 ### Fixed
 
+- A train's number is now above every train of that day on GitHub (release branches, and release PRs
+  in any state), not only those in this machine's records. So a repo's trains can move to another
+  machine, where the first train failed before, or reused another train's number. When another train
+  takes the number before the push, `hopper train assemble` takes the next one without running the
+  tests again, and it never pushes onto a release branch that exists. `docs/conductor.md` says how
+  to move (#113).
 - `hopper status REF needs-you --comment` wrote no `parked` event when the comment couldn't be posted,
   so the desk never told the owner about an item that had already left the queue (#32).
 - On Ubuntu 26.04, two lanes claiming at once could take the same item, and two event writers

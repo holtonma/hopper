@@ -437,6 +437,37 @@ gh_pr_create() { # owner/repo BASE HEAD TITLE BODY
   "$GH" pr create -R "$1" --base "$2" --head "$3" --title "$4" --body "$5"
 }
 
+Q_RELEASE_PRS='query HopperReleasePrs($owner: String!, $name: String!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(first: 100, after: $after, orderBy: {field: CREATED_AT, direction: DESC}) {
+      pageInfo { hasNextPage endCursor }
+      nodes { createdAt headRefName isCrossRepository }
+    }
+  }
+}'
+
+# The release branches that this repo's PRs since SINCE were opened from, one per line, whatever
+# became of the PR or the branch. A failure when GitHub didn't give the whole list. It isn't a
+# search, since GitHub's search runs behind.
+gh_release_branches() { # owner/repo SINCE (like 2026-12-13T00:00:00Z)
+  local page after="" next more
+  while :; do
+    more=()
+    [ -z "$after" ] || more=(-f after="$after")
+    page="$(gql "$Q_RELEASE_PRS" -f owner="${1%%/*}" -f name="${1#*/}" ${more[@]+"${more[@]}"} |
+      jq -ce '.data.repository.pullRequests | select(.nodes)')" || return 1
+    jq -r '.nodes[] | select(.isCrossRepository | not) | .headRefName | select(startswith("release/"))' <<<"$page" || return 1
+    case "$(jq -r --arg since "$2" 'if any(.nodes[]; .createdAt < $since) then false else .pageInfo.hasNextPage end' <<<"$page")" in
+      false) return 0 ;;
+      true) ;;
+      *) return 1 ;;
+    esac
+    next="$(jq -r '.pageInfo.endCursor // empty' <<<"$page")"
+    [ -n "$next" ] && [ "$next" != "$after" ] || return 1
+    after="$next"
+  done
+}
+
 # Merges a PR with a merge commit, only if its head is still SHA.
 gh_pr_merge() { # owner/repo NUMBER SHA
   "$GH" pr merge "$2" -R "$1" --merge --match-head-commit "$3"
