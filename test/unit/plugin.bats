@@ -108,3 +108,25 @@ enable_app() {
   # shellcheck disable=SC2016 # Markdown backticks, not expansions
   [[ "$telling" == *'`Train exclusion:`'* ]] || false
 }
+
+@test "skills: a review HOLD goes back to the car it is about, and stops the repo only when it is no car's (#137)" {
+  local review stop plan docs
+  # shellcheck disable=SC2016 # Markdown backticks, not expansions
+  review="$(sed -n '/^- \*\*`review`\*\*/,/^- \*\*`depart`\*\*/p' "$REPO_ROOT/plugin/skills/conductor/SKILL.md" | tr -s ' \n' ' ')"
+  [[ "$review" == *"**One car on the train**: every finding is that car's"*'Never stop the repo for it.'* ]] || false
+  # shellcheck disable=SC2016 # Markdown backticks, not expansions
+  [[ "$review" == *'`## Cars`'*'`## Files each car touches`'* ]] || false
+  [[ "$review" == *'One car touched **any** of them'*'the last of those in merge order'* ]] || false
+  [[ "$review" != *'HOLD that names no car'* ]] || false
+  # The only stop is the one for a finding that is no car's.
+  stop="${review#*"**Only if a finding is no car's**"}"
+  [ "$stop" != "$review" ] || false
+  [[ "$stop" == *'hopper train stop OWNER/REPO'* ]] || false
+  [[ "${review%%"**Only if a finding is no car's**"*}" != *'hopper train stop'* ]] || false
+  docs="$(tr -s ' \n' ' ' <"$REPO_ROOT/docs/conductor.md")"
+  [[ "$docs" != *'stops departures if it names none'* ]] || false
+  [[ "$docs" == *'With one car on the train, every finding is that car'* ]] || false
+  # The headings the skill reads are the ones the train's plan has.
+  plan="$(sed -n '/^train_plan()/,/^}/p' "$REPO_ROOT/lib/hopper/cmd_depart.sh")"
+  [[ "$plan" == *'"## Cars"'*'"## Files each car touches"'* ]] || false
+}
