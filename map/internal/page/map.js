@@ -417,7 +417,7 @@ function drawCard() {
       // Turning trains off doesn't end the one that is out.
       train || repo.enabled ? place : null, train ? list(train.cars, (car) => changedWords(repo.platform, car)) : null,
       repo.enabled ? [
-        p(`${ready.length} car${ready.length === 1 ? '' : 's'} at the platform`), list(ready),
+        p(`${ready.length} car${ready.length === 1 ? '' : 's'} at the platform`), list(ready, (car) => testedWords(repo, car, known)),
         open ? p(open.open ? 'Window open' : `Window closed${open.reason ? `: ${open.reason}` : ''}`, open.open ? 'go' : 'wait') : null,
         budget ? p(`${budget.today} of ${budget.per_day} trains today`) : null,
         ...(parked.length > 0 ? [p('Parked'), list(parked, (car) => car.reasons.join('; '))] : []),
@@ -542,9 +542,14 @@ function showFreshness() {
   $('light').classList.toggle('amber', why !== '');
 }
 
-// Once a second: the times at the stations, and whether anyone still knows what moves.
-function showTime() {
+// Draw again when that changed: after each answer, and when the last one gets old.
+function checkKnown() {
   if (last && isKnown() !== known) draw();
+}
+
+// Once a second.
+function showTime() {
+  checkKnown();
   for (const { el, say } of timed) {
     const words = say(Date.now());
     if (el.textContent !== words) el.textContent = words;
@@ -552,7 +557,7 @@ function showTime() {
 }
 
 const timing = { now: Date.now, later: (act, ms) => setTimeout(act, ms) };
-const snapshots = refresher({ ...timing, read: readSnapshot });
+const snapshots = refresher({ ...timing, read: readSnapshot, after: checkKnown });
 const log = followLog({ ...timing, getJSON, connect: (url) => new EventSource(url), onEvents: takeEvents, onBack: snapshots.soon });
 
 function visible() {

@@ -132,7 +132,8 @@ function followLog({ connect, getJSON, now, later, onEvents, onBack }) {
 }
 
 // Reads the snapshot once a minute and soon after events, one at a time, and never while hidden.
-function refresher({ read, now, later }) {
+// `after` is called when a read has ended, well or not, and `state` says which.
+function refresher({ read, now, later, after = () => {} }) {
   let shown = false;
   let busy = false;
   let again = false;
@@ -155,6 +156,7 @@ function refresher({ read, now, later }) {
       problem = String(err.message || err);
     }
     busy = false;
+    after();
     if (again) soon();
     again = false;
   };

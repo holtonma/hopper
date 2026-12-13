@@ -893,8 +893,8 @@ assert.match(ids.trains.textContent, /CI · 7 min$/); // the time goes on by its
 // The same repos, but stale: nobody knows.
 await pass(59);
 await reply('/snapshot.json', at(true, { stale: true, error: 'it broke' }));
+assert.deepEqual(moving(), [0, 0]); // at once, not at the next second
 await pass(1);
-assert.deepEqual(moving(), [0, 0]);
 assert.match(ids.trains.textContent, /CI · 8 min$/);
 assert.match(carOn(301)[0].attrs['aria-label'], /at CI$/);
 await pass(59);
@@ -905,11 +905,9 @@ assert.deepEqual(moving(), [1, 1]);
 await pass(59);
 asked.splice(asked.findIndex((a) => a.url === '/snapshot.json'), 1)[0].done({ ok: false, status: 502, json: async () => ({ error: 'no' }) });
 await settle();
-await pass(1);
 assert.deepEqual(moving(), [0, 0]);
-await pass(59);
+await pass(60);
 await reply('/snapshot.json', at(true));
-await pass(1);
 assert.deepEqual(moving(), [1, 1]);
 // No answer for too long.
 await pass(202);
@@ -929,6 +927,16 @@ assert.match(ids.card.textContent, /No train out, assembling 20261212-2 · 3 min
 assert.match(ids.departures.textContent, /20261212-2.*1assembling/);
 assert.match(carOn(302)[0].attrs['aria-label'], /ready, being tested for train 20261212-2$/);
 assert.match(carOn(303)[0].attrs['aria-label'], /ready, waiting for the next train$/);
+
+// The one under test can be behind the +N: the card says which it is.
+const ready = Array.from({ length: 7 }, (x, i) => car(301 + i));
+const lines = () => ids.card.all((el) => el.tag === 'li').map((el) => el.textContent);
+show(snap(null, { platform: { ...platform, ready }, assembling: { ...assembling, testing: [307] } }).repos);
+assert.equal(carOn(307).length, 0);
+assert.deepEqual(lines().slice(5), ['#306 Car 306', '#307 Car 307 · being tested for train 20261212-2']);
+last.snap.stale = true;
+draw();
+assert.equal(lines()[6], '#307 Car 307');
 JS
 }
 

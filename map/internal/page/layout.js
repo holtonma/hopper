@@ -151,10 +151,14 @@ function changedWords(platform, car) {
   return parked ? `no longer ready: ${parked.reasons.join('; ')}` : '';
 }
 
+// That a ready car's tests run now, with the train it is tried on; else nothing.
+const testedWords = ({ assembling }, car, known) => (known && assembling && assembling.testing.includes(car.pr) ? `being tested for train ${assembling.id}` : '');
+
 // What a car is and how it is doing, for its tooltip and its name for screen readers.
-function carWords({ repo, train, assembling, platform }, car, known) {
+function carWords(line, car, known) {
+  const { repo, train, platform } = line;
   const issue = car.item && !sameRepo(car.item, `${repo}#${car.pr}`) ? ` for issue ${shortRef(car.item, repo)}` : '';
-  let state = 'ready, waiting for the next train';
+  let state = `ready, ${testedWords(line, car, known) || 'waiting for the next train'}`;
   if (train && train.cars.some(({ pr }) => pr === car.pr)) {
     const { words } = stationOf(train.phase);
     const place = words === train.phase ? `on train ${train.id}: ${words}` : `on train ${train.id}, at ${words}`;
@@ -162,8 +166,6 @@ function carWords({ repo, train, assembling, platform }, car, known) {
     state = `${place}${known && !train.working ? ', waiting' : ''}${why && ` · ${why}`}`;
   } else if (car.reasons) {
     state = `parked: ${car.reasons.join('; ')}`;
-  } else if (known && assembling && assembling.testing.includes(car.pr)) {
-    state = `ready, being tested for train ${assembling.id}`;
   }
   return { title: car.title, detail: `PR #${car.pr}${issue} · ${state}` };
 }
