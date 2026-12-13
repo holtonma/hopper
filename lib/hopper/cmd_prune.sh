@@ -16,6 +16,7 @@ PRUNE_CWDS=""      # the folders that processes and registered panes are in, one
 PRUNE_CWDS_WHY=""  # why that list can't be trusted, or empty
 PRUNE_BOARD=""     # "", ok or bad
 PRUNE_FAILED=false # a worktree couldn't be put in the result
+PRUNE_SUMS=false   # whether to fingerprint the ignored files, which reads them all
 REASONS=()         # why the worktree being looked at stays
 
 keep() { REASONS+=("$1"); }
@@ -89,6 +90,8 @@ cmd_worktree_prune() {
   if [ "${#clones[@]}" -eq 0 ] && [ -n "$repo" ]; then
     nothing "no local checkout of $repo found under: $(config_roots | paste -sd, -)."
   fi
+  # Only a list to approve later, and a removal, compare fingerprints.
+  if [ "$json" = true ] || [ "$yes" = true ]; then PRUNE_SUMS=true; fi
   prune_in_use
   for i in ${clones[@]+"${clones[@]}"}; do prune_clone "$i" "$yes"; done
   PRUNE_ITEMS="$(jq -cs . <<<"$PRUNE_ITEMS")"
@@ -313,13 +316,20 @@ prune_local() { # I
   for other in "${paths[@]}"; do
     case "$other" in "$p"/* | "$real"/*) keep "another worktree is inside it: $other" ;; esac
   done
-  # A clone in an ignored folder can hold commits that are nowhere else.
-  if ! out="$(cd "$p" && find . \( -name node_modules -o -name .venv -o -path '*/vendor/bundle' \) -prune -o \
-    -name .git ! -path ./.git -print -prune 2>/dev/null)"; then
+  # A clone in an ignored folder, node_modules too, can hold commits that are nowhere else. A bare
+  # one has no .git, but a HEAD beside its objects and refs.
+  if ! (cd "$p" && find . -path ./.git -prune -o -name .git -print0 -prune -o -name HEAD -print0) >"$files" 2>/dev/null; then
     keep "can't look into all its folders"
-  elif [ -n "$out" ]; then
-    out="$(head -n 1 <<<"$out")"
-    keep "another git checkout is inside it: ${out#./}"
+  else
+    while IFS= read -r -d '' f; do
+      f="${f#./}"
+      if [ "${f##*/}" = HEAD ]; then
+        other="$p/$f"
+        [ -d "${other%/*}/objects" ] && [ -d "${other%/*}/refs" ] || continue
+      fi
+      keep "another git checkout is inside it: $f"
+      break
+    done <"$files"
   fi
 
   if [ -n "$PRUNE_CWDS_WHY" ]; then
@@ -340,27 +350,28 @@ prune_merged() { # I
     keep "can't tell the default branch; run git remote set-head origin --auto in $main"
     return 0
   fi
-  if git -C "$main" merge-base --is-ancestor "$head" "refs/remotes/origin/$def" 2>/dev/null; then
-    in_default=true
-    why="merged into $def"
-    return 0
-  fi
+  if git -C "$main" merge-base --is-ancestor "$head" "refs/remotes/origin/$def" 2>/dev/null; then in_default=true; fi
   if [ -z "$b" ]; then
-    keep "detached at a commit that isn't in origin/$def"
+    if [ "$in_default" = true ]; then why="merged into $def"; else keep "detached at a commit that isn't in origin/$def"; fi
     return 0
   fi
+  # First: a branch that is in origin/DEF can still have an open PR to another base.
   name="$b"
   if [ "$(git -C "$main" config --get "branch.$b.remote" 2>/dev/null)" = origin ]; then
     up="$(git -C "$main" config --get "branch.$b.merge" 2>/dev/null)" || up=""
     case "$up" in "refs/heads/$def") ;; refs/heads/?*) name="${up#refs/heads/}" ;; esac
   fi
   if ! prs="$(gh_branch_prs "$repo" "$name" 2>/dev/null)"; then
-    keep "GitHub can't say whether the PR of $name is merged"
+    keep "GitHub can't say whether $name has an open or a merged PR"
     return 0
   fi
   num="$(jq -r '[.[] | select(.state == "OPEN")][0].number // empty' <<<"$prs")"
   if [ -n "$num" ]; then
     keep "PR #$num is open"
+    return 0
+  fi
+  if [ "$in_default" = true ]; then
+    why="merged into $def"
     return 0
   fi
   if [ "$prs" = '[]' ]; then
@@ -379,26 +390,84 @@ prune_merged() { # I
   keep "it has commits that are in no merged or closed PR"
 }
 
-# Writes ignored.json (a list of {path, size}; it can be long) and sets ignored_sum: the ignored files that git worktree
-# remove would delete with the folder, without what a package manager or Python puts back.
+# The ignored files that git worktree remove would delete with the folder, without what a package
+# manager or Python puts back. Writes ignored.json (a list of {path, size}; it can be long), sets
+# ignored_sum, and keeps the worktree when one changed lately or they can't all be read.
 prune_ignored() { # PATH
   local f entries=() out
   printf '[]' >"$PRUNE_TMP/ignored.json"
   ignored_sum=""
-  pgit "$1" ls-files -o -i --exclude-standard --directory -z >"$PRUNE_TMP/ignored" 2>/dev/null || return 1
+  if ! pgit "$1" ls-files -o -i --exclude-standard --directory -z >"$PRUNE_TMP/ignored" 2>/dev/null; then
+    keep "can't list its ignored files"
+    return 0
+  fi
+  # A folder ends in /, so a file or a link with one of these names isn't left out.
   while IFS= read -r -d '' f; do
-    case "/${f%/}/" in
-      */node_modules/* | */.venv/* | */vendor/bundle/* | */__pycache__/* | */.DS_Store/*) ;;
+    case "/$f" in
+      */node_modules/* | */.venv/* | */vendor/bundle/* | */__pycache__/* | */.DS_Store) ;;
+      *$'\n'*)
+        keep "an ignored file has a line break in its name"
+        return 0
+        ;;
       *) entries+=("./$f") ;;
     esac
   done <"$PRUNE_TMP/ignored"
   [ "${#entries[@]}" -gt 0 ] || return 0
-  out="$(cd "$1" && printf '%s\0' "${entries[@]}" | xargs -0 du -sk 2>/dev/null)" || return 1
-  jq -Rnc '[inputs | capture("^(?<k>[0-9]+)\\s+(\\./)?(?<path>.*)$") | {path, size: (.k | tonumber * 1024)}]' <<<"$out" >"$PRUNE_TMP/ignored.json" || return 1
-  # Every file's name, size and time: a new file in a listed tmp/ is a change too.
-  ignored_sum="$(set -o pipefail && cd "$1" && printf '%s\0' "${entries[@]}" | LC_ALL=C xargs -0 sh -c '
-    find "$@" \( -name node_modules -o -name .venv -o -name __pycache__ -o -path "*/vendor/bundle" \) -prune \
-      -o ! -type d ! -name .DS_Store -exec ls -lnd {} +' sh 2>/dev/null | LC_ALL=C sort | cksum | tr ' ' '-')"
+  # Without the last /: BSD find would print ./vendor//bundle.
+  printf '%s\0' "${entries[@]%/}" >"$PRUNE_TMP/entries"
+  if ! prune_ignored_files "$1" "$PRUNE_TMP/idle" "" >"$PRUNE_TMP/fresh" 2>/dev/null; then
+    keep "can't look into all its ignored folders"
+    return 0
+  fi
+  if IFS= read -r -d '' f <"$PRUNE_TMP/fresh"; then
+    keep "an ignored file changed within --older-than: ${f#./}"
+    return 0
+  fi
+  if ! out="$(set -o pipefail && cd "$1" && printf '%s\0' "${entries[@]}" | xargs -0 du -sk 2>/dev/null)" ||
+    ! jq -Rnc '[inputs | capture("^(?<k>[0-9]+)\\s+(\\./)?(?<path>.*)$") | {path, size: (.k | tonumber * 1024)}]' \
+      <<<"$out" >"$PRUNE_TMP/ignored.json"; then
+    printf '[]' >"$PRUNE_TMP/ignored.json"
+    keep "can't list its ignored files"
+    return 0
+  fi
+  [ "$PRUNE_SUMS" = true ] || return 0
+  if ! ignored_sum="$(prune_sum "$1" 2>/dev/null)" || [ -z "$ignored_sum" ]; then
+    ignored_sum=""
+    keep "can't read all its ignored files"
+  fi
+}
+
+# What is in $PRUNE_TMP/entries, down to each file and each ending in a NUL: those changed after
+# MARK was, unless it is empty, that pass TESTS (words for find).
+prune_ignored_files() { # PATH MARK TESTS
+  # shellcheck disable=SC2016 # for the inner shell to expand
+  (cd "$1" && xargs -0 sh -c 'mark="$1" tests="$2"
+    shift 2
+    find "$@" -type d \( -name node_modules -o -name .venv -o -name __pycache__ -o -path "*/vendor/bundle" \) -prune \
+      -o ! -type d ! -name .DS_Store ${mark:+-newer "$mark"} $tests -print0' sh "$2" "$3" <"$PRUNE_TMP/entries")
+}
+
+# A fingerprint of those files: their paths, their contents and where links point. Lists go into it
+# as hashes, so no name can pass for something else. Fails when anything can't be read.
+prune_sum() { # PATH
+  (
+    set -o pipefail
+    export LC_ALL=C
+    list="$PRUNE_TMP/paths"
+    {
+      prune_ignored_files "$1" "" "-type f" | sort -z >"$list" && git hash-object --stdin <"$list" || exit 1
+      [ ! -s "$list" ] || (cd "$1" && xargs -0 git hash-object --no-filters -- <"$list") || exit 1
+      prune_ignored_files "$1" "" "-type l" | sort -z >"$list" && git hash-object --stdin <"$list" || exit 1
+      # The dot keeps a line break at the end of a target.
+      # shellcheck disable=SC2016 # for the inner shell to expand
+      (cd "$1" && xargs -0 sh -c 'for f do
+          t="$(readlink "$f" && printf .)" || exit 1
+          printf "%s\0" "$t"
+        done' sh <"$list") | git hash-object --stdin || exit 1
+      # Sockets and the like: they hold nothing, and reading one can wait forever.
+      prune_ignored_files "$1" "" "! -type f ! -type l" | sort -z | git hash-object --stdin || exit 1
+    } | git hash-object --stdin
+  )
 }
 
 # Look at worktree I, and remove it if it can go and YES is true.
@@ -410,9 +479,8 @@ prune_one() { # I
   prune_local "$1"
   [ "${#REASONS[@]}" -gt 0 ] || prune_merged "$1"
   if [ "${#REASONS[@]}" -eq 0 ]; then
-    if ! prune_ignored "$p"; then
-      keep "can't list its ignored files"
-    elif size="$(du -sk "$p" 2>/dev/null)"; then
+    prune_ignored "$p"
+    if size="$(du -sk "$p" 2>/dev/null)"; then
       size=$((${size%%[[:space:]]*} * 1024))
     else
       size=null
@@ -424,7 +492,8 @@ prune_one() { # I
       sum="$ignored_sum"
       prune_in_use
       prune_local "$1"
-      { prune_ignored "$p" && [ "$ignored_sum" = "$sum" ]; } || keep "its ignored files just changed"
+      prune_ignored "$p"
+      [ "${#REASONS[@]}" -gt 0 ] || [ "$ignored_sum" = "$sum" ] || keep "its ignored files just changed"
       prune_line "$repo" "$p" "$b" "$head" "$(prune_extra)" >/dev/null || keep "can't describe it"
     fi
     if [ "${#REASONS[@]}" -eq 0 ]; then

@@ -157,6 +157,16 @@ age_entry() { touch -t 202001010000 "$APP/.git/worktrees/$1/index"; } # ID
   kept work "GitHub can't say"
 }
 
+@test "kept: in main already, but with an open PR to another base, or GitHub failing; detached needs no PR" {
+  wt base
+  prs "$(pr 7 OPEN "$(head_of "$APP-base")")"
+  kept base "PR #7 is open"
+  answer_exit HopperBranchPrs 1
+  kept base "GitHub can't say"
+  git worktree add -q --detach "$APP-det" origin/main && old "$APP-det"
+  assert_equal "$(item "$APP-det" '[.removable, .why]')" '[true,"merged into main"]'
+}
+
 @test "kept: more PRs than GitHub listed" {
   wt work && commit "$APP-work" w.txt
   answer HopperBranchPrs "$(jq -nc --argjson n "$(pr 7 MERGED "$(head_of "$APP-work")")" \
@@ -216,6 +226,35 @@ age_entry() { touch -t 202001010000 "$APP/.git/worktrees/$1/index"; } # ID
   assert_output --partial "removable  $APP-fresh"
 }
 
+@test "kept: an ignored file changed recently, unless it can be put back" {
+  wt env && printf 'k\n' >"$APP-env/.env"
+  wt deep && mkdir "$APP-deep/tmp" && printf 'n\n' >"$APP-deep/tmp/old" && old "$APP-deep"
+  printf 'n\n' >"$APP-deep/tmp/new"
+  wt pack && mkdir -p "$APP-pack/node_modules/a" "$APP-pack/tmp/vendor/bundle"
+  printf 'n\n' >"$APP-pack/node_modules/a/x"
+  printf 'n\n' >"$APP-pack/tmp/vendor/bundle/x"
+  assert_equal "$(item "$APP-pack" .removable)" true
+  kept env "an ignored file changed within --older-than: .env"
+  kept deep "an ignored file changed within --older-than: tmp/new"
+}
+
+@test "an ignored file written between the first look and the removal keeps it" {
+  wt race
+  # The second lsof is the one just before the removal.
+  cat >>"$HOME/bin/lsof.late" <<'SH'
+#!/bin/bash
+[ ! -f "$HOME/looked" ] || printf 'k\n' >"$HOME/git/app-race/.env"
+: >"$HOME/looked"
+exec "$HOME/bin/lsof.first" "$@"
+SH
+  mv "$HOME/bin/lsof" "$HOME/bin/lsof.first"
+  mv "$HOME/bin/lsof.late" "$HOME/bin/lsof" && chmod +x "$HOME/bin/lsof"
+  prune --yes
+  assert_failure 3
+  assert_output --partial "an ignored file changed within --older-than: .env"
+  [ -f "$APP-race/.env" ]
+}
+
 @test "kept: a process or a registered pane is in it, or nobody can tell" {
   wt used
   mkdir -p "$APP-used/tmp" && printf '%s\n' "$APP-used/tmp" >"$HOME/cwds"
@@ -273,13 +312,33 @@ age_entry() { touch -t 202001010000 "$APP/.git/worktrees/$1/index"; } # ID
   kept b "o/app#2 is in review"
 }
 
-@test "kept: another checkout inside it, also in an ignored tmp/, but not in node_modules" {
+@test "kept: another checkout inside it, also in ignored folders, and a bare one" {
+  local d
   wt nest && git init -q "$APP-nest/tmp/dep"
   kept nest "another git checkout is inside it: tmp/dep/.git"
-  wt pack && git init -q "$APP-pack/node_modules/dep"
-  assert_equal "$(item "$APP-pack" .removable)" true
+  printf '.venv/\nvendor/\n' >"$HOME/excludes"
+  git config core.excludesFile "$HOME/excludes"
+  for d in node_modules/dep .venv/src/dep vendor/bundle/dep; do
+    wt pack && git init -q "$APP-pack/$d"
+    kept pack "another git checkout is inside it: $d/.git"
+    git worktree remove --force "$APP-pack" && git branch -q -D pack
+    : >"$GIT_LOG"
+  done
+  wt bare && git init -q --bare "$APP-bare/tmp/dep.git" && old "$APP-bare"
+  kept bare "another git checkout is inside it: tmp/dep.git/HEAD"
+  wt plain && mkdir -p "$APP-plain/node_modules/dep" && printf 'x\n' >"$APP-plain/node_modules/dep/HEAD"
+  assert_equal "$(item "$APP-plain" .removable)" true
   wt outer && git worktree add -q --detach "$APP-outer/tmp/inner" origin/main
   kept outer "another worktree is inside it"
+}
+
+@test "kept: a folder or an ignored file that can't be read" {
+  [ "$(id -u)" != 0 ] || skip "root reads everything"
+  wt shut && mkdir -p "$APP-shut/node_modules/a" && chmod 000 "$APP-shut/node_modules/a"
+  wt env && printf 'k\n' >"$APP-env/.env" && old "$APP-env" && chmod 000 "$APP-env/.env"
+  kept shut "can't look into all its folders"
+  kept env "can't read all its ignored files"
+  chmod 700 "$APP-shut/node_modules/a"
 }
 
 @test "kept: a folder that lost its .git, also inside the main checkout" {
@@ -381,6 +440,7 @@ age_entry() { touch -t 202001010000 "$APP/.git/worktrees/$1/index"; } # ID
   mkdir "$APP-ign/tmp" "$APP-ign/node_modules"
   printf 'n\n' >"$APP-ign/tmp/notes"
   printf 'n\n' >"$APP-ign/node_modules/x"
+  old "$APP-ign"
   assert_equal "$(item "$APP-ign" '.ignored | map(.path) | sort')" '[".env","tmp/"]'
   prune
   assert_output --partial "ignored files that go with it: .env ("
@@ -398,6 +458,7 @@ age_entry() { touch -t 202001010000 "$APP/.git/worktrees/$1/index"; } # ID
   git -C "$APP-many" add src && git -C "$APP-many" commit -q -m src && old "$APP-many"
   git -C "$APP-many" push -q "$ORIGIN" many:main
   (cd "$APP-many/src" && seq -f 'an-object-file-with-a-rather-long-name-%05g.o' 1 5000 | xargs touch)
+  old "$APP-many"
   assert_equal "$(item "$APP-many" '[.removable, (.ignored | length)]')" '[true,5000]'
   prune --yes
   assert_success
@@ -433,13 +494,14 @@ age_entry() { touch -t 202001010000 "$APP/.git/worktrees/$1/index"; } # ID
 @test "--from: only what the approved list had, unchanged" {
   local list="$HOME/list.json"
   wt yes
-  wt env && mkdir "$APP-env/tmp" && printf 'n\n' >"$APP-env/tmp/notes"
+  wt env && mkdir "$APP-env/tmp" && printf 'n\n' >"$APP-env/tmp/notes" && old "$APP-env"
   wt moved
   wt busy && printf 'x\n' >"$APP-busy/u.txt"
   wt gone1 && rm -rf "$APP-gone1" && age_entry app-gone1
   prune --json
   printf '%s\n' "$output" >"$list"
   printf 'r\n' >"$APP-env/tmp/results.csv" # inside a folder that the list showed
+  old "$APP-env"
   commit "$APP-moved" m.txt && git -C "$APP-moved" push -q "$ORIGIN" moved:main
   rm "$APP-busy/u.txt"
   wt gone2 && rm -rf "$APP-gone2" && age_entry app-gone2
@@ -464,6 +526,34 @@ age_entry() { touch -t 202001010000 "$APP/.git/worktrees/$1/index"; } # ID
   prune --yes --from "$HOME/none.json"
   assert_failure 1
   [ -d "$APP-env" ]
+}
+
+@test "--from: the contents of ignored files count, not only their names, sizes and times" {
+  local list="$HOME/list.json" n
+  for n in same bytes link; do
+    wt "$n" && mkdir "$APP-$n/tmp"
+    printf 'key=1\n' >"$APP-$n/.env"
+    printf 'n\n' >"$APP-$n/tmp/a name"
+    printf 'n\n' >"$APP-$n/tmp/two"$'\n'"lines"
+    ln -s one "$APP-$n/tmp/link"
+    old "$APP-$n"
+  done
+  wt line && printf 'n\n' >"$APP-line/tmp"$'\n'"x" && printf 'tmp*\n' >"$HOME/excludes"
+  git config core.excludesFile "$HOME/excludes"
+  old "$APP-line"
+  prune --json
+  assert_success
+  printf '%s\n' "$output" >"$list"
+  assert_equal "$(jq -c 'map(select(.main | not) | .removable) | sort' "$list")" '[false,true,true,true]'
+  printf 'key=2\n' >"$APP-bytes/.env" && old "$APP-bytes"
+  ln -sfn two "$APP-link/tmp/link" && old "$APP-link"
+  prune --yes --from "$list"
+  assert_success
+  [ ! -e "$APP-same" ]
+  assert_output --partial "$APP-bytes  (bytes)  changed since the list you approved"
+  assert_output --partial "$APP-link  (link)  changed since the list you approved"
+  assert_output --partial "$APP-line  (line)  an ignored file has a line break in its name"
+  assert_equal "$(cat "$APP-bytes/.env")" "key=2"
 }
 
 @test "scope: this clone's repo, a named one, --all; never everything by default" {

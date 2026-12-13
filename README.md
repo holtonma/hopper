@@ -158,10 +158,12 @@ says so.
 `hopper worktree prune` (this repo, `owner/repo`, or `--all`) lists the worktrees of your local clones and
 changes nothing. With `--yes` it removes those that can go. One can go only when all of this holds:
 
-- **Clean**: nothing uncommitted or untracked, no rebase or merge under way, no other checkout inside it.
+- **Clean**: nothing uncommitted or untracked, no rebase or merge under way, no other checkout inside it
+  (not in an ignored folder or `node_modules` either).
 - **Merged and on GitHub**: its commit is in origin's default branch, or in a merged or closed PR of its
-  branch (a squash merge too), with no PR still open.
-- **Idle**: no file changed in the last 24 hours (`--older-than 12h`, `7d`).
+  branch (a squash merge too). An open PR of its branch always keeps it.
+- **Idle**: no file changed in the last 24 hours (`--older-than 12h`, `7d`). Ignored files such as `.env`
+  count too, but `node_modules` and the like don't.
 - **Not in use**: no process has its folder open as its working directory (`lsof`), and no pane
   registered with `hopper wake` is there.
 - **Not protected**: the main checkout, a release folder (`app-train`), a rex-pair lane (`app-lane1`), a
@@ -174,7 +176,8 @@ folder, run `git worktree repair` in it.
 
 **Ignored files are deleted with the folder**, as `git worktree remove` does. The list names them (`.env`,
 `tmp/`), apart from `node_modules` and the like. To remove exactly what you looked at, save the list
-with `--json >list.json`, then run `--yes --from list.json`: anything new or changed since stays.
+with `--json >list.json`, then run `--yes --from list.json`: anything new or changed since stays, also when
+only the contents of an ignored file changed.
 
 `hopper worktree prune --install` sets up a daily run at 9:00 that only lists, for every repo, and
 records a `prunable` event, which the desk pushes to you (launchd on macOS; elsewhere it prints a
