@@ -302,27 +302,28 @@ function parkedCars(repo) {
 // ---- Which repos come first. docs/map.md describes the rule. ----
 
 // How active a repo is. Group 1 has a train out or being put together, 2 has work moving, 3 has
-// something queued or waiting for the owner, 4 is quiet. The items of ready cars are In review, so
-// they aren't counted twice. `in_review` has only this repo's items, so a ready car for an issue in
-// another repo counts on top of it. Stopped departures don't matter here.
+// something queued or waiting for the owner, 4 is quiet. Ready cars and active items are two counts,
+// never added up: a car's item can be in review too, be in another repo, or be shared with another
+// car. Stopped departures don't matter here.
 function activityOf(it) {
   const { repo, train, assembling, hopper, last_train: past } = it;
-  const ready = waitingCars(it);
-  const elsewhere = ready.filter((car) => car.item && !sameRepo(car.item.split('#')[0], repo)).length;
-  const moving = hopper.in_progress + Math.max(hopper.in_review, ready.length - elsewhere) + elsewhere;
+  const ready = waitingCars(it).length;
+  const active = hopper.in_progress + hopper.in_review;
   const held = hopper.todo.held || {};
   const waits = hopper.queued > 0 || hopper.needs_you > 0 || held['needs-owner'] > 0 || held['owner-task'] > 0
     || parkedCars(it).length > 0 || (past !== null && past.status === 'revert-failed');
-  return { repo, moving, group: train || assembling ? 1 : moving > 0 ? 2 : waits ? 3 : 4 };
+  return { repo, ready, active, group: train || assembling ? 1 : ready > 0 || active > 0 ? 2 : waits ? 3 : 4 };
 }
 
-// The busiest first: by group, in group 2 by how much is moving, then the newest event, then the
-// name. `newest` has the time of each repo's newest event, by its name in lower case.
+// The busiest first: by group, then in group 2 by ready cars and then active items, in the others by
+// the newest event, and last by name. `newest` has the time of each repo's newest event, by its name
+// in lower case.
 function rank(activities, newest) {
   const name = ({ repo }) => repo.toLowerCase();
   const time = (a) => newest.get(name(a)) || 0;
-  return [...activities].sort((a, b) => a.group - b.group || (a.group === 2 ? b.moving - a.moving : 0)
-    || time(b) - time(a) || (name(a) < name(b) ? -1 : 1));
+  return [...activities].sort((a, b) => a.group - b.group
+    || (a.group === 2 ? b.ready - a.ready || b.active - a.active : time(b) - time(a))
+    || (name(a) < name(b) ? -1 : 1));
 }
 
 // `before` with these events' times added. Every kind counts, also those the list leaves out.

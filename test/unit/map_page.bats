@@ -291,18 +291,9 @@ assert.equal(group({ hopper: { in_progress: 1 } }), 2);
 assert.equal(group({ hopper: { in_review: 1 } }), 2);
 assert.equal(group({ ready: 1 }), 2);
 assert.equal(group({ hopper: { in_review: 1 }, parked: [{ pr: 1, reasons: ['draft'] }] }), 2);
-assert.equal(of({ hopper: { in_progress: 2, in_review: 3 }, ready: 2 }).moving, 5);
-assert.equal(of({ hopper: { in_review: 1 }, ready: 2 }).moving, 2);
-// A ready car counts for the repo whose PR it is, also when its issue is in another repo.
-const cars = (...items) => items.map((item, i) => ({ pr: 50 + i, item }));
-const linked = of({ hopper: { in_review: 1 }, ready: cars('o/else#3') });
-assert.equal(linked.moving, 2);
-assert.deepEqual(rank([{ repo: 'o/b', group: 2, moving: 1 }, linked], new Map([['o/b', 9]])).map((a) => a.repo), ['o/a', 'o/b']);
-assert.equal(of({ hopper: { in_review: 1 }, ready: cars('O/A#3') }).moving, 1);
-assert.equal(of({ hopper: { in_review: 1 }, ready: cars('o/a-b#3') }).moving, 2);
-assert.equal(of({ hopper: { in_progress: 2, in_review: 1 }, ready: cars('o/a#3', 'o/else#3', 'o/more#4') }).moving, 5);
-const alone = of({ ready: cars('o/else#3') });
-assert.deepEqual([alone.moving, alone.group], [1, 2]);
+const counts = (repo) => { const { ready, active } = of(repo); return [ready, active]; };
+assert.deepEqual(counts({ hopper: { in_progress: 2, in_review: 3 }, ready: 2 }), [2, 5]);
+assert.deepEqual(counts({ ready: 1 }), [1, 0]);
 for (const repo of [{ hopper: { queued: 1 } }, { hopper: { needs_you: 1 } }, { todo: { 'needs-owner': 1 } }, { todo: { 'owner-task': 1 } },
   { parked: [{ pr: 1, reasons: ['draft'] }] }, { last_train: { id: 't', status: 'revert-failed' } }]) assert.equal(group(repo), 3, JSON.stringify(repo));
 assert.equal(group(), 4);
@@ -310,7 +301,7 @@ assert.equal(group(), 4);
 const shipped = { last_train: { id: 't', status: 'shipped', when: '2026-12-12T11:00:00Z', cars: [1, 50] } };
 assert.equal(group({ ...shipped, ready: 1, parked: [{ pr: 1, reasons: ['draft'] }] }), 4);
 assert.equal(group({ ...shipped, ready: 2 }), 2);
-assert.equal(of({ ...shipped, ready: cars('o/else#3', 'o/else#4') }).moving, 1);
+assert.deepEqual(counts({ ...shipped, ready: 2 }), [1, 0]);
 assert.equal(group({ todo: { 'store-release': 2, wontfix: 1 } }), 4);
 assert.equal(group({ hopper: { todo: { takeable: 9 } } }), 4);
 assert.equal(group({ last_train: { id: 't', status: 'shipped', when: null, cars: [] } }), 4);
@@ -319,15 +310,44 @@ assert.equal(group({ signal: 'stop', hopper: { queued: 1 } }), 3);
 JS
 }
 
-@test "map page: the busiest repo is first, ties go by the newest event, then by name" {
+@test "map page: ready cars rank a repo before its board items do, whatever issues they close" {
   page <<'JS'
 const assert = require('node:assert');
-const a = (repo, group, moving = 0) => ({ repo, group, moving });
+const of = (repo, items, hopper) => activityOf({
+  repo, signal: 'go', train: null, assembling: null, last_train: null,
+  platform: { checked_at: null, ready: items.map((item, i) => ({ pr: 7 + i, item })), parked: [] },
+  hopper: { queued: 0, in_progress: 0, in_review: 0, needs_you: 0, todo: {}, ...hopper },
+});
+const newest = new Map([['o/a', 9]]);
+const order = (...list) => rank(list, newest).map((x) => x.repo);
+// A ready car for an issue in another repo counts for the repo whose PR it is.
+const busy = of('o/a', [], { in_review: 2 });
+assert.deepEqual(order(busy, of('o/z', ['o/else#3'], { in_review: 1 })), ['o/z', 'o/a']);
+assert.equal(of('o/z', ['o/else#3']).group, 2);
+// Two ready cars that close the same issue are two cars, next to an item in review that has none.
+const fewer = of('o/a', ['o/a#1'], { in_progress: 4, in_review: 5 });
+const same = of('o/b', ['o/b#1', 'o/b#2'], { in_review: 1 });
+for (const items of [['o/z#1', 'o/z#1'], ['O/Z#1', 'o/z#1'], ['o/z#1', 'o/z#2'], ['o/else#1', 'o/z#1'], [null, null]]) {
+  assert.deepEqual(order(fewer, same, of('o/z', items, { in_review: 2 })), ['o/z', 'o/b', 'o/a'], String(items));
+}
+JS
+}
+
+@test "map page: the busiest repo is first, ties go by name or by the newest event" {
+  page <<'JS'
+const assert = require('node:assert');
+const a = (repo, group, ready = 0, active = 0) => ({ repo, group, ready, active });
 const order = (list, newest = []) => rank(list, new Map(newest)).map((x) => x.repo);
 assert.deepEqual(order([a('o/a', 4), a('o/b', 3), a('o/c', 2, 1), a('o/d', 1)], [['o/a', 9]]), ['o/d', 'o/c', 'o/b', 'o/a']);
-assert.deepEqual(order([a('o/a', 2, 1), a('o/b', 2, 5)], [['o/a', 9]]), ['o/b', 'o/a']);
-assert.deepEqual(order([a('o/a', 2, 2), a('O/B', 2, 2), a('o/c', 2, 2)], [['o/b', 9], ['o/c', 5]]), ['O/B', 'o/c', 'o/a']);
-assert.deepEqual(order([a('o/a', 1, 1), a('o/b', 1, 7)], [['o/a', 9]]), ['o/a', 'o/b'], 'moving counts only in group 2');
+// Work moving: ready cars, then active items, then the name. Events don't matter.
+assert.deepEqual(order([a('o/a', 2, 1, 9), a('o/b', 2, 2, 0)], [['o/a', 9]]), ['o/b', 'o/a']);
+assert.deepEqual(order([a('o/a', 2, 1, 1), a('o/b', 2, 1, 5)], [['o/a', 9]]), ['o/b', 'o/a']);
+assert.deepEqual(order([a('o/c', 2, 1, 2), a('O/B', 2, 1, 2), a('o/a', 2, 1, 2)], [['o/c', 9], ['o/b', 5]]), ['o/a', 'O/B', 'o/c']);
+// The other groups: the newest event, then the name. Counts don't matter.
+for (const group of [1, 3, 4]) {
+  assert.deepEqual(order([a('o/a', group), a('O/B', group), a('o/c', group)], [['o/b', 9], ['o/c', 5]]), ['O/B', 'o/c', 'o/a']);
+}
+assert.deepEqual(order([a('o/a', 1, 1, 1), a('o/b', 1, 7, 7)], [['o/a', 9]]), ['o/a', 'o/b']);
 assert.deepEqual(order([a('o/c', 3), a('O/b', 3), a('o/a', 3)]), ['o/a', 'O/b', 'o/c']);
 
 const event = (kind, repo, time) => ({ kind, repo, time });
@@ -343,7 +363,7 @@ JS
   page <<'JS'
 const assert = require('node:assert');
 const none = new Map();
-const repos = (groups) => Object.entries(groups).map(([repo, g]) => ({ repo, group: Math.floor(g), moving: Math.round((g % 1) * 10) }));
+const repos = (groups) => Object.entries(groups).map(([repo, g]) => ({ repo, group: Math.floor(g), ready: 0, active: Math.round((g % 1) * 10) }));
 const names = ({ lines, quiet }) => `${lines.join('')}|${quiet.join('')}`;
 const start = arrange(null, repos({ a: 4, b: 2.1, c: 2.3, d: 3 }), none, false);
 assert.equal(names(start), 'cbd|a');
@@ -393,7 +413,7 @@ const up = [...'gabcdefh'];
 own(up, giveColours(up, before)); // g comes up from past the sixth
 own([...'bcdefgh'], giveColours([...'bcdefgh'], before)); // a left
 // A quiet repo has no colour to keep, and gets one with its line.
-const two = (a) => [{ repo: 'a', group: a, moving: 0 }, { repo: 'b', group: 3, moving: 0 }];
+const two = (a) => [{ repo: 'a', group: a, ready: 0, active: 0 }, { repo: 'b', group: 3, ready: 0, active: 0 }];
 const quiet = arrange(null, two(4), new Map(), false);
 assert.deepEqual([quiet.colours.has('a'), quiet.colours.get('b')], [false, 0]);
 const line = arrange(quiet, two(1), new Map(), false);
@@ -1404,7 +1424,8 @@ JS
   several <<'JS'
 motion.matches = false;
 const platform = { checked_at: new Date(start - 60000).toISOString(), ready: [car(301), car(302)], parked: [] };
-await reply('/snapshot.json', all(...six(repoOf('app', { platform }))));
+const more = { ...platform, ready: [car(401), car(402), car(403)] }; // the others have more ready cars
+await reply('/snapshot.json', all(...six(repoOf('app', { platform })).map((r) => (r.repo === 'o/app' ? r : { ...r, platform: more }))));
 assert.equal(order(), 'abcdeapp|');
 const old = spots.get('o/app').get(302);
 takeEvents([written(0, assembled)], { first: false, reset: false });

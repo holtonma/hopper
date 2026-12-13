@@ -42,15 +42,15 @@ can run. The server is described in [map/README.md](../map/README.md).
 The busiest repo is first: nearest the desk, and first among the buttons and departures.
 
 1. A train is out, or being put together.
-2. Work is moving: items in progress or in review, or ready cars. More of them ranks higher. A ready
-   car's item is in review, so the two count once. A ready car counts for the repo whose PR it is, also
-   when its issue is in another repo.
+2. Work is moving: ready cars, or items in progress or in review. The repo with more ready cars is first;
+   at the same number, the one with more of those items; then it goes by name. The two are never added
+   up. A ready car counts for the repo whose PR it is, also when its issue is in another repo.
 3. Something is queued, or needs you: an item with the status Needs you, a Todo item labelled
    `needs-owner` or `owner-task`, a parked car, or a revert that failed.
 4. Nothing is going on. Todo items that aren't queued don't count, even if a lane could take them.
 
-Within a group (in 2, at the same count) the repo with the newest event is first, then it goes by
-name. Only the newest 50 events from when the page opened, and those since, count.
+Within the other groups the repo with the newest event is first, then it goes by name. Only the
+newest 50 events from when the page opened, and those since, count.
 
 Repos in group 4 get no line, only a button in the row "Quiet". Stopped departures don't change a
 repo's place, but its button says so. The first six lines always have colours of their own.
