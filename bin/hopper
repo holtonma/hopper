@@ -114,8 +114,10 @@ Usage:
   hopper train next [OWNER/REPO] [--json]       what to do now: assemble, review, depart,
                                                 wait (until a time), stopped or done
   hopper train assemble [OWNER/REPO] [--skip N,N]
-                                                build the next train from the ready cars, test
-                                                it, and open its release PR
+                                                send back cars whose CI failed or that conflict,
+                                                park excluded ones for the owner, then build the
+                                                next train from the ready cars, test it, and
+                                                open its release PR
   hopper train depart [OWNER/REPO] [--train ID] merge, deploy and verify the open train; on a
                                                 failed check roll back, revert and stop. For a
                                                 revert-failed train, check production again.
@@ -142,7 +144,8 @@ Usage:
                                                 stop resuming a pane; the registered panes
   hopper wake run                               one pass: note limits, send continue after resets
   hopper wake log [-n N]                        the last N (20) lines of the agent's log
-  hopper wake install [--dry-run] | uninstall   a launchd agent running wake run every 5 minutes
+  hopper wake install [--dry-run] | uninstall   run wake run every 5 minutes: a launchd agent,
+                                                or a systemd user timer on Linux
   hopper events [--since N] [--wait SECS] [--repo O/R] [--kind K,K] [--as desk] [--json]
                                                 the events log, for the conductor and the desk;
                                                 --end prints the cursor, --desk-alive checks
@@ -199,7 +202,7 @@ main() {
     install-skill) cmd_install_skill "$@" ;;
     train) cmd_train "$@" ;;   # before need_basics: the guard must never fail open
     events) cmd_events "$@" ;; # local only: never needs gh
-    wake) cmd_wake "$@" ;;     # local only, and run by launchd: never needs gh
+    wake) cmd_wake "$@" ;;     # local only, and run by a timer: never needs gh
   esac
   case "$cmd" in
     review-id | where | install-skill | train | events | wake) return 0 ;;
