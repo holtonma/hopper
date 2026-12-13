@@ -662,7 +662,8 @@ prune_report() {
     return 0
   fi
   events_append prunable "" "" "$text: hopper worktree prune --all lists them" "" true
-  { mkdir -p "${f%/*}" && printf '%s\n' "$now" | publish "$f"; } 2>/dev/null ||
+  # Not into a folder there: mv would put the file inside it and call that done.
+  { mkdir -p "${f%/*}" && [ ! -d "$f" ] && printf '%s\n' "$now" | publish "$f"; } 2>/dev/null ||
     printf "hopper: couldn't write %s, so the next report may notify again; check its permissions.\n" "$f" >&2
   return 0
 }
@@ -670,6 +671,12 @@ prune_report() {
 prune_plist() { # HOPPER PATH LOG
   agent_plist "$PRUNE_LABEL" "$2" "$3" '<key>StartCalendarInterval</key>
   <dict><key>Hour</key><integer>9</integer><key>Minute</key><integer>0</integer></dict>' "$1" worktree prune --report
+}
+
+# Build the Go program now: the daily run records its event with it, and its short PATH may have no go.
+prune_ready() {
+  cli_ready ||
+    printf "hopper: until that is fixed and hopper events works, the daily run can't record its prunable event.\n" >&2
 }
 
 prune_install() { # DRY-RUN
@@ -681,6 +688,10 @@ prune_install() { # DRY-RUN
   path="$(agent_path "$hop" "${tools[@]}" /usr/sbin/lsof)" || exit
   log="$(prune_log)"
   if [ "$(uname -s)" != Darwin ]; then
+    if [ "$1" = false ]; then
+      mkdir -p "${log%/*}" || die "can't create ${log%/*}; check its permissions." # cron's shell opens the log
+      prune_ready
+    fi
     say "launchd is macOS only. Add this line with crontab -e:"
     printf '0 9 * * * PATH=%s %s worktree prune --report >>%s 2>&1\n' "$path" "$hop" "$log"
     return 0
@@ -689,8 +700,13 @@ prune_install() { # DRY-RUN
     prune_plist "$hop" "$path" "$log"
     return 0
   fi
+  prune_ready
   f="$(prune_plist "$hop" "$path" "$log" | agent_install "$PRUNE_LABEL" "$log")" || exit
   say "installed $f: hopper worktree prune --report every day at 9:00 (log: $log). It never removes anything."
 }
 
-prune_uninstall() { agent_uninstall "$PRUNE_LABEL" prune; }
+prune_uninstall() {
+  [ "$(uname -s)" = Darwin ] ||
+    nothing "hopper doesn't change your crontab: delete the line with 'hopper worktree prune --report' with crontab -e."
+  agent_uninstall "$PRUNE_LABEL" prune
+}

@@ -178,7 +178,8 @@ with `--json >list.json`, then run `--yes --from list.json`: anything new or cha
 
 `hopper worktree prune --install` sets up a daily run at 9:00 that only lists, for every repo, and
 records a `prunable` event, which the desk pushes to you (launchd on macOS; elsewhere it prints a
-crontab line). `--dry-run` shows the plist, and `--uninstall` removes it.
+crontab line). `--dry-run` only shows it, and `--uninstall` removes the launchd agent; a crontab line you
+delete yourself.
 
 ## With rex-pair
 

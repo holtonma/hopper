@@ -568,26 +568,29 @@ hours_ago() { jq -nr --argjson h "$1" 'now - $h * 3600 | floor | todate'; } # HO
 }
 
 @test "--report: a time that can't be written is a note, not a failure (#31)" {
-  mkdir -p "$XDG_STATE_HOME/hopper/prune.notified/x"
-  chmod 500 "$XDG_STATE_HOME/hopper/prune.notified"
+  mkdir -p "$XDG_STATE_HOME/hopper/prune.notified"
   wt idle
   # A folder in its place: mv would put the file inside it.
   prune --report
-  chmod 700 "$XDG_STATE_HOME/hopper/prune.notified"
   assert_success
   [[ "$stderr" == *"couldn't write $XDG_STATE_HOME/hopper/prune.notified"* ]] || false
+  assert_equal "$(ls -A "$XDG_STATE_HOME/hopper/prune.notified")" ""
   assert_equal "$(prunables)" 1
 }
 
-@test "--report without Go: the event isn't recorded, it says so, and the next run tries again (#31)" {
+# A hopper that nothing has built yet, run as if this machine had no go on PATH.
+no_go() { # ARGS...
   local copy="$BATS_TEST_TMPDIR/copy"
   mkdir -p "$copy/cli"
   cp -R "$REPO_ROOT/bin" "$REPO_ROOT/lib" "$copy/"
-  wt idle
-  # As if this machine had no go on PATH.
   # shellcheck disable=SC2016 # for the inner shell to expand
   run --separate-stderr bash -c 'command() { if [ "${2:-}" = go ]; then return 1; fi; builtin command "$@"; }
-    export -f command; exec "$@"' _ "$copy/bin/hopper" worktree prune --report
+    export -f command; exec "$@"' _ "$copy/bin/hopper" "$@"
+}
+
+@test "--report without Go: the event isn't recorded, it says so, and the next run tries again (#31)" {
+  wt idle
+  no_go worktree prune --report
   assert_success
   assert_output --partial '1 worktree, '
   [[ "$stderr" == *'needs Go'*"couldn't record the prunable event."* ]] || false
@@ -603,6 +606,7 @@ hours_ago() { jq -nr --argjson h "$1" 'now - $h * 3600 | floor | todate'; } # HO
   assert_output --partial "/bin/hopper"
   assert_output --partial "/usr/sbin"
   refute_output --partial "--yes"
+  [ ! -e "$XDG_STATE_HOME/hopper" ]
   if [ "$(uname -s)" = Darwin ]; then
     assert_output --partial '<string>com.github.holtonma.hopper.prune</string>'
     assert_output --partial '<string>worktree</string><string>prune</string><string>--report</string>'
@@ -614,4 +618,24 @@ hours_ago() { jq -nr --argjson h "$1" 'now - $h * 3600 | floor | todate'; } # HO
   fi
   prune --uninstall
   assert_failure 3
+}
+
+# On macOS --install would load a real agent.
+@test "--install off macOS: the cron line's log folder is there; --uninstall names the crontab (#31)" {
+  [ "$(uname -s)" != Darwin ] || skip "launchd"
+  prune --install
+  assert_success
+  assert_output --partial "worktree prune --report >>$XDG_STATE_HOME/hopper/prune.log"
+  [ -d "$XDG_STATE_HOME/hopper" ]
+  prune --uninstall
+  assert_failure 3
+  [[ "$stderr" == *"crontab -e"* ]] || false
+}
+
+@test "--install without Go: still installs, and says the event can't be recorded (#31)" {
+  [ "$(uname -s)" != Darwin ] || skip "launchd"
+  no_go worktree prune --install
+  assert_success
+  assert_output --partial '0 9 * * * PATH='
+  [[ "$stderr" == *'needs Go'*"can't record its prunable event"* ]] || false
 }
