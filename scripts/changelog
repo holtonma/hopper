@@ -19,11 +19,16 @@ die() {
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
 cd "$root" || exit 2
 
-# Fills names with what is in changes/, dotfiles too, apart from what is no change.
+# Fills names with what is in changes/, dotfiles too, apart from what is no change. A link is
+# refused: a release removes the files, and they could be anywhere.
 names=()
 list_changes() {
   local path
   names=()
+  if [[ -L changes || ! -d changes ]]; then
+    printf 'changes:1: make it a plain folder, not a link.\n'
+    return 1
+  fi
   shopt -s nullglob dotglob
   for path in changes/*; do
     case "$path" in
@@ -106,7 +111,7 @@ check_unreleased() {
 
 check() {
   local name bad=0
-  list_changes
+  list_changes || bad=1
   for name in ${names[@]+"${names[@]}"}; do check_file "$name" || bad=1; done
   check_unreleased || bad=1
   return "$bad"
@@ -116,19 +121,28 @@ check() {
 new=""
 release() { # VERSION
   local version="$1" version_re='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
-  local name today files=()
+  local name found sorted today files=()
   [[ "$version" =~ $version_re ]] ||
     die 'give the version as three numbers, such as: make changelog VERSION=0.2.0'
   check >&2 || die 'fix the problems above first; nothing was changed.'
   [[ ${#names[@]} -gt 0 ]] || die 'there are no files in changes/, so there is nothing to release.'
-  if awk -v v="## $version" '$0 == v || index($0, v " ") == 1 { found = 1 } END { exit !found }' CHANGELOG.md; then
-    die "CHANGELOG.md already has $version; choose another version."
-  fi
+  # Printed, not an exit status: awk failing must not pass for a version that isn't there.
+  found="$(awk -v v="## $version" '$0 == v || index($0, v " ") == 1 { n++ } END { print n + 0 }' CHANGELOG.md)" ||
+    die "can't read CHANGELOG.md; nothing was changed."
+  [[ "$found" == 0 ]] || die "CHANGELOG.md already has $version; choose another version."
 
   # Names without changes/ in front, or sort wouldn't see the number.
-  while IFS= read -r name; do files+=("changes/$name"); done < <(
-    printf '%s\n' "${names[@]}" | sort -t- -k1,1n -k2
-  )
+  sorted="$(printf '%s\n' "${names[@]}" | sort -t- -k1,1n -k2)" ||
+    die "can't sort the files; nothing was changed."
+  while IFS= read -r name; do files+=("changes/$name"); done <<<"$sorted"
+  # As many lines as files, and every file among them: nothing is left out or there twice.
+  [[ ${#files[@]} -eq ${#names[@]} ]] || die "can't sort the files; nothing was changed."
+  for name in "${names[@]}"; do
+    case $'\n'"$sorted"$'\n' in
+      *$'\n'"$name"$'\n'*) ;;
+      *) die "can't sort the files; nothing was changed." ;;
+    esac
+  done
   today="$(date +%Y-%m-%d)" || die "can't read the date; nothing was changed."
   trap '[[ -z "$new" ]] || rm -f "$new"' EXIT
   trap 'exit 130' INT

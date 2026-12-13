@@ -185,6 +185,63 @@ changes_nothing() { # COMMAND...: it fails and no file changes
   assert_output --partial 'changes/2-x.md:1: '
 }
 
+@test "a changes/ that is a link is refused, and what it points to is kept" {
+  local out="$BATS_TEST_TMPDIR/outside" before
+  mv changes "$out"
+  ln -s "$out" changes
+  change 1-x.md '### Added' '' '- One.'
+  before="$(tar cf - -C "$out" . | cksum)"
+  refused changes:1 'make it a plain folder'
+  changes_nothing scripts/changelog release 0.2.0
+  assert_output --partial 'make it a plain folder'
+  assert_equal "$(tar cf - -C "$out" . | cksum)" "$before"
+  [ -L changes ]
+}
+
+@test "check refuses a changes/ that is missing or a file" {
+  mv changes "$BATS_TEST_TMPDIR/"
+  refused changes:1 'make it a plain folder'
+  : >changes
+  refused changes:1 'make it a plain folder'
+}
+
+@test "release changes nothing when the sorted list isn't exactly the files" {
+  local body bin="$BATS_TEST_TMPDIR/bin"
+  mkdir "$bin"
+  change 1-x.md '### Added' '' '- One.'
+  change 2-x.md '### Added' '' '- Two.'
+  for body in 'head -n 1; exit 1' 'cat; exit 1' 'head -n 1' 'head -n 1 | sed p'; do
+    printf '#!/bin/bash\n%s\n' "$body" >"$bin/sort"
+    chmod +x "$bin/sort"
+    PATH="$bin:$PATH" changes_nothing scripts/changelog release 0.2.0
+    assert_output --partial "can't sort the files"
+  done
+}
+
+@test "release changes nothing when it can't tell whether the version is there" {
+  local bin="$BATS_TEST_TMPDIR/bin" real
+  real="$(command -v awk)"
+  mkdir "$bin"
+  change 1-x.md '### Added' '' '- One.'
+  # Fails only for the check of the version, which is passed as v.
+  printf '#!/bin/bash\n[[ " $* " != *" v=## "* ]] || exit 2\nexec %q "$@"\n' "$real" >"$bin/awk"
+  chmod +x "$bin/awk"
+  PATH="$bin:$PATH" changes_nothing scripts/changelog release 0.1.0
+  assert_output --partial "can't read CHANGELOG.md"
+}
+
+@test "make hands the version to the script as it was typed" {
+  local version
+  change 1-x.md '### Added' '' '- One.'
+  # shellcheck disable=SC2016 # make must not expand these
+  for version in '$(shell touch x)' '$(error no)' '1.0.0$(EMPTY)'; do
+    changes_nothing make changelog "VERSION=$version"
+    assert_output --partial 'three numbers'
+    changes_nothing env VERSION="$version" make changelog
+    assert_output --partial 'three numbers'
+  done
+}
+
 @test "this repo's own changelog passes" {
   run "$REPO_ROOT/scripts/changelog" check
   assert_success

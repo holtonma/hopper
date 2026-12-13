@@ -37,6 +37,11 @@ test-map: ## gofmt, vet, race tests, coverage, staticcheck and govulncheck in ma
 
 check: lint test test-map ## Everything CI runs, locally.
 
+# As typed, so that make doesn't run what is in it before the script checks it.
+ifneq ($(origin VERSION),undefined)
+override VERSION := $(value VERSION)
+export VERSION
+endif
 changelog: ## Gather changes/ into CHANGELOG.md for a release (VERSION=X.Y.Z).
 	@scripts/changelog release "$${VERSION:-}"
 
