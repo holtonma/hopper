@@ -141,6 +141,7 @@ Usage:
   hopper wake unregister [--block ID] | list [--json]
                                                 stop resuming a pane; the registered panes
   hopper wake run                               one pass: note limits, send continue after resets
+  hopper wake log [-n N]                        the last N (20) lines of the agent's log
   hopper wake install [--dry-run] | uninstall   a launchd agent running wake run every 5 minutes
   hopper events [--since N] [--wait SECS] [--repo O/R] [--kind K,K] [--as desk] [--json]
                                                 the events log, for the conductor and the desk;

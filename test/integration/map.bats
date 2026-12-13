@@ -444,7 +444,7 @@ cat >"$2" <<'SERVER'
 printf 'server %s\n' "$*" >>"$LOG"
 [ ! -e "$LOG.listen" ] || exec perl -MIO::Socket::INET -e '
   my $s = IO::Socket::INET->new(Listen => 5, ReuseAddr => 1, LocalAddr => "127.0.0.1:$ARGV[0]") or die;
-  alarm 5; while (!-e "$ENV{LOG}.opened") { select undef, undef, undef, 0.05 }' "$4"
+  alarm 5; while (!-e "$ENV{LOG}.opened") { select undef, undef, undef, 0.05 }' "$6"
 SERVER
 chmod +x "$2"
 GO
@@ -473,7 +473,7 @@ builds() { grep -c '^go ' "$LOG" || true; }
   local new
   new="$(sed -n 's/^go build .* -o \([^ ]*\) \.$/\1/p' "$LOG")"
   assert_equal "$(cat "$LOG")" "go build -C $COPY/map -trimpath -buildvcs=false -o $new .
-server --hopper $COPY/bin/hopper --port $PORT"
+server --hopper $COPY/bin/hopper --events $XDG_STATE_HOME/hopper/events.jsonl --port $PORT"
   [[ "$new" == "$BIN.new."* ]] || false
   assert_equal "$(cd "${BIN%/*}" && printf '%s ' *)" 'hopper-map hopper-map.src '
   assert_equal "$(cat "$MOCK_GH_LOG")" ''

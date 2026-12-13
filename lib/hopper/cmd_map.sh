@@ -62,8 +62,8 @@ cmd_map() {
 map_dir() { printf '%s/hopper/map' "${XDG_STATE_HOME:-$HOME/.local/state}"; }
 
 # ---- The board, kept for a while -------------------------------------------------------
-# The server asks for a snapshot every few seconds, and each board read costs API budget that
-# the lanes and conductors share. board.json holds {owner, project, tried_at, read_at, error,
+# The server asks for a snapshot after events and once a minute, and each board read costs API
+# budget that the lanes and conductors share. board.json holds {owner, project, tried_at, read_at, error,
 # board}. GitHub is asked again only when the last try is more than SECS old. A failed read
 # counts as a try and keeps the last good board, so a GitHub that fails isn't asked more often.
 MAP_BOARD=null # {read_at, error} of the board in use, for the snapshot
@@ -135,7 +135,7 @@ map_serve() { # PORT BROWSER
       done
     ) </dev/null >/dev/null 2>&1 &
   fi
-  exec "$(map_dir)/hopper-map" --hopper "$HOPPER_HOME/bin/hopper" --port "$1"
+  exec "$(map_dir)/hopper-map" --hopper "$HOPPER_HOME/bin/hopper" --events "$(events_file)" --port "$1"
 }
 
 # The server must be built: there is none, it is of another checkout, or something in map/ is

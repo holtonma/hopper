@@ -409,6 +409,24 @@ depart() { run --separate-stderr "$HOPPER" train depart o/app; }
 
 # ---- depart ----------------------------------------------------------------------------
 
+# The live map moves its trains by these texts: see applyEvent in map/internal/page/layout.js, and
+# its tests in test/unit/map_page.bats.
+@test "depart: a train's events name it, its cars and its release PR, for the live map (#43)" {
+  cars_ab
+  assemble
+  assert_success
+  depart
+  assert_success
+  local id m
+  id="$(train_id)"
+  m="$(cat "$HOME/prs/900.merged")"
+  event() { jq -r --arg k "$1" 'select(.kind == $k) | [.repo, .ref, .train, .text] | join("|")' "$XDG_STATE_HOME/hopper/events.jsonl"; }
+  assert_equal "$(event assembled)" "o/app|o/app#900|$id|train $id: o/app#301, o/app#302"
+  assert_equal "$(event stop | tail -n 1)" "o/app|o/app#900|$id|train $id at finish"
+  assert_equal "$(event merging)" "o/app|o/app#900|$id|train $id is merging and deploying; don't merge by hand until it ships"
+  assert_equal "$(event shipped)" "o/app|o/app#900|$id|train $id shipped ${m:0:7}: o/app#301, o/app#302"
+}
+
 @test "depart: merges, deploys, verifies and ships every car" {
   cars_ab
   assemble
