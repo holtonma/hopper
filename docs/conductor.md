@@ -517,7 +517,8 @@ The desk can be cleared or restarted at any time, because what it knows is on di
     round or audit, and its pane, the desk's open notes, and the event to go on from;
   - for each repo on the board: what needs you, with links, what is next, and what waits for other issues.
 
-  A pane is `working`, `idle`, `waiting` (at a prompt), `gone` or `unknown`, as Rex reports it; without
+  A pane is `working`, `idle`, `waiting` (at a prompt), `gone` or `unknown` (also when Rex
+  doesn't answer within 10 seconds, `HOPPER_DESK_REX_WAIT`), as Rex reports it; without
   Rex that part is left out, and so are the reviews without rex-pair. A lane shows its pane once it
   has claimed an item with this version, or is registered with `hopper wake`.
 - `hopper desk note "TEXT"` keeps a line that no other command knows: a promise, a reason, an order of
@@ -530,7 +531,8 @@ Notes and cursor are in `${XDG_STATE_HOME:-~/.local/state}/hopper/desk/`, on the
 **Other machines.** The brief is of this machine, and of each one named in `~/.config/hopper/config`:
 
 ```ini
-machine=mini        # what you would type after ssh; repeatable
+# what you would type after ssh; repeatable
+machine=mini
 ```
 
 They are asked all at once with `ssh` (it must work without a password prompt) for their local state;

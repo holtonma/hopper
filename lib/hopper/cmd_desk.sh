@@ -4,9 +4,10 @@
 # machine, and changes nothing. `desk note` and `desk cursor` keep what only the desk knows: its
 # notes, and how far in the events log it got. See "The owner's desk" in docs/conductor.md.
 
-DESK_RECENT=3        # trains listed under recent
-DESK_NOTE_MAX=500    # characters in a note
-DESK_WAIT_DEFAULT=30 # seconds for another machine's answer
+DESK_RECENT=3            # trains listed under recent
+DESK_NOTE_MAX=500        # characters in a note
+DESK_WAIT_DEFAULT=30     # seconds for another machine's answer
+DESK_REX_WAIT_DEFAULT=10 # seconds for each question to rex or rex-pair
 # What another machine runs. Its login shell may not be a POSIX one, and a shell that ssh starts
 # often has a short PATH.
 DESK_REMOTE='sh -c '\''PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/local/go/bin:$PATH" exec hopper desk machine --json'\'
@@ -196,8 +197,31 @@ desk_lane_records() {
   done | jq -sc 'sort_by(.claimed_at)'
 }
 
+# PROGRAM, from PATH, with ARGS; ended when it takes longer than HOPPER_DESK_REX_WAIT seconds, so
+# one that hangs can't hold up the brief.
+desk_limited() { # PROGRAM ARGS...
+  local path pid end
+  path="$(type -P "$1")" || return 127
+  shift
+  "$path" "$@" </dev/null &
+  pid=$!
+  end=$((SECONDS + ${HOPPER_DESK_REX_WAIT:-$DESK_REX_WAIT_DEFAULT}))
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$SECONDS" -ge "$end" ]; then
+      kill "$pid" 2>/dev/null
+      wait "$pid" 2>/dev/null
+      return 124
+    fi
+    sleep 0.05
+  done
+  wait "$pid"
+}
+
 desk_pane_state() { # BLOCK
   local s scr
+  # For the functions of hopper wake, which call rex. This runs in a subshell of its own.
+  # shellcheck disable=SC2329 # called by wake_capture and wake_program_state
+  rex() { desk_limited rex "$@"; }
   if ! wake_capture "$1"; then
     if wake_not_found "$1"; then printf gone; else printf unknown; fi
     return 0
@@ -217,16 +241,18 @@ desk_pane_state() { # BLOCK
 
 # {BLOCK: STATE} for the blocks on stdin, or null without rex.
 desk_panes_json() {
-  local b out="{}"
+  local b
   command -v rex >/dev/null 2>&1 || {
     printf 'null\n'
     return 0
   }
-  while IFS= read -r b; do
-    [ -n "$b" ] || continue
-    out="$(jq -c --arg b "$b" --arg s "$(desk_pane_state "$b" </dev/null)" '.[$b] = $s' <<<"$out")"
-  done
-  printf '%s\n' "$out"
+  # All at once: each is one short line, which a pipe keeps whole.
+  {
+    while IFS= read -r b; do
+      [ -z "$b" ] || jq -cn --arg b "$b" --arg s "$(desk_pane_state "$b" </dev/null)" '{($b): $s}' &
+    done
+    wait
+  } | jq -sc 'add // {}'
 }
 
 # rex-pair's newest reviews, each with the repo its checkout is of. 1: there is no rex-pair, or
@@ -234,9 +260,10 @@ desk_panes_json() {
 desk_reviews() {
   local out d origins="{}"
   command -v rex-pair >/dev/null 2>&1 || return 1
-  out="$(rex-pair status --json --limit 50 </dev/null 2>/dev/null |
-    jq -ce 'select(type == "array") | map(select(type == "object" and (.run | type) == "string" and (.item | type) == "object"))' \
-      2>/dev/null)" || return 1
+  # Only the fields used here: a review's messages can be longer than an argument of jq may be.
+  out="$(desk_limited rex-pair status --json --limit 50 2>/dev/null | jq -ce 'select(type == "array")
+    | map(select(type == "object" and (.run | type) == "string" and (.item | type) == "object")
+          | {run, repo, reviewer, item: (.item | {kind, n, outcome, verdict, reviewer, started_at})})' 2>/dev/null)" || return 1
   while IFS= read -r d; do
     [ -n "$d" ] || continue
     origins="$(jq -c --arg d "$d" \
@@ -273,7 +300,8 @@ desk_machine_json() {
   done <<<"$(enabled_repos)"
   reg="$(cmd_wake_list --json | jq -c 'map(select(type == "object" and (.block | type) == "string"))
     | map({block, role, repo: ((.repo | strings) // null), registered: ((.registered | strings) // ""),
-           paused_until: (if .paused.sent? == true then null else ((.paused.reset_local? | strings) // null) end)})')" || return 1
+           paused_until: (if .paused.sent? == true then null else ((.paused.reset_local? | strings) // null) end)})')"
+  [ -n "$reg" ] || reg="[]"
   records="$(desk_lane_records)"
   panes="$(jq -rn --argjson reg "$reg" --argjson rec "$records" '
     [$rec[].block // empty, ($reg[] | select(.role == "lane" or .role == "conductor") | .block)] | unique[]' | desk_panes_json)"
@@ -282,6 +310,7 @@ desk_machine_json() {
     for ((i = 0; i < n; i++)); do
       ref="$(jq -r --argjson i "$i" '.[$i].ref' <<<"$records")"
       one="$(for ((k = 1; k <= 20; k++)); do review_id "${ref%#*}" "${ref##*#}" "$k"; done | desk_review "$reviews" "${ref%#*}")"
+      [ -n "$one" ] || one=null
       records="$(jq -c --argjson i "$i" --argjson x "$one" '.[$i].review = $x' <<<"$records")"
     done
     n="$(jq length <<<"$trains")"
@@ -290,6 +319,7 @@ desk_machine_json() {
       ref="$(jq -r --argjson i "$i" '.[$i].open_train.id // empty' <<<"$trains")"
       one=null
       [ -z "$ref" ] || one="$(state_read "$r" "$ref" | jq -r '.review_id // empty' | desk_review "$reviews")"
+      [ -n "$one" ] || one=null
       trains="$(jq -c --argjson i "$i" --argjson x "$one" '.[$i].review = $x' <<<"$trains")"
     done
   else
@@ -305,10 +335,10 @@ desk_machine_json() {
     | {v: 1, cursor: $cursor} + $notes + {
         trains: ($trains | map(del(.review))),
         lanes: ([$rec[] | .block as $b
-                 | {repo, lane, ref, claimed_at, registered: ($b != null and any($lanes[]; .block == $b))}
+                 | {repo, lane, ref, claimed_at, block: $b, registered: ($b != null and any($lanes[]; .block == $b))}
                    + pane($b) + review(.review)]
                 + [$lanes[] | .block as $b | select(any($rec[]; .block == $b) | not)
-                   | {repo, lane: null, ref: null, claimed_at: null, registered: true} + pane($b) + review(null)]),
+                   | {repo, lane: null, ref: null, claimed_at: null, block: $b, registered: true} + pane($b) + review(null)]),
         conductors: [$trains[] | .repo as $r
           | ([$reg[] | select(.role == "conductor" and ((.repo // "") | ascii_downcase) == $r)]
              | sort_by([($panes == null or $panes[.block] != "gone"), .registered]) | last) as $c
@@ -326,6 +356,7 @@ desk_machines() {
   [ -f "$f" ] || return 0
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in machine=*) m="${line#machine=}" ;; *) continue ;; esac
+    m="${m%%[[:space:]]*}" # a host has no spaces: what follows is a comment
     case "$m" in
       '' | -* | @* | *[!A-Za-z0-9._@-]*) die "machine= in $f takes an ssh host, like mini or me@mini: $m" ;;
     esac
@@ -356,7 +387,7 @@ DESK_CHECK_JQ='
           and (.ready | nn) and (.today | nn) and (.budget | nn)
           and (.open_train | on((.id | s) and (.phase | sn) and (.hold | . == null or b)))
           and (.recent | list(train)) end))))
-    and (.lanes | list(o((.repo | sn) and (.lane | sn) and (.ref | sn) and (.claimed_at | sn) and (.registered | b)
+    and (.lanes | list(o((.repo | sn) and (.lane | sn) and (.ref | sn) and (.claimed_at | sn) and (.block | sn) and (.registered | b)
           and (.pane | pane) and (.review | review))))
     and (.conductors | list(o((.repo | s) and (.registered | b) and (.train | sn) and (.phase | sn)
           and (.pane | pane) and (.review | review)))));
@@ -389,10 +420,10 @@ desk_ssh_error() { # HOST RC STDERR-FILE
   esac
 }
 
-# The board's part of the brief: {repos, in_progress}. ENABLED-JSON lists the repos with trains
+# The board's part of the brief: one line for each repo, then {in_progress}. ENABLED-JSON lists the repos with trains
 # on some machine. Dies like load_project when the board can't be read.
 desk_board_json() { # ENABLED-JSON
-  local repos r next out="[]"
+  local repos r next
   need_basics
   load_project
   repos="$(pj '
@@ -402,17 +433,16 @@ desk_board_json() { # ENABLED-JSON
     [ -n "$r" ] || continue
     next="$(lane_order "$r" '[]' | jq -c --argjson n "$MAP_NEXT_MAX" '[.[:$n][] | {ref, title, why, url}]')" &&
       [ -n "$next" ] || die "couldn't order the items of $r."
-    out="$(pj '
+    pj '
       [.items[] | select(.archived | not) | select(isdone | not)
        | select((.repo | ascii_downcase) == ($repo | ascii_downcase))] as $a
-      | $out + [{repo: $repo, next: $next,
+      | {repo: $repo, next: $next,
           needs_you: [$a[] | select(statusname == "needs you") | {ref, title, url}],
           waiting: [$a[] | select(statusname == "waiting") | {ref, title, for: waiting_for, url}],
-          in_review: ([$a[] | select(statusname == "in review")] | length)}]
-      ' --arg repo "$r" --argjson next "$next" --argjson out "$out")" || exit
+          in_review: ([$a[] | select(statusname == "in review")] | length)}
+      ' --arg repo "$r" --argjson next "$next" || exit
   done <<<"$repos"
-  pj '{repos: $repos, in_progress: [.items[] | select(.archived | not) | select(statusname == "in progress")
-    | .ref | ascii_downcase]}' --argjson repos "$out"
+  pj '{in_progress: [.items[] | select(.archived | not) | select(statusname == "in progress") | .ref | ascii_downcase]}'
 }
 
 DESK_TMP=""
@@ -424,7 +454,7 @@ desk_cleanup() {
 }
 
 cmd_desk_brief() {
-  local json=false hosts wait at names=() i rc end err machines board
+  local json=false hosts wait at names=() i rc end err machines
   [ $# -eq 0 ] || { [ $# -eq 1 ] && [ "$1" = --json ]; } || usage_error "usage: hopper desk brief [--json]"
   [ $# -eq 0 ] || json=true
   wait="${HOPPER_DESK_WAIT:-$DESK_WAIT_DEFAULT}"
@@ -464,26 +494,29 @@ cmd_desk_brief() {
 
   # In a subshell, since load_project dies; without the board the rest still counts.
   err=""
-  if board="$(desk_board_json "$(jq -c '[.[] | .trains[]?.repo]' <<<"$machines")" 2>"$DESK_TMP/board.err")" && [ -n "$board" ]; then
+  jq -c '[.[] | .trains[]?.repo]' <<<"$machines" >"$DESK_TMP/enabled"
+  if (desk_board_json "$(cat "$DESK_TMP/enabled")") >"$DESK_TMP/board" 2>"$DESK_TMP/board.err"; then
     cat "$DESK_TMP/board.err" >&2
   else
-    board=null
+    : >"$DESK_TMP/board"
     err="$(tail -n 1 "$DESK_TMP/board.err")"
     err="${err#hopper: }"
     [ -n "$err" ] || err="can't read the board. Check: hopper doctor"
   fi
-  jq -n --arg t "$at" --arg err "$err" --argjson board "$board" --argjson machines "$machines" '
+  # From files: a board can be longer than an argument may be.
+  printf '%s\n' "$machines" >"$DESK_TMP/machines"
+  jq -n --arg t "$at" --arg err "$err" --slurpfile board "$DESK_TMP/board" --slurpfile machines "$DESK_TMP/machines" '
     # A record can outlive its claim, so only the board says what a lane still has. A lane pane
     # whose record is stale is still a lane.
     def current($doing): .lanes as $l
       | [$l[] | select(.ref == null or (.ref | ascii_downcase | IN($doing[])))] as $kept
       | .lanes = $kept + ([$l[] | select(.ref != null and (.ref | ascii_downcase | IN($doing[]) | not) and .registered)
-            | .pane.block as $b | select($b == null or (any($kept[]; .pane.block == $b) | not))
+            | .block as $b | select(any($kept[]; .block == $b) | not)
             | .ref = null | .claimed_at = null | if has("review") then .review = null else . end]
-          | unique_by(.pane.block // .lane));
-    {v: 1, generated_at: $t, board: (if $board == null then {error: $err} else null end),
-     machines: ($machines | if $board == null then . else map(if .error then . else current($board.in_progress) end) end),
-     repos: ($board.repos // [])}' >"$DESK_TMP/brief" || die "couldn't put the brief together."
+          | unique_by(.block));
+    {v: 1, generated_at: $t, board: (if $err != "" then {error: $err} else null end),
+     machines: ($machines[0] | if $err != "" then . else map(if .error then . else current($board[-1].in_progress) end) end),
+     repos: $board[:-1]}' >"$DESK_TMP/brief" || die "couldn't put the brief together."
   if [ "$json" = true ]; then cat "$DESK_TMP/brief"; else desk_text <"$DESK_TMP/brief"; fi
 }
 
@@ -507,7 +540,7 @@ desk_text() {
         + (if .today != null then ", \(.today)/\(.budget) today" else "" end)
         + (if (.recent | length) > 0 then "\n      last: "
             + ([.recent[] | "\(.id) \(result)\(if .when then " \(.when)" else "" end)"] | join(", ")) else "" end) end);
-    def lane: "    \(.lane // .pane.block // "a lane")\(if .repo then " (\(.repo))" else "" end): \(.ref // "no item")\(review)\(pane)";
+    def lane: "    \(.lane // .block // "a lane")\(if .repo then " (\(.repo))" else "" end): \(.ref // "no item")\(review)\(pane)";
     def conductor: "    \(.repo): " + (if .registered then "" else "no conductor registered, " end)
       + (if .train then "train \(.train) at \(.phase // "?")" else "no open train" end) + review
       + (if .registered then pane else "" end);

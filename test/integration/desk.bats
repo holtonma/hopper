@@ -48,6 +48,7 @@ while [ $# -gt 0 ]; do case "$1" in -b) b="${2#block:}"; shift 2 ;; *) shift ;; 
 s="$(cat "$HOME/panes/$b" 2>/dev/null || echo gone)"
 case "$s" in
   gone) echo "Error: block target \"block:$b\" not found" >&2; exit 3 ;;
+  hung) exec sleep 300 3>&- ;;
   broken) echo "Error: connection refused" >&2; exit 1 ;;
 esac
 case "$cmd" in
@@ -184,6 +185,41 @@ files() { find "$XDG_STATE_HOME" -type f -exec cksum {} \; | sort; }
   assert_output --partial 'o/web: no conductor registered, no open train'
 }
 
+@test "desk brief: a pane whose rex hangs is unknown, and holds up nothing" {
+  use_rex
+  pane h hung
+  claim o/app 1 lane-1 block:h
+  HOPPER_DESK_REX_WAIT=1 brief --json
+  assert_success
+  assert_equal "$(pick '.machines[0].lanes[0] | [.ref, .pane.state]')" '["o/app#1","unknown"]'
+}
+
+@test "desk brief: without rex, a pane with a current item isn't also a lane without one" {
+  register a lane o/app
+  claim o/app 5 lane-5 block:a # In review by now
+  claim o/app 1 lane-5 block:a
+  brief --json
+  assert_equal "$(pick '[.machines[0].lanes[] | [.lane, .ref]]')" '[["lane-5","o/app#1"]]'
+}
+
+@test "desk brief: a big board, and reviews with long messages, still fit" {
+  local i
+  checkout app o/app
+  claim o/app 1 lane-1
+  # In pages of 100, as GitHub gives them.
+  for i in {1..9}; do
+    answer "HopperProject.$i" "$(project_page "$(jq -nc --argjson i "$i" '[range(($i - 1) * 100 + 1; $i * 100 + 1)
+      | {id: "I\(.)", ref: "o/app#\(.)", title: ("long title " * 15), status: (if . == 1 then "In Progress" else "Needs you" end)}]')" \
+      "$STD_FIELDS" "$([ "$i" = 9 ] && echo false || echo true)" "c$i")"
+  done
+  use_rex_pair "[[\"hopper-app-1\", \"$HOME/app\", \"2026-12-12T01:00:00Z\", 1, \"SHIP\"]]"
+  jq -c '.[0].item.stderr_tail = ("x" * 300000)' "$HOME/reviews.json" >"$HOME/long.json"
+  mv "$HOME/long.json" "$HOME/reviews.json"
+  brief --json
+  assert_success
+  assert_equal "$(pick '[.machines[0].lanes[0].review.n, (.repos[0].needs_you | length)]')" '[1,899]'
+}
+
 # rex-pair runs: [RUN, REPO-DIR, STARTED, N, VERDICT]...
 use_rex_pair() { # JSON
   jq -c 'map({run: .[0], repo: .[1], reviewer: "agy", item: {kind: "round", n: .[3], outcome: "ok",
@@ -237,7 +273,7 @@ exec bash "$HOME/hosts/$2" "$3"'
 
 @test "desk brief: another machine is asked over ssh for its own state" {
   use_ssh
-  write_config owner=o project=1 machine=me@mini machine=me@mini
+  write_config owner=o project=1 'machine=me@mini   # the small one' machine=me@mini
   # The other machine: its own state folder, and hopper in ~/.local/bin.
   mkdir -p "$HOME/mini/.local/bin"
   ln -s "$HOPPER" "$HOME/mini/.local/bin/hopper"
@@ -344,9 +380,13 @@ sh -c '\''PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/local/go/
   printf 'junk' >"$XDG_STATE_HOME/hopper/desk/cursor"
   printf 'junk' >"$XDG_STATE_HOME/hopper/lanes/o/app/7.json"
   claim o/app 1 lane-1
+  register a lane o/app
+  printf 'junk' >"$XDG_STATE_HOME/hopper/wake/block_b.json"
+  register c lane o/web
   brief --json
   assert_success
-  assert_equal "$(pick '.machines[0] | [.error, .cursor, .notes, (.notes_error | test("damaged")), [.lanes[].ref]]')" \
+  assert_equal "$(pick '[.machines[0].lanes[] | select(.ref == null) | .block]')" '["block:a","block:c"]'
+  assert_equal "$(pick '.machines[0] | [.error, .cursor, .notes, (.notes_error | test("damaged")), [.lanes[].ref | strings]]')" \
     '[null,{"saved":null,"end":0,"from":0},[],true,["o/app#1"]]'
   assert_equal "$(pick '.machines[0].trains[0].recent | map(.id)')" '["20261211-2"]'
   brief

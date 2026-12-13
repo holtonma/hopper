@@ -136,12 +136,14 @@ cmd_wake_unregister() {
 }
 
 cmd_wake_list() {
-  local json=false f out="[]"
+  local json=false f out="[]" new
   [ "${1:-}" != --json ] || json=true
   [ $# -eq 0 ] || [ "$json" = true ] || usage_error "usage: hopper wake list [--json]"
   for f in "$(wake_dir)"/*.json; do
     [ -f "$f" ] || continue
-    out="$(jq -c --slurpfile x "$f" '. + $x' <<<"$out" 2>/dev/null)" || continue
+    # A damaged file, or one removed just now, leaves the others listed.
+    new="$(jq -c --slurpfile x "$f" '. + $x' <<<"$out" 2>/dev/null)" || continue
+    out="$new"
   done
   if [ "$json" = true ]; then
     printf '%s\n' "$out"
