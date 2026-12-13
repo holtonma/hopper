@@ -54,6 +54,8 @@
   {"name": "only {nope", "find": "", "put": "{nope", "want": ["the settings are not valid JSON"]},
   {"name": "only {\"a\": foo-bar}", "find": "", "put": "{\"a\": foo-bar}", "want": ["the settings are not valid JSON"]},
   {"name": "a list", "find": "", "put": "[1]", "want": ["the settings must be a JSON object"]},
+  {"name": "only an odd number", "find": "", "put": "3.0", "want": ["the settings must be a JSON object", "numbers in the settings must be plain whole numbers of at most 9 digits, like 3 (see line 1)"]},
+  {"name": "a list with an odd number", "find": "", "put": "[3e0]", "want": ["the settings must be a JSON object", "numbers in the settings must be plain whole numbers of at most 9 digits, like 3 (see line 1)"]},
   {"name": "closing ones first", "find": "", "put": "]]][[[[[[[[[[[[[[[[[", "want": ["the settings are nested too deep; use at most 16 levels"]},
   {"name": "an unknown time zone", "find": "\"America/New_York\"", "put": "\"Mars/Olympus\"", "want": ["windows.timezone is not a time zone this machine knows: Mars/Olympus"]},
   {"name": "a path for a time zone", "find": "\"America/New_York\"", "put": "\"../../etc/passwd\"", "want": ["windows.timezone is not a time zone this machine knows: ../../etc/passwd"]},

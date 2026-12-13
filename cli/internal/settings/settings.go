@@ -36,11 +36,14 @@ func Parse(text string) (*Settings, []string) {
 		}
 		return nil, []string{"the settings are not valid JSON"}
 	}
+	var problems []string
 	doc, ok := v.(*jsontext.Object)
-	if !ok {
-		return nil, []string{"the settings must be a JSON object"}
+	if ok {
+		problems = check(doc)
+	} else {
+		problems = []string{"the settings must be a JSON object"}
+		doc = &jsontext.Object{}
 	}
-	problems := check(doc)
 	var zone *time.Location
 	if name, ok := timezone(doc); ok {
 		var err error
