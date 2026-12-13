@@ -115,7 +115,7 @@ func TestOnlyTheAllowedCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
-		`["map" "--json" "--board-max-age" "60"]`,
+		`["map" "--json" "--board-max-age" "55"]`,
 		`["events" "--json" "--since" "5"]`,
 		`["events" "--end"]`,
 	}

@@ -17,9 +17,9 @@ import (
 
 const runner = "internal/hopper/" // the only package that may start a process
 
-// startsProcesses returns what a file uses that could start a process outside the runner, or
-// start one there in another way than its single exec.CommandContext call; and how many of
-// those calls it has.
+// startsProcesses returns what a file uses that could write a file, start a process outside the
+// runner, or start one there in another way than its single exec.CommandContext call; and how
+// many of those calls it has.
 func startsProcesses(name, src string) (problems []string, calls int, err error) {
 	file, err := parser.ParseFile(token.NewFileSet(), name, src, parser.SkipObjectResolution)
 	if err != nil {
@@ -33,6 +33,12 @@ func startsProcesses(name, src string) (problems []string, calls int, err error)
 	}
 	if name == "main.go" {
 		allowed["syscall"] = []string{"SIGTERM", "SIGHUP", "EADDRINUSE"}
+	}
+
+	// The map reads hopper's files itself, but never writes one.
+	writes := []string{
+		"Create", "CreateTemp", "OpenFile", "OpenRoot", "WriteFile", "Rename", "Remove", "RemoveAll", "Truncate",
+		"Mkdir", "MkdirAll", "MkdirTemp", "Chmod", "Chown", "Lchown", "Chtimes", "Link", "Symlink", "CopyFS",
 	}
 
 	local := map[string]string{} // the name a package has in this file, to its path
@@ -70,7 +76,7 @@ func startsProcesses(name, src string) (problems []string, calls int, err error)
 		if names, checked := allowed[imported]; checked && !slices.Contains(names, sel.Sel.Name) {
 			problems = append(problems, used)
 		}
-		if used == "os.StartProcess" {
+		if used == "os.StartProcess" || (imported == "os" && slices.Contains(writes, sel.Sel.Name)) {
 			problems = append(problems, used)
 		}
 		if used == "os/exec.CommandContext" {
@@ -81,7 +87,7 @@ func startsProcesses(name, src string) (problems []string, calls int, err error)
 	return problems, calls, nil
 }
 
-// The map is read-only: one place starts processes, and internal/hopper's tests prove that it
+// The map is read-only: nothing writes a file, one place starts processes, and internal/hopper's tests prove that it
 // runs only hopper's read-only commands.
 func TestOnlyTheRunnerStartsProcesses(t *testing.T) {
 	total := 0
@@ -98,7 +104,7 @@ func TestOnlyTheRunnerStartsProcesses(t *testing.T) {
 			return err
 		}
 		for _, p := range problems {
-			t.Errorf("%s has %s; only %s may start a process, and only with its exec.CommandContext", name, p, runner)
+			t.Errorf("%s has %s; nothing may write a file, and only %s may start a process, with its exec.CommandContext", name, p, runner)
 		}
 		total += calls
 		return nil
@@ -116,6 +122,9 @@ func TestStartsProcesses(t *testing.T) {
 	tests := []struct{ name, file, imports, body, want string }{
 		{"nothing", out, `"os"`, `os.Getpid()`, "[]"},
 		{"the runner", in, `"os/exec"`, `exec.CommandContext(nil, "x")`, "[]"},
+		{"reading a file", out, `"os"`, `os.Open("x")`, "[]"},
+		{"writing a file", out, `"os"`, `os.WriteFile("x", nil, 0)`, "[os.WriteFile]"},
+		{"opening one to write", in, `"os"`, `os.OpenFile("x", 0, 0)`, "[os.OpenFile]"},
 		{"exec elsewhere", out, `"os/exec"`, `exec.CommandContext(nil, "x")`, "[an import of os/exec os/exec.CommandContext]"},
 		{"Command", in, `"os/exec"`, `exec.Command("x")`, "[os/exec.Command]"},
 		{"a Cmd", in, `"os/exec"`, `_ = exec.Cmd{Path: "x"}`, "[os/exec.Cmd]"},

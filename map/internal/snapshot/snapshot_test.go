@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -181,6 +182,86 @@ func TestWaitIsForTheRefresh(t *testing.T) {
 		stop()
 		if err := c.Wait(t.Context()); err != nil || !ended {
 			t.Errorf("Wait = %v, refresh ended: %v", err, ended)
+		}
+	})
+}
+
+// A snapshot that was being read when hopper did something may not show it, so it isn't the answer
+// to anybody who asks after that.
+func TestAfterAChangeGetWaitsForANewerSnapshot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reads := 0
+		c := New(t.Context(), time.Now, func(context.Context) ([]byte, error) {
+			reads++
+			n := reads
+			time.Sleep(10 * time.Second)
+			return fmt.Appendf(nil, `{"v": 1, "n": %d, "repos": []}`, n), nil
+		}, noCommits)
+		began := time.Now()
+		get := func(name string, wantN float64, wantAfter time.Duration) func() {
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				data, err := c.Get(t.Context())
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				if n, after := decode(t, data)["n"], time.Since(began); n != wantN || after != wantAfter {
+					t.Errorf("%s got snapshot %v after %s, want %v after %s", name, n, after, wantN, wantAfter)
+				}
+			}()
+			synctest.Wait()
+			return func() { <-done }
+		}
+		before := get("the one who asked before the change", 1, 10*time.Second)
+		time.Sleep(time.Second)
+		for range 5 { // a burst costs one refresh
+			c.Changed()
+		}
+		// The first refresh ends at 10 s, the next starts 2 s later and takes 10 s.
+		after := get("the one who asked after it", 2, 22*time.Second)
+		another := get("another one", 2, 22*time.Second)
+		before()
+		after()
+		another()
+		get("one who asks within 5 seconds", 2, 22*time.Second)()
+		if reads != 2 {
+			t.Errorf("%d refreshes, want 2", reads)
+		}
+	})
+}
+
+func TestAFailedRefreshAfterAChangeIsNotRepeated(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reads := 0
+		c := New(t.Context(), time.Now, func(context.Context) ([]byte, error) {
+			reads++
+			return nil, errors.New("hopper: no network")
+		}, noCommits)
+		c.Changed()
+		for range 3 {
+			if _, err := c.Get(t.Context()); err == nil || err.Error() != "hopper: no network" {
+				t.Errorf("error = %v", err)
+			}
+		}
+		if reads != 1 {
+			t.Errorf("%d refreshes, want 1", reads)
+		}
+	})
+}
+
+func TestThePauseBeforeARefreshEndsWithItsRequest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := New(t.Context(), time.Now, fixed(printed), noCommits)
+		if _, err := c.Get(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		c.Changed()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if _, err := c.Get(ctx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("error = %v", err)
 		}
 	})
 }

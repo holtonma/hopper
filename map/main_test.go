@@ -60,11 +60,12 @@ func TestBadStarts(t *testing.T) {
 	}
 	tests := []struct{ name, args, want string }{
 		{"no hopper", "", "needs --hopper"},
-		{"a relative hopper", "--hopper bin/hopper", "needs --hopper"},
-		{"an extra word", "--hopper /h x", "nothing after the options"},
+		{"a relative hopper", "--hopper bin/hopper --events /e", "needs --hopper"},
+		{"no events log", "--hopper /h", "--events with a file"},
+		{"an extra word", "--hopper /h --events /e x", "nothing after the options"},
 		{"an unknown option", "--lan", "start the map with hopper map"},
-		{"a port in use", "--hopper /h --port " + taken, "port " + taken + " is in use"},
-		{"a bad port", "--hopper /h --port 99999", "couldn't listen"},
+		{"a port in use", "--hopper /h --events /e --port " + taken, "port " + taken + " is in use"},
+		{"a bad port", "--hopper /h --events /e --port 99999", "couldn't listen"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -89,7 +90,9 @@ func TestStopKillsARefreshNobodyWaitsFor(t *testing.T) {
 	defer stop()
 	reader, writer := io.Pipe()
 	ended := make(chan error, 1)
-	go func() { ended <- run(ctx, []string{"--hopper", self, "--port", "0"}, writer) }()
+	go func() {
+		ended <- run(ctx, []string{"--hopper", self, "--events", filepath.Join(t.TempDir(), "events.jsonl"), "--port", "0"}, writer)
+	}()
 	said, err := bufio.NewReader(reader).ReadString('\n')
 	if err != nil {
 		t.Fatal(err)
@@ -148,6 +151,52 @@ func TestStopKillsARefreshNobodyWaitsFor(t *testing.T) {
 	}
 }
 
+// A line added to the log reaches an open stream, and that stream doesn't hold up stopping.
+func TestAnEventReachesThePage(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(t.TempDir(), "events.jsonl")
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	reader, writer := io.Pipe()
+	ended := make(chan error, 1)
+	go func() { ended <- run(ctx, []string{"--hopper", self, "--events", log, "--port", "0"}, writer) }()
+	said, err := bufio.NewReader(reader).ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet,
+		regexp.MustCompile(`http://127\.0\.0\.1:\d+/`).FindString(said)+"events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := http.DefaultClient.Do(req) // returns once the headers are here, before any event
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(log, []byte(`{"kind": "stop"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const want = "id: 1\nevent: event\ndata: {\"kind\":\"stop\"}\n\n"
+	got := make([]byte, len(want))
+	if _, err := io.ReadFull(res.Body, got); err != nil || string(got) != want {
+		t.Errorf("the stream sent %q (%v), want %q", got, err, want)
+	}
+	began := time.Now()
+	stop()
+	if err := <-ended; err != nil {
+		t.Error(err)
+	}
+	if took := time.Since(began); took > stopLimit-time.Second {
+		t.Errorf("stopping took %s with a stream open", took)
+	}
+	if err := res.Body.Close(); err != nil {
+		t.Error(err)
+	}
+}
+
 // Ctrl-C, a plain kill and a closed terminal window all stop the map cleanly.
 func TestSignalsStopTheMap(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "hopper-map")
@@ -156,7 +205,7 @@ func TestSignalsStopTheMap(t *testing.T) {
 	}
 	for _, sig := range []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP} {
 		t.Run(sig.String(), func(t *testing.T) {
-			cmd := exec.CommandContext(t.Context(), binary, "--hopper", binary, "--port", "0")
+			cmd := exec.CommandContext(t.Context(), binary, "--hopper", binary, "--events", binary+".jsonl", "--port", "0")
 			stdout, err := cmd.StdoutPipe()
 			if err != nil {
 				t.Fatal(err)
@@ -184,7 +233,7 @@ func TestNohupKeepsTheMap(t *testing.T) {
 		t.Fatalf("%v: %s", err, out)
 	}
 	cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", `trap "" HUP; exec "$0" "$@"`,
-		binary, "--hopper", binary, "--port", "0")
+		binary, "--hopper", binary, "--events", binary+".jsonl", "--port", "0")
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
