@@ -754,7 +754,7 @@ cmd_train_check() {
 # The departure gate for REPO, in the main shell. Sets:
 #   GATE_JSON      what train check --json prints
 #   GATE_CARS      every car with all its data (number, head_branch, files, item_number,
-#                  review, reasons, ready)
+#                  review, reasons, ready, and exclusions: the reasons that are exclusions)
 #   GATE_HARD      the problems other than the window, as a JSON list: stopped, not enabled,
 #                  settings missing or invalid
 #   GATE_DEF       the default branch;  GATE_CO  the main checkout ("" when there is none)
@@ -851,6 +851,14 @@ train_gate() { # owner/repo
       | select($link != null)
       | (($pr.author.login // "") | test("^(app/)?dependabot(\\[bot\\])?$")) as $bot
       | ($pr | ctxs) as $cx
+      | (if $s == null then [] else
+           [($s.exclusions.labels // [])[] as $l | select([$pr.labels.nodes[]?.name] | index($l)) | "label \($l)"]
+           + [($s.exclusions.markers // [])[] as $mk
+              | select([$pr.body // "", $closes[].body] | any(ascii_downcase | contains($mk | ascii_downcase)))
+              | "marker \($mk)"]
+           + (if $bot and ($s.exclusions.dependabot_major != false) and major($pr.title)
+              then ["Dependabot major version bump (or a title hopper cannot read)"] else [] end)
+         end) as $excluded
       | {
           pr: "\($repo)#\($pr.number)", number: $pr.number, url: $pr.url, title: $pr.title,
           head: $pr.headRefOid, head_branch: $pr.headRefName,
@@ -876,18 +884,14 @@ train_gate() { # owner/repo
                      elif all($m[]; .result == "SUCCESS") then empty
                      else "CI: \($req) is \($m | map(.result | ascii_downcase) | unique | join("/"))" end]
                 | unique)
-                + ([($s.exclusions.labels // [])[] as $l | select([$pr.labels.nodes[]?.name] | index($l)) | "label \($l)"])
-                + ([($s.exclusions.markers // [])[] as $mk
-                    | select([$pr.body // "", $closes[].body] | any(ascii_downcase | contains($mk | ascii_downcase)))
-                    | "marker \($mk)"])
-                + (if $bot and ($s.exclusions.dependabot_major != false) and major($pr.title)
-                   then ["Dependabot major version bump (or a title hopper cannot read)"] else [] end)
+                + $excluded
               end)
-          )
+          ),
+          exclusions: $excluded
         }]' <<<"$prs")" || die "couldn't work out the cars."
 
   # Per-car checks that need files, git or other API calls.
-  local co="" fetch_env=() full="[]" car n head reasons extra path renamed exclude mig forbid diff why
+  local co="" fetch_env=() full="[]" car n head reasons extra excl path renamed exclude mig forbid diff why
   if co="$(find_checkout "$repo" 2>/dev/null)"; then
     no_prompt_env "$co"
     local heads
@@ -908,11 +912,16 @@ $(jq -r '(.exclusions.paths // [])[]' <<<"$settings")"
     forbid="$(jq -r '(.exclusions.migrations.forbid // [])[]' <<<"$settings")"
   fi
   adde() { extra="$(jq -c --arg p "$1" '. + [$p]' <<<"$extra")"; }
+  addx() { # a reason that is an exclusion: only the owner can merge the car
+    adde "$1"
+    excl="$(jq -c --arg p "$1" '. + [$p]' <<<"$excl")"
+  }
   while IFS= read -r car; do
     [ -n "$car" ] || continue
     n="$(jq -r .number <<<"$car")"
     head="$(jq -r .head <<<"$car")"
     extra="[]"
+    excl="[]"
     # Paths, with renames matched on the old name too.
     renamed=""
     if jq -e 'any(.files[]; .change == "RENAMED")' >/dev/null <<<"$car"; then
@@ -920,7 +929,7 @@ $(jq -r '(.exclusions.paths // [])[]' <<<"$settings")"
     fi
     while IFS= read -r path; do
       [ -n "$path" ] || continue
-      if path_matches "$path" "$exclude"; then adde "touches $path"; fi
+      if path_matches "$path" "$exclude"; then addx "touches $path"; fi
     done < <(
       jq -r '.files[].path' <<<"$car"
       printf '%s\n' "$renamed"
@@ -932,18 +941,18 @@ $(jq -r '(.exclusions.paths // [])[]' <<<"$settings")"
         [ -n "$path" ] || continue
         path_matches "$path" "$mig" || continue
         if [ "$ch" != ADDED ]; then
-          adde "changes an existing migration $path"
+          addx "changes an existing migration $path"
         else
           mfiles="$mfiles$path"$'\n'
         fi
       done < <(jq -r '.files[] | "\(.path)\t\(.change)"' <<<"$car")
       while IFS= read -r path; do
-        [ -n "$path" ] && path_matches "$path" "$mig" && adde "migration $path was renamed"
+        [ -n "$path" ] && path_matches "$path" "$mig" && addx "migration $path was renamed"
       done <<<"$renamed"
       if [ -n "$mfiles" ] && [ -n "$forbid" ]; then
         if diff="$(gh_pr_diff "$repo" "$n")"; then
           why="$(migration_problems "$diff" "$mfiles" "$forbid")"
-          while IFS= read -r path; do [ -z "$path" ] || adde "$path"; done <<<"$why"
+          while IFS= read -r path; do [ -z "$path" ] || addx "$path"; done <<<"$why"
         else
           adde "couldn't read the diff to check migrations"
         fi
@@ -961,7 +970,8 @@ $(jq -r '(.exclusions.paths // [])[]' <<<"$settings")"
     fi
     reasons="$(jq -c --argjson e "$extra" '.reasons + $e' <<<"$car")"
     full="$(jq -c --argjson c "$car" --argjson r "$reasons" --argjson rv "$review" \
-      '. + [$c | del(.bodies) | . + {review: $rv, reasons: $r, ready: ($r | length == 0)}]' <<<"$full")"
+      --argjson x "$excl" \
+      '. + [$c | del(.bodies) | . + {review: $rv, reasons: $r, exclusions: (.exclusions + $x), ready: ($r | length == 0)}]' <<<"$full")"
   done < <(jq -c '.[]' <<<"$base_cars")
 
   GATE_JSON="$(jq -n --arg repo "$repo" --arg def "$def" --argjson problems "$problems" \
@@ -969,7 +979,7 @@ $(jq -r '(.exclusions.paths // [])[]' <<<"$settings")"
     {repo: $repo, default_branch: $def, ok: ($problems | length == 0), problems: $problems,
      settings_errors: ($errs | split("\n") | map(select(. != ""))), stopped: $stopped,
      window: $window,
-     cars: [$cars[] | del(.files, .head_branch, .item_number, .number)],
+     cars: [$cars[] | del(.files, .head_branch, .item_number, .number, .exclusions)],
      ready: ($cars | map(select(.ready)) | length)}')"
   GATE_CARS="$full"
   GATE_HARD="$(jq -c '[.[] | select(startswith("window ") | not)]' <<<"$problems")"

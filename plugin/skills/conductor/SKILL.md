@@ -63,8 +63,11 @@ new events (below), then run `train next` again.
   poll and don't sleep in the foreground.
 - **`assemble`**: `hopper train assemble OWNER/REPO`. It prints JSON: the train, its release
   PR, `cars`, `bumped` (conflicts, failing tests), `left_out` (cars that conflict with one
-  in this train; they wait for a later one), and `ci_failed` and `conflicts` (cars sent back
-  because their CI failed or they conflict with the default branch). Exit 3 means no train was made; go on.
+  in this train; they wait for a later one), `ci_failed` and `conflicts` (cars sent back
+  because their CI failed or they conflict with the default branch), and `parked` (cars the repo's
+  exclusions keep off every train; they are the owner's to merge or close). Exit 3 means no train
+  was made, and there is no JSON: stderr says what was sent back or parked. Go on. When stderr says
+  an item couldn't be parked, tell the owner.
 - **`review`**: review the train with rex-pair, using `review_id` and `plan` from the JSON,
   the same way as any plan review (the rex-pair rule's loop: `next`, `review --start` for
   round 1, `wait`, read the review).
@@ -120,15 +123,17 @@ The owner's desk session (`/desk`) owns push notifications. You push only when n
 running, and only your repo's own outcomes:
 
 1. `hopper events --since <CURSOR> --repo OWNER/REPO --kind
-   merging,shipped,bumped,abandoned,reverted,revert-failed,push-refused,stopped --json`. Set CURSOR to its
+   merging,shipped,bumped,abandoned,reverted,revert-failed,push-refused,stopped,parked --json`. Set CURSOR to its
    `end` every time, also when it exits 3 (nothing matched: it still prints `end`), so the
    next `--wait` doesn't wake again on an event already seen.
 2. If `hopper events --desk-alive` exits 0, a desk is running: push nothing.
-3. Otherwise, for each event whose `notify` is not false, send a PushNotification: the
+3. Otherwise, for each event whose `notify` is not false (and of the `parked` ones, only those
+   whose text starts `Train exclusion:`; the others are the lanes'), send a PushNotification: the
    repo, the ref, the event's text, and what the owner should do, if anything (for
    `merging`: don't merge by hand until the train ships; for
    `reverted`, `revert-failed` and `stopped`: look, then `hopper train start`; for
-   `push-refused`: what its text says, never `train start`).
+   `push-refused`: what its text says, never `train start`; for `parked`: review and merge the
+   PR, or close it).
 
 Keep your own messages short: one line per train (assembled, reviewed, departed, shipped or
 not), with the release PR.
