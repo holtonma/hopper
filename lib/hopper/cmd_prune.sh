@@ -344,6 +344,13 @@ prune_local() { # I
   fi
 }
 
+# Whether HEAD is in origin/DEF. Sets in_default and why when it is.
+prune_in_default() { # HEAD
+  git -C "$main" merge-base --is-ancestor "$1" "refs/remotes/origin/$def" 2>/dev/null || return 1
+  in_default=true
+  why="merged into $def"
+}
+
 # Whether HEAD is merged and on GitHub. Sets in_default, and says in $why what makes it so.
 prune_merged() { # I
   local head="${heads[$1]}" b="${branches[$1]}" name up prs num state oid
@@ -351,12 +358,12 @@ prune_merged() { # I
     keep "can't tell the default branch; run git remote set-head origin --auto in $main"
     return 0
   fi
-  if git -C "$main" merge-base --is-ancestor "$head" "refs/remotes/origin/$def" 2>/dev/null; then in_default=true; fi
   if [ -z "$b" ]; then
-    if [ "$in_default" = true ]; then why="merged into $def"; else keep "detached at a commit that isn't in origin/$def"; fi
+    prune_in_default "$head" || keep "detached at a commit that isn't in origin/$def"
     return 0
   fi
-  # First: a branch that is in origin/DEF can still have an open PR to another base.
+  # GitHub first: a branch that is in origin/DEF can still have an open PR to another base, and
+  # origin/DEF can move while GitHub answers.
   name="$b"
   if [ "$(git -C "$main" config --get "branch.$b.remote" 2>/dev/null)" = origin ]; then
     up="$(git -C "$main" config --get "branch.$b.merge" 2>/dev/null)" || up=""
@@ -371,10 +378,7 @@ prune_merged() { # I
     keep "PR #$num is open"
     return 0
   fi
-  if [ "$in_default" = true ]; then
-    why="merged into $def"
-    return 0
-  fi
+  ! prune_in_default "$head" || return 0
   if [ "$prs" = '[]' ]; then
     keep "not merged: not in origin/$def, and $name has no PR"
     return 0

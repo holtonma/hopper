@@ -167,6 +167,20 @@ age_entry() { touch -t 202001010000 "$APP/.git/worktrees/$1/index"; } # ID
   assert_equal "$(item "$APP-det" '[.removable, .why]')" '[true,"merged into main"]'
 }
 
+@test "kept: origin's main moved away from its commit while GitHub was asked" {
+  wt race && commit "$APP-race" r.txt
+  git -C "$APP-race" push -q "$ORIGIN" race:main
+  # A force-push that another fetch brings in.
+  cat >"$MOCK_GH_DIR/HopperBranchPrs.sh" <<'SH'
+git -C "$HOME/git/app" update-ref refs/remotes/origin/main refs/heads/main
+printf '{"data": {"repository": {"pullRequests": {"totalCount": 0, "nodes": []}}}}\n'
+SH
+  prune --yes
+  assert_failure 3
+  assert_output --partial "not merged: not in origin/main, and race has no PR"
+  [ -f "$APP-race/r.txt" ]
+}
+
 @test "kept: more PRs than GitHub listed" {
   wt work && commit "$APP-work" w.txt
   answer HopperBranchPrs "$(jq -nc --argjson n "$(pr 7 MERGED "$(head_of "$APP-work")")" \
