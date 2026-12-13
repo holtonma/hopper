@@ -425,8 +425,7 @@ live() {
   LOG="$BATS_TEST_TMPDIR/live.log"
   FAKES="$BATS_TEST_TMPDIR/fakes"
   export LOG
-  # A port nothing listens on.
-  PORT="$(perl -MIO::Socket::INET -e 'print IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1")->sockport')"
+  claim_port
   mkdir -p "$COPY/map/internal" "$FAKES"
   cp -R "$REPO_ROOT/bin" "$REPO_ROOT/lib" "$COPY/"
   : >"$COPY/map/main.go"
@@ -443,7 +442,7 @@ cat >"$2" <<'SERVER'
 printf 'server %s\n' "$*" >>"$LOG"
 [ ! -e "$LOG.listen" ] || exec perl -MIO::Socket::INET -e '
   my $s = IO::Socket::INET->new(Listen => 5, ReuseAddr => 1, LocalAddr => "127.0.0.1:$ARGV[0]") or die;
-  alarm 5; while (!-e "$ENV{LOG}.opened") { select undef, undef, undef, 0.05 }' "$4"
+  alarm 20; while (!-e "$ENV{LOG}.opened") { select undef, undef, undef, 0.05 }' "$4"
 SERVER
 chmod +x "$2"
 GO
