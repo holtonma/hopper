@@ -1226,6 +1226,22 @@ depart_checks() { # owner/repo ID
   fi
 }
 
+# A merge-only train whose checks were green before it was cut off: someone may have taken it, or one
+# of its cars, out of the default branch since. Returns when the train is still there, with
+# .reverted_cars up to date.
+depart_recheck() { # owner/repo ID
+  local repo="$1" id="$2" st
+  st="$(state_read "$repo" "$id")"
+  reverted_by "$repo" "$st" ||
+    die "couldn't fetch $repo to see whether train $id is still on $(jq -r .default_branch <<<"$st"). It stays open; run hopper train depart $repo again."
+  [ -z "$REVERTED_BY" ] || depart_revert "$repo" "$id" "it was reverted by hand"
+  # With another list the items are gone through again, also those already marked: a car that is out
+  # now goes back to its lane, and one that is in again ships.
+  state_edit "$repo" "$id" '(if (.reverted_cars // []) != $r then .items_shipped = false else . end)
+    | .reverted_cars = $r | .returned = [(.returned // [])[] | select(. as $n | any($r[]; .number == $n))]' \
+    --argjson r "$(reverted_cars "$repo" "$st")"
+}
+
 # Nothing shows that the train is broken, or that it isn't: stop, tell the owner, revert nothing.
 checks_unproven() { # owner/repo ID COMMIT
   local repo="$1" id="$2" why="$WHY_FAILED" fix="$CHECKS_FIX" def notify
@@ -1605,6 +1621,8 @@ cmd_train_depart() {
     else
       depart_deploy_verify "$repo" "$id"
     fi
+  elif merge_only "$(jq -c .settings <<<"$st")"; then
+    depart_recheck "$repo" "$id"
   fi
   depart_finish "$repo" "$id"
 }
@@ -1993,7 +2011,10 @@ depart_revert() { # owner/repo ID WHY
     [ -n "$rm" ] || told="was merged, but $why. Its revert${rpr:+ (PR #$rpr)} isn't merged yet and needs the owner, so $def still holds it. The failure may not be this car's fault."
   fi
   if [ "$(jq -r '.cars_returned // false' <<<"$st")" != true ]; then
-    while IFS= read -r car; do revert_car "$repo" "$id" "$car" "$notify" "$told"; done < <(jq -c '.cars[]' <<<"$st")
+    while IFS= read -r car; do revert_car "$repo" "$id" "$car" "$notify" "$told"; done < <(
+      # Not those that went back on their own before.
+      jq -c '(.returned // []) as $r | .cars[] | select(.number as $n | $r | index($n) | not)' <<<"$st"
+    )
     state_edit "$repo" "$id" '.cars_returned = true'
   fi
   # An event keeps only its first 200 characters, so what to do comes before why.
@@ -2217,7 +2238,10 @@ depart_finish() { # owner/repo ID
       item="$(jq -r .item <<<"$car")"
       by="$(jq -r --argjson c "$car" '.[] | select(.number == $c.number) | .by' <<<"$out")"
       if [ -n "$by" ]; then
+        # Once: a lane may have it again by now.
+        ! jq -e --argjson c "$car" '(.returned // []) | index($c.number)' >/dev/null <<<"$st" || continue
         revert_car "$repo" "$id" "$car" "$notify" "was merged, and this car was reverted by hand in ${by:0:7}; the rest of the train stays."
+        state_edit "$repo" "$id" '.returned = (.returned // []) + [$n]' --argjson n "$(jq .number <<<"$car")"
         continue
       fi
       args=(--commit "$m")

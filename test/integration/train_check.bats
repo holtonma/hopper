@@ -390,11 +390,11 @@ ready_events() {
 # ---- merge-only trains (#86) -------------------------------------------------------------
 
 # A page of main's history: MORE is true when there is another. COMMITS is a list of
-# {oid, parent, runs: [{name, event, s, r}]}.
+# {oid, parent, runs: [{name, event, s, r}], cut}; cut: GitHub has more checks than these.
 history() { # N MORE COMMITS
   answer "HopperBranchChecks.$1" "$(jq -nc --argjson more "$2" --argjson c "$3" '{data: {repository: {defaultBranchRef: {target: {history: {
     pageInfo: {hasNextPage: $more, endCursor: "cur"}, nodes: [$c[] | {oid, parents: {nodes: [select(.parent) | {oid: .parent}]},
-      statusCheckRollup: (if .runs then {contexts: {nodes: [.runs[] | {__typename: "CheckRun", name,
+      statusCheckRollup: (if .runs then {contexts: {pageInfo: {hasNextPage: (.cut // false)}, nodes: [.runs[] | {__typename: "CheckRun", name,
         status: (.s // "COMPLETED"), conclusion: (.r // "SUCCESS"), checkSuite: {app: {slug: "github-actions"},
         workflowRun: {databaseId: 1, event: (.event // "push"), workflow: {databaseId: 7}}}}]}} else null end)}]}}}}}}')"
 }
@@ -450,6 +450,37 @@ problems() { jq -r '.problems | join("; ")' <<<"$output"; }
   check
   assert_failure 1
   [[ "$(problems)" == *"no run of test, lint was found"* ]] || false
+}
+
+@test "check: a required check beyond a commit's first 100 is looked up, not taken for absent (#86)" {
+  nowhere_to_deploy
+  history 1 false '[{"oid": "a", "cut": true, "runs": [{"name": "test"}]}]'
+  # The commit's own checks, in two pages.
+  page() { # N MORE NAME
+    answer "HopperCommitChecks.$1" "{\"data\": {\"repository\": {\"object\": {\"oid\": \"a\", \"statusCheckRollup\": {\"contexts\": {
+      \"totalCount\": 2, \"pageInfo\": {\"hasNextPage\": $2, \"endCursor\": \"p$1\"},
+      \"nodes\": [{\"__typename\": \"StatusContext\", \"context\": \"$3\", \"state\": \"SUCCESS\"}]}}}}}}"
+  }
+  page 1 true test
+  page 2 false lint
+  check
+  assert_success
+  assert_equal "$(problems)" ''
+  grep -qx 'arg=after=p1' "$MOCK_GH_LOG"
+  # All read, and not there.
+  history 2 false '[{"oid": "a", "cut": true, "runs": [{"name": "test"}]}]'
+  page 3 true test
+  page 4 false other
+  check
+  assert_failure 1
+  [[ "$(problems)" == *"no run of lint was found"* ]] || false
+  # The rest can't be read: a note.
+  history 3 false '[{"oid": "a", "cut": true, "runs": [{"name": "test"}]}]'
+  page 5 true test
+  answer_exit HopperCommitChecks.6 1 'HTTP 502'
+  check
+  assert_success
+  [[ "$stderr" == *"couldn't read the checks on o/app's main"* ]] || false
 }
 
 @test "check: a history that can't be read is a note; a repo that deploys isn't asked for it (#86)" {

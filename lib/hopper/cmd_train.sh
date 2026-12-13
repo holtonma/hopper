@@ -670,23 +670,36 @@ JQ_BRANCH_CHECKS='
 # 5 commits of the branch itself (not those of merged PRs), to say so; with less it is only a note.
 BRANCH_CHECKS_PROBLEM=""
 branch_checks_problem() { # owner/repo DEFAULT SETTINGS
-  local page nodes="[]" after="" out="" more=true missing pages=0
+  local page nodes="[]" after="" out="" more=true missing pages=0 oid full
+  local unread="hopper: couldn't read the checks on $1's $2, so not checked whether its required checks run there."
   BRANCH_CHECKS_PROBLEM=""
   while [ "$more" = true ] && [ "$pages" -lt 3 ]; do
     pages=$((pages + 1))
     if ! page="$(gh_branch_checks "$1" "$after" 2>/dev/null)" ||
       ! nodes="$(printf '%s\n%s\n' "$nodes" "$page" | jq -cse '.[0] + .[1].nodes' 2>/dev/null)"; then
-      printf "hopper: couldn't read the checks on %s's %s, so not checked whether its required checks run there.\n" "$1" "$2" >&2
+      printf '%s\n' "$unread" >&2
       return 0
     fi
-    out="$(jq -c --argjson req "$(jq -c .ci.required <<<"$3")" "$JQ_BRANCH_CHECKS"'
+    while :; do
+      out="$(jq -c --argjson req "$(jq -c .ci.required <<<"$3")" "$JQ_BRANCH_CHECKS"'
       (map({key: .oid, value: .}) | from_entries) as $by
       | map(.statusCheckRollup.contexts.nodes // [] | branch_checks | .[]) as $runs
       | {missing: ($req - [$runs[] | select(.result != "SKIPPED") | .name]),
          running: any($runs[]; .state == "running"),
          own: ([.[0].oid // empty | recurse($by[.].parents.nodes[0].oid // empty; $by[.] != null)] | length)}' <<<"$nodes")" ||
-      return 0
-    [ "$(jq '.missing | length' <<<"$out")" -gt 0 ] || return 0
+        return 0
+      [ "$(jq '.missing | length' <<<"$out")" -gt 0 ] || return 0
+      # It may be among the checks that the page left out of a commit with more than 100.
+      oid="$(jq -r 'map(select(.statusCheckRollup != null and .statusCheckRollup.contexts.pageInfo.hasNextPage != false))
+      | .[0].oid // empty' <<<"$nodes")"
+      [ -n "$oid" ] || break
+      if ! full="$(gh_commit_checks "$1" "$oid" 2>/dev/null)" ||
+        ! nodes="$(printf '%s\n%s\n' "$nodes" "$full" | jq -cse --arg oid "$oid" '.[1] as $f | .[0]
+        | map(if .oid == $oid then .statusCheckRollup.contexts = {pageInfo: {hasNextPage: false}, nodes: $f} else . end)')"; then
+        printf '%s\n' "$unread" >&2
+        return 0
+      fi
+    done
     more="$(jq -r .pageInfo.hasNextPage <<<"$page")"
     after="$(jq -r .pageInfo.endCursor <<<"$page")"
   done

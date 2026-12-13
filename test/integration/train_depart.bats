@@ -2915,8 +2915,10 @@ merge_only() { # [JQ-EDIT]
   mkdir -p "$HOME/checks"
   cat >"$MOCK_GH_DIR/HopperCommitChecks.sh" <<'SH'
 [ ! -f "$HOME/checks/hook" ] || bash "$HOME/checks/hook"
-for a in "$@"; do case "$a" in oid=*) oid="${a#oid=}" ;; esac; done
+after=0
+for a in "$@"; do case "$a" in oid=*) oid="${a#oid=}" ;; after=*) after="${a#after=}" ;; esac; done
 echo "$oid" >>"$HOME/checks/asked"
+[ "$after" = 0 ] || [ ! -f "$HOME/checks/nopage2" ] || exit 1
 c="$(cat "$HOME/checks/$oid" 2>/dev/null || cat "$HOME/checks/default" 2>/dev/null || echo SUCCESS)"
 case "$c" in
   unread) exit 1 ;;
@@ -2926,15 +2928,17 @@ case "$c" in
   \[*) ;;
   *) c="[{\"r\": \"$c\"}]" ;;
 esac
-jq -n --arg o "$oid" --argjson c "$c" '{data: {repository: {object: {oid: $o, statusCheckRollup: {contexts: {nodes:
-  [$c[] | {__typename: "CheckRun", name: (.name // "test"), status: (.s // "COMPLETED"), conclusion: .r,
+# As GitHub does: 100 at a time.
+jq -n --arg o "$oid" --argjson c "$c" --argjson a "$after" '{data: {repository: {object: {oid: $o, statusCheckRollup: {contexts: {
+  totalCount: ($c | length), pageInfo: {hasNextPage: (($c | length) > $a + 100), endCursor: "\($a + 100)"}, nodes:
+  [$c[$a:$a + 100][] | {__typename: "CheckRun", name: (.name // "test"), status: (.s // "COMPLETED"), conclusion: .r,
     steps: {totalCount: (if has("steps") then .steps else 5 end)},
     checkSuite: {app: {slug: "github-actions"},
       workflowRun: {databaseId: (.run // 1), event: (.event // "push"), workflow: {databaseId: 7}}}}]}}}}}}'
 SH
   answer HopperBranchChecks '{"data": {"repository": {"defaultBranchRef": {"target": {"history": {
     "pageInfo": {"hasNextPage": false, "endCursor": "c"}, "nodes": [{"oid": "a", "parents": {"nodes": []},
-    "statusCheckRollup": {"contexts": {"nodes": [{"__typename": "StatusContext", "context": "test", "state": "SUCCESS"},
+    "statusCheckRollup": {"contexts": {"pageInfo": {"hasNextPage": false}, "nodes": [{"__typename": "StatusContext", "context": "test", "state": "SUCCESS"},
       {"__typename": "StatusContext", "context": "new", "state": "SUCCESS"}]}}}]}}}}}}'
   # Nothing may be deployed, and no site asked.
   printf '#!/bin/bash\necho "$0" >>"$HOME/forbidden"\nexit 1\n' >"$HOME/bin/deploy"
@@ -3324,6 +3328,110 @@ EOF2
   gone '[{"r": "SUCCESS", "run": 2}, {"r": "FAILURE", "run": 2}]'
   assert_failure 1
   assert_reverted
+}
+
+@test "merge-only: a required job beyond the first 100 checks counts (#86)" {
+  # The same name twice: the first page alone would look green.
+  gone "$(jq -nc '[{r: "SUCCESS"}] + [range(120) | {name: "x\(.)", r: "SUCCESS"}] + [{r: "FAILURE"}]')"
+  assert_failure 1
+  assert_reverted
+  # Only there, and green.
+  fresh
+  gone "$(jq -nc '[range(250) | {name: "x\(.)", r: "SUCCESS"}] + [{r: "SUCCESS"}]')"
+  assert_success
+  assert_equal "$(grep -c . "$HOME/checks/asked")" 3
+}
+
+@test "merge-only: checks that can't all be read are never green (#86)" {
+  merge_only
+  checks default "$(jq -nc '[{r: "SUCCESS"}] + [range(120) | {name: "x\(.)", r: "SUCCESS"}] + [{r: "FAILURE"}]')"
+  touch "$HOME/checks/nopage2"
+  fake_clock
+  cars_ab
+  assemble
+  depart
+  [[ "$stderr" == *"GitHub did not say how they did"* ]] || false
+  assert_unproven
+}
+
+# A merge-only train with green checks that is cut off once the state matches the jq condition WHEN.
+cut_off() { # WHEN
+  merge_only
+  cars_ab
+  assemble
+  # state_edit publishes the state with mv.
+  cat >"$HOME/bin/mv" <<'SH'
+#!/bin/bash
+/bin/mv "$@" || exit
+for last in "$@"; do :; done
+case "$last" in */state.json) ;; *) exit 0 ;; esac
+[ ! -f "$HOME/cut" ] || ! jq -e "$(cat "$HOME/cut")" "$last" >/dev/null 2>&1 || kill -9 "$(cat "$HOME/pid")"
+SH
+  chmod +x "$HOME/bin/mv"
+  echo "$1" >"$HOME/cut"
+  run bash -c 'echo $$ >"$HOME/pid"; exec "$0" train depart o/app' "$HOPPER"
+  rm "$HOME/cut"
+  assert_equal "$status" 137
+  assert_equal "$(state | jq -c '[.status, .verified]')" '["open",true]'
+  next_is depart
+}
+
+# The merge that brought car-a into the release branch.
+car_a_merge() {
+  git -C "$HOME/origin.git" log --merges --format='%H %P' "$(merge_sha)^1..$(merge_sha)^2" |
+    awk -v h="$HEAD_car_a" '$3 == h {print $1}'
+}
+
+@test "merge-only: reverted by hand after its green checks were saved and it was cut off, it never ships (#86)" {
+  cut_off '.verified == true'
+  hand_revert "$(merge_sha)"
+  # Without origin nobody knows: it stays open.
+  mv "$HOME/origin.git" "$HOME/away.git"
+  depart
+  assert_failure 1
+  [[ "$stderr" == *"couldn't fetch o/app to see whether train"*"It stays open"* ]] || false
+  assert_equal "$(state | jq -r .status)" open
+  mv "$HOME/away.git" "$HOME/origin.git"
+  depart
+  assert_failure 1
+  assert_reverted
+  [ ! -f "$HOME/prs/901" ] || false
+}
+
+@test "merge-only: a car reverted by hand after the cut-off goes back once, also when it was marked Done (#86)" {
+  local when
+  for when in '.verified == true' '.items_shipped == true'; do
+    [ ! -d "$HOME/checks" ] || fresh
+    cut_off "$when"
+    hand_revert "$(car_a_merge)"
+    depart
+    assert_success
+    assert_output --partial 'are green: o/app#302. Reverted by hand, so not shipped: o/app#301'
+    assert_equal "$(state | jq -c '[.status, .returned]')" '["shipped",[301]]'
+    assert_equal "$(grep -c '^arg=Train revert: ' "$MOCK_GH_LOG")" 1
+  done
+}
+
+@test "merge-only: a car that went back before the cut-off isn't sent back again (#86)" {
+  merge_only
+  cars_ab
+  cut_off '.verified == true'
+  hand_revert "$(car_a_merge)"
+  echo '(.returned | length) == 1' >"$HOME/cut"
+  run bash -c 'echo $$ >"$HOME/pid"; exec "$0" train depart o/app' "$HOPPER"
+  rm "$HOME/cut"
+  assert_equal "$status" 137
+  depart
+  assert_success
+  assert_equal "$(grep -c '^arg=Train revert: ' "$MOCK_GH_LOG")" 1
+}
+
+@test "merge-only: cut off after its checks, and still on main, it ships without asking again (#86)" {
+  cut_off '.verified == true'
+  depart
+  assert_success
+  assert_equal "$(state | jq -r .status)" shipped
+  assert_equal "$(grep -c . "$HOME/checks/asked")" 1
 }
 
 @test "merge-only: cut off between the merge and the checks, it goes on without merging again (#86)" {
