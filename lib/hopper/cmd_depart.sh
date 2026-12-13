@@ -430,10 +430,11 @@ park_excluded() { # owner/repo
   f="$(repo_dir "$1")/park-failed"
   while IFS= read -r group; do
     [ -n "$group" ] || continue
+    # Reasons hold file names: in backticks, with none inside, an @name in one notifies nobody.
     text="$(jq -r '(.prs | length > 1) as $many
       | "Train exclusion: \(.prs | join(", ")) \(if $many then "need" else "needs" end) the owner'"'"'s merge\n\n"
       + "This repo'"'"'s exclusions keep \(if $many then "them" else "it" end) off every train:\n"
-      + ([.cars[] | .pr as $pr | .why[] | "- \(if $many then "\($pr): " else "" end)`\(.)`"] | join("\n"))
+      + ([.cars[] | .pr as $pr | .why[] | "- \(if $many then "\($pr): " else "" end)`\(gsub("`"; "?"))`"] | join("\n"))
       + "\n\nReview and merge \(if $many then "them yourself, or close them" else "it yourself, or close it" end)."' <<<"$group")"
     # cmd_status exits on an error. The trap says whether the status was set by then, on the
     # real stdout: in the trap, cmd_status's own redirect may still hold.

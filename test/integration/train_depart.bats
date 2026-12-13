@@ -3767,6 +3767,14 @@ no_writes() { assert_equal "$(writes HopperSetOption)$(writes HopperSetNumber)$(
   [[ "$(events | jq -r 'select(.kind == "parked") | .text')" == "Train exclusion: o/app#303 needs the owner's merge"* ]] || false
 }
 
+@test "assemble: a backtick in an excluded path can't end the code formatting (#32)" {
+  car 303 3 car-c "$HEAD_car_c" '.github/workflows/a`@o/team`.yml'
+  assemble
+  assert_failure 3
+  # shellcheck disable=SC2016 # Markdown backticks, not expansions
+  grep -qxF -- '- `touches .github/workflows/a?@o/team?.yml`' "$MOCK_GH_LOG"
+}
+
 @test "assemble: an excluded car is parked even with nothing ready, and not again (#32)" {
   car 303 3 car-c "$HEAD_car_c" .github/workflows/test.yml
   next_action

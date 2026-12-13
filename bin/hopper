@@ -114,8 +114,10 @@ Usage:
   hopper train next [OWNER/REPO] [--json]       what to do now: assemble, review, depart,
                                                 wait (until a time), stopped or done
   hopper train assemble [OWNER/REPO] [--skip N,N]
-                                                build the next train from the ready cars, test
-                                                it, and open its release PR
+                                                send back cars whose CI failed or that conflict,
+                                                park excluded ones for the owner, then build the
+                                                next train from the ready cars, test it, and
+                                                open its release PR
   hopper train depart [OWNER/REPO] [--train ID] merge, deploy and verify the open train; on a
                                                 failed check roll back, revert and stop. For a
                                                 revert-failed train, check production again.
