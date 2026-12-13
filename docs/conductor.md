@@ -471,10 +471,18 @@ first limit. It needs Rex: each session runs in a Rex pane.
 
 - `hopper wake register --role lane|conductor|desk` (the conductor and desk skills run it)
   records the pane (`REX_BLOCK`, or `--block`). It refuses a block Rex can't find or read.
-- `hopper wake install` writes a launchd agent
-  (`~/Library/LaunchAgents/com.github.holtonma.hopper.wake.plist`) that runs `hopper wake
-  run` every 5 minutes, with `PATH` set to hopper's, jq's and rex's folders. Elsewhere it
-  prints a cron line. `--dry-run` prints the plist; `uninstall` removes it.
+- `hopper wake install` sets up `hopper wake run` every 5 minutes, with `PATH` set to hopper's,
+  jq's and rex's folders. `--dry-run` prints what it would write; `uninstall` removes it.
+  - macOS: a launchd agent (`~/Library/LaunchAgents/com.github.holtonma.hopper.wake.plist`).
+  - Linux: a systemd user timer (`hopper-wake.timer` and `hopper-wake.service`, in
+    `~/.config/systemd/user`). It stops when you log out unless lingering is on (`loginctl
+    enable-linger`); install says so when it's off. `hopper wake log` needs systemd 240 or
+    later; on an older one, read `journalctl --user -u hopper-wake`.
+  - Without a systemd user session it prints a cron line to add instead. When you install the
+    timer later, remove that line; install says so when your crontab still has it.
+- One `wake run` goes at a time, so that two never both send `continue`. A second one waits a
+  few seconds for the first; if that isn't done by then, it does nothing and says so. When it
+  can't write in hopper's wake folder, it fails with an error instead.
 - Typing into a working session is worse than missing a limit, so `wake run` counts a pane as
   stopped only when all of this holds:
   - Claude Code's limit banner is the last message above the input box (within 5 lines of it; a
