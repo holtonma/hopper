@@ -47,14 +47,15 @@ release folder: $git/app-train"
 }
 
 @test "enable: settings that jq can't read are refused, so the block list is never empty by mistake (#93)" {
-  local why deep
+  local why deep says
   deep="$(printf '[%.0s' {1..300})$(printf ']%.0s' {1..300})" # more than jq 1.7 reads
   for why in '"\ud83d"' "$deep"; do
+    says='the settings are not valid JSON'
+    [ "$why" != "$deep" ] || says='the settings are nested too deep; use at most 16 levels'
     answer api-rest "$(jq -c '.why = 777' "$EXAMPLE" | while IFS= read -r line; do printf '%s' "${line/777/$why}"; done)"
-    ! jq . "$MOCK_GH_DIR/api-rest.out" >/dev/null 2>&1 || continue # a later jq reads deeper
     run "$HOPPER" train enable o/app
     assert_failure 1
-    assert_output --partial "isn't valid: the settings are not valid JSON"
+    assert_output --partial "isn't valid: $says"
     [ ! -e "$STATE/o/app" ]
   done
   # And when the list can't be made all the same, the one that is there stays.
@@ -112,6 +113,17 @@ release folder: $git/app-train"
   TMPDIR="$BATS_TEST_TMPDIR/none" run "$HOPPER" train enable o/web
   assert_failure 1
   assert_output --partial "couldn't read .hopper/conductor.json from o/web"
+}
+
+@test "enable and train settings: the branch name is encoded in the request (#93)" {
+  answer api-rest "$(cat "$EXAMPLE")"
+  answer HopperDefaultBranch '{"data":{"repository":{"defaultBranchRef":{"name":"fix/a#b+c&d"}}}}'
+  run "$HOPPER" train enable o/app
+  assert_success
+  run "$HOPPER" train settings o/app
+  assert_success
+  assert_equal "$(grep '^arg=repos/' "$MOCK_GH_LOG" | sort | uniq -c | tr -s ' ')" \
+    ' 2 arg=repos/o/app/contents/.hopper/conductor.json?ref=fix%2Fa%23b%2Bc%26d'
 }
 
 @test "enable: a time zone with leap seconds is refused (#93)" {

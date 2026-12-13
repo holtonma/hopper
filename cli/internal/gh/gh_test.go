@@ -118,6 +118,11 @@ func TestSettingsFile(t *testing.T) {
 		t.Errorf("got %q, %v", text, err)
 	}
 	f.want([]string{"api", "-H", "Accept: application/vnd.github.raw", "repos/o/app/contents/.hopper/conductor.json?ref=main"})
+	f = newFake(t, "echo '{}'")
+	if _, err := f.SettingsFile(t.Context(), "o/app", "fix/a#b+c&d"); err != nil {
+		t.Error(err)
+	}
+	f.want([]string{"api", "-H", "Accept: application/vnd.github.raw", "repos/o/app/contents/.hopper/conductor.json?ref=fix%2Fa%23b%2Bc%26d"})
 	for script, missing := range map[string]bool{
 		"echo 'gh: Not Found (HTTP 404)' >&2; exit 1": true,
 		"echo 'connection reset' >&2; exit 1":         false,

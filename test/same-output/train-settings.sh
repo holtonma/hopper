@@ -19,7 +19,7 @@ case_valid() {
   hopper_run train settings O/App --json
   hopper_run train settings
   hopper_run train settings --json
-  github 'del(.lanes.fallback) | .lanes.count = 5.0'
+  github 'del(.lanes.fallback) | .lanes.count = 4'
   hopper_run train settings o/app
   hopper_run train settings o/app --json
   github '.lanes.fallback = [] | .why = {"a": [], "b": {}, "c": [[1, null], "é\u007f\"<"]}'
@@ -67,15 +67,17 @@ case_invalid() {
   hopper_run train settings o/app
 }
 
-case_numbers_in_another_notation() {
+case_numbers_that_are_not_plain() {
   github .
-  answer api-rest "$(jq -c 'del(.trains.every_hours)' "$EXAMPLE" | sed 's/"trains":{/"trains":{"every_hours":3e0,/')"
-  hopper_run train settings o/app
-  hopper_run train settings o/app --json
-  local all
-  all="$(jq -n --argjson s "$(jq '.trains = {every_hours: 777} + .trains' "$EXAMPLE" | jq 'del(.x)')" \
-    '{repo: "o/app", branch: "main", settings: ($s | .trains = {every_hours: 777, cars_per_train: 5, per_day: 10})}')"
-  differs_like stdout '*"every_hours": 3*' "${all/777/3e0}" "a number is printed as it was written; jq's notation depends on its version"
+  answer api-rest "$(jq -c . "$EXAMPLE" | sed 's/"every_hours":3,/"every_hours":3e0,/')"
+  local format why="jq and bash read such a number in different ways, so it is refused (owner, 2026-12-13)"
+  for format in '' --json; do
+    hopper_run train settings o/app ${format:+"$format"}
+    differs_like stdout '*o/app*' '' "$why"
+    differs stderr '' "numbers in the settings must be plain whole numbers of at most 9 digits, like 3 (see line 1)
+hopper: the settings on o/app's main aren't valid; fix them and commit." "$why"
+    differs code 0 1 "$why"
+  done
 }
 
 # The gate says when it checked, in seconds: give both versions the same time.

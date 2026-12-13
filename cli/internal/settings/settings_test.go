@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"encoding/json"
 	"os"
 	"slices"
 	"strings"
@@ -42,9 +43,8 @@ func example(t *testing.T, edits ...string) string {
 func TestValid(t *testing.T) {
 	for _, edits := range [][]string{
 		nil,
-		{"version", "1.0", "lanes.count", "2e1", "lanes.reviewer", `"codex\n"`, "lanes.fallback", "[]"},
-		{"trains.every_hours", "0.25", "trains.review", "false", "trains.bump_after_failed", "5"},
-		{"trains.every_hours", "1e999"},
+		{"version", "1", "lanes.count", "20", "lanes.reviewer", `"codex\n"`, "lanes.fallback", "[]"},
+		{"trains.every_hours", "999999999", "trains.review", "false", "trains.bump_after_failed", "5"},
 		{"deploy", `{"none": true}`},
 		{
 			"deploy.command", `["gh", "-f", "sha={sha}"]`, "deploy.rollback", `["x", "{sha}{sha}"]`,
@@ -76,7 +76,9 @@ func TestProblems(t *testing.T) {
 			`lanes: unknown key "a"`, `lanes: unknown key "z"`, `lanes: missing "count"`, `lanes: missing "reviewer"`,
 		}},
 		{"lanes", "[]", []string{"lanes must be an object"}},
-		{"lanes.count", "2.5", []string{"lanes.count must be a whole number from 1 to 20"}},
+		{"lanes.count", "2.5", []string{
+			"lanes.count must be a whole number from 1 to 20", "numbers in the settings must be plain whole numbers of at most 9 digits, like 3 (see line 1)",
+		}},
 		{"lanes.count", "21", []string{"lanes.count must be a whole number from 1 to 20"}},
 		{"lanes.reviewer", `"Codex!"`, []string{"lanes.reviewer must be a reviewer name (a-z, 0-9, -)"}},
 		{"lanes.reviewer", `"codex\nagy"`, []string{"lanes.reviewer must be a reviewer name (a-z, 0-9, -)"}},
@@ -181,6 +183,59 @@ func TestNotSettings(t *testing.T) {
 	}
 }
 
+// The odd inputs that the shell's gate must answer in the same way: test/unit/train_odd_settings.bats
+// gives it the same table.
+func TestOddSettings(t *testing.T) {
+	read := func(file string) string {
+		text, err := os.ReadFile("../../../test/fixtures/train/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(text)
+	}
+	var rows []struct {
+		Name, Find, Put, Needs string
+		Want                   []string
+	}
+	if err := json.Unmarshal([]byte(read("odd-settings.json")), &rows); err != nil || len(rows) == 0 {
+		t.Fatalf("%d rows, %v", len(rows), err)
+	}
+	for _, row := range rows {
+		if row.Needs != "" {
+			if _, err := os.Stat(row.Needs); err != nil {
+				continue
+			}
+		}
+		text := row.Put
+		if row.Find != "" {
+			base := read("conductor.json")
+			if n := strings.Count(base, row.Find); n != 1 {
+				t.Fatalf("%s: the text to replace is there %d times", row.Name, n)
+			}
+			text = strings.Replace(base, row.Find, row.Put, 1)
+		}
+		if s, problems := Parse(text); !slices.Equal(problems, row.Want) || (s == nil) != (len(row.Want) > 0) {
+			t.Errorf("%s: %q, want %q", row.Name, problems, row.Want)
+		}
+	}
+}
+
+// Texts that are cut off must neither panic nor hide what comes before the cut.
+func TestScanCutOff(t *testing.T) {
+	for _, tt := range []struct {
+		text    string
+		oddLine int
+		deep    bool
+	}{
+		{`"`, 0, false}, {`"a\`, 0, false}, {`"a\"`, 0, false}, {`[3.0`, 1, false}, {"\n\n3.0 \"x", 3, false},
+		{`-`, 1, false}, {`[[`, 0, false}, {strings.Repeat("[", maxDepth+1), 0, true},
+	} {
+		if deep, oddLine := scan(tt.text); deep != tt.deep || oddLine != tt.oddLine {
+			t.Errorf("%q: %v, line %d", tt.text, deep, oddLine)
+		}
+	}
+}
+
 func parsed(t *testing.T, edits ...string) *Settings {
 	t.Helper()
 	s, problems := Parse(example(t, edits...))
@@ -194,7 +249,7 @@ func TestLanes(t *testing.T) {
 	if l := parsed(t).Lanes(); l.Count != "5" || l.Reviewer != "codex" || !slices.Equal(l.Fallback, []string{"agy"}) {
 		t.Errorf("got %+v", l)
 	}
-	if s := parsed(t, "why", "[1.50]"); jsontext.Compact(s.JSON().Get("why")) != "[1.50]" {
+	if s := parsed(t, "why", `[12, "\u00e9"]`); jsontext.Compact(s.JSON().Get("why")) != `[12,"é"]` {
 		t.Error("the settings stay as they were written")
 	}
 }

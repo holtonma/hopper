@@ -17,6 +17,7 @@ check_all() { # JQ-EDITS on stdin, one per line
     hopper_run train validate c.json --json
   done
 }
+PLAIN='numbers in the settings must be plain whole numbers of at most 9 digits, like 3'
 bytes() { printf '%b' "$1" >c.json; } # TEXT
 
 case_arguments() {
@@ -55,7 +56,6 @@ case_every_rule() {
   check_all <<'EDITS'
 .version = 2
 .version = "1"
-.version = 1.0
 .version = null
 .colour = 1 | .b = 2 | ."a\nb" = 3 | ."\n" = 4 | ."q\"é" = 5 | .Z = 6 | ."" = 7
 del(.ci, .version, .exclusions, .lanes)
@@ -63,8 +63,6 @@ del(.ci, .version, .exclusions, .lanes)
 .lanes.count = 0
 .lanes.count = 20
 .lanes.count = 21
-.lanes.count = 2.5
-.lanes.count = 5.0
 .lanes.count = "5"
 .lanes.count = null
 .lanes.reviewer = "Codex!"
@@ -79,7 +77,7 @@ del(.ci, .version, .exclusions, .lanes)
 .lanes.fallback = null
 .lanes = {extra: 1}
 .trains.cars_per_train = 0 | .trains.per_day = 51 | .trains.every_hours = 0 | .trains.review = "yes" | .trains.bump_after_failed = 6
-.trains.every_hours = 0.25 | .trains.review = false | .trains.bump_after_failed = 5
+.trains.every_hours = 4 | .trains.review = false | .trains.bump_after_failed = 5
 .trains.every_hours = -1
 .trains.every_hours = "3"
 .trains = {review: null, x: 1}
@@ -235,15 +233,46 @@ case_not_a_number() {
 }
 
 case_numbers_that_are_not_json() {
-  local n why="JSON has no such number; jq takes it"
+  local n says why="JSON has no such number; jq takes it"
   edited '.trains.every_hours = 777'
   mv c.json all.json
   for n in .5 03 3. +3 Infinity; do
     sed "s/777/$n/" all.json >c.json
     hopper_run train validate c.json
-    differs stdout ok 'the settings are not valid JSON' "$why"
+    says="$PLAIN (see line 13)"
+    [ "$n" != Infinity ] || says='the settings are not valid JSON'
+    differs stdout ok "$says" "$why"
     differs code 0 1 "$why"
   done
+}
+
+case_numbers_that_are_not_plain() {
+  local n why="jq and bash read such a number in different ways, so it is refused (owner, 2026-12-13)"
+  edited '.trains.every_hours = 777'
+  mv c.json all.json
+  for n in 3.0 3e0 0.25 1234567890; do
+    sed "s/777/$n/" all.json >c.json
+    hopper_run train validate c.json
+    differs stdout ok "$PLAIN (see line 13)" "$why"
+    differs code 0 1 "$why"
+  done
+  sed 's/777/3/; s/"count": 5/"count": 2.5/' all.json >c.json
+  hopper_run train validate c.json
+  differs stdout 'lanes.count must be a whole number from 1 to 20' \
+    "lanes.count must be a whole number from 1 to 20"$'\n'"$PLAIN (see line 5)" "$why"
+}
+
+case_nested_too_deep() {
+  local deep why="jq reads only so many levels, and each version another number of them, so there is a limit"
+  deep="$(printf '[%.0s' {1..16})$(printf ']%.0s' {1..16})"
+  edited '.why = 777'
+  mv c.json all.json
+  sed "s/777/$deep/" all.json >c.json
+  hopper_run train validate c.json
+  differs stdout ok 'the settings are nested too deep; use at most 16 levels' "$why"
+  differs code 0 1 "$why"
+  sed "s/777/${deep:1:30}/" all.json >c.json
+  hopper_run train validate c.json
 }
 
 case_half_a_surrogate_pair() {

@@ -25,8 +25,15 @@ type Settings struct {
 
 // Parse reads settings. With problems, each a sentence for the user, there are no settings.
 func Parse(text string) (*Settings, []string) {
+	deep, oddLine := scan(text)
+	if deep {
+		return nil, []string{fmt.Sprintf("the settings are nested too deep; use at most %d levels", maxDepth)}
+	}
 	v, ok := one(text)
 	if !ok {
+		if oddLine > 0 {
+			return nil, []string{oddNumber(oddLine)} // perhaps all that is wrong, as with 03
+		}
 		return nil, []string{"the settings are not valid JSON"}
 	}
 	doc, ok := v.(*jsontext.Object)
@@ -42,6 +49,9 @@ func Parse(text string) (*Settings, []string) {
 		} else if err != nil {
 			problems = append(problems, "windows.timezone is not a time zone this machine knows: "+name)
 		}
+	}
+	if oddLine > 0 {
+		problems = append(problems, oddNumber(oddLine))
 	}
 	if len(problems) > 0 {
 		return nil, problems

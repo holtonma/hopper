@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"strings"
 	"time"
 
@@ -92,7 +93,7 @@ const SettingsPath = ".hopper/conductor.json"
 func (c *Client) SettingsFile(ctx context.Context, repo, branch string) (string, error) {
 	var said bytes.Buffer
 	text, err := c.call(ctx, oneCall, &said, "api", "-H", "Accept: application/vnd.github.raw",
-		"repos/"+repo+"/contents/"+SettingsPath+"?ref="+branch)
+		"repos/"+repo+"/contents/"+SettingsPath+"?ref="+url.QueryEscape(branch))
 	if err != nil && strings.Contains(text+said.String(), "HTTP 404") {
 		return "", ErrMissing
 	}
