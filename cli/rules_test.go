@@ -1,0 +1,170 @@
+package main
+
+import (
+	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+const module = "github.com/holtonma/hopper/cli/"
+
+// sources calls check with every Go file of the program that isn't a test.
+func sources(t *testing.T, check func(name string, file *ast.File)) {
+	t.Helper()
+	seen := 0
+	err := filepath.WalkDir(".", func(name string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			return err
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), name, nil, parser.SkipObjectResolution)
+		if err != nil {
+			return err
+		}
+		seen++
+		check(filepath.ToSlash(name), file)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seen < 5 {
+		t.Fatalf("found only %d source files", seen)
+	}
+}
+
+func goMod(t *testing.T, name string) (directives []string, version string) {
+	t.Helper()
+	text, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range strings.Lines(string(text)) {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		directives = append(directives, fields[0])
+		if fields[0] == "go" {
+			version = fields[1]
+		}
+	}
+	return directives, version
+}
+
+// CI and go-checks install the one version map/go.mod names.
+func TestGoVersionIsTheMaps(t *testing.T) {
+	_, ours := goMod(t, "go.mod")
+	_, maps := goMod(t, "../map/go.mod")
+	if ours == "" || ours != maps {
+		t.Errorf("cli/go.mod names Go %q and map/go.mod %q; keep them the same", ours, maps)
+	}
+}
+
+func TestStandardLibraryOnly(t *testing.T) {
+	if directives, _ := goMod(t, "go.mod"); !slices.Equal(directives, []string{"module", "go"}) {
+		t.Errorf("go.mod has %q; cli/ uses the standard library only, so ask the owner before adding anything", directives)
+	}
+	if _, err := os.Stat("go.sum"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("go.sum should not exist (stat: %v)", err)
+	}
+}
+
+// No command needs another program yet. The first that does brings the one package that may start
+// one, always with an argument list and a context with a timeout, and is allowed here.
+func TestNothingStartsAProcess(t *testing.T) {
+	sources(t, func(name string, file *ast.File) {
+		for _, spec := range file.Imports {
+			if path, _ := strconv.Unquote(spec.Path.Value); path == "os/exec" || path == "plugin" || path == "C" {
+				t.Errorf("%s imports %s; nothing here may start a process", name, path)
+			}
+		}
+		for _, used := range selectors(file) {
+			if used == "os.StartProcess" || used == "syscall.Exec" || used == "syscall.ForkExec" || used == "syscall.StartProcess" {
+				t.Errorf("%s uses %s; nothing here may start a process", name, used)
+			}
+		}
+	})
+}
+
+// The events log is a record, never the basis for a decision (#56): only internal/events may open
+// it, and what other packages can use of that package is the command and the writer.
+func TestOnlyEventsReadsTheLog(t *testing.T) {
+	const home = "internal/events/"
+	allowed := []string{"events.Run", "events.RunAppend", "events.Append", "events.Event"}
+	named := false
+	sources(t, func(name string, file *ast.File) {
+		if strings.HasPrefix(name, home) {
+			for _, decl := range file.Decls {
+				for _, exported := range exportedNames(decl) {
+					if !slices.Contains(allowed, "events."+exported) {
+						t.Errorf("%s exports %s; other packages may only append to the log and run the command", name, exported)
+					}
+				}
+			}
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			if text, ok := n.(*ast.BasicLit); ok && strings.Contains(text.Value, "events.jsonl") {
+				named = true
+				if !strings.HasPrefix(name, home) {
+					t.Errorf("%s names the events log; only %s may open it", name, home)
+				}
+			}
+			return true
+		})
+		for _, spec := range file.Imports {
+			if path, _ := strconv.Unquote(spec.Path.Value); path == module+"internal/events" && spec.Name != nil {
+				t.Errorf("%s renames internal/events; import it as events, so this test sees its use", name)
+			}
+		}
+	})
+	if !named {
+		t.Errorf("no file names events.jsonl, so this test checks nothing; update it")
+	}
+}
+
+func selectors(file *ast.File) []string {
+	var found []string
+	ast.Inspect(file, func(n ast.Node) bool {
+		if sel, ok := n.(*ast.SelectorExpr); ok {
+			if x, ok := sel.X.(*ast.Ident); ok {
+				found = append(found, x.Name+"."+sel.Sel.Name)
+			}
+		}
+		return true
+	})
+	return found
+}
+
+func exportedNames(decl ast.Decl) []string {
+	var names []*ast.Ident
+	switch decl := decl.(type) {
+	case *ast.FuncDecl:
+		if decl.Recv == nil { // a method is reached only through an exported type
+			names = append(names, decl.Name)
+		}
+	case *ast.GenDecl:
+		for _, spec := range decl.Specs {
+			switch spec := spec.(type) {
+			case *ast.TypeSpec:
+				names = append(names, spec.Name)
+			case *ast.ValueSpec:
+				names = append(names, spec.Names...)
+			}
+		}
+	}
+	var exported []string
+	for _, name := range names {
+		if name.IsExported() {
+			exported = append(exported, name.Name)
+		}
+	}
+	return exported
+}
