@@ -122,7 +122,7 @@ JS
 @test "map page: the events list leaves out the frequent kinds, by kind and not by notify" {
   page <<'JS'
 const assert = require('node:assert');
-const quiet = ['stop', 'ready', 'claimed', 'queued', 'started', 'in-review'];
+const quiet = ['stop', 'ready', 'claimed', 'queued', 'started', 'in-review', 'busy', 'idle'];
 const loud = ['assembled', 'merging', 'shipped', 'bumped', 'reverted', 'revert-failed', 'push-refused', 'stopped', 'post-deploy-failed', 'parked', 'abandoned', 'paused', 'resumed'];
 assert.deepEqual(shownEvents(quiet.map((kind) => ({ kind }))), []);
 assert.deepEqual(shownEvents(loud.map((kind) => ({ kind, notify: false }))).map((e) => e.kind), loud);
@@ -168,18 +168,103 @@ assert.equal(brief(null), '');
 JS
 }
 
-@test "map page: cars that left with a train are not at the platform" {
+@test "map page: cars that left with a train are not at the platform, also on a first load (#111)" {
   page <<'JS'
 const assert = require('node:assert');
-const platform = { checked_at: '2026-12-12T10:00:00Z', ready: [{ pr: 1 }, { pr: 2 }, { pr: 3 }] };
-const past = (status, when = '2026-12-12T11:00:00Z') => ({ id: 'a', status, when });
-const left = (repo, seen = [['a', [1, 2]]]) => waitingCars({ platform, train: null, last_train: null, ...repo }, new Map(seen)).map((c) => c.pr);
-assert.deepEqual(left({}), [1, 2, 3]);
-assert.deepEqual(left({ train: { id: 'b', cars: [3] } }), [1, 2]);
-assert.deepEqual(left({ last_train: past('shipped') }), [3]);
-assert.deepEqual(left({ last_train: past('shipped', '2026-12-12T09:00:00Z') }), [1, 2, 3]);
-assert.deepEqual(left({ last_train: past('reverted') }), [1, 2, 3]);
-assert.deepEqual(left({ last_train: past('shipped') }, []), [1, 2, 3]);
+const platform = { checked_at: '2026-12-12T10:00:00Z', ready: [{ pr: 1 }, { pr: 2 }, { pr: 3 }], parked: [{ pr: 4 }, { pr: 5 }] };
+const past = (status, when = '2026-12-12T11:00:00Z') => ({ id: 'a', status, when, cars: [1, 2, 4] });
+const left = (more) => {
+  const repo = { platform, train: null, last_train: null, ...more };
+  return [waitingCars(repo).map((c) => c.pr), parkedCars(repo).map((c) => c.pr)];
+};
+assert.deepEqual(left({}), [[1, 2, 3], [4, 5]]);
+// A PR is in one place only, also when the last check parked a car of the open train.
+assert.deepEqual(left({ train: { id: 'b', cars: [{ pr: 3 }, { pr: 5 }] } }), [[1, 2], [4]]);
+assert.deepEqual(left({ last_train: past('shipped') }), [[3], [5]]);
+// A newer check knows better: a car reverted by hand can be ready again.
+assert.deepEqual(left({ last_train: past('shipped', '2026-12-12T09:00:00Z') }), [[1, 2, 3], [4, 5]]);
+assert.deepEqual(left({ last_train: past('reverted') }), [[1, 2, 3], [4, 5]]);
+JS
+}
+
+@test "map page: a car's words: its title, its numbers and its state (#111)" {
+  page <<'JS'
+const assert = require('node:assert');
+const train = { id: '20261213-3', phase: 'ci', working: true, cars: [{ pr: 379 }] };
+const words = (car, more, known = true) => carWords({ repo: 'O/App', train: null, assembling: null, platform: { parked: [] }, ...more }, car, known);
+const page = { pr: 379, title: 'A page for pool runners', item: 'o/app#349' };
+const bump = { pr: 145, title: 'Bump puma from 7.2.4 to 8.1.4', item: 'o/app#145' };
+assert.deepEqual(words(page), { title: page.title, detail: 'PR #379 for issue #349 · ready, waiting for the next train' });
+assert.deepEqual(words({ ...bump, reasons: ['major version bump', 'draft'] }), { title: bump.title, detail: 'PR #145 · parked: major version bump; draft' });
+const on = (more, known) => words(page, { train: { ...train, ...more } }, known).detail;
+assert.equal(on({}), 'PR #379 for issue #349 · on train 20261213-3, at CI');
+assert.equal(on({ working: false }), 'PR #379 for issue #349 · on train 20261213-3, at CI, waiting');
+assert.equal(on({ working: false }, false), 'PR #379 for issue #349 · on train 20261213-3, at CI');
+assert.equal(on({ phase: 'revert' }), 'PR #379 for issue #349 · on train 20261213-3: revert');
+assert.equal(words(page, { train: { ...train, phase: 'assembled', working: false }, platform: { parked: [{ pr: 379, reasons: ['draft'] }] } }).detail,
+  'PR #379 for issue #349 · on train 20261213-3, at Platform, waiting · no longer ready: draft');
+const assembling = { id: '20261213-4', since: null, testing: [379] };
+assert.equal(words(page, { assembling }).detail, 'PR #379 for issue #349 · ready, being tested for train 20261213-4');
+assert.equal(words(page, { assembling }, false).detail, 'PR #379 for issue #349 · ready, waiting for the next train');
+assert.equal(words(page, { assembling: { ...assembling, testing: [] } }).detail, 'PR #379 for issue #349 · ready, waiting for the next train');
+assert.deepEqual(words({ pr: 7, title: null, item: null }), { title: null, detail: 'PR #7 · ready, waiting for the next train' });
+assert.equal(words({ pr: 7, title: null, item: 'o/else#3' }).detail, 'PR #7 for issue o/else#3 · ready, waiting for the next train');
+JS
+}
+
+@test "map page: the time at a station, and a train that waits says so (#111)" {
+  page <<'JS'
+const assert = require('node:assert');
+const now = Date.parse('2026-12-12T15:00:00Z');
+const past = (minute) => new Date(now - minute * 60000).toISOString();
+assert.deepEqual([0, 0.9, 1, 6.9, 59, 60, 125, -3].map((m) => minutes(past(m), now)),
+  ['under 1 min', 'under 1 min', '1 min', '6 min', '59 min', '1 h 0 min', '2 h 5 min', 'under 1 min']);
+assert.deepEqual([null, undefined, 'x'].map((t) => minutes(t, now)), ['', '', '']);
+const train = { id: 'a', phase: 'ci', since: past(6), working: true };
+assert.equal(trainWords(train, now, true), 'CI · 6 min');
+assert.equal(trainWords({ ...train, working: false }, now, true), 'CI · 6 min, waiting');
+assert.equal(trainWords({ ...train, working: false }, now, false), 'CI · 6 min');
+assert.equal(trainWords({ ...train, since: null }, now, true), 'CI');
+assert.equal(assemblingWords({ id: '20261212-4', since: past(3) }, now), 'assembling 20261212-4 · 3 min');
+JS
+}
+
+@test "map page: the track to each phase, the places of ready cars, and the tooltip at every edge (#111)" {
+  page <<'JS'
+const assert = require('node:assert');
+const [line, other] = layout(2).lines;
+const names = (phase) => Object.values(stretch(line, phase)).map((s) => s.name).join('-');
+assert.deepEqual(Object.keys(PHASES).map((p) => `${p} ${names(p)}`), ['assembled Hopper-Platform', 'gate Hopper-Platform', 'review Platform-Review',
+  'ci Review-CI', 'merge CI-Merge', 'deploy Merge-Deploy', 'verify Deploy-Verify', 'checks Deploy-Verify', 'revert Deploy-Verify', 'finish Verify-Terminus']);
+assert.equal(names('paint'), 'Hopper-Platform');
+for (const l of [line, other]) {
+  const spots = berths(l, Array.from({ length: 9 }, (x, i) => ({ pr: i })));
+  assert.equal(spots.get(0).x, l.stations[1].x);
+  assert.equal(spots.get(5).x, l.stations[1].x - l.right * 65);
+  assert.deepEqual(spots.get(8), spots.get(5));
+}
+const view = { width: 1000, height: 600 };
+const at = (left, top) => tipPlace({ left, top, right: left + 10, bottom: top + 12 }, { width: 200, height: 50 }, view);
+assert.deepEqual(at(500, 300), { left: 405, top: 250 });
+assert.deepEqual(at(0, 300), { left: 8, top: 250 });
+assert.deepEqual(at(990, 300), { left: 792, top: 250 });
+assert.deepEqual(at(500, 20), { left: 405, top: 32 });
+assert.deepEqual(at(500, 590), { left: 405, top: 540 });
+assert.deepEqual(tipPlace({ left: 0, top: 20, right: 10, bottom: 32 }, { width: 400, height: 90 }, { width: 300, height: 100 }), { left: 8, top: 8 });
+JS
+}
+
+@test "map page: nobody knows what works when the snapshot is old, stale or couldn't be read (#111)" {
+  page <<'JS'
+const assert = require('node:assert');
+const known = (snap, problem = '', ms = 0) => livenessKnown({ last: snap && { at: 1000, snap: { age_seconds: 4, stale: false, ...snap } }, problem }, 1000 + ms);
+assert.equal(known({}), true);
+assert.equal(known({ board: { read_at: null, error: 'rate limit' } }), true);
+assert.equal(known(null), false);
+assert.equal(known({ stale: true }), false);
+assert.equal(known({}, 'no answer'), false);
+assert.equal(known({}, '', 196000), true);
+assert.equal(known({}, '', 197000), false);
 JS
 }
 
@@ -206,9 +291,11 @@ const abandoned = { kind: 'abandoned', repo: 'o/app', ref: 'o/app#900', text: 't
     printf '%s' "$EVENTS"
     cat <<'JS'
 const assert = require('node:assert');
-const none = [{ repo: 'o/two', train: null, last_train: null }, { repo: 'O/App', train: null, last_train: { id: '20261211-9' }, hopper: { queued: 2 } }];
+const none = [{ repo: 'o/two', train: null, last_train: null }, { repo: 'O/App', train: null, assembling: { id: '20261212-1', since: null, testing: [302] }, last_train: { id: '20261211-9' }, hopper: { queued: 2 },
+  platform: { ready: [{ pr: 302, title: 'Two', item: 'O/App#2', url: 'u' }], parked: [] } }];
 let repos = applyEvent(none, assembled);
-assert.deepEqual(repos[1], { ...none[1], train: { id: '20261212-1', phase: 'assembled', cars: [301, 302], release_pr: 900 } });
+assert.deepEqual(repos[1], { ...none[1], assembling: null, train: { id: '20261212-1', phase: 'assembled', since: null, working: false, release_pr: 900,
+  cars: [{ pr: 301, title: null, item: null, url: null }, { pr: 302, title: 'Two', item: 'O/App#2', url: 'u' }] } });
 assert.equal(repos[0], none[0]);
 assert.equal(none[1].train, null);
 assert.equal(applyEvent(repos, assembled), repos);
@@ -218,10 +305,12 @@ const phase = (event) => {
 };
 assert.equal(phase(stop('ci')), 'ci');
 assert.equal(applyEvent(repos, stop('ci')), repos);
-assert.equal(phase(merging), 'merge');
+assert.equal(phase({ ...merging, time: '2026-12-12T15:00:00Z' }), 'merge');
+assert.equal(repos[1].train.since, '2026-12-12T15:00:00Z');
+assert.equal(repos[1].train.working, false); // only a snapshot says that it is worked on
 assert.equal(phase(stop('paint')), 'paint');
 assert.equal(phase(shipped), 'finish');
-assert.deepEqual(repos[1].train.cars, [301, 302]);
+assert.deepEqual(repos[1].train.cars.map((car) => car.pr), [301, 302]);
 assert.equal(applyEvent(repos, abandoned)[1].train, null);
 
 // What doesn't fit changes nothing.
@@ -233,7 +322,8 @@ same(none, { ...assembled, ref: null });
 same(none, { ...assembled, train: null });
 same([{ ...none[1], last_train: { id: '20261212-1' } }], assembled);
 for (const other of [{ ...stop('verify'), train: '20261212-2' }, { ...stop('verify'), repo: 'o/else' }, { ...stop('verify'), repo: null },
-  { ...stop('verify'), text: null }, { kind: 'bumped', repo: 'o/app', text: 'x', train: '20261212-1' }, { kind: 'toString', repo: 'o/app', train: '20261212-1' }, {}]) same(repos, other);
+  { ...stop('verify'), text: null }, { kind: 'bumped', repo: 'o/app', text: 'x', train: '20261212-1' }, { kind: 'toString', repo: 'o/app', train: '20261212-1' },
+  { kind: 'busy', repo: 'o/app', text: 'train 20261212-1: departing', train: '20261212-1' }, { kind: 'idle', repo: 'o/app', text: 'x', train: '20261212-1' }, {}]) same(repos, other);
 JS
   } | page
 }
@@ -247,11 +337,12 @@ const now = Date.parse('2026-12-12T15:00:00Z');
 const at = (event, ago) => ({ ...event, time: new Date(now - ago * 1000).toISOString() });
 assert(isRecent(at({}, 90), now) && !isRecent(at({}, 91), now) && !isRecent({}, now) && !isRecent({ time: 'x' }, now));
 
-const snap = (phase) => [{ repo: 'o/app', last_train: null, train: phase && { id: '20261212-1', phase, cars: [301], release_pr: 900 } }];
+const list = (phase, more) => [{ repo: 'o/app', assembling: null, last_train: null, train: phase && { id: '20261212-1', phase, working: false, cars: [301], release_pr: 900, ...more } }];
+const snap = (phase, ago = 600, more = {}) => ({ generated_at: new Date(now - ago * 1000).toISOString(), repos: list(phase, more) });
 const shown = pageRepos();
 shown.asked();
 let repos = shown.got(snap('ci'), 'today');
-assert.deepEqual(repos, snap('ci'));
+assert.deepEqual(repos, list('ci'));
 shown.asked();
 assert.equal(shown.got(snap('ci'), 'today'), null);
 assert.notEqual(shown.got(snap('ci'), 'tomorrow'), null);
@@ -263,14 +354,37 @@ assert.equal(shown.got(snap('ci'), 'tomorrow'), null);
 repos = shown.moved(repos, [at(stop('merge'), 1)], now);
 assert.equal(repos[0].train.phase, 'merge');
 shown.asked();
-assert.deepEqual(shown.got(snap('ci'), 'tomorrow'), snap('ci'));
+assert.deepEqual(shown.got(snap('ci'), 'tomorrow'), list('ci'));
 
 // An event that comes while a snapshot is under way isn't undone by it.
 shown.asked();
-repos = shown.moved(snap('ci'), [at(stop('merge'), 1)], now);
+repos = shown.moved(list('ci'), [at(stop('merge'), 1)], now);
 assert.equal(shown.got(snap('ci'), 'tomorrow')[0].train.phase, 'merge');
 shown.asked();
-assert.deepEqual(shown.got(snap('ci'), 'tomorrow'), snap('ci'));
+assert.deepEqual(shown.got(snap('ci'), 'tomorrow'), list('ci'));
+
+// What a snapshot knows already isn't replayed over it: here the merge was refused, and the train
+// went back to ci without an event, and then the process ended (#111).
+const since = new Date(now - 5000).toISOString();
+const back = snap('ci', 4, { since });
+for (const first of [true, false]) {
+  const page = pageRepos();
+  page.asked();
+  const replay = [at(stop('ci'), 60), at(stop('merge'), 10), at(merging, 10)];
+  // Under way, or after a reconnect.
+  if (first) page.moved([], replay, now);
+  let after = page.got(back, 'today');
+  after = page.moved(after, replay, now);
+  assert.deepEqual(after, back.repos);
+}
+// In the snapshot's own second hopper may have been faster or slower. The next snapshot knows.
+const page = pageRepos();
+page.asked();
+let after = page.moved(page.got(back, 'today'), [at(stop('merge'), 4)], now);
+assert.equal(after[0].train.phase, 'merge');
+assert.equal(after[0].train.working, false);
+page.asked();
+assert.deepEqual(page.got(snap('ci', 3, { since }), 'today'), back.repos);
 JS
   } | page
 }
@@ -547,22 +661,54 @@ const start = Date.parse('2026-12-12T15:00:00Z');
 let time = start;
 Date.now = () => time;
 class El {
-  constructor() { Object.assign(this, { children: [], attrs: {}, textContent: '', classList: { toggle() {} }, origin: 'https://github.com/holtonma/hopper' }); }
+  constructor(tag) { Object.assign(this, { tag, parent: null, children: [], attrs: {}, text: '', heard: {}, hidden: false, style: {}, classList: { toggle() {} }, origin: 'https://github.com/holtonma/hopper' }); }
+  get textContent() { return this.text + this.children.map((c) => (c instanceof El ? c.textContent : String(c))).join(''); }
+  set textContent(text) { this.drop(); this.text = String(text); }
+  drop() { for (const c of this.children) if (c instanceof El) c.parent = null; this.children = []; }
   setAttribute(name, value) { this.attrs[name] = String(value); }
   getAttribute(name) { return this.attrs[name] ?? null; }
-  append(...more) { this.children.push(...more); }
-  replaceChildren(...all) { this.children = all; }
-  contains() { return false; }
-  addEventListener() {}
-  remove() {}
+  append(...more) { for (const c of more) if (c instanceof El) c.parent = this; this.children.push(...more); }
+  replaceChildren(...all) { if (document.activeElement && this.contains(document.activeElement)) document.activeElement = null; this.text = ''; this.drop(); this.append(...all); }
+  contains(el) { for (let at = el; at; at = at.parent) if (at === this) return true; return false; }
+  closest() { for (let at = this; at; at = at.parent) if (at.attrs['data-key']) return at; return null; }
+  all(test) { return this.children.filter((c) => c instanceof El).flatMap((c) => [...(test(c) ? [c] : []), ...c.all(test)]); }
+  querySelectorAll() { return this.all((c) => c.attrs['data-key'] || c.tag === 'a'); }
+  matches() { return true; }
+  getBoundingClientRect() {
+    const [, x, y] = /translate\\((\\S+) (\\S+)\\)/.exec(this.attrs.transform || '') || [0, 100, 100];
+    return { left: Number(x), top: Number(y), right: Number(x) + 10, bottom: Number(y) + 10, width: 200, height: 40 };
+  }
+  focus() { document.activeElement = this; root.say('focusin', { target: this }); }
+  addEventListener(name, act) { this.heard[name] = act; }
+  say(name, event) { if (this.heard[name]) this.heard[name](event); }
+  remove() { if (this.parent) this.parent.children = this.parent.children.filter((c) => c !== this); this.parent = null; }
 }
 const ids = {};
-const root = new El();
-globalThis.document = { hidden: false, activeElement: null, addEventListener() {}, getElementById: (id) => (ids[id] ??= new El()),
-  querySelector: () => root, createElement: () => new El(), createElementNS: () => new El() };
-globalThis.matchMedia = () => ({ matches: true });
-globalThis.requestAnimationFrame = () => 0;
+const root = new El('svg');
+const page = new El('document');
+globalThis.document = { hidden: false, activeElement: null, documentElement: { clientWidth: 1000, clientHeight: 600 }, addEventListener: (name, act) => page.addEventListener(name, act),
+  getElementById: (id) => {
+    if (!ids[id]) {
+      ids[id] = new El(id);
+      if (['board', 'trains', 'bumps'].includes(id)) root.append(ids[id]);
+    }
+    return ids[id];
+  },
+  querySelector: () => root, createElement: (tag) => new El(tag), createElementNS: (ns, tag) => new El(tag) };
+globalThis.addEventListener = () => {};
+const motion = { matches: true }; // prefers-reduced-motion
+globalThis.matchMedia = () => motion;
+let frames = [];
+globalThis.requestAnimationFrame = (act) => frames.push(act);
 globalThis.cancelAnimationFrame = () => {};
+Object.defineProperty(globalThis, 'performance', { value: { now: () => time - start } });
+// The next frame, after these milliseconds.
+const draws = (ms) => {
+  time += ms;
+  const due = frames;
+  frames = [];
+  due.forEach((act) => act(time - start));
+};
 globalThis.EventSource = class { constructor(url) { streams.push(url); } addEventListener() {} close() {} };
 const streams = [];
 const asked = [];
@@ -589,9 +735,13 @@ const reply = async (url, body) => {
   asked.splice(at, 1)[0].done({ ok: true, json: async () => body });
   await settle();
 };
-const snap = (phase) => ({ age_seconds: 0, stale: false, error: null, repos: [{ repo: 'o/app', enabled: true, signal: 'go', window: null, budget: null, lanes: [],
+const car = (pr, more) => ({ pr, title: 'Car ' + pr, item: 'o/app#' + (pr - 300), url: 'https://github.com/o/app/pull/' + pr, ...more });
+const snap = (phase, more = {}, top = {}) => ({ v: 2, generated_at: new Date(time - 1000).toISOString(), age_seconds: 0, stale: false, error: null, ...top, repos: [{ repo: 'o/app', enabled: true, signal: 'go', window: null, budget: null, lanes: [],
   hopper: { queued: 0, in_progress: 0, in_review: 0, needs_you: 0, next: [], todo: { takeable: 0, held: {} } }, platform: { checked_at: null, ready: [], parked: [] },
-  train: { id: '20261212-1', phase, cars: [301], release_pr: 900 }, last_train: null, destination: null }] });
+  train: phase && { id: '20261212-1', phase, since: new Date(start - 360000).toISOString(), working: false, cars: [car(301)], release_pr: 900 }, assembling: null, last_train: null, destination: null, ...more }] });
+const onMap = (name) => root.all((el) => (el.attrs.class || '').split(' ').includes(name));
+const carOn = (pr) => root.all((el) => el.attrs['data-key'] === 'car o/app ' + pr);
+const tipWords = () => (ids.tip.hidden ? null : ids.tip.children.map((c) => c.textContent));
 const written = (seconds, event) => ({ ...event, time: new Date(time - seconds * 1000).toISOString() });
 "
 browser() { # the test's JavaScript on stdin
@@ -644,4 +794,264 @@ assert.equal(phase(), 'ci');
 await pass(50);
 assert.deepEqual(waitingFor(), []);
 JS
+}
+
+@test "map page: a snapshot of another format isn't drawn, and the light says to reload (#111)" {
+  browser <<'JS'
+await reply('/snapshot.json', { ...snap('ci'), v: 3 });
+assert.deepEqual(repos, []);
+await pass(1);
+assert.match(ids.why.textContent, /Reload/);
+JS
+}
+
+@test "map page: the tooltip opens on hover and focus, closes with Escape, and survives a redraw (#111)" {
+  browser <<'JS'
+const platform = { checked_at: null, ready: [car(302, { title: '<img src=x> & "two"' }), car(303, { title: null, url: 'x:y' })], parked: [] };
+await reply('/snapshot.json', snap(null, { platform }));
+assert.equal(tipWords(), null);
+const [two] = carOn(302);
+const words = ['<img src=x> & "two"', 'PR #302 for issue #2 · ready, waiting for the next train'];
+assert.equal(two.attrs.href, 'https://github.com/o/app/pull/302');
+assert.equal(two.attrs['aria-label'], words.join(', '));
+assert.equal(root.all((el) => el.tag === 'title').length, 0);
+root.say('pointerover', { target: two.children[0] });
+assert.deepEqual(tipWords(), words);
+assert.equal(ids.tip.style.top, '60px');
+root.say('pointerout', { relatedTarget: two });
+root.say('pointerout', { relatedTarget: ids.tip.children[0] });
+assert.deepEqual(tipWords(), words);
+ids.tip.say('pointerleave', { relatedTarget: root });
+assert.equal(tipWords(), null);
+
+// A car without a GitHub address can be reached by keyboard too.
+const [three] = carOn(303);
+assert.deepEqual([three.attrs.href, three.attrs.role, three.attrs.tabindex], [undefined, 'img', '0']);
+three.focus();
+assert.deepEqual(tipWords(), ['PR #303 for issue #3 · ready, waiting for the next train']);
+draw();
+assert.notEqual(carOn(303)[0], three);
+assert.equal(document.activeElement, carOn(303)[0]);
+assert.deepEqual(tipWords(), ['PR #303 for issue #3 · ready, waiting for the next train']);
+page.say('keydown', { key: 'a' });
+assert.notEqual(tipWords(), null);
+page.say('keydown', { key: 'Escape' });
+assert.equal(tipWords(), null);
+draw();
+assert.equal(document.activeElement, carOn(303)[0]);
+assert.equal(tipWords(), null);
+// The car is gone, and so is its tooltip.
+root.say('pointerover', { target: carOn(302)[0] });
+show(snap(null).repos);
+assert.equal(tipWords(), null);
+JS
+}
+
+@test "map page: the card lists every ready, parked and travelling car by title (#111)" {
+  browser <<'JS'
+const many = Array.from({ length: 12 }, (x, i) => car(301 + i));
+const platform = { checked_at: null, ready: [car(301), ...Array.from({ length: 9 }, (x, i) => car(321 + i))], parked: [{ ...car(340), reasons: ['draft'] }, { ...car(312), reasons: ['no longer'] }] };
+const it = snap('ci', { platform });
+it.repos[0].train.cars = many;
+await reply('/snapshot.json', it);
+const lines = ids.card.all((el) => el.tag === 'li').map((el) => el.textContent);
+assert.deepEqual(lines, [...many.slice(0, 11).map((c) => `#${c.pr} ${c.title}`), '#312 Car 312 · no longer ready: no longer', ...platform.ready.slice(1).map((c) => `#${c.pr} ${c.title}`), '#340 Car 340 · draft']);
+assert.match(ids.trains.textContent, /train 20261212-1 \+4CI · 6 min, waiting/);
+assert.equal(carOn(301).length, 1);
+assert.equal(carOn(312).length, 0); // behind the +4, and not on the siding
+
+// Trains were turned off, with this one still out: it is listed, and the platform isn't.
+it.repos[0].enabled = false;
+it.repos[0].signal = 'off';
+it.repos[0].platform = { checked_at: null, ready: [], parked: [] };
+show(it.repos);
+assert.deepEqual(ids.card.all((el) => el.tag === 'li').map((el) => el.textContent), many.map((c) => `#${c.pr} ${c.title}`));
+assert.match(ids.card.textContent, /Trains off.*Train 20261212-1: CI/);
+assert.doesNotMatch(ids.card.textContent, /at the platform/);
+JS
+}
+
+@test "map page: only what a process works on moves, and only while the data is fresh (#111)" {
+  browser <<'JS'
+const platform = { checked_at: null, ready: [car(302)], parked: [] };
+const at = (working, top) => {
+  const it = snap('ci', { platform }, top);
+  it.repos[0].train.working = working;
+  return it;
+};
+const moving = () => [onMap('flow').length, onMap('pulse').length];
+await reply('/snapshot.json', at(false));
+await reply('/events.json', { end: 5, events: [], reset: false });
+assert.deepEqual(moving(), [0, 0]);
+assert.match(ids.trains.textContent, /CI · 6 min, waiting/);
+await pass(60);
+await reply('/snapshot.json', at(true));
+await pass(1);
+assert.deepEqual(moving(), [1, 1]);
+assert.match(ids.trains.textContent, /CI · 7 min$/); // the time goes on by itself
+
+// The same repos, but stale: nobody knows.
+await pass(59);
+await reply('/snapshot.json', at(true, { stale: true, error: 'it broke' }));
+assert.deepEqual(moving(), [0, 0]); // at once, not at the next second
+await pass(1);
+assert.match(ids.trains.textContent, /CI · 8 min$/);
+assert.match(carOn(301)[0].attrs['aria-label'], /at CI$/);
+await pass(59);
+await reply('/snapshot.json', at(true));
+await pass(1);
+assert.deepEqual(moving(), [1, 1]);
+// The server can't be reached.
+await pass(59);
+asked.splice(asked.findIndex((a) => a.url === '/snapshot.json'), 1)[0].done({ ok: false, status: 502, json: async () => ({ error: 'no' }) });
+await settle();
+assert.deepEqual(moving(), [0, 0]);
+await pass(60);
+await reply('/snapshot.json', at(true));
+assert.deepEqual(moving(), [1, 1]);
+// No answer for too long.
+await pass(202);
+assert.deepEqual(moving(), [0, 0]);
+JS
+}
+
+@test "map page: an assembling repo says so, on the map, in the card and in the table (#111)" {
+  browser <<'JS'
+const platform = { checked_at: null, ready: [car(302), car(303)], parked: [] };
+const assembling = { id: '20261212-2', since: new Date(start - 180000).toISOString(), testing: [302] };
+await reply('/snapshot.json', snap(null, { platform, assembling }));
+assert.equal(onMap('pulse').length, 1);
+assert.equal(onMap('flow').length, 0);
+assert.match(ids.board.textContent, /assembling 20261212-2 · 3 min/);
+assert.match(ids.card.textContent, /No train out, assembling 20261212-2 · 3 min/);
+assert.match(ids.departures.textContent, /20261212-2.*1assembling/);
+assert.match(carOn(302)[0].attrs['aria-label'], /ready, being tested for train 20261212-2$/);
+assert.match(carOn(303)[0].attrs['aria-label'], /ready, waiting for the next train$/);
+
+// The one under test can be behind the +N: the card says which it is.
+const ready = Array.from({ length: 7 }, (x, i) => car(301 + i));
+const lines = () => ids.card.all((el) => el.tag === 'li').map((el) => el.textContent);
+show(snap(null, { platform: { ...platform, ready }, assembling: { ...assembling, testing: [307] } }).repos);
+assert.equal(carOn(307).length, 0);
+assert.deepEqual(lines().slice(5), ['#306 Car 306', '#307 Car 307 · being tested for train 20261212-2']);
+last.snap.stale = true;
+draw();
+assert.equal(lines()[6], '#307 Car 307');
+JS
+}
+
+@test "map page: busy and idle events read the snapshot again, and change nothing themselves (#111)" {
+  browser <<'JS'
+await reply('/snapshot.json', snap('ci'));
+await reply('/events.json', { end: 5, events: [], reset: false });
+for (const kind of ['busy', 'idle']) {
+  const before = repos;
+  takeEvents([written(0, { kind, repo: 'o/app', ref: null, text: 'train 20261212-1: x', train: '20261212-1' })], { first: false, reset: false });
+  assert.equal(repos, before);
+  assert.equal(ids.events.children.length, 0);
+  await pass(1);
+  await reply('/snapshot.json', snap('ci'));
+}
+JS
+}
+
+@test "map page: cars slide onto the track, and a shipped train runs to the terminus (#111)" {
+  browser <<'JS'
+motion.matches = false;
+const platform = { checked_at: new Date(start - 60000).toISOString(), ready: [car(301), car(302)], parked: [] };
+await reply('/snapshot.json', snap(null, { platform }));
+const spot = spots.get('o/app').get(302);
+const place = (pr) => carOn(pr)[0].attrs.transform;
+carOn(302)[0].focus();
+page.say('keydown', { key: 'Escape' });
+takeEvents([written(0, assembled)], { first: false, reset: false });
+assert.equal(repos[0].train.cars[1].title, 'Car 302');
+assert(place(302).startsWith(`translate(${spot.x} ${spot.y})`), place(302));
+assert.equal(onMap('ready').length, 0);
+// The focus went along, and the closed tooltip stayed closed.
+assert.equal(document.activeElement, carOn(302)[0]);
+assert.equal(tipWords(), null);
+root.say('pointerover', { target: carOn(302)[0] });
+const tipAt = ids.tip.style.left;
+draws(10);
+draws(700);
+const half = place(302);
+assert(!half.startsWith(`translate(${spot.x} ${spot.y})`));
+assert.notEqual(ids.tip.style.left, tipAt); // the tooltip moves with its car
+draw();
+assert.equal(place(302), half); // a redraw doesn't start it again
+draws(10);
+draws(2000);
+assert.equal(trains.get('o/app 20261212-1').boarding, null);
+
+// It ships between two snapshots.
+show(snap(null, { last_train: { id: '20261212-1', status: 'shipped', when: new Date(time).toISOString(), merge_only: false, cars: [301, 302] }, platform }).repos);
+assert.equal(onMap('loco').length, 1);
+assert.equal(onMap('ready').length, 0);
+draws(10);
+draws(700);
+draw();
+assert.equal(onMap('loco').length, 1);
+draws(10);
+draws(2000);
+assert.equal(onMap('loco').length, 0);
+assert.equal(trains.size, 0);
+assert.equal(tipWords(), null);
+draw();
+assert.equal(onMap('loco').length, 0);
+JS
+}
+
+@test "map page: nothing slides while nobody knows what is worked on (#111)" {
+  browser <<'JS'
+motion.matches = false;
+const platform = { checked_at: new Date(start - 60000).toISOString(), ready: [car(302)], parked: [] };
+const place = () => carOn(301)[0].attrs.transform;
+const event = (what) => takeEvents([written(0, what)], { first: false, reset: false });
+await reply('/snapshot.json', snap('ci', { platform }));
+draws(0);
+// While it slides, the next snapshot is stale: it goes to its place at once.
+event(stop('merge'));
+draws(10);
+draws(700);
+const half = place();
+last.snap.stale = true;
+draw();
+draws(10);
+const merge = place();
+assert.notEqual(merge, half);
+draws(700);
+assert.equal(place(), merge);
+// So do a train that moves meanwhile, and one that ships.
+event(stop('deploy'));
+draws(10);
+const deploy = place();
+assert.notEqual(deploy, merge);
+draws(700);
+assert.equal(place(), deploy);
+show(snap(null, { platform, last_train: { id: '20261212-1', status: 'shipped', when: new Date(time).toISOString(), merge_only: false, cars: [301] } }).repos);
+assert.equal(onMap('loco').length, 0);
+// And a new train's cars don't slide from the platform.
+takeEvents([written(0, { ...assembled, text: 'train 20261212-2: o/app#302', train: '20261212-2' })], { first: false, reset: false });
+assert.equal(trains.get('o/app 20261212-2').boarding, null);
+JS
+}
+
+@test "map page: with reduced motion nothing slides, and an abandoned train just goes (#111)" {
+  browser <<'JS'
+const platform = { checked_at: new Date(start - 60000).toISOString(), ready: [car(301), car(302)], parked: [] };
+await reply('/snapshot.json', snap(null, { platform }));
+takeEvents([written(0, assembled)], { first: false, reset: false });
+assert.equal(trains.get('o/app 20261212-1').boarding, null);
+const past = (status) => ({ id: '20261212-1', status, when: new Date(time).toISOString(), merge_only: false, cars: [301, 302] });
+show(snap(null, { platform, last_train: past('shipped') }).repos);
+assert.equal(onMap('loco').length, 0);
+motion.matches = false;
+show(snap('ci', { platform }).repos);
+assert.equal(onMap('loco').length, 1);
+show(snap(null, { platform, last_train: past('abandoned') }).repos);
+assert.equal(onMap('loco').length, 0);
+JS
+  run grep -E '^@media \(prefers-reduced-motion: reduce\).*\.flow, \.pulse.*animation: none' "$REPO_ROOT/map/internal/page/map.css"
+  assert_success
 }
