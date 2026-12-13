@@ -69,7 +69,8 @@ old() { find "$1" -name .git -prune -o -exec touch -h -t 202001010000 {} +; } # 
 commit() {                                                                    # DIR FILE
   printf '%s\n' "$2" >"$1/$2"
   git -C "$1" add "$2"
-  git -C "$1" commit -q -m "$2"
+  # No automatic maintenance: it can clear entries whose folder is gone (newer gits do it early).
+  git -C "$1" -c maintenance.auto=false -c gc.auto=0 commit -q -m "$2"
   old "$1"
 }
 head_of() { git -C "$1" rev-parse HEAD; }
@@ -305,6 +306,19 @@ age_entry() { touch -t 202001010000 "$APP/.git/worktrees/$1/index"; } # ID
   assert_output --partial "Removed 1 entry whose folder is gone."
   [ ! -e "$APP/.git/worktrees/app-gone" ]
   has_branch gone
+}
+
+@test "listing doesn't let the fetch's automatic maintenance clear an entry" {
+  local i
+  wt gone && rm -rf "$APP-gone" && age_entry app-gone
+  # git gc --auto counts the loose objects in objects/17, which is where these three go.
+  git -C "$APP" config gc.auto 1
+  git -C "$APP" config gc.autoDetach false
+  for i in 263 410 523; do printf '%s\n' "$i" | git -C "$APP" hash-object -w --stdin; done
+  prune
+  assert_success
+  assert_output --partial "removable  $APP-gone"
+  [ -e "$APP/.git/worktrees/app-gone" ]
 }
 
 @test "a moved folder keeps its entry, and the old ones wait for it only if git would take it too" {

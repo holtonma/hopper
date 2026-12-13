@@ -310,6 +310,12 @@ claim_item() { # ITEM-JSON [LANE]
   events_append claimed "$(lower "$REF_REPO")" "$REF" "$REF claimed${lane:+ by $lane}" "" false
 }
 
+# The event of a Needs you item (REF), for the owner's desk. Never fails the command.
+parked_event() { # STATUS-NAME COMMENT
+  [ "$1" = "Needs you" ] || return 0
+  events_append parked "$(lower "$REF_REPO")" "$REF" "$(event_text "${2:-$REF needs you}")"
+}
+
 cmd_status() {
   local ref="" slug="" comment="" no_close=false name item state
   while [ $# -gt 0 ]; do
@@ -347,9 +353,14 @@ cmd_status() {
   state="$(jget .state "$item")"
   if wants_open "$name" && ! is_pr "$item"; then reopen_if_closed "$state"; fi
   set_status "$(jget .item_id "$item")" "$name"
+  # shellcheck disable=SC2034 # read by park_excluded (cmd_depart.sh)
+  STATUS_SET=true
   [ "$name" = "In progress" ] || lane_record_clear "$REF"
   if [ -n "$comment" ]; then
-    comment_on "$item" "$comment" || die "set $REF to $name, but couldn't post the comment."
+    if ! comment_on "$item" "$comment"; then
+      parked_event "$name" "$comment" # the item has left the queue: the owner must still hear of it
+      die "set $REF to $name, but couldn't post the comment."
+    fi
     note commented
   fi
   if [ "$name" = Done ] && [ "$no_close" = false ] && ! is_pr "$item"; then
@@ -359,9 +370,7 @@ cmd_status() {
     state="$(jq -r "$WAITING_JQ"'.repo as $r | [open_blockers[].ref] | short_refs($r)' <<<"$item")"
     [ -z "$state" ] || note "still waiting for $state; hopper hold $REF --clear ends that"
   fi
-  if [ "$name" = "Needs you" ]; then # for the owner's desk; never fails the command
-    events_append parked "$(lower "$REF_REPO")" "$REF" "$(event_text "${comment:-$REF needs you}")"
-  fi
+  parked_event "$name" "$comment"
   say "$REF: $name${NOTES:+ ($NOTES)}"
 }
 

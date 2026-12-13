@@ -205,7 +205,9 @@ prune_clone() { # DIR YES
   [ "${#paths[@]}" -gt 1 ] || return 0
 
   def="$(default_branch "$dir")" || def=""
-  if [ -n "$def" ] && ! git_origin "$main" fetch -q origin "$def" >/dev/null 2>&1; then
+  # No automatic maintenance after the fetch: it runs git worktree prune, also for a list.
+  if [ -n "$def" ] &&
+    ! git_origin "$main" -c maintenance.auto=false -c gc.auto=0 fetch -q origin "$def" >/dev/null 2>&1; then
     printf "hopper: couldn't fetch origin/%s in %s; using the local copy, which may be behind.\n" "$def" "$main" >&2
   fi
   local gone=() gone_ids=() id
@@ -659,7 +661,7 @@ prune_install() { # DRY-RUN
     f="$(command -v "$t")" || die "$t isn't on PATH; install it first."
     tools+=("$f")
   done
-  path="$(agent_path "$hop" "${tools[@]}" /usr/sbin/lsof)"
+  path="$(agent_path "$hop" "${tools[@]}" /usr/sbin/lsof)" || exit
   log="$(prune_log)"
   if [ "$(uname -s)" != Darwin ]; then
     say "launchd is macOS only. Add this line with crontab -e:"

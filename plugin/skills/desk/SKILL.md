@@ -44,7 +44,7 @@ repo, the ref, the event's text, and what to do.
 
 | kind | push | what to do |
 |---|---|---|
-| `parked` | yes | answer in this session (below) |
+| `parked` | yes | answer in this session (below). When its text starts `Train exclusion:`, review and merge the PR, or close it; no answer is needed |
 | `merging` | yes, at once | don't merge into this repo by hand until the train ships |
 | `shipped` | yes | nothing; `hopper train report OWNER/REPO` has the details |
 | `bumped` | yes | nothing; the car went back to its lane |
@@ -70,6 +70,10 @@ The owner may answer a parked item here, from the phone through Remote Control. 
 
 The answer is now in the item's comments, and the next lane that takes it reads it. Confirm
 in one line. If the answer is unclear, ask before recording it.
+
+A `Train exclusion:` park asks for no answer: the repo's exclusions keep the PR off every train, so
+merging or closing it is the answer. Don't send it back to Todo unless the owner wants the PR changed;
+it would be parked again once it is In review.
 
 If a parked item needs nothing from the owner, only another issue to ship first (or the owner
 answers "after #N"), run `hopper hold REF --until REF2 [REF3...]` instead. It stops counting as

@@ -1,9 +1,10 @@
 #!/bin/bash
 # Sourced by bin/hopper. hopper wake: resume Claude sessions (lanes, conductors, the desk)
 # that stopped at a usage limit, once the limit resets. Panes are Rex blocks; a launchd
-# agent (or cron) runs `hopper wake run` every 5 minutes. Local only: never needs gh.
+# agent, a systemd user timer or cron runs `hopper wake run` every 5 minutes. Local only: never needs gh.
 
 WAKE_LABEL="com.github.holtonma.hopper.wake"
+WAKE_UNIT="hopper-wake" # the systemd service and timer
 # How Claude Code's limit banner starts, without its reset time. The config's wake_pattern
 # replaces it. WAKE_REACHED is the part that counts even with no reset time after it.
 WAKE_REACHED='(claude )?(usage |weekly |session |[0-9]+-hour )limit reached'
@@ -276,14 +277,33 @@ wake_sum() { printf '%s' "$1" | cksum | tr ' ' '-'; }                           
 
 # ---- run -----------------------------------------------------------------------------------
 
+WAKE_LOCK_DIR=""
+wake_unlock() { lock_drop "$WAKE_LOCK_DIR"; }
+
 # One pass over the registered panes: note new usage limits, and send "continue" to a pane
 # whose limit has reset (2 minutes after the reset, at most once per reset). Typing into a
 # working session is worse than missing a limit, so a pane counts as stopped only when the
-# banner is the last thing above an empty prompt and two runs saw the same screen.
+# banner is the last thing above an empty prompt and two runs saw the same screen. One pass at
+# a time: two at once (the timer and an old cron line) would both send "continue".
 cmd_wake_run() {
   [ $# -eq 0 ] || usage_error "usage: hopper wake run"
   command -v rex >/dev/null 2>&1 || die "rex isn't on PATH; hopper wake run needs it."
   local pat f st block scr line near sum old at now_s reset paused sent role repo when new guessed dated
+  local locked=0
+  [ -d "$(wake_dir)" ] || return 0 # no pane was ever registered
+  WAKE_LOCK_DIR="$(wake_dir)/.run"
+  trap 'wake_unlock' EXIT
+  trap 'wake_unlock; exit 130' INT
+  trap 'wake_unlock; exit 143' TERM
+  lock_take "$WAKE_LOCK_DIR" 30 || locked=$?
+  case "$locked" in
+    0) ;;
+    1)
+      printf 'hopper: another hopper wake run is still going; this one did nothing.\n' >&2
+      return 0
+      ;;
+    *) die "can't write in $(wake_dir); check its permissions." ;;
+  esac
   pat="$(config_get wake_pattern 2>/dev/null)" || pat=""
   [ -n "$pat" ] || pat="$WAKE_PATTERN_DEFAULT"
   now_s="$(wake_now)"
@@ -405,12 +425,13 @@ cmd_wake_run() {
 
 xml_escape() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 
-# PATH for an agent: the folders of these programs (hopper, jq, ...), then /usr/bin:/bin.
-# launchd's own PATH has none of them.
+# PATH for an agent: the folders of these programs (hopper, jq, ...), then /usr/bin:/bin. The PATH
+# that launchd, systemd or cron gives a job may have none of them. All absolute: a relative entry
+# in the shell's PATH means another folder there.
 agent_path() { # PROGRAM...
-  local p="" d f
-  for f in "$@" /usr/bin/env /bin/sh; do
-    d="$(dirname "$f")"
+  local p="" f d
+  for f in "$@" /usr/bin/. /bin/.; do
+    d="$(CDPATH='' cd -- "$(dirname "$f")" && pwd)" || die "can't open the folder of $f."
     case ":$p:" in *":$d:"*) ;; *) p="$p${p:+:}$d" ;; esac
   done
   printf '%s' "$p"
@@ -468,6 +489,156 @@ wake_plist() { # HOPPER PATH LOG
   <key>RunAtLoad</key><true/>' "$1" wake run
 }
 
+# ---- the systemd user timer ------------------------------------------------------------------
+
+# True when this user's systemd answers. Not is-system-running: one failed unit of any kind
+# makes that fail.
+wake_systemd() { systemctl --user show-environment >/dev/null 2>&1; }
+
+# The folders the units can be in, one per line: the shell's, the usual one, and where systemd
+# has them from. The shell that installed them may have had another XDG_CONFIG_HOME.
+wake_unit_dirs() {
+  local u f
+  printf '%s\n' "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user" "$HOME/.config/systemd/user"
+  for u in timer service; do
+    f="$(systemctl --user show -p FragmentPath --value "$WAKE_UNIT.$u" 2>/dev/null)" || f=""
+    case "$f" in */"$WAKE_UNIT.$u") printf '%s\n' "${f%/*}" ;; esac
+  done
+}
+
+# The one to install in: the first that systemd reads. It doesn't see what the shell exports, so
+# XDG_CONFIG_HOME counts only when systemd lists that folder too.
+wake_unit_dir() {
+  local d paths
+  paths="$(systemctl --user show -p UnitPath --value 2>/dev/null)" || paths=""
+  while IFS= read -r d; do
+    case " $paths " in
+      *" $d "*)
+        printf '%s' "$d"
+        return 0
+        ;;
+    esac
+  done <<<"$(wake_unit_dirs)"
+  printf '%s' "$HOME/.config/systemd/user"
+}
+
+# TEXT for a double-quoted value in a unit file.
+unit_escape() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/%/%%/g'; }
+
+# The oneshot that the timer starts. The variables that say where hopper's files are, and TZ,
+# are passed on when set. The time limit is for a rex that hangs: no other run starts meanwhile.
+wake_service() { # HOPPER PATH LOG
+  local log v
+  log="$(printf '%s' "$3" | sed 's/%/%%/g')" # not a quoted value
+  cat <<EOF
+[Unit]
+Description=hopper wake run: resume sessions stopped at a usage limit
+
+[Service]
+Type=oneshot
+TimeoutStartSec=4min
+Environment="PATH=$(unit_escape "$2")"
+EOF
+  for v in XDG_STATE_HOME XDG_CONFIG_HOME TZ; do
+    [ -z "${!v:-}" ] || printf 'Environment="%s=%s"\n' "$v" "$(unit_escape "${!v}")"
+  done
+  cat <<EOF
+ExecStart="$(unit_escape "$1")" wake run
+StandardOutput=append:$log
+StandardError=append:$log
+EOF
+}
+
+wake_timer() {
+  cat <<EOF
+[Unit]
+Description=hopper wake run every 5 minutes
+
+[Timer]
+OnActiveSec=0
+OnCalendar=*:0/5
+
+[Install]
+WantedBy=timers.target
+EOF
+}
+
+# What can keep the timer from working as expected: lingering, and an old cron line.
+wake_timer_notes() {
+  case "$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null)" in
+    yes) ;;
+    no) say "Lingering is off, so the timer stops when you log out. To keep it running: loginctl enable-linger" ;;
+    *) say "Couldn't tell whether lingering is on; if it's off, the timer stops when you log out. To turn it on: loginctl enable-linger" ;;
+  esac
+  if crontab -l 2>/dev/null | grep -v '^[[:space:]]*#' | grep 'hopper wake run' >/dev/null; then
+    say "Your crontab runs hopper wake run too; remove that line with crontab -e"
+  fi
+}
+
+wake_install_systemd() { # HOPPER PATH LOG DRY
+  local d
+  d="$(wake_unit_dir)"
+  if [ "$4" = true ]; then
+    printf '# %s\n' "$d/$WAKE_UNIT.service"
+    wake_service "$1" "$2" "$3"
+    printf '\n# %s\n' "$d/$WAKE_UNIT.timer"
+    wake_timer
+    return 0
+  fi
+  mkdir -p "$d" "$(dirname "$3")" || die "can't create $d or $(dirname "$3")"
+  wake_service "$1" "$2" "$3" | publish "$d/$WAKE_UNIT.service" || die "can't write $d/$WAKE_UNIT.service"
+  wake_timer | publish "$d/$WAKE_UNIT.timer" || die "can't write $d/$WAKE_UNIT.timer"
+  systemctl --user daemon-reload || die "systemd couldn't reload its units; see its message above."
+  systemctl --user enable "$WAKE_UNIT.timer" || die "systemd couldn't enable $WAKE_UNIT.timer; see its message above."
+  # Not enable --now: that leaves a timer from an earlier install as it was.
+  systemctl --user restart "$WAKE_UNIT.timer" || die "systemd couldn't start $WAKE_UNIT.timer; see its message above."
+  say "installed $d/$WAKE_UNIT.timer: hopper wake run every 5 minutes (log: $3)"
+  wake_timer_notes
+}
+
+wake_uninstall_systemd() {
+  local d dirs found="" up=false
+  ! wake_systemd || up=true
+  dirs="$(wake_unit_dirs)"
+  while IFS= read -r d; do
+    if [ -f "$d/$WAKE_UNIT.timer" ] || [ -f "$d/$WAKE_UNIT.service" ]; then found="$d"; fi
+  done <<<"$dirs"
+  if [ -z "$found" ]; then
+    [ "$up" = true ] ||
+      nothing "the wake agent isn't in $HOME/.config/systemd/user, and systemd can't be asked; if you installed it with another XDG_CONFIG_HOME, set that and try again."
+    # It can still run without its files.
+    [ "$(systemctl --user is-active "$WAKE_UNIT.timer" 2>/dev/null)" = active ] ||
+      nothing "the wake agent isn't installed."
+  fi
+  if [ "$up" = true ]; then
+    # Both fail for a timer that isn't there, as after a partial install, so what counts is
+    # whether it still runs. A pass that is going may finish: cutting it off could leave
+    # "continue" typed without Enter.
+    systemctl --user stop "$WAKE_UNIT.timer" >/dev/null 2>&1 || true
+    systemctl --user disable "$WAKE_UNIT.timer" >/dev/null 2>&1 || true
+    case "$(systemctl --user is-active "$WAKE_UNIT.timer" 2>/dev/null)" in
+      inactive | failed | unknown) ;;
+      *) die "systemd couldn't stop $WAKE_UNIT.timer, so its files were kept; run systemctl --user stop $WAKE_UNIT.timer, then try again." ;;
+    esac
+  fi
+  while IFS= read -r d; do
+    rm -f "$d/$WAKE_UNIT.timer" "$d/$WAKE_UNIT.service" "$d/timers.target.wants/$WAKE_UNIT.timer" ||
+      die "can't remove $WAKE_UNIT's files in $d"
+  done <<<"$dirs"
+  if [ "$up" = true ]; then
+    systemctl --user daemon-reload || die "systemd couldn't reload its units; see its message above."
+  else
+    say "couldn't reach systemd, so a timer that is already running stops at the next logout or reboot"
+  fi
+  if [ -n "$found" ]; then
+    say "removed $found/$WAKE_UNIT.timer"
+  else
+    say "stopped $WAKE_UNIT.timer; its files were already gone"
+  fi
+}
+
+# ---- install and uninstall -------------------------------------------------------------------
+
 cmd_wake_install() {
   local dry=false hop jqb rexb path log f
   case "${1:-}" in
@@ -478,10 +649,14 @@ cmd_wake_install() {
   hop="$HOPPER_HOME/bin/hopper"
   jqb="$(command -v jq)" || die "jq isn't on PATH; install it first."
   rexb="$(command -v rex)" || die "rex isn't on PATH; hopper wake needs it to read and resume panes."
-  path="$(agent_path "$hop" "$jqb" "$rexb")"
+  path="$(agent_path "$hop" "$jqb" "$rexb")" || exit
   log="$(wake_log)"
   if [ "$(uname -s)" != Darwin ]; then
-    say "launchd is macOS only. Add this line with crontab -e:"
+    if wake_systemd; then
+      wake_install_systemd "$hop" "$path" "$log" "$dry"
+      return 0
+    fi
+    say "no systemd user session here. Add this line with crontab -e:"
     printf '*/5 * * * * PATH=%s %s wake run >>%s 2>&1\n' "$path" "$hop" "$log"
     return 0
   fi
@@ -495,5 +670,9 @@ cmd_wake_install() {
 
 cmd_wake_uninstall() {
   [ $# -eq 0 ] || usage_error "usage: hopper wake uninstall"
+  if [ "$(uname -s)" != Darwin ]; then
+    wake_uninstall_systemd
+    return 0
+  fi
   agent_uninstall "$WAKE_LABEL" wake
 }

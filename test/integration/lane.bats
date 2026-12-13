@@ -158,7 +158,7 @@ pick() { jq -r "$1" <<<"$output"; }
   with_project '[{"id": "I1", "ref": "o/app#1"}]'
   info "$(node o/app#1 '[
     "Owner answer: early", "unmarked before the prep", "Duet prep:\nVerdict: ready-for-claude",
-    "Owner answer: after", "Lane park: q?", "Train revert: t-1", "Train bump: t-2\nfix it",
+    "Owner answer: after", "Lane park: q?", "Train exclusion: o/app#9 needs a merge", "Train revert: t-1", "Train bump: t-2\nfix it",
     "Implemented in o/app#9.", "Shipped in abc.", "Merged in abc1234.", "Merged in by hand, go on", "  unmarked after\r\nmore", "Duet prep: not a prep line"]')"
   next_json
   assert_equal "$(pick '[.owner_answers[].body] | tostring')" \
