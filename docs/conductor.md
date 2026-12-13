@@ -602,10 +602,13 @@ Train records are local, so only one machine should run a repo's trains at a tim
    `hopper train status OWNER/REPO` shows it. One that has merged finishes after the stop too, with
    `hopper train depart OWNER/REPO`. One that hasn't merged can't leave any more: close it with
    `hopper train abandon OWNER/REPO ID`.
-3. On the new machine, clone the repo and run `hopper train enable OWNER/REPO`.
-4. Start the [conductor session](#the-conductor-session) there.
+3. With no train open there, run `hopper train disable OWNER/REPO` on the old machine, so that it no
+   longer counts as a conductor repo there. That also ends the [guard](#the-guard) for the repo on
+   that machine. The stop stays, in case it is enabled there again.
+4. On the new machine, clone the repo and run `hopper train enable OWNER/REPO`.
+5. Start the [conductor session](#the-conductor-session) there.
 
-Leave the old machine stopped. Train numbers go on from those on GitHub, but the rest starts fresh on
+Train numbers go on from those on GitHub, but the rest starts fresh on
 the new machine:
 
 - the daily count, so up to `per_day` more trains can leave that day (`hopper train budget` lowers
