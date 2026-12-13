@@ -43,6 +43,11 @@
   `wake register` records a Rex pane, `wake run` (every 5 minutes from a launchd agent that
   `wake install` writes) notes the limit and sends `continue` once it has reset, with
   `paused` and `resumed` events for the desk.
+- `hopper wake install` on Linux (#91) sets up a systemd user timer; before, it only printed a
+  cron line. It says when lingering is off, since the timer then stops at logout, and when your
+  crontab still runs `hopper wake run`. `uninstall` removes the timer. Without a systemd user
+  session you still get the cron line. Only one `wake run` goes at a time now, so two at once
+  can't both send `continue`.
 - Release trains, from the first real runs (#29):
   - A train whose finished deploy never shows its commit fails after
     `deploy.verify.grace_minutes` (new, default 3), not the whole `deploy.timeout_minutes`.
