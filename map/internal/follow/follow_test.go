@@ -215,6 +215,48 @@ func TestOnlyTheNewestLinesAreKept(t *testing.T) {
 	})
 }
 
+// A log can be far longer than what is kept, when the server starts and when a lot is written at once.
+func TestALongBacklogIsNeverAllInMemory(t *testing.T) {
+	const backlog = 5*keep + 3
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	put(t, path, events(1, backlog))
+	_, fresh, err := New(path, func() {}).read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fresh.lines) != keep || cap(fresh.lines) > 2*keep || fresh.end() != backlog {
+		t.Errorf("read holds %d lines with room for %d, up to line %d; want %d up to %d",
+			len(fresh.lines), cap(fresh.lines), fresh.end(), keep, backlog)
+	}
+
+	newest := func(t *testing.T, l *Log, at Position, end int) Position {
+		t.Helper()
+		news, err := l.Read(at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(news.Lines) != keep || news.Reset {
+			t.Fatalf("%d lines, reset %v; want %d", len(news.Lines), news.Reset, keep)
+		}
+		for i, line := range news.Lines {
+			n := end - keep + 1 + i
+			if want := fmt.Sprintf(`{"n":%d}`, n); line.Number != int64(n) || string(line.Data) != want {
+				t.Fatalf("line %d is %s, want %d, %s", line.Number, line.Data, n, want)
+			}
+		}
+		return news.Next
+	}
+	following(t, events(1, backlog), func(t *testing.T, l *Log, path string) {
+		at := newest(t, l, start(t, l, 0), backlog)
+		add(t, path, events(backlog+1, 2*backlog))
+		tick()
+		at = newest(t, l, at, 2*backlog)
+		add(t, path, events(2*backlog+1, 2*backlog+1))
+		tick()
+		expect(t, l, at, fmt.Sprintf(`%d:{"n":%d}`, 2*backlog+1, 2*backlog+1))
+	})
+}
+
 // The snapshot must be marked old before a page can hear of the event and ask for it.
 func TestChangedIsCalledBeforeReadersHear(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "events.jsonl")

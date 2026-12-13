@@ -356,15 +356,14 @@ function takeEvents(list, { first, reset }) {
   const fresh = shownEvents(list).reverse();
   events = [...fresh, ...events].slice(0, EVENTS_SHOWN);
   drawEvents(first || reset ? [] : fresh);
-  if (first) {
-    if (bumps.length > 0) drawCard();
-    return;
-  }
-  snapshots.soon();
   const now = Date.now();
+  // The first events are mostly in the first snapshot already, but one written while the page opened
+  // may not be, and the stream, which starts after it, won't send it again.
+  if (!first || list.some((event) => isRecent(event, now))) snapshots.soon();
   const after = onPage.moved(repos, list, now);
   if (after !== repos) show(after);
   else if (bumps.length > 0) drawCard();
+  if (first) return; // those bumps weren't watched
   for (const repo of repos) {
     const refs = bumps.filter((e) => isRecent(e, now) && sameRepo(e.repo, repo.repo)).map((e) => e.ref);
     if (refs.length > 0) drawBump(repo, refs);

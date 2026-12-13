@@ -534,3 +534,110 @@ await pass(snapshots, 59);
 assert.equal(reads.length, 4);
 JS
 }
+
+# Just enough of a browser to run map.js itself after live.js: elements that keep their children, a
+# clock that `pass` moves, and a server whose answers the test gives by hand with `reply`.
+BROWSER="
+const assert = require('node:assert');
+const start = Date.parse('2026-12-12T15:00:00Z');
+let time = start;
+Date.now = () => time;
+class El {
+  constructor() { Object.assign(this, { children: [], attrs: {}, textContent: '', classList: { toggle() {} }, origin: 'https://github.com/holtonma/hopper' }); }
+  setAttribute(name, value) { this.attrs[name] = String(value); }
+  getAttribute(name) { return this.attrs[name] ?? null; }
+  append(...more) { this.children.push(...more); }
+  replaceChildren(...all) { this.children = all; }
+  contains() { return false; }
+  addEventListener() {}
+  remove() {}
+}
+const ids = {};
+const root = new El();
+globalThis.document = { hidden: false, activeElement: null, addEventListener() {}, getElementById: (id) => (ids[id] ??= new El()),
+  querySelector: () => root, createElement: () => new El(), createElementNS: () => new El() };
+globalThis.matchMedia = () => ({ matches: true });
+globalThis.requestAnimationFrame = () => 0;
+globalThis.cancelAnimationFrame = () => {};
+globalThis.EventSource = class { constructor(url) { streams.push(url); } addEventListener() {} close() {} };
+const streams = [];
+const asked = [];
+globalThis.fetch = (url) => new Promise((done) => { asked.push({ url, done }); });
+let timers = [];
+let everySecond;
+globalThis.setTimeout = (act, ms) => timers.push({ act, at: time + ms });
+globalThis.setInterval = (act) => { everySecond = act; };
+const settle = async () => { for (let i = 0; i < 20; i++) await null; };
+const pass = async (seconds) => {
+  for (let i = 0; i < seconds; i++) {
+    time += 1000;
+    const due = timers.filter((t) => t.at <= time);
+    timers = timers.filter((t) => t.at > time);
+    due.forEach((t) => t.act());
+    everySecond();
+    await settle();
+  }
+};
+const waitingFor = () => asked.map((a) => a.url);
+const reply = async (url, body) => {
+  const at = asked.findIndex((a) => a.url === url);
+  assert(at >= 0, 'the page did not ask for ' + url);
+  asked.splice(at, 1)[0].done({ ok: true, json: async () => body });
+  await settle();
+};
+const snap = (phase) => ({ age_seconds: 0, stale: false, error: null, repos: [{ repo: 'o/app', enabled: true, signal: 'go', window: null, budget: null, lanes: [],
+  hopper: { queued: 0, in_progress: 0, in_review: 0, needs_you: 0, next: [], todo: { takeable: 0, held: {} } }, platform: { checked_at: null, ready: [], parked: [] },
+  train: { id: '20261212-1', phase, cars: [301], release_pr: 900 }, last_train: null, destination: null }] });
+const written = (seconds, event) => ({ ...event, time: new Date(time - seconds * 1000).toISOString() });
+"
+browser() { # the test's JavaScript on stdin
+  {
+    printf '%s' "$BROWSER" "$EVENTS"
+    cat "$REPO_ROOT/map/internal/page/map.js"
+    printf '(async () => {\nconst phase = () => repos[0].train.phase;\n'
+    cat
+    printf '})().catch((err) => { console.error(err); process.exit(1); });\n'
+  } | page
+}
+
+@test "map page: an event between the first snapshot and the first events moves the train (#43)" {
+  browser <<'JS'
+assert.deepEqual(waitingFor(), ['/snapshot.json', '/events.json']);
+await reply('/snapshot.json', snap('ci'));
+assert.equal(phase(), 'ci');
+// The stream starts after line 5, so it never sends this one.
+await reply('/events.json', { end: 5, events: [written(0, stop('merge'))], reset: false });
+assert.deepEqual(streams, ['/events?since=5']);
+assert.equal(phase(), 'merge');
+// The snapshot is read again a second later, not at the next minute, and has the last word.
+assert.deepEqual(waitingFor(), []);
+await pass(1);
+assert.deepEqual(waitingFor(), ['/snapshot.json']);
+await reply('/snapshot.json', snap('deploy'));
+assert.equal(phase(), 'deploy');
+await pass(50);
+assert.deepEqual(waitingFor(), []);
+JS
+}
+
+@test "map page: first events that come before the first snapshot are not undone by it (#43)" {
+  browser <<'JS'
+await reply('/events.json', { end: 5, events: [written(0, stop('merge'))], reset: false });
+assert.deepEqual(repos, []);
+await reply('/snapshot.json', snap('ci'));
+assert.equal(phase(), 'merge');
+await pass(1);
+await reply('/snapshot.json', snap('ci'));
+assert.equal(phase(), 'ci');
+JS
+}
+
+@test "map page: old first events move nothing and cost no second snapshot (#43)" {
+  browser <<'JS'
+await reply('/snapshot.json', snap('ci'));
+await reply('/events.json', { end: 5, events: [written(91, stop('merge'))], reset: false });
+assert.equal(phase(), 'ci');
+await pass(50);
+assert.deepEqual(waitingFor(), []);
+JS
+}

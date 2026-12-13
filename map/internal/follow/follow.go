@@ -60,10 +60,37 @@ type Log struct {
 	loaded     bool // the first read is done
 	err        error
 	generation int           // goes up each time the log starts again
-	dropped    int64         // lines before the first one kept
-	lines      [][]byte      // nil for a line that isn't an event
+	kept       window        // the newest lines
 	more       chan struct{} // closed, and replaced, when there is something new
 	polled     chan struct{} // the same, after each read of the file
+}
+
+// window is the newest lines of a log, never more than keep of them.
+type window struct {
+	dropped int64    // lines before the first one kept
+	lines   [][]byte // encoded; nil for a line that isn't an event
+}
+
+func (w *window) end() int64 { return w.dropped + int64(len(w.lines)) }
+
+func (w *window) add(line []byte) {
+	w.lines = append(w.lines, line)
+	if len(w.lines) > keep {
+		w.lines[0] = nil // the array behind the slice would hold on to it
+		w.lines = w.lines[1:]
+		w.dropped++
+	}
+}
+
+// join adds the lines that came after w's.
+func (w *window) join(next window) {
+	if next.dropped > 0 { // next is full, so nothing of w is among the newest
+		w.dropped, w.lines = w.end()+next.dropped, next.lines
+		return
+	}
+	for _, line := range next.lines {
+		w.add(line)
+	}
 }
 
 // New returns a Log for the file at path, which may not exist yet. After the first read, changed
@@ -93,7 +120,7 @@ func (l *Log) Run(ctx context.Context) {
 func (l *Log) Start(ctx context.Context, line int64) (Position, error) {
 	for past := 0; ; {
 		l.mu.Lock()
-		loaded, err, polled, end := l.loaded, l.err, l.polled, l.end()
+		loaded, err, polled, end := l.loaded, l.err, l.polled, l.kept.end()
 		at := Position{generation: l.generation, line: line}
 		if line < 0 {
 			at.line = end
@@ -121,24 +148,22 @@ func (l *Log) Read(at Position) (News, error) {
 	if l.err != nil {
 		return News{}, l.err
 	}
-	news := News{Next: Position{generation: l.generation, line: l.end()}, Changed: l.more}
-	if at.generation != l.generation || at.line > l.end() {
+	news := News{Next: Position{generation: l.generation, line: l.kept.end()}, Changed: l.more}
+	if at.generation != l.generation || at.line > l.kept.end() {
 		news.Reset = true
 		at.line = 0
 	}
-	for i := max(at.line, l.dropped); i < l.end(); i++ {
-		if data := l.lines[i-l.dropped]; data != nil {
+	for i := max(at.line, l.kept.dropped); i < l.kept.end(); i++ {
+		if data := l.kept.lines[i-l.kept.dropped]; data != nil {
 			news.Lines = append(news.Lines, Line{Number: i + 1, Data: data})
 		}
 	}
 	return news, nil
 }
 
-func (l *Log) end() int64 { return l.dropped + int64(len(l.lines)) }
-
 // poll reads what is new in the file and tells the readers.
 func (l *Log) poll() {
-	restart, lines, err := l.read()
+	restart, fresh, err := l.read()
 	defer func() {
 		l.mu.Lock()
 		defer l.mu.Unlock()
@@ -152,7 +177,7 @@ func (l *Log) poll() {
 	first := !l.loaded
 	same := (err == nil) == (l.err == nil)
 	l.mu.Unlock()
-	if !first && !restart && len(lines) == 0 && same {
+	if !first && !restart && fresh.end() == 0 && same {
 		return
 	}
 	if !first {
@@ -164,48 +189,45 @@ func (l *Log) poll() {
 	l.loaded, l.err = true, err
 	if restart {
 		l.generation++
-		l.dropped, l.lines = 0, nil
+		l.kept = window{}
 	}
-	l.lines = append(l.lines, lines...)
-	if extra := len(l.lines) - keep; extra > 0 {
-		l.dropped += int64(extra)
-		l.lines = append([][]byte(nil), l.lines[extra:]...)
-	}
+	l.kept.join(fresh)
 	close(l.more)
 	l.more = make(chan struct{})
 }
 
-// read returns the whole lines added to the file since the last read, encoded. restart says that
-// they are the first lines of another log than the one read before. After an error the log starts
-// again: it may have been replaced meanwhile, and a new file can get the old one's inode number, so
-// comparing the files wouldn't show it.
-func (l *Log) read() (restart bool, lines [][]byte, err error) {
-	restart, lines, err = l.readOn()
+// read returns the whole lines added to the file since the last read, encoded. Only the newest of
+// them are kept while reading, so a long backlog is never all in memory. restart says that they are
+// from the start of another log than the one read before. After an error the log starts again: it may
+// have been replaced meanwhile, and a new file can get the old one's inode number, so comparing the
+// files wouldn't show it.
+func (l *Log) read() (restart bool, fresh window, err error) {
+	restart, fresh, err = l.readOn()
 	if err != nil {
 		l.lost = l.lost || l.info != nil
 		l.begin(nil)
-		return false, nil, err
+		return false, window{}, err
 	}
 	restart = restart || l.lost
 	l.lost = false
-	return restart, lines, nil
+	return restart, fresh, nil
 }
 
 // readOn reads from where the last read ended, or from the start of another file.
-func (l *Log) readOn() (restart bool, lines [][]byte, err error) {
+func (l *Log) readOn() (restart bool, fresh window, err error) {
 	file, err := os.Open(l.path)
 	if errors.Is(err, fs.ErrNotExist) {
 		restart = l.info != nil
 		l.begin(nil)
-		return restart, nil, nil
+		return restart, window{}, nil
 	}
 	if err != nil {
-		return false, nil, err
+		return false, window{}, err
 	}
 	defer func() { err = errors.Join(err, file.Close()) }()
 	info, err := file.Stat()
 	if err != nil {
-		return false, nil, err
+		return false, window{}, err
 	}
 	if l.info == nil {
 		l.begin(info)
@@ -214,21 +236,21 @@ func (l *Log) readOn() (restart bool, lines [][]byte, err error) {
 		l.begin(info)
 	}
 	if info.Size() == l.offset {
-		return restart, nil, nil
+		return restart, window{}, nil
 	}
 	if _, err := file.Seek(l.offset, io.SeekStart); err != nil {
-		return restart, nil, err
+		return restart, window{}, err
 	}
 	buf := make([]byte, 64<<10)
 	for {
 		n, err := file.Read(buf)
 		l.offset += int64(n)
-		lines = l.split(lines, buf[:n])
+		l.split(&fresh, buf[:n])
 		if errors.Is(err, io.EOF) {
-			return restart, lines, nil
+			return restart, fresh, nil
 		}
 		if err != nil {
-			return restart, lines, err
+			return restart, fresh, err
 		}
 	}
 }
@@ -237,8 +259,8 @@ func (l *Log) begin(info os.FileInfo) {
 	l.info, l.offset, l.partial, l.long = info, 0, nil, false
 }
 
-// split adds the lines that end in part to lines, and keeps the rest for the next time.
-func (l *Log) split(lines [][]byte, part []byte) [][]byte {
+// split adds the lines that end in part to fresh, and keeps the rest for the next time.
+func (l *Log) split(fresh *window, part []byte) {
 	for {
 		line, rest, whole := bytes.Cut(part, []byte("\n"))
 		if l.long = l.long || len(l.partial)+len(line) > maxLine; l.long {
@@ -247,9 +269,9 @@ func (l *Log) split(lines [][]byte, part []byte) [][]byte {
 			l.partial = append(l.partial, line...)
 		}
 		if !whole {
-			return lines
+			return
 		}
-		lines = append(lines, encode(l.partial))
+		fresh.add(encode(l.partial))
 		l.partial, l.long = nil, false
 		part = rest
 	}
