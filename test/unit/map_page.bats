@@ -281,7 +281,7 @@ JS
 const assert = require('node:assert');
 const of = ({ hopper, todo, parked = [], ready = 0, ...more } = {}) => activityOf({
   repo: 'o/a', signal: 'go', train: null, assembling: null, last_train: null,
-  platform: { checked_at: '2026-12-12T10:00:00Z', ready: Array.from({ length: ready }, (x, i) => ({ pr: 50 + i })), parked },
+  platform: { checked_at: '2026-12-12T10:00:00Z', ready: Array.isArray(ready) ? ready : Array.from({ length: ready }, (x, i) => ({ pr: 50 + i })), parked },
   hopper: { queued: 0, in_progress: 0, in_review: 0, needs_you: 0, todo: { takeable: 0, held: { 'needs-owner': 0, 'owner-task': 0, 'store-release': 0, wontfix: 0, ...todo } }, ...hopper }, ...more,
 });
 const group = (repo) => of(repo).group;
@@ -293,6 +293,16 @@ assert.equal(group({ ready: 1 }), 2);
 assert.equal(group({ hopper: { in_review: 1 }, parked: [{ pr: 1, reasons: ['draft'] }] }), 2);
 assert.equal(of({ hopper: { in_progress: 2, in_review: 3 }, ready: 2 }).moving, 5);
 assert.equal(of({ hopper: { in_review: 1 }, ready: 2 }).moving, 2);
+// A ready car counts for the repo whose PR it is, also when its issue is in another repo.
+const cars = (...items) => items.map((item, i) => ({ pr: 50 + i, item }));
+const linked = of({ hopper: { in_review: 1 }, ready: cars('o/else#3') });
+assert.equal(linked.moving, 2);
+assert.deepEqual(rank([{ repo: 'o/b', group: 2, moving: 1 }, linked], new Map([['o/b', 9]])).map((a) => a.repo), ['o/a', 'o/b']);
+assert.equal(of({ hopper: { in_review: 1 }, ready: cars('O/A#3') }).moving, 1);
+assert.equal(of({ hopper: { in_review: 1 }, ready: cars('o/a-b#3') }).moving, 2);
+assert.equal(of({ hopper: { in_progress: 2, in_review: 1 }, ready: cars('o/a#3', 'o/else#3', 'o/more#4') }).moving, 5);
+const alone = of({ ready: cars('o/else#3') });
+assert.deepEqual([alone.moving, alone.group], [1, 2]);
 for (const repo of [{ hopper: { queued: 1 } }, { hopper: { needs_you: 1 } }, { todo: { 'needs-owner': 1 } }, { todo: { 'owner-task': 1 } },
   { parked: [{ pr: 1, reasons: ['draft'] }] }, { last_train: { id: 't', status: 'revert-failed' } }]) assert.equal(group(repo), 3, JSON.stringify(repo));
 assert.equal(group(), 4);
@@ -300,6 +310,7 @@ assert.equal(group(), 4);
 const shipped = { last_train: { id: 't', status: 'shipped', when: '2026-12-12T11:00:00Z', cars: [1, 50] } };
 assert.equal(group({ ...shipped, ready: 1, parked: [{ pr: 1, reasons: ['draft'] }] }), 4);
 assert.equal(group({ ...shipped, ready: 2 }), 2);
+assert.equal(of({ ...shipped, ready: cars('o/else#3', 'o/else#4') }).moving, 1);
 assert.equal(group({ todo: { 'store-release': 2, wontfix: 1 } }), 4);
 assert.equal(group({ hopper: { todo: { takeable: 9 } } }), 4);
 assert.equal(group({ last_train: { id: 't', status: 'shipped', when: null, cars: [] } }), 4);

@@ -303,10 +303,13 @@ function parkedCars(repo) {
 
 // How active a repo is. Group 1 has a train out or being put together, 2 has work moving, 3 has
 // something queued or waiting for the owner, 4 is quiet. The items of ready cars are In review, so
-// they aren't counted twice. Stopped departures don't matter here.
+// they aren't counted twice. `in_review` has only this repo's items, so a ready car for an issue in
+// another repo counts on top of it. Stopped departures don't matter here.
 function activityOf(it) {
   const { repo, train, assembling, hopper, last_train: past } = it;
-  const moving = hopper.in_progress + Math.max(hopper.in_review, waitingCars(it).length);
+  const ready = waitingCars(it);
+  const elsewhere = ready.filter((car) => car.item && !sameRepo(car.item.split('#')[0], repo)).length;
+  const moving = hopper.in_progress + Math.max(hopper.in_review, ready.length - elsewhere) + elsewhere;
   const held = hopper.todo.held || {};
   const waits = hopper.queued > 0 || hopper.needs_you > 0 || held['needs-owner'] > 0 || held['owner-task'] > 0
     || parkedCars(it).length > 0 || (past !== null && past.status === 'revert-failed');

@@ -43,7 +43,8 @@ The busiest repo is first: nearest the desk, and first among the buttons and dep
 
 1. A train is out, or being put together.
 2. Work is moving: items in progress or in review, or ready cars. More of them ranks higher. A ready
-   car's item is in review, so the two count once.
+   car's item is in review, so the two count once. A ready car counts for the repo whose PR it is, also
+   when its issue is in another repo.
 3. Something is queued, or needs you: an item with the status Needs you, a Todo item labelled
    `needs-owner` or `owner-task`, a parked car, or a revert that failed.
 4. Nothing is going on. Todo items that aren't queued don't count, even if a lane could take them.
