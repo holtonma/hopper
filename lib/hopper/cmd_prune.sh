@@ -635,19 +635,36 @@ prune_text() { # YES
 
 # ---- the daily agent ---------------------------------------------------------------------------
 
+# When the last prunable event was recorded: one UTC time. It decides only whether to notify again.
+prune_notified() { printf '%s/hopper/prune.notified' "${XDG_STATE_HOME:-$HOME/.local/state}"; }
+
 # One prunable event for the desk, at most once a day, when something can be removed.
 prune_report() {
-  local text last since
+  local text last="" now since f
+  now="$(date_at "$(date +%s)" UTC %Y-%m-%dT%H:%M:%SZ)"
   text="$(jq -r "$PRUNE_JQ"'map(select(.removable)) | if . == [] then "" else summary + ", merged and idle" end' <<<"$PRUNE_ITEMS")"
   if [ -z "$text" ]; then
-    say "$(date -u +%Y-%m-%dT%H:%M:%SZ) nothing to prune"
+    say "$now nothing to prune"
     return 0
   fi
-  say "$(date -u +%Y-%m-%dT%H:%M:%SZ) $text"
+  say "$now $text"
   since="$(date_at "$(($(date +%s) - 20 * 3600))" UTC %Y-%m-%dT%H:%M:%SZ)"
-  last="$(jq -Rr 'fromjson? | objects | select(.kind == "prunable") | .time | strings' "$(events_file)" 2>/dev/null | tail -n 1)"
-  [[ ! "$last" > "$since" ]] || return 0
+  f="$(prune_notified)"
+  [ ! -f "$f" ] || last="$(cat "$f" 2>/dev/null)"
+  # A broken time, or one in the future, doesn't count: one push too many is better than none.
+  if [[ "$last" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ && "$last" > "$since" && ! "$last" > "$now" ]]; then
+    return 0
+  fi
+  # Without the Go program nothing is recorded, so the next run must try again. events_append
+  # doesn't tell when recording fails for another reason: that waits for the next daily run.
+  if ! cli_ready; then
+    printf "hopper: couldn't record the prunable event.\n" >&2
+    return 0
+  fi
   events_append prunable "" "" "$text: hopper worktree prune --all lists them" "" true
+  { mkdir -p "${f%/*}" && printf '%s\n' "$now" | publish "$f"; } 2>/dev/null ||
+    printf "hopper: couldn't write %s, so the next report may notify again; check its permissions.\n" "$f" >&2
+  return 0
 }
 
 prune_plist() { # HOPPER PATH LOG

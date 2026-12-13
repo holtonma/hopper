@@ -539,6 +539,64 @@ ARGS
   [ -d "$APP-idle" ]
 }
 
+# How many prunable events there are.
+prunables() { "$HOPPER" events --kind prunable --json 2>/dev/null | jq '.events | length'; }
+hours_ago() { jq -nr --argjson h "$1" 'now - $h * 3600 | floor | todate'; } # HOURS
+
+@test "--report: the time of the last event decides, not the events log (#31)" {
+  local state="$XDG_STATE_HOME/hopper" t
+  wt idle
+  prune --report
+  assert_success
+  [[ "$(cat "$state/prune.notified")" =~ ^20[0-9-]+T[0-9:]+Z$ ]] || false
+  rm "$state/events.jsonl"
+  prune --report
+  assert_success
+  [ ! -e "$state/events.jsonl" ]
+  hours_ago 19 >"$state/prune.notified"
+  prune --report
+  assert_success
+  [ ! -e "$state/events.jsonl" ]
+  for t in "$(hours_ago 21)" "$(hours_ago -2)" 'zzz' ''; do
+    rm -f "$state/events.jsonl"
+    printf '%s\n' "$t" >"$state/prune.notified"
+    prune --report
+    assert_success
+    assert_equal "$t: $(prunables)" "$t: 1"
+    [ "$(cat "$state/prune.notified")" != "$t" ]
+  done
+}
+
+@test "--report: a time that can't be written is a note, not a failure (#31)" {
+  mkdir -p "$XDG_STATE_HOME/hopper/prune.notified/x"
+  chmod 500 "$XDG_STATE_HOME/hopper/prune.notified"
+  wt idle
+  # A folder in its place: mv would put the file inside it.
+  prune --report
+  chmod 700 "$XDG_STATE_HOME/hopper/prune.notified"
+  assert_success
+  [[ "$stderr" == *"couldn't write $XDG_STATE_HOME/hopper/prune.notified"* ]] || false
+  assert_equal "$(prunables)" 1
+}
+
+@test "--report without Go: the event isn't recorded, it says so, and the next run tries again (#31)" {
+  local copy="$BATS_TEST_TMPDIR/copy"
+  mkdir -p "$copy/cli"
+  cp -R "$REPO_ROOT/bin" "$REPO_ROOT/lib" "$copy/"
+  wt idle
+  # As if this machine had no go on PATH.
+  # shellcheck disable=SC2016 # for the inner shell to expand
+  run --separate-stderr bash -c 'command() { if [ "${2:-}" = go ]; then return 1; fi; builtin command "$@"; }
+    export -f command; exec "$@"' _ "$copy/bin/hopper" worktree prune --report
+  assert_success
+  assert_output --partial '1 worktree, '
+  [[ "$stderr" == *'needs Go'*"couldn't record the prunable event."* ]] || false
+  [ ! -e "$XDG_STATE_HOME/hopper/prune.notified" ]
+  prune --report
+  assert_success
+  assert_equal "$(prunables)" 1
+}
+
 @test "--install --dry-run: a daily, list-only run; --uninstall without one" {
   prune --install --dry-run
   assert_success
