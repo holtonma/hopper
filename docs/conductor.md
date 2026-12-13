@@ -509,6 +509,9 @@ first limit. It needs Rex: each session runs in a Rex pane.
 - The session then carries on from hopper's state: the conductor starts again at
   `hopper train next`, and an interrupted depart resumes where it stopped.
 
+`hopper worktree prune` counts a registered pane's folder as in use, and never removes a lane's folder
+(`<checkout>-lane<N>`) or a release folder; see the README.
+
 `hopper wake list` shows the registered panes, and `hopper wake log [-n N]` the last lines of the
 log (20 by default), so a session never has to read it by its path.
 

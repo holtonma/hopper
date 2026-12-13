@@ -4,6 +4,10 @@
 
 ### Added
 
+- `hopper worktree prune` (#31) lists the worktrees that are merged, clean, idle and not in use, and says
+  why the others stay. `--yes` removes them, never with `--force`, and `--from` only those in a list
+  you saved and looked at. `--install` adds a daily run that only lists and records a `prunable` event,
+  which the desk pushes.
 - The move from shell to Go starts (#92, part of #56): `hopper events` and the writing of the
   events log are now in a Go program in `cli/`. hopper builds it on first use and again after an
   update, into the checkout's own `.build/`, so an update is still a `git pull`. **Go is now needed
