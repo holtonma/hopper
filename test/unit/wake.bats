@@ -570,9 +570,370 @@ old_pause() { # RESET GUESSED SENT
   assert_failure 3
 }
 
+# ---- Linux: the systemd user timer. Everything below is faked, so it runs on macOS too and
+# never reaches a real systemd or crontab.
+
+# $HOME/manager: the folders systemd reads units from. $HOME/active: the timer runs.
+# $HOME/no-systemd: no user session. $HOME/fail-<subcommand>: that call fails.
+use_fake_systemd() {
+  printf '%s\n' '#!/bin/sh' 'echo Linux' >"$HOME/bin/uname"
+  cat >"$HOME/bin/systemctl" <<'EOF'
+#!/bin/bash
+[ "$1" = --user ] || exit 64
+shift
+printf '%s\n' "$*" >>"$HOME/systemctl.log"
+[ ! -e "$HOME/no-systemd" ] || exit 1
+if [ -e "$HOME/fail-$1" ]; then
+  echo "Failed to $1 unit" >&2
+  exit 1
+fi
+has_unit() {
+  for d in $(cat "$HOME/manager"); do [ ! -f "$d/$1" ] || return 0; done
+  echo "Unit $1 not found" >&2
+  return 1
+}
+case "$1" in
+  show)
+    [ "$3" != UnitPath ] || exec cat "$HOME/manager"
+    for d in $(cat "$HOME/manager"); do
+      if [ -f "$d/$5" ]; then echo "$d/$5" && exit; fi
+    done
+    echo
+    ;;
+  enable | disable) has_unit "$2" ;;
+  restart) has_unit "$2" && : >"$HOME/active" ;;
+  stop) [ -e "$HOME/active" ] && rm "$HOME/active" ;;
+  is-active) if [ -e "$HOME/active" ]; then echo active; else echo inactive; exit 4; fi ;;
+esac
+EOF
+  # shellcheck disable=SC2016 # for the scripts to expand
+  printf '%s\n' '#!/bin/sh' '[ -s "$HOME/linger" ] && cat "$HOME/linger"' >"$HOME/bin/loginctl"
+  # shellcheck disable=SC2016
+  printf '%s\n' '#!/bin/sh' '[ -s "$HOME/crontab" ] && cat "$HOME/crontab"' >"$HOME/bin/crontab"
+  chmod +x "$HOME"/bin/*
+  echo yes >"$HOME/linger"
+  UNITS="$HOME/.config/systemd/user"
+  echo "/run/systemd/user $UNITS /usr/lib/systemd/user" >"$HOME/manager"
+}
+
+@test "install on Linux: writes, enables and starts a timer that runs wake run every 5 minutes" {
+  use_fake_systemd
+  run "$HOPPER" wake install
+  assert_success
+  assert_output "installed $UNITS/hopper-wake.timer: hopper wake run every 5 minutes (log: $XDG_STATE_HOME/hopper/wake.log)"
+  assert_equal "$(cat "$HOME/systemctl.log")" "show-environment
+show -p UnitPath --value
+show -p FragmentPath --value hopper-wake.timer
+show -p FragmentPath --value hopper-wake.service
+daemon-reload
+enable hopper-wake.timer
+restart hopper-wake.timer"
+  [ -d "$XDG_STATE_HOME/hopper" ] || false # systemd doesn't make the log's folder
+  run cat "$UNITS/hopper-wake.timer"
+  assert_line 'OnActiveSec=0'
+  assert_line 'OnCalendar=*:0/5'
+  assert_line 'WantedBy=timers.target'
+  run cat "$UNITS/hopper-wake.service"
+  assert_line 'Type=oneshot'
+  assert_line 'TimeoutStartSec=4min'
+  assert_line "ExecStart=\"$REPO_ROOT/bin/hopper\" wake run"
+  assert_line "StandardOutput=append:$XDG_STATE_HOME/hopper/wake.log"
+  assert_line "StandardError=append:$XDG_STATE_HOME/hopper/wake.log"
+  assert_line "Environment=\"XDG_STATE_HOME=$XDG_STATE_HOME\""
+  assert_line 'Environment="TZ=America/New_York"'
+  local path
+  path="$(sed -n 's/^Environment="PATH=\(.*\)"$/\1/p' <<<"$output")"
+  [[ ":$path:" == *":$HOME/bin:"* ]] || false
+  [[ ":$path:" == *":$(dirname "$(command -v jq)"):"* ]] || false
+  [[ ":$path:" == *":/usr/bin:"* ]] && [[ ":$path:" == *":/bin:"* ]] || false
+}
+
+@test "install on Linux: says when lingering is off, or can't be told" {
+  use_fake_systemd
+  echo no >"$HOME/linger"
+  run "$HOPPER" wake install
+  assert_success
+  assert_line "Lingering is off, so the timer stops when you log out. To keep it running: loginctl enable-linger"
+  rm "$HOME/linger"
+  run "$HOPPER" wake install
+  assert_success
+  assert_line --partial "Couldn't tell whether lingering is on"
+}
+
+@test "install on Linux: says when the crontab still runs wake run" {
+  use_fake_systemd
+  echo '# */5 * * * * /x/bin/hopper wake run' >"$HOME/crontab"
+  run "$HOPPER" wake install
+  assert_success
+  refute_output --partial crontab
+  echo '*/5 * * * * PATH=/x /x/bin/hopper wake run >>/x/wake.log 2>&1' >>"$HOME/crontab"
+  run "$HOPPER" wake install
+  assert_success
+  assert_line "Your crontab runs hopper wake run too; remove that line with crontab -e"
+}
+
+@test "install --dry-run on Linux: prints both units and changes nothing" {
+  use_fake_systemd
+  run "$HOPPER" wake install --dry-run
+  assert_success
+  assert_line "# $UNITS/hopper-wake.service"
+  assert_line "# $UNITS/hopper-wake.timer"
+  assert_line 'OnCalendar=*:0/5'
+  [ ! -e "$UNITS" ] && [ ! -e "$XDG_STATE_HOME" ] || false
+  assert_equal "$(cat "$HOME/systemctl.log")" "show-environment
+show -p UnitPath --value
+show -p FragmentPath --value hopper-wake.timer
+show -p FragmentPath --value hopper-wake.service"
+}
+
+@test "install on Linux without a systemd user session: a cron line, and nothing written" {
+  use_fake_systemd
+  touch "$HOME/no-systemd"
+  local opt
+  for opt in '' --dry-run; do
+    run "$HOPPER" wake install ${opt:+"$opt"}
+    assert_success
+    assert_line "no systemd user session here. Add this line with crontab -e:"
+    assert_line --regexp "^\*/5 \* \* \* \* PATH=[^ ]* $REPO_ROOT/bin/hopper wake run >>$XDG_STATE_HOME/hopper/wake.log 2>&1\$"
+    [ ! -e "$UNITS" ] || false
+  done
+}
+
+@test "install on Linux: special characters in a path are escaped in the units" {
+  use_fake_systemd
+  local odd="$HOME/a b%c\"d\\e"
+  mkdir -p "$odd"
+  mv "$HOME/bin/rex" "$odd/rex"
+  PATH="$odd:$PATH" XDG_STATE_HOME="$HOME/s %h" run "$HOPPER" wake install --dry-run
+  assert_success
+  assert_output --partial "$HOME/a b%%c\\\"d\\\\e:"
+  assert_line "Environment=\"XDG_STATE_HOME=$HOME/s %%h\""
+  assert_line "StandardOutput=append:$HOME/s %%h/hopper/wake.log"
+}
+
+@test "install on Linux: the units go where systemd looks, whatever XDG_CONFIG_HOME the shell has" {
+  use_fake_systemd
+  XDG_CONFIG_HOME="$HOME/cfg" run "$HOPPER" wake install
+  assert_success
+  [ -f "$UNITS/hopper-wake.timer" ] && [ ! -e "$HOME/cfg" ] || false
+  run grep XDG_CONFIG_HOME "$UNITS/hopper-wake.service"
+  assert_output "Environment=\"XDG_CONFIG_HOME=$HOME/cfg\""
+  # systemd has it too: there.
+  echo "$HOME/cfg/systemd/user $UNITS" >"$HOME/manager"
+  XDG_CONFIG_HOME="$HOME/cfg" run "$HOPPER" wake install
+  assert_success
+  [ -f "$HOME/cfg/systemd/user/hopper-wake.timer" ] || false
+  # uninstall clears both.
+  XDG_CONFIG_HOME="$HOME/cfg" run "$HOPPER" wake uninstall
+  assert_success
+  [ ! -e "$HOME/cfg/systemd/user/hopper-wake.timer" ] && [ ! -e "$UNITS/hopper-wake.timer" ] || false
+}
+
+@test "uninstall and a new install on Linux find the units of a shell with another XDG_CONFIG_HOME" {
+  use_fake_systemd
+  local cfg="$HOME/cfg/systemd/user"
+  echo "/run/systemd/user $cfg /usr/lib/systemd/user" >"$HOME/manager" # as with it set for the session
+  XDG_CONFIG_HOME="$HOME/cfg" run "$HOPPER" wake install
+  assert_success
+  [ -f "$cfg/hopper-wake.timer" ] && [ -e "$HOME/active" ] || false
+  unset XDG_CONFIG_HOME
+  run "$HOPPER" wake install
+  assert_success
+  assert_line --partial "installed $cfg/hopper-wake.timer"
+  [ ! -e "$UNITS" ] || false
+  # With no systemd to ask, it doesn't claim that nothing is installed.
+  touch "$HOME/no-systemd"
+  run "$HOPPER" wake uninstall
+  assert_failure 3
+  assert_output --partial "if you installed it with another XDG_CONFIG_HOME, set that"
+  rm "$HOME/no-systemd"
+  run "$HOPPER" wake uninstall
+  assert_success
+  assert_output "removed $cfg/hopper-wake.timer"
+  [ ! -e "$HOME/active" ] || false
+  assert_equal "$(find "$cfg" -name 'hopper-wake*')" ""
+}
+
+@test "uninstall on Linux: stops a timer that runs with none of its files left" {
+  use_fake_systemd
+  "$HOPPER" wake install >/dev/null
+  rm "$UNITS"/hopper-wake.*
+  run "$HOPPER" wake uninstall
+  assert_success
+  assert_output "stopped hopper-wake.timer; its files were already gone"
+  [ ! -e "$HOME/active" ] || false
+}
+
+@test "install: relative folders in PATH are absolute in what it writes" {
+  use_fake_systemd
+  mkdir "$HOME/jqbin"
+  ln -s "$(command -v jq)" "$HOME/jqbin/jq"
+  local how want
+  want="PATH=$REPO_ROOT/bin:$HOME/jqbin:$HOME/bin:/usr/bin:/bin"
+  for how in systemd cron launchd; do
+    case "$how" in
+      cron) touch "$HOME/no-systemd" ;;
+      launchd) printf '%s\n' '#!/bin/sh' 'echo Darwin' >"$HOME/bin/uname" ;;
+    esac
+    PATH="jqbin:./bin:$PATH" CDPATH="$HOME" run "$HOPPER" wake install --dry-run
+    assert_success
+    case "$how" in
+      systemd) assert_line "Environment=\"$want\"" ;;
+      cron) assert_line --partial " $want " ;;
+      launchd) assert_line --partial "<string>${want#PATH=}</string>" ;;
+    esac
+  done
+}
+
+@test "install and uninstall on Linux work with no XDG variables and no TZ" {
+  use_fake_systemd
+  unset XDG_CONFIG_HOME XDG_STATE_HOME TZ
+  run "$HOPPER" wake install
+  assert_success
+  assert_output --partial "(log: $HOME/.local/state/hopper/wake.log)"
+  run grep -c '^Environment=' "$UNITS/hopper-wake.service"
+  assert_output 1
+  run "$HOPPER" wake uninstall
+  assert_success
+}
+
+@test "install on Linux: a step that systemd refuses is named" {
+  use_fake_systemd
+  local step
+  for step in daemon-reload:reload enable:enable restart:start; do
+    touch "$HOME/fail-${step%%:*}"
+    run "$HOPPER" wake install
+    assert_failure 1
+    assert_output --partial "systemd couldn't ${step##*:} "
+    assert_output --partial "Failed to ${step%%:*} unit"
+    rm "$HOME/fail-${step%%:*}"
+  done
+}
+
+@test "uninstall on Linux: stops the timer and removes its files" {
+  use_fake_systemd
+  run "$HOPPER" wake uninstall
+  assert_failure 3
+  "$HOPPER" wake install >/dev/null
+  mkdir -p "$UNITS/timers.target.wants"
+  ln -s "$UNITS/hopper-wake.timer" "$UNITS/timers.target.wants/hopper-wake.timer"
+  : >"$HOME/systemctl.log"
+  run "$HOPPER" wake uninstall
+  assert_success
+  assert_output "removed $UNITS/hopper-wake.timer"
+  assert_equal "$(cat "$HOME/systemctl.log")" "show-environment
+show -p FragmentPath --value hopper-wake.timer
+show -p FragmentPath --value hopper-wake.service
+stop hopper-wake.timer
+disable hopper-wake.timer
+is-active hopper-wake.timer
+daemon-reload"
+  assert_equal "$(find "$UNITS" -name 'hopper-wake*')" ""
+  run "$HOPPER" wake uninstall
+  assert_failure 3
+}
+
+@test "uninstall on Linux: a timer that won't stop keeps its files" {
+  use_fake_systemd
+  "$HOPPER" wake install >/dev/null
+  touch "$HOME/fail-stop"
+  run "$HOPPER" wake uninstall
+  assert_failure 1
+  assert_output --partial "systemd couldn't stop hopper-wake.timer"
+  [ -f "$UNITS/hopper-wake.timer" ] && [ -f "$UNITS/hopper-wake.service" ] || false
+  # No answer isn't "stopped".
+  rm "$HOME/fail-stop"
+  touch "$HOME/fail-is-active"
+  run "$HOPPER" wake uninstall
+  assert_failure 1
+  [ -f "$UNITS/hopper-wake.timer" ] || false
+}
+
+@test "uninstall on Linux: clears a partial install, also when the timer still runs without its file" {
+  use_fake_systemd
+  mkdir -p "$UNITS"
+  touch "$UNITS/hopper-wake.service"
+  run "$HOPPER" wake uninstall
+  assert_success
+  [ ! -e "$UNITS/hopper-wake.service" ] || false
+  "$HOPPER" wake install >/dev/null
+  rm "$UNITS/hopper-wake.timer"
+  run "$HOPPER" wake uninstall
+  assert_success
+  [ ! -e "$HOME/active" ] && [ ! -e "$UNITS/hopper-wake.service" ] || false
+}
+
+@test "uninstall on Linux without a systemd user session: removes the files and says what it couldn't do" {
+  use_fake_systemd
+  "$HOPPER" wake install >/dev/null
+  touch "$HOME/no-systemd"
+  run "$HOPPER" wake uninstall
+  assert_success
+  assert_line --partial "couldn't reach systemd"
+  assert_equal "$(find "$UNITS" -name 'hopper-wake*')" ""
+}
+
+# ---- one pass at a time
+
+@test "run: two passes at once send one continue" {
+  register
+  screen block:lane-1 "$REAL"
+  wake_twice "$T1400"
+  assert_equal "$(state .paused.sent)" false
+  wake_at $((T1400 + 3600))
+  assert_equal "$(sends)" 0
+  # A send that takes a while: without a lock the second pass reads the state before it is noted.
+  mv "$HOME/bin/rex" "$HOME/bin/rex-fast"
+  # shellcheck disable=SC2016 # for the script to expand
+  printf '%s\n' '#!/bin/bash' '[ "$1" != send ] || sleep 1' 'exec rex-fast "$@"' >"$HOME/bin/rex"
+  chmod +x "$HOME/bin/rex"
+  HOPPER_NOW=$((T1400 + 3900)) "$HOPPER" wake run >/dev/null 2>&1 &
+  local first=$!
+  wake_at $((T1400 + 3900))
+  assert_success
+  wait "$first"
+  assert_equal "$(sends)" 1
+  [ ! -e "$XDG_STATE_HOME/hopper/wake/.run" ] || false
+}
+
+@test "run: while another pass is going nothing is done; a dead one's lock is cleared" {
+  register
+  screen block:lane-1 "$REAL"
+  wake_at "$T1400"
+  local lock="$XDG_STATE_HOME/hopper/wake/.run" before
+  before="$(state .)"
+  mkdir "$lock"
+  touch "$lock/pid.$$" # this test is alive
+  wake_at $((T1400 + 300))
+  assert_success
+  assert_equal "$output" ""
+  # shellcheck disable=SC2154 # set by run --separate-stderr
+  assert_equal "$stderr" "hopper: another hopper wake run is still going; this one did nothing."
+  assert_equal "$(state .)" "$before"
+  [ -e "$lock/pid.$$" ] || false
+  rm "$lock/pid.$$"
+  bash -c 'touch "$1/pid.$$"' _ "$lock" # that one isn't
+  wake_at $((T1400 + 300))
+  assert_success
+  assert_equal "$(kinds)" paused
+  [ ! -e "$lock" ] || false
+}
+
 @test "wake and events need no gh" {
   PATH="$HOME/bin:$(dirname "$(command -v jq)"):/usr/bin:/bin" run "$HOPPER" wake list
   assert_success
   PATH="$HOME/bin:$(dirname "$(command -v jq)"):/usr/bin:/bin" run "$HOPPER" events --end
   assert_success
+}
+
+@test "run: a wake folder it can't write in is an error, not another pass" {
+  [ "$(id -u)" -ne 0 ] || skip "root can write anywhere"
+  register
+  screen block:lane-1 "$REAL"
+  local dir="$XDG_STATE_HOME/hopper/wake"
+  chmod 500 "$dir"
+  wake_at "$T1400"
+  chmod 700 "$dir"
+  assert_failure 1
+  assert_equal "$stderr" "hopper: can't write in $dir; check its permissions."
 }

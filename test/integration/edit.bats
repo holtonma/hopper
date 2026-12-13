@@ -159,6 +159,15 @@ already present: o/app#3'
   grep -q '^arg=Which API: v1 or v2?$' "$MOCK_GH_LOG"
 }
 
+@test "status needs-you: a comment that fails still leaves the event for the desk (#32)" {
+  with_project '[{"id": "I1", "ref": "o/app#1"}]'
+  echo 1 >"$MOCK_GH_DIR/issue-comment.exit"
+  run --separate-stderr "$HOPPER" status 1 needs-you --comment 'Which API?'
+  assert_failure 1
+  [[ "$stderr" == *"set o/app#1 to Needs you, but couldn't post the comment."* ]] || fail "$stderr"
+  assert_equal "$(jq -r '"\(.kind) \(.ref) \(.text)"' "${XDG_STATE_HOME:-$HOME/.local/state}/hopper/events.jsonl")" 'parked o/app#1 Which API?'
+}
+
 @test "status: unknown status is a usage error; a missing option says run init" {
   with_project '[{"id": "I1", "ref": "o/app#1"}]'
   run "$HOPPER" status 1 blocked
