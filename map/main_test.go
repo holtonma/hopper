@@ -63,7 +63,11 @@ func TestBadStarts(t *testing.T) {
 		{"a relative hopper", "--hopper bin/hopper --events /e", "needs --hopper"},
 		{"no events log", "--hopper /h", "--events with a file"},
 		{"an extra word", "--hopper /h --events /e x", "nothing after the options"},
-		{"an unknown option", "--lan", "start the map with hopper map"},
+		{"an unknown option", "--wan", "start the map with hopper map"},
+		{"--lan without a token file", "--hopper /h --events /e --lan", "need --token-file"},
+		{"--link without a token file", "--link", "need --token-file"},
+		{"--lan without a token", "--hopper /h --events /e --lan --token-file /nope/token", "run hopper map --new-token"},
+		{"--link without a token", "--link --token-file /nope/token", "run hopper map --new-token"},
 		{"a port in use", "--hopper /h --events /e --port " + taken, "port " + taken + " is in use"},
 		{"a bad port", "--hopper /h --events /e --port 99999", "couldn't listen"},
 	}

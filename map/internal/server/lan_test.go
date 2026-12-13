@@ -1,0 +1,201 @@
+package server
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/synctest"
+
+	"github.com/holtonma/hopper/map/internal/door"
+	"github.com/holtonma/hopper/map/internal/follow"
+	"github.com/holtonma/hopper/map/internal/page"
+)
+
+const (
+	token = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	other = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA"
+)
+
+func setToken(t *testing.T, file, value string) {
+	t.Helper()
+	if err := os.WriteFile(file, []byte(value+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// private returns a door and its token file.
+func private(t *testing.T) (*door.Door, string) {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "token")
+	setToken(t, file, token)
+	d, err := door.Open(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d, file
+}
+
+// visit is ask, from another device that may have a cookie.
+func visit(t *testing.T, h http.Handler, method, target string, cookie *http.Cookie) *httptest.ResponseRecorder {
+	t.Helper()
+	return ask(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if cookie != nil {
+			r.AddCookie(cookie)
+		}
+		h.ServeHTTP(w, r)
+	}), method, "den.local:7811", target)
+}
+
+func refused(t *testing.T, what string, res *httptest.ResponseRecorder) {
+	t.Helper()
+	if res.Code != 401 || !strings.Contains(res.Body.String(), "hopper map --link --port 7811") || res.Header().Get("Set-Cookie") != "" {
+		t.Errorf("%s: %d, cookie %q, %s", what, res.Code, res.Header().Get("Set-Cookie"), res.Body)
+	}
+	if res.Header().Get("Content-Type") != "text/html; charset=utf-8" {
+		t.Errorf("%s: Content-Type %q", what, res.Header().Get("Content-Type"))
+	}
+}
+
+var everywhere = []struct {
+	method, target string
+	status         int // with the cookie
+}{
+	{"GET", "/", 200}, {"HEAD", "/", 200}, {"GET", "/map.css", 200}, {"GET", "/layout.js", 200}, {"GET", "/live.js", 200},
+	{"GET", "/map.js", 200}, {"GET", "/snapshot.json", 200}, {"GET", "/events.json", 200}, {"GET", "/events.json?since=x", 400},
+	{"HEAD", "/events", 200}, {"GET", "/events?since=x", 400},
+	{"GET", "/nope", 404}, {"GET", "/index.html", 404}, {"POST", "/snapshot.json", 405}, {"PUT", "/", 405}, {"OPTIONS", "/", 405},
+}
+
+func TestLANNeedsTheCookieEverywhere(t *testing.T) {
+	d, _ := private(t)
+	live := follow.New(filepath.Join(t.TempDir(), "none"), func() {})
+	go live.Run(t.Context())
+	h := NewLAN(7811, d, page.Files, fakeSnapshots{data: `{"v":1}`}, fakeLog{lines: 2}, live)
+	body := visit(t, h, "GET", "/", nil).Body.String()
+	for _, tt := range everywhere {
+		what := tt.method + " " + tt.target
+		res := visit(t, h, tt.method, tt.target, nil)
+		refused(t, what, res)
+		if res.Body.String() != body {
+			t.Errorf("%s: its 401 differs from that of /", what)
+		}
+		refused(t, what+" with the token as its cookie", visit(t, h, tt.method, tt.target, &http.Cookie{Name: "hopper_map", Value: token}))
+		refused(t, what+" with another token's cookie", visit(t, h, tt.method, tt.target, door.NewCookie(other)))
+		if res := visit(t, h, tt.method, tt.target, door.NewCookie(token)); res.Code != tt.status {
+			t.Errorf("%s with the cookie: %d, want %d", what, res.Code, tt.status)
+		}
+	}
+}
+
+func TestTheLinkIsSwappedForACookie(t *testing.T) {
+	d, _ := private(t)
+	h := NewLAN(7811, d, page.Files, fakeSnapshots{data: `{"v":1}`}, fakeLog{}, nil)
+	res := visit(t, h, "GET", "/?t="+token, nil)
+	if res.Code != 303 || res.Header().Get("Location") != "/" || strings.Contains(res.Body.String(), token) {
+		t.Errorf("the link: %d to %q, %q", res.Code, res.Header().Get("Location"), res.Body)
+	}
+	set := res.Header().Get("Set-Cookie")
+	for _, want := range []string{"hopper_map=", "Path=/", "Max-Age=7776000", "HttpOnly", "SameSite=Strict"} {
+		if !strings.Contains(set, want) {
+			t.Errorf("Set-Cookie %q lacks %s", set, want)
+		}
+	}
+	if strings.Contains(set, token) {
+		t.Error("the cookie holds the token")
+	}
+	cookies := res.Result().Cookies()
+	if len(cookies) != 1 {
+		t.Fatalf("%d cookies", len(cookies))
+	}
+	if res := visit(t, h, "GET", "/snapshot.json", cookies[0]); res.Code != 200 || res.Body.String() != `{"v":1}` {
+		t.Errorf("with the cookie: %d %s", res.Code, res.Body)
+	}
+
+	for _, target := range []string{
+		"/?t=", "/?t=" + other, "/?t=%3Cscript%3Ehello", "/?t=" + token + "&t=" + token, "/?t=" + token + "A", "/?t=" + strings.Repeat("A", 5000),
+	} {
+		for _, cookie := range []*http.Cookie{nil, door.NewCookie(token)} {
+			res := visit(t, h, "GET", target, cookie)
+			refused(t, target, res)
+			if strings.Contains(res.Body.String(), "script") || strings.Contains(res.Body.String(), "AAAA") {
+				t.Errorf("%.50s: the page repeats it", target)
+			}
+		}
+	}
+	// The link works only on /, so the token stays out of every other address.
+	for _, target := range []string{"/snapshot.json", "/events", "/map.js", "/nope", "//"} {
+		refused(t, target, visit(t, h, "GET", "http://den.local"+target+"?t="+token, nil))
+	}
+	refused(t, "POST", visit(t, h, "POST", "/?t="+token, nil))
+}
+
+func TestANewTokenShutsEveryoneOut(t *testing.T) {
+	d, file := private(t)
+	h := NewLAN(7811, d, page.Files, fakeSnapshots{data: `{"v":1}`}, fakeLog{}, nil)
+	setToken(t, file, other)
+	refused(t, "the old link", visit(t, h, "GET", "/?t="+token, nil))
+	refused(t, "the old cookie", visit(t, h, "GET", "/snapshot.json", door.NewCookie(token)))
+	if res := visit(t, h, "GET", "/?t="+other, nil); res.Code != 303 {
+		t.Errorf("the new link: %d", res.Code)
+	}
+}
+
+// replacing is a hopper during whose work the token is replaced.
+type replacing struct {
+	fakeLog
+	replace func()
+}
+
+func (f replacing) Get(context.Context) ([]byte, error) {
+	f.replace()
+	return []byte(`{"private":1}`), nil
+}
+
+func (f replacing) EventsEnd(ctx context.Context) (int64, error) {
+	f.replace()
+	return f.fakeLog.EventsEnd(ctx)
+}
+
+func TestANewTokenStopsAnAnswerUnderWay(t *testing.T) {
+	for _, target := range []string{"/snapshot.json", "/events.json"} {
+		d, file := private(t)
+		slow := replacing{fakeLog{lines: 2}, func() { setToken(t, file, other) }}
+		h := NewLAN(7811, d, page.Files, slow, slow, nil)
+		refused(t, target, visit(t, h, "GET", target, door.NewCookie(token)))
+	}
+}
+
+func TestANewTokenEndsAStream(t *testing.T) {
+	d, file := private(t)
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	if err := os.WriteFile(path, []byte(lines(1, 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		live := follow.New(path, func() {})
+		go live.Run(t.Context())
+		req := httptest.NewRequestWithContext(t.Context(), "GET", "/events?since=0", nil)
+		req.AddCookie(door.NewCookie(token))
+		w := &wire{header: http.Header{}}
+		ended := make(chan struct{})
+		go func() {
+			defer close(ended)
+			NewLAN(7811, d, page.Files, nil, nil, live).ServeHTTP(w, req)
+		}()
+		if got := w.got(); got != sent(1, 1) {
+			t.Fatalf("the stream sent %q", got)
+		}
+		setToken(t, file, other)
+		if err := os.WriteFile(path, []byte(lines(1, 2)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		<-ended // at the new line, or at the latest at the next heartbeat
+		if got := w.got(); got != "" {
+			t.Errorf("after the new token the stream sent %q", got)
+		}
+	})
+}

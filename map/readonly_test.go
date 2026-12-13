@@ -31,6 +31,9 @@ func startsProcesses(name, src string) (problems []string, calls int, err error)
 		allowed["os/exec"] = []string{"CommandContext", "ExitError"}
 		allowed["syscall"] = []string{"SysProcAttr", "Kill", "SIGKILL"}
 	}
+	if strings.HasPrefix(name, "internal/door/") {
+		allowed["syscall"] = []string{"Stat_t"} // who owns the token file
+	}
 	if name == "main.go" {
 		allowed["syscall"] = []string{"SIGTERM", "SIGHUP", "EADDRINUSE"}
 	}
@@ -135,6 +138,9 @@ func TestStartsProcesses(t *testing.T) {
 		{"syscall elsewhere", out, `"syscall"`, `_ = syscall.SIGKILL`, "[syscall.SIGKILL]"},
 		{"main's signals", "main.go", `"syscall"`, `_ = syscall.SIGHUP`, "[]"},
 		{"main", "main.go", `"syscall"`, `syscall.Exec("x", nil, nil)`, "[syscall.Exec]"},
+		{"a file's owner", "internal/door/x.go", `"syscall"`, `_ = syscall.Stat_t{}`, "[]"},
+		{"a file's owner elsewhere", out, `"syscall"`, `_ = syscall.Stat_t{}`, "[syscall.Stat_t]"},
+		{"the door", "internal/door/x.go", `"syscall"`, `syscall.Unlink("x")`, "[syscall.Unlink]"},
 		{"plugin", out, `"plugin"`, `plugin.Open("x")`, "[an import of plugin]"},
 		{"cgi", in, `"net/http/cgi"`, `_ = cgi.Handler{Path: "x"}`, "[an import of net/http/cgi]"},
 		{"cgo", out, `"C"`, `C.system(nil)`, "[an import of C]"},
