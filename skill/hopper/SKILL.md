@@ -132,6 +132,8 @@ the user. If it exits 3, say nothing is left in this repo and offer `hopper next
    push to its branch instead).
 6. `hopper done REF --pr <PR URL>`. This leaves the issue open until the PR merges.
 7. When the change is live in production, run `hopper shipped REF --commit <deployed sha>`.
+   For a repo with nowhere to deploy, run it with `--merged` once the merge commit's checks on the
+   default branch are green: `hopper shipped REF --commit <merge sha> --merged`.
    It sets Done, takes the item off the queue, notes the SHA on the issue and closes it. Use
    it whenever work ships without a merged PR (a direct push, an ops task with no PR); then
    it is the whole finish. Running it twice is safe.

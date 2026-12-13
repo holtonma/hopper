@@ -66,7 +66,8 @@ pick() { jq -c "$1" <<<"$output"; }
     platform: {checked_at: (1796000000 | todate), ready: [{pr: 10, item: "o/app#3", url: "u10"}],
       parked: [{pr: 11, reasons: ["touches nginx/x"], url: "u11"}]},
     train: {id: "20261211-2", phase: "ci", cars: [10, 12], release_pr: 90},
-    last_train: {id: "20261211-1", status: "shipped", when: "2026-12-11T10:09:00Z"},
+    last_train: {id: "20261211-1", status: "shipped", when: "2026-12-11T10:09:00Z", merge_only: false},
+    merge_only: false,
     destination: {host: "app.example.com", version_url: "https://app.example.com/version", commit: null}}')"
   assert_equal "$(grep -c '^--- call' "$MOCK_GH_LOG")" 1
   assert_equal "$(count_op HopperProject)" 1
@@ -296,7 +297,7 @@ lane_record() {                                                          # owner
   map
   assert_success
   assert_equal "$(pick '.repos[0] | [.destination.host, .last_train]')" \
-    '[null,{"id":"20261211-1","status":"revert-failed","when":"2026-12-11T10:00:00Z"}]'
+    '[null,{"id":"20261211-1","status":"revert-failed","when":"2026-12-11T10:00:00Z","merge_only":false}]'
 }
 
 @test "a damaged train state fails, naming the repo, with nothing on stdout" {
@@ -628,4 +629,13 @@ server --hopper $COPY/bin/hopper --events $XDG_STATE_HOME/hopper/events.jsonl --
   assert_success
   assert_equal "$(pick '.repos[0].hopper | [.queued, .needs_you, .waiting, .todo.takeable, .next, .waiting_items]')" \
     '[0,1,1,0,[],[{"ref":"o/app#1","title":"One","for":["o/app#2","o/web#3"],"url":"https://github.com/o/app/issues/1"}]]'
+}
+
+@test "a repo with nowhere to deploy says merge_only, and has no destination (#86)" {
+  SETTINGS="$(jq -c '.deploy = {none: true}' <<<"$SETTINGS")"
+  enable o/app
+  train o/app 20261211-1 '{"status": "shipped", "shipped_at": "2026-12-11T10:00:00Z", "settings": {"deploy": {"none": true}}}'
+  map
+  assert_success
+  assert_equal "$(pick '.repos[0] | [.merge_only, .destination, .last_train.merge_only]')" '[true,null,true]'
 }

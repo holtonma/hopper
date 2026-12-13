@@ -173,6 +173,7 @@ lane_order() { # owner/repo INFO-JSON
     def isprep: test("^Duet prep( \\(supersedes the one from [0-9]{4}-[0-9]{2}-[0-9]{2}\\))?:\\s*$");
     def ismachine: startswith("Duet prep") or startswith("Lane park:") or startswith("Train bump:")
       or startswith("Train revert:") or startswith("Implemented in ") or startswith("Shipped")
+      or test("^Merged in [0-9a-f]{7,40}\\.$")
       or startswith("No longer waiting:");
     def lines: split("\n")[];
     def verdict_line: [lines | capture("^[\\s>*_`-]*Verdict[*_]*:[*_`\\s]*(?<v>[A-Za-z0-9-]+)")] | .[0].v // null;

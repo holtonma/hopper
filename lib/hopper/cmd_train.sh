@@ -20,8 +20,14 @@ JQ_CUT='
 # commands (cut at {sha}), then every guard.block.
 block_strings() { # SETTINGS-JSON
   jq -r "$JQ_CUT"'
-    [(.deploy.command | cut_words), ((.deploy.rollback // empty) | cut_words), (.guard.block // [])[]]
+    [((.deploy.command // empty) | cut_words), ((.deploy.rollback // empty) | cut_words), (.guard.block // [])[]]
     | map(select(. != "")) | .[]' <<<"$1"
+}
+
+# 0 when the repo has nowhere to deploy ("deploy": {"none": true}): its trains end once the merge's
+# checks on the default branch are green.
+merge_only() { # SETTINGS-JSON
+  jq -e '.deploy.none == true' >/dev/null 2>&1 <<<"$1"
 }
 
 trains_dir() { printf '%s/hopper/trains' "${XDG_STATE_HOME:-$HOME/.local/state}"; }
@@ -167,7 +173,13 @@ settings_errors_json() {
               + (if $c | has("timeout_minutes") then $c.timeout_minutes | int_in("ci.timeout_minutes"; 1; 240) else [] end)
             else [] end) else [] end)
       + (if has("deploy") then (.deploy as $d
-          | ($d | obj("deploy"; ["command", "verify", "on_merge", "rollback", "timeout_minutes"]; ["command", "verify"]))
+          | ["command", "verify", "on_merge", "rollback", "timeout_minutes"] as $real
+          | (($d | type) == "object" and $d.none == true) as $none
+          | ($d | obj("deploy"; $real + ["none"]; if $none then [] else ["command", "verify"] end))
+          + (if $none then [$real[] as $k | select($d | has($k))
+               | "deploy.none can'"'"'t be combined with deploy.\($k); remove deploy.\($k) (or deploy.none, when the repo has somewhere to deploy)"]
+             elif ($d | type) == "object" and ($d | has("none"))
+             then ["deploy.none must be true; leave it out for a repo that deploys"] else [] end)
           + if ($d | type) == "object" then
               (if $d | has("command") then
                 if $d.command | argv then $d.command | placeholders("deploy.command")
@@ -627,6 +639,80 @@ review_verdict() { # owner/repo N HEAD DEFAULT CHECKOUT
   printf '%s' "${first:-no rex-pair review found for $(review_id "$1" "$2")}"
 }
 
+# jq: the runs that say how a commit of the default branch did, from a list of rollup contexts:
+# not those of a pull request or a schedule, and for each check and workflow only the newest
+# workflow run (a new dispatch replaces an old cancelled run). Each is {name, state}:
+#   green; running; red: it ran, and failed;
+#   notrun: it says nothing about the code. GitHub reports a job that got no runner, or hit a
+#   spending limit, as a failure with no steps.
+JQ_BRANCH_CHECKS='
+  def branch_checks:
+    [.[]? | if .__typename == "CheckRun" then
+        {name, steps: (.steps.totalCount // 0), status: (.status // "COMPLETED"), result: (.conclusion // "PENDING"),
+         actions: (.checkSuite.app.slug == "github-actions"), event: (.checkSuite.workflowRun.event // ""),
+         workflow: (.checkSuite.workflowRun.workflow.databaseId // 0), run: (.checkSuite.workflowRun.databaseId // 0)}
+      else {name: .context, steps: 0, result: (.state // "PENDING"),
+         status: (if .state == "PENDING" or .state == "EXPECTED" then .state else "COMPLETED" end),
+         actions: false, event: "", workflow: -1, run: 0} end
+      | select(.event as $e | ["pull_request", "pull_request_target", "schedule"] | index($e) | not)]
+    | group_by([.name, .workflow])
+    | map((map(.run) | max) as $newest | .[] | select(.run == $newest)
+        | . as $c
+        | {name, result, status, state: (
+            if .status != "COMPLETED" or .result == "PENDING" or .result == "EXPECTED" then "running"
+            elif .result == "SUCCESS" then "green"
+            elif (["FAILURE", "TIMED_OUT", "ERROR"] | index($c.result)) and ((.actions and .steps == 0) | not) then "red"
+            else "notrun" end)});
+'
+
+# Would a merge-only train wait for nothing? Sets BRANCH_CHECKS_PROBLEM when a required check was
+# never seen on a push to the default branch, by its latest commits. It takes the whole history, or
+# 5 commits of the branch itself (not those of merged PRs), to say so; with less it is only a note.
+BRANCH_CHECKS_PROBLEM=""
+branch_checks_problem() { # owner/repo DEFAULT SETTINGS
+  local page nodes="[]" after="" out="" more=true missing pages=0 oid full
+  local unread="hopper: couldn't read the checks on $1's $2, so not checked whether its required checks run there."
+  BRANCH_CHECKS_PROBLEM=""
+  while [ "$more" = true ] && [ "$pages" -lt 3 ]; do
+    pages=$((pages + 1))
+    if ! page="$(gh_branch_checks "$1" "$after" 2>/dev/null)" ||
+      ! nodes="$(printf '%s\n%s\n' "$nodes" "$page" | jq -cse '.[0] + .[1].nodes' 2>/dev/null)"; then
+      printf '%s\n' "$unread" >&2
+      return 0
+    fi
+    while :; do
+      out="$(jq -c --argjson req "$(jq -c .ci.required <<<"$3")" "$JQ_BRANCH_CHECKS"'
+      (map({key: .oid, value: .}) | from_entries) as $by
+      | map(.statusCheckRollup.contexts.nodes // [] | branch_checks | .[]) as $runs
+      | {missing: ($req - [$runs[] | select(.result != "SKIPPED") | .name]),
+         running: any($runs[]; .state == "running"),
+         own: ([.[0].oid // empty | recurse($by[.].parents.nodes[0].oid // empty; $by[.] != null)] | length)}' <<<"$nodes")" ||
+        return 0
+      [ "$(jq '.missing | length' <<<"$out")" -gt 0 ] || return 0
+      # It may be among the checks that the page left out of a commit with more than 100.
+      oid="$(jq -r 'map(select(.statusCheckRollup != null and .statusCheckRollup.contexts.pageInfo.hasNextPage != false))
+      | .[0].oid // empty' <<<"$nodes")"
+      [ -n "$oid" ] || break
+      if ! full="$(gh_commit_checks "$1" "$oid" 2>/dev/null)" ||
+        ! nodes="$(printf '%s\n%s\n' "$nodes" "$full" | jq -cse --arg oid "$oid" '.[1] as $f | .[0]
+        | map(if .oid == $oid then .statusCheckRollup.contexts = {pageInfo: {hasNextPage: false}, nodes: $f} else . end)')"; then
+        printf '%s\n' "$unread" >&2
+        return 0
+      fi
+    done
+    more="$(jq -r .pageInfo.hasNextPage <<<"$page")"
+    after="$(jq -r .pageInfo.endCursor <<<"$page")"
+  done
+  # A check can still appear on a commit whose others are running.
+  [ "$(jq -r .running <<<"$out")" = false ] || return 0
+  missing="$(jq -r '.missing | join(", ")' <<<"$out")"
+  if [ "$more" != true ] || [ "$(jq -r .own <<<"$out")" -ge 5 ]; then
+    BRANCH_CHECKS_PROBLEM="CI: no run of $missing was found on pushes to $2, so a merge-only train would wait for nothing; run it on pushes to $2, or correct ci.required"
+  else
+    printf "hopper: no run of %s was found on the latest pushes to %s's %s; a merge-only train waits for it there.\n" "$missing" "$1" "$2" >&2
+  fi
+}
+
 cmd_train_check() {
   local repo="" json=false
   while [ $# -gt 0 ]; do
@@ -727,6 +813,10 @@ train_gate() { # owner/repo
     w="$(window_state "$SETTINGS_TEXT" "$(date +%s)")" || w="closed: couldn't work out the deploy window"
     window="$(window_json "$w")"
     [ "$w" = open ] || addp "window ${w}"
+    if merge_only "$SETTINGS_TEXT"; then
+      branch_checks_problem "$repo" "$def" "$SETTINGS_TEXT"
+      [ -z "$BRANCH_CHECKS_PROBLEM" ] || addp "$BRANCH_CHECKS_PROBLEM"
+    fi
   fi
 
   # The board: which PRs are cars.

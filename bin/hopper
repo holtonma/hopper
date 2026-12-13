@@ -87,9 +87,10 @@ Usage:
                                                 todo, in-progress, needs-you reopen a closed one
   hopper done REF [--pr N|URL]                  In review, off the queue, PR noted on the issue
                                                 (the issue stays open until the PR merges)
-  hopper shipped REF [--commit SHA] [--comment TEXT]
+  hopper shipped REF [--commit SHA [--merged]] [--comment TEXT]
                                                 it's live: Done, off the queue, "Shipped in SHA"
-                                                on the issue, issue closed; safe to run again
+                                                on the issue, issue closed; safe to run again.
+                                                --merged (nothing to deploy): "Merged in SHA"
 
   hopper hold REF (--until REF2 [REF3...] | --clear)
                                                 wait for other issues: no lane takes REF, and it
@@ -117,7 +118,9 @@ Usage:
                                                 it, and open its release PR
   hopper train depart [OWNER/REPO] [--train ID] merge, deploy and verify the open train; on a
                                                 failed check roll back, revert and stop. For a
-                                                revert-failed train, check production again
+                                                revert-failed train, check production again.
+                                                With "deploy": {"none": true} it waits for the
+                                                checks on the default branch instead
   hopper train depart OWNER/REPO --train ID (--revert | --redeploy)
                                                 finish the last train after it failed: merge
                                                 its revert PR, or deploy it again

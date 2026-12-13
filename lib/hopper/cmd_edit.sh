@@ -414,13 +414,17 @@ cmd_done() {
 # is already true, so running it again after a failure finishes the job, and running it on
 # a shipped issue changes nothing.
 cmd_shipped() {
-  local ref="" sha="" comment="" item view state line body found
+  local ref="" sha="" comment="" merged=false verb=shipped item view state line body found
   while [ $# -gt 0 ]; do
     case "$1" in
       --commit | --comment)
         [ $# -ge 2 ] || usage_error "$1 needs a value."
         if [ "$1" = --commit ]; then sha="$2"; else comment="$2"; fi
         shift 2
+        ;;
+      --merged)
+        merged=true
+        shift
         ;;
       -*) usage_error "unknown option for shipped: $1 (see hopper shipped --help)" ;;
       *)
@@ -430,10 +434,15 @@ cmd_shipped() {
         ;;
     esac
   done
-  [ -n "$ref" ] || usage_error "usage: hopper shipped REF [--commit SHA] [--comment TEXT]"
+  [ -n "$ref" ] || usage_error "usage: hopper shipped REF [--commit SHA [--merged]] [--comment TEXT]"
   if [ -n "$sha" ]; then
     [[ "$sha" =~ ^[0-9a-fA-F]{7,40}$ ]] || usage_error "--commit takes a commit SHA (7 to 40 hex digits): $sha"
     sha="$(lower "$sha")"
+  fi
+  # For a repo with nowhere to deploy: merged is all it is.
+  if [ "$merged" = true ]; then
+    [ -n "$sha" ] || usage_error "--merged needs the merge commit: --commit SHA."
+    verb=merged
   fi
   parse_ref "$ref"
   load_project
@@ -448,11 +457,11 @@ cmd_shipped() {
   fi &&
     state="$(jq -r '.state // empty' <<<"$view" 2>/dev/null)" && [ -n "$state" ] ||
     die "can't read $REF's comments and state on GitHub. Nothing was changed."
-  if [ -n "$sha" ]; then line="Shipped in $sha."; else line="Shipped."; fi
+  if [ -n "$sha" ]; then line="$([ "$verb" = merged ] && echo Merged || echo Shipped) in $sha."; else line="Shipped."; fi
   found="$(jq -r --arg sha "$sha" '
     [.comments[]? | (.body // "") | split("\n") | (.[0] // "") | gsub("^\\s+|\\s+$"; "") | ascii_downcase
-     | select(if $sha != "" then . == "shipped in \($sha)."
-              else . == "shipped." or test("^shipped in [0-9a-f]{7,40}\\.$") end)]
+     | select(if $sha != "" then . == "shipped in \($sha)." or . == "merged in \($sha)."
+              else . == "shipped." or test("^(shipped|merged) in [0-9a-f]{7,40}\\.$") end)]
     | length > 0' <<<"$view")" || die "can't read $REF's comments on GitHub. Nothing was changed."
 
   if [ "$(jget '.board_status // "" | ascii_downcase' "$item")" != "done" ]; then
@@ -466,7 +475,7 @@ cmd_shipped() {
     [ -z "$comment" ] || body="$(printf '%s\n\n%s' "$line" "$comment")"
     comment_on "$item" "$body" ||
       die "couldn't post the shipping comment on $REF. Run hopper shipped again to finish."
-    if [ -n "$sha" ]; then note "shipped in $sha"; else note "shipping noted"; fi
+    if [ -n "$sha" ]; then note "$verb in $sha"; else note "shipping noted"; fi
   fi
   is_pr "$item" || close_if_open "$state" "$REF is Done and its shipping is noted"
   if [ -z "$NOTES" ]; then
