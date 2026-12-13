@@ -101,7 +101,23 @@ EOF
   # The REST API: the settings file, and the workflow runs that $HOME/runs prints as a list
   # (none without it; a failure there is a failed read).
   cat >"$MOCK_GH_DIR/api-rest.sh" <<'EOF'
+[ ! -f "$HOME/api-hook" ] || bash "$HOME/api-hook" "$@"
 case "$*" in
+  *actions/runs/*/rerun-failed-jobs) # noted in $HOME/reruns; $HOME/on-rerun that fails loses the answer
+    id="${*%/rerun-failed-jobs}"
+    echo "${id##*/}" >>"$HOME/reruns"
+    [ ! -f "$HOME/on-rerun" ] || bash "$HOME/on-rerun" || exit 1
+    st="$(cat "$HOME/rerun-status" 2>/dev/null || echo 'HTTP/2.0 201 Created')"
+    printf '%s\r\nContent-Type: application/json\r\n\r\n{}\n' "$st"
+    case "$st" in *' 2'*) exit 0 ;; *) exit 1 ;; esac
+    ;;
+  *contents/.github/workflows/*) # $HOME/wf/<ref>, or $HOME/wf/default-branch; else one that a push starts
+    ref=default-branch
+    for a in "$@"; do case "$a" in *'?ref='*) ref="${a##*\?ref=}" ;; esac; done
+    [ "$(cat "$HOME/wf/$ref" 2>/dev/null)" != unread ] || exit 1
+    cat "$HOME/wf/$ref" 2>/dev/null || printf 'on:\n  push:\n    branches: [main]\n'
+    exit 0
+    ;;
   *actions/runs/[0-9]*) # one run: $HOME/ciruns/<id>
     [ ! -f "$HOME/ciruns/hook" ] || bash "$HOME/ciruns/hook"
     for a in "$@"; do case "$a" in repos/*) id="${a##*/}" ;; esac; done
@@ -3988,10 +4004,7 @@ else
   echo "[{\"databaseId\": 1, \"status\": \"in_progress\", \"conclusion\": null, \"event\": \"$event\"}]"
 fi
 EOF
-  cat >"$MOCK_GH_DIR/run-rerun.sh" <<'EOF'
-echo "$*" >>"$HOME/reruns"
-[ ! -f "$HOME/on-rerun" ] || bash "$HOME/on-rerun"
-EOF
+  mkdir -p "$HOME/wf"
   # What the scripts above and those of a test use.
   export -f ci_is ci_run
 }
@@ -4017,7 +4030,7 @@ UNRELIABLE="The same code passed CI on the release PR, so the check is probably 
   assemble
   depart
   assert_success
-  assert_equal "$(cat "$HOME/reruns")" "run rerun 10 --failed -R o/app"
+  assert_equal "$(cat "$HOME/reruns")" 10
   assert_equal "$(state | jq -r .status)" shipped
   [[ "$output" == *"re-running the failed jobs of ci.yml once"* ]] || fail "$output"
   assert_equal "$(report_reruns)" "$(first_failed) The failed jobs were re-run once and passed. $UNRELIABLE"
@@ -4070,7 +4083,7 @@ UNRELIABLE="The same code passed CI on the release PR, so the check is probably 
 
 @test "ci re-run: a refused re-run is tried 3 times, and the deploy still decides (#110)" {
   ci_waits
-  echo 'exit 1' >"$HOME/on-rerun"
+  echo 'HTTP/2.0 403 Forbidden' >"$HOME/rerun-status"
   assemble
   depart
   assert_failure 1
@@ -4148,7 +4161,7 @@ EOF
   assemble
   depart
   assert_failure 1
-  assert_equal "$(cut -d' ' -f3 "$HOME/reruns" | paste -sd, -)" 10,20
+  assert_equal "$(paste -sd, - <"$HOME/reruns")" 10,20
   assert_equal "$(state | jq -r .status)" reverted
   local line
   line="$(report_reruns | sed -n 2p)"
@@ -4256,4 +4269,198 @@ EOF
   assert_success
   [ -f "$HOME/seen" ] || false
   assert_equal "$(reruns)" 0
+}
+
+# The request for run 10 got no answer; later run 11 of the same workflow fails as well.
+@test "ci re-run: after a request whose answer got lost, no other run of the workflow is re-run (#110)" {
+  ci_waits
+  echo 'ci_is FAILURE 11; ci_run 11 completed failure 1; exit 1' >"$HOME/on-rerun"
+  assemble
+  depart
+  assert_failure 1
+  assert_equal "$(cat "$HOME/reruns")" 10
+  assert_equal "$(state | jq -c '[.ci_reruns[] | [.run, .started, .pending]]')" '[[10,false,true]]'
+  assert_equal "$(report_reruns)" "$(first_failed) It isn't known whether the failed jobs were re-run. $UNRELIABLE"
+}
+
+@test "ci re-run: a server error doesn't say whether it was re-run, so it isn't asked again (#110)" {
+  ci_waits
+  echo 'HTTP/2.0 502 Bad Gateway' >"$HOME/rerun-status"
+  assemble
+  depart
+  assert_failure 1
+  assert_equal "$(reruns)" 1
+  [[ "$(report_reruns)" == *"It isn't known whether"* ]] || fail "$(report_reruns)"
+}
+
+@test "ci re-run: refusals count for the workflow, and each run keeps its own record (#110)" {
+  ci_waits
+  echo 'HTTP/2.0 403' >"$HOME/rerun-status"
+  echo 'ci_is FAILURE 11; ci_run 11 completed failure 1' >"$HOME/on-rerun"
+  assemble
+  depart
+  assert_failure 1
+  assert_equal "$(paste -sd, - <"$HOME/reruns")" 10,11,11
+  assert_equal "$(state | jq -c '[.ci_reruns[] | [.run, .refused, .started, .pending]]')" '[[10,1,false,false],[11,2,false,false]]'
+}
+
+@test "ci re-run: a refused run that someone re-runs by hand isn't taken for hopper's (#110)" {
+  ci_waits
+  echo 'HTTP/2.0 403 Forbidden' >"$HOME/rerun-status"
+  echo 'ci_run 10 completed success 2; ci_is SUCCESS' >"$HOME/on-rerun"
+  assemble
+  depart
+  assert_success
+  assert_equal "$(report_reruns)" "$(first_failed) GitHub refused to re-run the failed jobs. $UNRELIABLE"
+}
+
+@test "ci re-run: a depart killed during the request doesn't ask again (#110)" {
+  ci_waits
+  echo 'kill -9 "$(cat "$HOME/depart-pid")"; exit 1' >"$HOME/on-rerun"
+  assemble
+  run bash -c 'echo $$ >"$HOME/depart-pid"; exec "$1" train depart o/app' _ "$HOPPER"
+  assert_failure
+  assert_equal "$(state | jq -c '[.status, .ci_reruns[0].pending]')" '["open",true]'
+  depart
+  assert_failure 1
+  assert_equal "$(reruns)" 1
+}
+
+# Only the push run is listed in these: the workflow's file has to tell.
+BY_CI='on:
+  push:
+  workflow_run:
+    workflows: [CI]'
+no_rerun_with() { # REF CONTENT
+  ci_waits
+  assemble
+  local ref="$1"
+  [ "$ref" != base ] || ref="$(state | jq -r .base)"
+  printf '%s' "$2" >"$HOME/wf/$ref"
+  depart
+  assert_failure 1
+  grep -q 'contents/.github/workflows/deploy.yml' "$MOCK_GH_LOG"
+  assert_equal "$(reruns)" 0
+  assert_equal "$(state | jq -c '.ci_reruns // []')" '[]'
+}
+
+@test "ci re-run: not when the deploy's file has workflow_run, though no such run is listed (#110)" {
+  no_rerun_with default-branch "$BY_CI"
+}
+
+@test "ci re-run: not when the revert would bring workflow_run back (#110)" {
+  no_rerun_with base "$BY_CI"
+}
+
+@test "ci re-run: not when the deploy's file can't be read (#110)" {
+  no_rerun_with default-branch unread
+}
+
+@test "ci re-run: not when the file from before the train can't be read (#110)" {
+  no_rerun_with base unread
+}
+
+@test "ci re-run: not when the deploy's file is empty (#110)" {
+  no_rerun_with default-branch ''
+}
+
+@test "ci re-run: not when an escape could spell workflow_run (#110)" {
+  no_rerun_with default-branch 'on: ["push", "workflow\x5frun"]'
+}
+
+@test "ci re-run: a file that can't be read once is read again at the next poll (#110)" {
+  ci_waits
+  echo unread >"$HOME/wf/default-branch"
+  # It can be read from the third poll on.
+  echo 'echo >>"$HOME/polls"; [ "$(wc -l <"$HOME/polls")" -lt 3 ] || rm -f "$HOME/wf/default-branch"' >"$HOME/on-poll"
+  echo 'ci_is SUCCESS; ci_run 10 completed success 2' >"$HOME/on-rerun"
+  assemble
+  depart
+  assert_success
+  assert_equal "$(reruns)" 1
+  grep -q "couldn't tell from deploy.yml (default branch)" "$STATE/o/app/runs/"*/train.log
+}
+
+# Every call takes long, though never as long as its own limit: 50 seconds for the list of runs,
+# and 35 for each look at CI.
+slow_github() {
+  ci_run 10 in_progress "" 1
+  echo 'sleep 35' | tee "$HOME/checks/hook" >"$HOME/ciruns/hook"
+  echo 'sleep 50' >"$HOME/on-poll"
+}
+
+@test "ci re-run: slow answers from GitHub count towards the deploy's timeout (#110)" {
+  ci_waits '.deploy.timeout_minutes = 15 | del(.deploy.rollback)'
+  slow_github
+  cat >>"$HOME/on-poll" <<'EOF'
+[ -f "$HOME/prs/901.merged" ] || cp "$HOME/slept" "$HOME/last-poll"
+[ -f "$HOME/began" ] || cp "$HOME/slept" "$HOME/began"
+EOF
+  assemble
+  depart
+  assert_failure 1
+  [[ "$(state | jq -r .failure)" == *"didn't finish within 15 minutes" ]] || fail "$(state | jq -r .failure)"
+  local took=$(($(cat "$HOME/last-poll") - $(cat "$HOME/began")))
+  # 15 minutes, and at most a poll and a look at CI more.
+  [ "$took" -ge 700 ] && [ "$took" -le 1120 ] || fail "gave up after $took seconds"
+}
+
+@test "ci re-run: a deploy that finishes during the last look at CI still ships (#110)" {
+  ci_waits '.deploy.timeout_minutes = 3'
+  ci_run 10 in_progress "" 1
+  # The second look at CI takes all the time that is left, and CI passes meanwhile.
+  cat >"$HOME/ciruns/hook" <<'EOF'
+echo >>"$HOME/looks"
+[ "$(wc -l <"$HOME/looks")" -ge 2 ] || { sleep 100; exit 0; }
+sleep 110
+ci_is SUCCESS
+EOF
+  assemble
+  depart
+  assert_success
+  assert_equal "$(wc -l <"$HOME/looks" | tr -d ' ')" 2
+  assert_equal "$(state | jq -r .status)" shipped
+}
+
+@test "ci re-run: a gh that hangs is ended with all it started, and the wait goes on (#110)" {
+  ci_waits
+  export HOPPER_CI_LOOK_SECONDS=2
+  cat >"$HOME/ciruns/hook" <<'EOF'
+[ ! -f "$HOME/hung" ] || exit 0
+/bin/sleep 300 &
+echo $! >"$HOME/hung"
+wait
+EOF
+  echo '[ ! -f "$HOME/hung" ] || ci_is SUCCESS' >"$HOME/on-poll"
+  assemble
+  depart
+  assert_success
+  assert_equal "$(reruns)" 0
+  ! kill -0 "$(cat "$HOME/hung")" 2>/dev/null || fail "the hung call's child is still running"
+}
+
+@test "wait_count: counts slow work in full, but not a machine that slept or a clock set back (#110)" {
+  run bash -c '
+    . "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_depart.sh"
+    now() { echo "$T"; }
+    T=1000; wait_start
+    T=1100; wait_count 120; echo "$WAITED"
+    T=9000; wait_count 120; echo "$WAITED"
+    T=8000; wait_count 120; echo "$WAITED"
+    T=8010; wait_count 120; echo "$WAITED"' _ "$REPO_ROOT"
+  assert_success
+  assert_output $'100\n220\n220\n230'
+}
+
+@test "gh_until: gives gh's output and exit code, and starts nothing when no time is left (#110)" {
+  run bash -c '
+    now() { echo 5; }
+    . "$1/lib/hopper/common.sh"; . "$1/lib/hopper/gh.sh"
+    GH=/bin/sh
+    call() { "$GH" "$@"; }
+    gh_within 10 call -c "echo \"\$1\"; exit 7" sh "a  b"; echo "$?"
+    gh_within 0 call -c "echo started"; echo "$?"
+    "$GH" -c "echo as before"' _ "$REPO_ROOT"
+  assert_success
+  assert_output $'a  b\n7\n124\nas before'
 }

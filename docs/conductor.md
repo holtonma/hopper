@@ -647,10 +647,18 @@ release folder it will use.
    re-runs` section names the failed checks and says what became of them, so an unreliable test gets
    fixed instead of hidden. Nothing else changes: the deploy run and its timeout still decide, and a
    second failure reverts the train as usual. A workflow that deploys, a failed deploy and a failed
-   verification are never re-run. It helps only a deploy that keeps waiting while CI is red, and does
-   nothing for a deploy workflow that `workflow_run` starts (CI that finishes): a re-run could then
-   deploy the train again after its rollback. Keep `deploy.timeout_minutes` longer than the deploy
-   workflow's own wait for CI, so that depart doesn't give up first. `gh` needs permission to re-run workflows;
+   verification are never re-run.
+
+   - **Once** also holds when GitHub's answer to the request gets lost: depart doesn't ask again
+     unless GitHub clearly refused (3 times at most), and the report says when it isn't known.
+   - It does nothing for a deploy workflow that `workflow_run` (CI that finishes) can start: a re-run
+     could then deploy the train again after its rollback. Depart reads the `deploy.on_merge` file on
+     the default branch and at the commit before the train, and re-runs nothing if either has the
+     word `workflow_run`, even in a comment, or can't be read. The train's log says so.
+   - It helps only a deploy that keeps waiting while CI is red. Keep `deploy.timeout_minutes` longer
+     than the deploy workflow's own wait for CI, so that depart doesn't give up first. The time spent
+     watching CI counts towards it, also when GitHub is slow.
+   - `gh` needs permission to re-run workflows (write access to Actions);
 6. **verify**: `version_url` shows the merge commit, or a newer commit of the default branch
    that contains it, within `grace_minutes`; `health_url` and every page answer 2xx;
    A [merge-only train](#merge-only-trains) has one stop, **checks**, instead of these two;
