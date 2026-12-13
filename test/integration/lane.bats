@@ -159,10 +159,10 @@ pick() { jq -r "$1" <<<"$output"; }
   info "$(node o/app#1 '[
     "Owner answer: early", "unmarked before the prep", "Duet prep:\nVerdict: ready-for-claude",
     "Owner answer: after", "Lane park: q?", "Train revert: t-1", "Train bump: t-2\nfix it",
-    "Implemented in o/app#9.", "Shipped in abc.", "  unmarked after\r\nmore", "Duet prep: not a prep line"]')"
+    "Implemented in o/app#9.", "Shipped in abc.", "Merged in abc1234.", "Merged in by hand, go on", "  unmarked after\r\nmore", "Duet prep: not a prep line"]')"
   next_json
   assert_equal "$(pick '[.owner_answers[].body] | tostring')" \
-    '["Owner answer: early","Owner answer: after","  unmarked after\nmore"]'
+    '["Owner answer: early","Owner answer: after","Merged in by hand, go on","  unmarked after\nmore"]'
   assert_equal "$(pick '[.why, .bump] | tostring')" '["priority",null]' # the bump isn't the newest
 }
 

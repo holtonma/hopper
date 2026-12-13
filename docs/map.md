@@ -66,7 +66,8 @@ It reads the board once and otherwise only local train state and lane records (s
                 "ready": [{"pr": 256, "item": "o/app#167", "url": "..."}],
                 "parked": [{"pr": 260, "reasons": ["touches nginx/*"], "url": "..."}]},
    "train": {"id": "20261211-8", "phase": "ci", "cars": [256, 265], "release_pr": 290},
-   "last_train": {"id": "20261211-7", "status": "shipped", "when": "2026-12-11T22:10:00Z"},
+   "last_train": {"id": "20261211-7", "status": "shipped", "when": "2026-12-11T22:10:00Z", "merge_only": false},
+   "merge_only": false,
    "destination": {"host": "app.example.com", "version_url": "https://app.example.com/version",
                    "commit": null}}]}
 ```
@@ -91,8 +92,9 @@ gives one entry, even for a repo hopper knows nothing about.
 | `lanes` | who has what: the In progress items claimed on this machine (`hopper claim`, `hopper lane next --claim`), oldest claim first. `lane` is null for an unnamed claim, and names are per repo: `lane-1` can be in several. An item set to In progress without a claim here isn't listed, unless an earlier claim left its record behind: then that one shows |
 | `platform` | the cars at the last `train check`, made at `checked_at` (null: never): `ready` to depart, or `parked` with the reasons. Empty when off. A car that has since boarded or shipped stays listed until the next check |
 | `train` | the open train: its phase, its cars' PR numbers and its release PR. Null when there is none |
-| `last_train` | the latest finished train: `shipped`, `reverted`, `abandoned`, or `revert-failed` (production may be broken, and the owner must act). Null when there is none |
-| `destination` | where the repo deploys, from its settings. `host` is null when the URL has none, and `commit` is always null here. Null when no settings are known |
+| `last_train` | the latest finished train: `shipped`, `reverted`, `abandoned`, or `revert-failed` (production may be broken, and the owner must act). `merge_only`: it deployed nothing. Null when there is none |
+| `merge_only` | the repo has nowhere to deploy (`deploy.none`), so its trains end when they merge |
+| `destination` | where the repo deploys, from its settings. `host` is null when the URL has none, and `commit` is always null here. Null when no settings are known, and for a merge-only repo |
 
 ### `--board-max-age SECS`
 

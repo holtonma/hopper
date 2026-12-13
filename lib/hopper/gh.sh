@@ -365,6 +365,63 @@ Q_BRANCH_HEAD='query HopperBranchHead($owner: String!, $name: String!, $ref: Str
   repository(owner: $owner, name: $name) { ref(qualifiedName: $ref) { target { oid } } }
 }'
 
+# What says how a commit's checks did, and which event ran them (merge-only trains).
+BRANCH_CONTEXTS='statusCheckRollup { contexts(first: 100) { totalCount pageInfo { hasNextPage endCursor } nodes {
+        __typename
+        ... on CheckRun { name conclusion status steps(first: 1) { totalCount }
+          checkSuite { app { slug } workflowRun { databaseId event workflow { databaseId } } } }
+        ... on StatusContext { context state }
+      } } }'
+
+Q_COMMIT_CHECKS='query HopperCommitChecks($owner: String!, $name: String!, $oid: GitObjectID!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    object(oid: $oid) { ... on Commit { oid '"${BRANCH_CONTEXTS/first: 100/first: 100, after: \$after}"' } }
+  }
+}'
+
+# Without the steps: 20 commits with them are often too much for GitHub (HTTP 502).
+Q_BRANCH_CHECKS='query HopperBranchChecks($owner: String!, $name: String!, $after: String) {
+  repository(owner: $owner, name: $name) { defaultBranchRef { target { ... on Commit {
+    history(first: 20, after: $after) {
+      pageInfo { hasNextPage endCursor }
+      nodes { oid parents(first: 1) { nodes { oid } } '"${BRANCH_CONTEXTS/ steps(first: 1) { totalCount \}/}"' }
+    }
+  } } } }
+}'
+
+# All the checks of a commit, as a JSON list of contexts. A failure when there is no such commit, or
+# when GitHub didn't give the whole list: a check that isn't in it could be the one that failed.
+gh_commit_checks() { # owner/repo SHA
+  local all="[]" page after="" next more
+  while :; do
+    more=()
+    [ -z "$after" ] || more=(-f after="$after")
+    page="$(gql "$Q_COMMIT_CHECKS" -f owner="${1%%/*}" -f name="${1#*/}" -f oid="$2" ${more[@]+"${more[@]}"} |
+      jq -ce '.data.repository.object | select(.oid) | if .statusCheckRollup == null
+        then {totalCount: 0, pageInfo: {hasNextPage: false}, nodes: []} else .statusCheckRollup.contexts end')" || return 1
+    all="$(printf '%s\n%s\n' "$all" "$page" | jq -cse '.[0] + .[1].nodes')" || return 1
+    case "$(jq -r .pageInfo.hasNextPage <<<"$page")" in
+      false) break ;;
+      true) ;;
+      *) return 1 ;;
+    esac
+    next="$(jq -r '.pageInfo.endCursor // empty' <<<"$page")"
+    [ -n "$next" ] && [ "$next" != "$after" ] || return 1
+    after="$next"
+  done
+  printf '%s\n%s\n' "$all" "$page" |
+    jq -cse 'select((.[1].totalCount | type) == "number" and (.[0] | length) >= .[1].totalCount) | .[0]'
+}
+
+# A page of the default branch's history, newest first, each commit with its first 100 checks; its
+# contexts.pageInfo says whether there are more (gh_commit_checks has them all).
+gh_branch_checks() { # owner/repo AFTER
+  local more=()
+  [ -z "$2" ] || more=(-f after="$2")
+  gql "$Q_BRANCH_CHECKS" -f owner="${1%%/*}" -f name="${1#*/}" ${more[@]+"${more[@]}"} |
+    jq -ce '.data.repository.defaultBranchRef.target.history | select(.nodes)'
+}
+
 # A PR's state, head, merge commit, body and the head commit's checks.
 gh_pull_state() { # owner/repo NUMBER
   gql "$Q_PULL_STATE" -f owner="${1%%/*}" -f name="${1#*/}" -F number="$2" --jq '.data.repository.pullRequest'

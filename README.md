@@ -170,7 +170,8 @@ so nothing merges, pushes to the default branch or deploys outside a train. rex-
 pick their next item with `hopper lane next OWNER/REPO --claim` and read their settings with
 `hopper train settings`. Trains are built with `hopper train assemble` and departed with
 `hopper train depart`, which merges, deploys, verifies, and rolls back and reverts on its own
-when a check fails; `hopper train next` says what to do now and `hopper events` logs it all.
+when a check fails; a repo with nowhere to deploy yet can have trains that end with green checks on
+its default branch (`"deploy": {"none": true}`); `hopper train next` says what to do now and `hopper events` logs it all.
 The hopper plugin (`/plugin marketplace add holtonma/hopper`) adds the guard and the
 `/hopper:conductor` skill that runs a repo's trains unattended.
 See [docs/conductor.md](docs/conductor.md).

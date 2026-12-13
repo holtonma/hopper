@@ -232,3 +232,31 @@ kamal deploy'
   [ "${#output}" -le 64 ]
   [[ "$output" == train-o-r*r-20261210-12 ]]
 }
+
+@test "validate: deploy.none stands alone, and is never assumed (#86)" {
+  local key edit
+  run "$HOPPER" train validate "$(variant '.deploy = {none: true}')"
+  assert_success
+  for key in command verify on_merge rollback timeout_minutes; do
+    # shellcheck disable=SC2016 # $d is jq's
+    edit='(.deploy + {on_merge: "d.yml", rollback: ["x"], timeout_minutes: 5}) as $d | .deploy = {none: true, KEY: $d.KEY}'
+    run "$HOPPER" train validate "$(variant "${edit//KEY/$key}")"
+    assert_failure 1
+    assert_output "deploy.none can't be combined with deploy.$key; remove deploy.$key (or deploy.none, when the repo has somewhere to deploy)"
+  done
+  run "$HOPPER" train validate "$(variant '.deploy.none = false')"
+  assert_failure 1
+  assert_output 'deploy.none must be true; leave it out for a repo that deploys'
+  run "$HOPPER" train validate "$(variant 'del(.deploy)')"
+  assert_output 'settings: missing "deploy"'
+  run "$HOPPER" train validate "$(variant '.deploy = {}')"
+  assert_line 'deploy: missing "command"'
+  assert_line 'deploy: missing "verify"'
+}
+
+@test "block strings: with deploy.none, only guard.block (#86)" {
+  run bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_train.sh"; block_strings "$2"' _ "$REPO_ROOT" \
+    "$(jq -c '.deploy = {none: true}' "$EXAMPLE")"
+  assert_success
+  assert_output 'kamal deploy'
+}

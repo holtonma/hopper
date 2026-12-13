@@ -472,6 +472,27 @@ Deployed"
 issue-close"
 }
 
+@test "shipped --merged: the comment says merged, once, and it needs the commit (#86)" {
+  with_project '[{"id": "I1", "ref": "o/app#1", "status": "In review"}]'
+  view OPEN
+  run "$HOPPER" shipped 1 --merged
+  assert_failure 2
+  assert_output --partial '--merged needs the merge commit'
+  assert_equal "$(count_op HopperSetOption)" 0
+  run "$HOPPER" shipped 1 --commit abc1234 --merged
+  assert_success
+  assert_output 'o/app#1: Done, merged in abc1234, issue closed'
+  assert_equal "$(comment_body)" "Merged in abc1234."
+  with_project '[{"id": "I1", "ref": "o/app#1", "state": "CLOSED", "status": "Done"}]'
+  view CLOSED 'Merged in abc1234.'
+  : >"$MOCK_GH_LOG"
+  run "$HOPPER" shipped 1 --commit abc1234 --merged
+  assert_success
+  run "$HOPPER" shipped 1
+  assert_success
+  assert_equal "$(routes | grep -c issue-comment)" 0
+}
+
 @test "shipped without a SHA says Shipped." {
   with_project '[{"id": "I1", "ref": "o/app#1"}]'
   view OPEN
