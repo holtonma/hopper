@@ -14,8 +14,8 @@ can run. The server is described in [map/README.md](../map/README.md).
 
 ## The page
 
-- **The map**: your desk in the middle and one line per repo, dashed when its trains are off. A line
-  runs from the hopper (its queued items) past the platform, review, CI, merge, deploy and verify to
+- **The map**: your desk in the middle and one line per repo that has something going on, dashed when its
+  trains are off. A line runs from the hopper (its queued items) past the platform, review, CI, merge, deploy and verify to
   the live site. Trains slide to their station the moment hopper moves them. Ready cars wait at the
   platform; parked ones stand on the siding. "N need you" in red
   counts the items whose status is Needs you. A car bumped while you watch rolls back to the hopper.
@@ -30,10 +30,36 @@ can run. The server is described in [map/README.md](../map/README.md).
   worked on, so nothing moves. With reduced motion set in your system nothing moves at all; the words
   say the same.
 - **The selected line**: click a line or its button. The card shows its next items, what waits for
-  you (counts only: the snapshot doesn't list those items), its train, the titles of all its travelling, ready and parked cars, and what is live.
+  you (counts only: the snapshot doesn't list those items), its train, the titles of all its travelling,
+  ready and parked cars, and what is live. Each parked car shows its first reason in plain words; tap it for the rest. After five cars, the others are
+  behind one more tap.
 - **Departures**: the open train or the ready cars, and the last train, of every repo with trains on.
 - **Events**: the newest 8. The frequent kinds that are never pushed (`stop`, `ready`, `claimed`,
   `queued`, `started`, `in-review`, `busy`, `idle`) are left out.
+
+### Which repos come first
+
+The busiest repo is first: nearest the desk, and first among the buttons and departures.
+
+1. A train is out, or being put together.
+2. Work is moving: ready cars, or items in progress or in review. The repo with more ready cars is first;
+   at the same number, the one with more of those items; then it goes by name. The two are never added
+   up. A ready car counts for the repo whose PR it is, also when its issue is in another repo.
+3. Something is queued, or needs you: an item with the status Needs you, a Todo item labelled
+   `needs-owner` or `owner-task`, a parked car, or a revert that failed.
+4. Nothing is going on. Todo items that aren't queued don't count, even if a lane could take them.
+
+Within the other groups the repo with the newest event is first, then it goes by name. Only the
+newest 50 events from when the page opened, and those since, count.
+
+Repos in group 4 get no line, only a button in the row "Quiet". Stopped departures don't change a
+repo's place, but its button says so. The first six lines always have colours of their own.
+
+The order changes only when a repo changes group, or when you reload the page. A line you clicked
+holds it: nothing moves until you click that line again or press Escape. (While a car's tooltip is open,
+the first Escape only closes that.) A new order also waits until a shipped train has reached the terminus.
+
+### Links and the light
 
 Item, pull request and train numbers link to GitHub. The page loads nothing from outside.
 
