@@ -169,7 +169,8 @@ need. Name them:
   or contain `SECRET`, `PASSWORD`, `PASSWD` or `CREDENTIAL`, are refused. Keep secrets where the
   commands can read them themselves.
 - `PATH` (use `path_prepend`), `HOME`, `HOPPER_*`, `GH_*`, `GIT_*`, `XDG_*`, `LD_*`, `DYLD_*` and
-  the shell's own names are refused too.
+  the shell's own names are refused too. hopper sets
+  [`HOPPER_SLOT`](#tests-that-run-at-the-same-time) itself.
 - The folders are those of the machine that runs the trains. There is no setting for a second
   machine.
 
@@ -183,6 +184,45 @@ time. It's for tests and for trying out a window; `train check` always uses the 
 `hopper train settings [OWNER/REPO] [--json]` reads the file from the default branch on
 GitHub and validates it: `--json` gives `{repo, branch, settings}`, so rex-pair can read
 `lanes`. Missing, unreadable or invalid settings exit 1. It doesn't need the repo enabled.
+
+### Tests that run at the same time
+
+A repo's lanes and its train run tests on one machine at the same time. When they share a test
+database, a port or a cache, they break each other's runs, and a good car gets bumped. So each has a
+name, its slot, in `HOPPER_SLOT`:
+
+- **The train's is `train`.** hopper sets it, with or without `env`, for everything that `train
+  assemble` and `train depart` run in the release folder: the commands, and git with its hooks.
+- **A lane's is `lane1`, `lane2` and so on.** hopper doesn't start lanes, so whatever starts one
+  sets it. rex-pair gives its lanes their number in `REX_PAIR_LANE`. While it doesn't set
+  `HOPPER_SLOT` too, the script that runs the repo's tests can do it:
+
+  ```sh
+  if [ -n "${REX_PAIR_LANE:-}" ] && [ "${HOPPER_SLOT:-}" != train ]; then
+    export HOPPER_SLOT="lane$REX_PAIR_LANE"
+  fi
+  ```
+
+The repo decides what the name means; one that ignores it still collides. A database, in a Rails
+app's `config/database.yml`:
+
+```yaml
+test:
+  database: app_test<%= "_#{ENV["HOPPER_SLOT"]}" unless ENV["HOPPER_SLOT"].to_s.empty? %>
+```
+
+The tests' own setup must create that database when it isn't there. A port, in a
+shell script:
+
+```sh
+case "${HOPPER_SLOT:-}" in
+  train) port=4001 ;;
+  lane[0-9]*) port=$((4001 + ${HOPPER_SLOT#lane})) ;;
+  *) port=4000 ;;
+esac
+```
+
+Deploy commands see the name as well, so use it only in what the tests read.
 
 ## Lanes: which item next
 

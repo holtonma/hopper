@@ -2746,6 +2746,84 @@ post $HOME/sdk"
   assert_success
 }
 
+# Everything that runs in the release folder adds a line with its HOPPER_SLOT to ~/slots, while
+# hopper itself has a lane's: the commands with the commit they got, the hook with its stdin.
+slots() {
+  hooked
+  export HOPPER_SLOT=lane1 PATH="$HOME/tools:$PATH"
+  # shellcheck disable=SC2016 # expanded when it runs
+  printf '#!/bin/bash\necho "$* $HOPPER_SLOT" >>"$HOME/slots"\n' >"$HOME/tools/slot"
+  chmod +x "$HOME/tools/slot"
+  # shellcheck disable=SC2016 # expanded when it runs
+  printf 'slot push "$(tail -n 1 "$HOME/hook-stdin")"\n' >"$HOME/hook-extra"
+  # shellcheck disable=SC2016 # expanded when it runs
+  printf '\nslot deploy "$1"\n' >>"$HOME/bin/deploy"
+  settings '.tests = [["slot", "tests"]] | .post_deploy = [["slot", "post"]]'
+}
+
+@test "slot: the tests, deploy, post_deploy and push hooks see HOPPER_SLOT=train (#58)" {
+  slots
+  cars_ab
+  assemble
+  assert_success
+  depart
+  assert_success
+  assert_equal "$(awk '{ print $1, $NF }' "$HOME/slots" | sort -u)" 'deploy train
+post train
+push train
+tests train'
+}
+
+@test "slot: so do the rollback and the push of the revert (#58)" {
+  slots
+  cars_ab
+  assemble
+  assert_success
+  echo 500 >"$HOME/site/health"
+  depart
+  assert_failure 1
+  assert_equal "$(state | jq -r .status)" reverted
+  grep -qx "deploy $BASE train" "$HOME/slots"
+  # The push check pushes the same ref, but from the release head: this is the revert itself.
+  local b
+  b="refs/heads/revert/$(train_id)"
+  grep -qx "push $b $(cat "$HOME/prs/901.head") $b 0* train" "$HOME/slots"
+  run ! grep -v ' train$' "$HOME/slots"
+}
+
+@test "slot: so does a fsmonitor hook while a conflicting car is merged and undone (#58)" {
+  slots
+  # It answers "everything may have changed"; git calls it for a plain diff too.
+  # shellcheck disable=SC2016 # expanded when it runs
+  printf '#!/bin/bash\nslot fsmonitor\nprintf "token\\0/\\0"\n' >"$HOME/tools/fsmonitor"
+  chmod +x "$HOME/tools/fsmonitor"
+  git -C "$HOME/git/app-train" config core.fsmonitor "$HOME/tools/fsmonitor"
+  cars_ab
+  main_gets a.txt 'a from main' # conflicts with car-a
+  assemble
+  assert_success
+  grep -q 'o/app#301 conflicts with the default branch in a.txt' "$MOCK_GH_LOG"
+  grep -qx 'fsmonitor train' "$HOME/slots"
+  run ! grep -v ' train$' "$HOME/slots"
+}
+
+@test "slot: so do the git hooks while an old worktree becomes a clone (#58)" {
+  old_worktree
+  mkdir -p "$HOME/hooks"
+  local h
+  for h in reference-transaction post-index-change; do
+    # shellcheck disable=SC2016 # expanded when it runs
+    printf '#!/bin/bash\necho "${0##*/} $HOPPER_SLOT" >>"$HOME/slots"\n' >"$HOME/hooks/$h"
+    chmod +x "$HOME/hooks/$h"
+  done
+  git config --global core.hooksPath "$HOME/hooks"
+  HOPPER_SLOT=lane1 run --separate-stderr "$HOPPER" train worktree o/app
+  assert_success
+  [ -d "$HOME/git/app-train/.git" ]
+  assert_equal "$(sort -u "$HOME/slots")" 'post-index-change train
+reference-transaction train'
+}
+
 @test "push check: a hook that fails stops the train before the merge, with its last lines (#54)" {
   hooked
   cars_ab
