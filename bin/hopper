@@ -40,6 +40,8 @@ unset _p _t
 . "$LIB_DIR/events.sh"
 # shellcheck source=../lib/hopper/cmd_wake.sh
 . "$LIB_DIR/cmd_wake.sh"
+# shellcheck source=../lib/hopper/cmd_prune.sh
+. "$LIB_DIR/cmd_prune.sh"
 # shellcheck source=../lib/hopper/cmd_map.sh
 . "$LIB_DIR/cmd_map.sh"
 # shellcheck source=../lib/hopper/guard.sh
@@ -73,6 +75,14 @@ Usage:
   hopper worktree REF [--dir DIR]               a fresh worktree for the issue beside the
                                                 checkout, on a new branch from origin's default;
                                                 a PR, or an issue with an open PR, on its branch
+  hopper worktree prune [OWNER/REPO | --all] [--older-than 24h] [--yes [--from FILE]] [--json]
+                                                which worktrees can go (merged, clean, pushed,
+                                                idle, not in use) and why the others stay; --yes
+                                                removes them, with --from only those in a list
+                                                saved with --json and unchanged since
+  hopper worktree prune --install [--dry-run] | --uninstall | --report
+                                                a daily agent that only lists, for every repo
+                                                (--report), and records a prunable event
 
   hopper add REF... [--priority P0..P3]         add issues (new ones start as Todo)
   hopper add --repo OWNER/REPO --open           add every open issue of a repo

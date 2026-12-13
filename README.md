@@ -53,6 +53,7 @@ Ask in plain words in any Claude Code session:
 | "Bump the Gemini one above notifications" | Resolves both, confirms, then reorders |
 | `/hopper work owner/repo#12` | Checks it's in the right repo, claims it, plans from the issue, builds it, opens a PR with `Closes owner/repo#12` |
 | "Hold this until #9 ships" | Marks it as waiting for #9; it comes back to Todo by itself |
+| "Clean up worktrees" | Lists the merged, clean, idle ones; removes them on your yes |
 | "Park this, I'll answer later" | Posts the open question on the issue and marks it **Needs you** |
 
 Before working an issue in a folder that isn't a clean starting point (uncommitted changes,
@@ -81,6 +82,7 @@ hopper brief 12                     # the issue and its comments, ready to plan 
 hopper name 12                      # a short session name: repo-keywords
 hopper checkout-state               # is this folder clean, on the default branch, pushed?
 hopper worktree 12                  # a fresh worktree for #12 beside the checkout
+hopper worktree prune               # which worktrees can go, and why the others stay
 hopper status 12 needs-you --comment "Which API version?"
 hopper hold 12 --until 9           # wait for other issues; --clear stops waiting
 hopper done 12 --pr 34              # In review, off the queue, PR noted on the issue
@@ -150,6 +152,33 @@ checkout.owner/repo=~/work/x   # an exact path for one repo
 Of several clones, the one named like the repo wins, else the first by name. A main checkout wins
 over a linked worktree of it; a worktree is used only when there is no main checkout, and `where`
 says so.
+
+## Cleaning up worktrees
+
+`hopper worktree prune` (this repo, `owner/repo`, or `--all`) lists the worktrees of your local clones and
+changes nothing. With `--yes` it removes those that can go. One can go only when all of this holds:
+
+- **Clean**: nothing uncommitted or untracked, no rebase or merge under way, no other checkout inside it.
+- **Merged and on GitHub**: its commit is in origin's default branch, or in a merged or closed PR of its
+  branch (a squash merge too), with no PR still open.
+- **Idle**: no file changed in the last 24 hours (`--older-than 12h`, `7d`).
+- **Not in use**: no process has its folder open as its working directory (`lsof`), and no pane
+  registered with `hopper wake` is there.
+- **Not protected**: the main checkout, a release folder (`app-train`), a rex-pair lane (`app-lane1`), a
+  locked worktree, and one whose issue is In progress or In review always stay.
+
+What hopper can't find out (GitHub doesn't answer, no `lsof`) is a reason to keep it. It never uses
+`--force`, and deletes the branch with `git branch -d`, so git keeps a branch it can't see is merged (a
+squash merge, usually). An entry whose folder is gone is cleared after 7 days; if you only moved the
+folder, run `git worktree repair` in it.
+
+**Ignored files are deleted with the folder**, as `git worktree remove` does. The list names them (`.env`,
+`tmp/`), apart from `node_modules` and the like. To remove exactly what you looked at, save the list
+with `--json >list.json`, then run `--yes --from list.json`: anything new or changed since stays.
+
+`hopper worktree prune --install` sets up a daily run at 9:00 that only lists, for every repo, and
+records a `prunable` event, which the desk pushes to you (launchd on macOS; elsewhere it prints a
+crontab line). `--dry-run` shows the plist, and `--uninstall` removes it.
 
 ## With rex-pair
 

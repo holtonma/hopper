@@ -4,6 +4,10 @@
 
 ### Added
 
+- `hopper worktree prune` (#31) lists the worktrees that are merged, clean, idle and not in use, and says
+  why the others stay. `--yes` removes them, never with `--force`, and `--from` only those in a list
+  you saved and looked at. `--install` adds a daily run that only lists and records a `prunable` event,
+  which the desk pushes.
 - `hopper map` says what each car is, and shows what is moving (#111):
   - A car's tooltip opens at once, by pointer or keyboard, with the PR's title, its numbers and its state
     in words. The selected repo's card lists its travelling, ready and parked cars with their titles.

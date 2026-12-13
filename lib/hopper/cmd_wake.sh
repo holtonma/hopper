@@ -405,31 +405,33 @@ cmd_wake_run() {
 
 xml_escape() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 
-# PATH for the agent: the folders of hopper, jq and rex, then /usr/bin:/bin. launchd's own
-# PATH has none of them.
-wake_path() { # HOPPER JQ REX
-  local p="" d
-  for d in "$(dirname "$1")" "$(dirname "$2")" "$(dirname "$3")" /usr/bin /bin; do
+# PATH for an agent: the folders of these programs (hopper, jq, ...), then /usr/bin:/bin.
+# launchd's own PATH has none of them.
+agent_path() { # PROGRAM...
+  local p="" d f
+  for f in "$@" /usr/bin/env /bin/sh; do
+    d="$(dirname "$f")"
     case ":$p:" in *":$d:"*) ;; *) p="$p${p:+:}$d" ;; esac
   done
   printf '%s' "$p"
 }
 
-wake_plist() { # HOPPER PATH LOG
-  local h p l
-  h="$(xml_escape "$1")"
+# SCHEDULE is the plist's XML that says when it runs.
+agent_plist() { # LABEL PATH LOG SCHEDULE WORD...
+  local label="$1" p l when="$4" w args=""
   p="$(xml_escape "$2")"
   l="$(xml_escape "$3")"
+  shift 4
+  for w in "$@"; do args="$args<string>$(xml_escape "$w")</string>"; done
   cat <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>$WAKE_LABEL</string>
+  <key>Label</key><string>$label</string>
   <key>ProgramArguments</key>
-  <array><string>$h</string><string>wake</string><string>run</string></array>
-  <key>StartInterval</key><integer>300</integer>
-  <key>RunAtLoad</key><true/>
+  <array>$args</array>
+  $when
   <key>EnvironmentVariables</key>
   <dict><key>PATH</key><string>$p</string></dict>
   <key>StandardOutPath</key><string>$l</string>
@@ -439,7 +441,32 @@ wake_plist() { # HOPPER PATH LOG
 EOF
 }
 
-wake_plist_file() { printf '%s/Library/LaunchAgents/%s.plist' "$HOME" "$WAKE_LABEL"; }
+agent_file() { printf '%s/Library/LaunchAgents/%s.plist' "$HOME" "$1"; } # LABEL
+
+# Write the agent's plist (stdin) and load it. Prints its path.
+agent_install() { # LABEL LOG
+  local f
+  f="$(agent_file "$1")"
+  mkdir -p "$(dirname "$f")" "$(dirname "$2")" || die "can't create $(dirname "$f")"
+  publish "$f" || die "can't write $f"
+  launchctl bootout "gui/$(id -u)/$1" >/dev/null 2>&1 || true
+  launchctl bootstrap "gui/$(id -u)" "$f" >&2 || die "launchctl couldn't load $f; see its message above."
+  printf '%s' "$f"
+}
+
+agent_uninstall() { # LABEL WHAT
+  local f
+  f="$(agent_file "$1")"
+  [ -f "$f" ] || nothing "the $2 agent isn't installed."
+  launchctl bootout "gui/$(id -u)/$1" >/dev/null 2>&1 || true
+  rm -f "$f" || die "can't remove $f"
+  say "removed $f"
+}
+
+wake_plist() { # HOPPER PATH LOG
+  agent_plist "$WAKE_LABEL" "$2" "$3" '<key>StartInterval</key><integer>300</integer>
+  <key>RunAtLoad</key><true/>' "$1" wake run
+}
 
 cmd_wake_install() {
   local dry=false hop jqb rexb path log f
@@ -451,7 +478,7 @@ cmd_wake_install() {
   hop="$HOPPER_HOME/bin/hopper"
   jqb="$(command -v jq)" || die "jq isn't on PATH; install it first."
   rexb="$(command -v rex)" || die "rex isn't on PATH; hopper wake needs it to read and resume panes."
-  path="$(wake_path "$hop" "$jqb" "$rexb")"
+  path="$(agent_path "$hop" "$jqb" "$rexb")"
   log="$(wake_log)"
   if [ "$(uname -s)" != Darwin ]; then
     say "launchd is macOS only. Add this line with crontab -e:"
@@ -462,20 +489,11 @@ cmd_wake_install() {
     wake_plist "$hop" "$path" "$log"
     return 0
   fi
-  f="$(wake_plist_file)"
-  mkdir -p "$(dirname "$f")" "$(dirname "$log")" || die "can't create $(dirname "$f")"
-  wake_plist "$hop" "$path" "$log" | publish "$f" || die "can't write $f"
-  launchctl bootout "gui/$(id -u)/$WAKE_LABEL" >/dev/null 2>&1 || true
-  launchctl bootstrap "gui/$(id -u)" "$f" || die "launchctl couldn't load $f; see its message above."
+  f="$(wake_plist "$hop" "$path" "$log" | agent_install "$WAKE_LABEL" "$log")" || exit
   say "installed $f: hopper wake run every 5 minutes (log: $log)"
 }
 
 cmd_wake_uninstall() {
-  local f
   [ $# -eq 0 ] || usage_error "usage: hopper wake uninstall"
-  f="$(wake_plist_file)"
-  [ -f "$f" ] || nothing "the wake agent isn't installed."
-  launchctl bootout "gui/$(id -u)/$WAKE_LABEL" >/dev/null 2>&1 || true
-  rm -f "$f" || die "can't remove $f"
-  say "removed $f"
+  agent_uninstall "$WAKE_LABEL" wake
 }
