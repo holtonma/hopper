@@ -4,6 +4,10 @@
 
 ### Added
 
+- `deploy.rerun_failed_ci` (#110), off by default: when required CI fails on the merge commit while the
+  `deploy.on_merge` workflow waits for it, `hopper train depart` re-runs the failed jobs once. One
+  unreliable test no longer has to revert a whole train, and the train's report names it under `CI
+  re-runs`. A second failure, a failed deploy or a failed verification still reverts as before.
 - The move from shell to Go starts (#92, part of #56): `hopper events` and the writing of the
   events log are now in a Go program in `cli/`. hopper builds it on first use and again after an
   update, into the checkout's own `.build/`, so an update is still a `git pull`. **Go is now needed
