@@ -1,5 +1,6 @@
 #!/usr/bin/env bats
-# `make test-map` (scripts/go-checks): the Go checks for map/, skipped when Go isn't installed.
+# `make test-map` (scripts/go-checks): the Go checks for map/ and cli/, skipped when Go isn't
+# installed.
 # Each test runs a copy of the files in a temp folder, with a PATH that holds only a fake go,
 # so it never uses the machine's own Go or writes to the real .deps/. Bats itself runs with
 # CI=true in CI, so setup unsets CI and the tests that want it pass it.
@@ -16,15 +17,17 @@ setup() {
   GO_LOG="$BATS_TEST_TMPDIR/go.log"
   FAIL="$BATS_TEST_TMPDIR/fail"
   REPO="$BATS_TEST_TMPDIR/repo"
-  mkdir -p "$BIN" "$FAIL" "$REPO/scripts" "$REPO/map"
+  mkdir -p "$BIN" "$FAIL" "$REPO/scripts" "$REPO/map" "$REPO/cli" "$BATS_TEST_TMPDIR/cover"
   REPO="$(cd "$REPO" && pwd -P)"
   cp "$REPO_ROOT/Makefile" "$REPO/"
   cp "$REPO_ROOT/scripts/go-checks" "$REPO/scripts/"
   cp "$REPO_ROOT/map/go.mod" "$REPO/map/"
+  cp "$REPO_ROOT/cli/go.mod" "$REPO/cli/"
   : >"$GO_LOG"
 }
 
-# A go that logs each call, and "installs" tools that log theirs. `broken` makes one fail.
+# A go that logs each call, and "installs" tools that log theirs. `broken` makes one fail, and
+# `covered` gives it packages with test coverage.
 fake_go() {
   mkdir -p "$BATS_TEST_TMPDIR/goroot/bin"
   cat >"$BATS_TEST_TMPDIR/fake" <<FAKE
@@ -51,19 +54,42 @@ case "\$*" in
     /bin/chmod +x "\$GOBIN/\$name"
     exit ;;
 esac
-exec "$BATS_TEST_TMPDIR/fake" go "\$@"
+"$BATS_TEST_TMPDIR/fake" go "\$@" || exit
+module="\${PWD##*/}"
+case "\$*" in
+  'list -f '*) [[ ! -e "$BATS_TEST_TMPDIR/cover/\$module.packages" ]] || /bin/cat "$BATS_TEST_TMPDIR/cover/\$module.packages" ;;
+  'test '*)
+    for arg in "\$@"; do
+      case "\$arg" in -coverprofile=*)
+        echo 'mode: atomic' >"\${arg#*=}"
+        [[ ! -e "$BATS_TEST_TMPDIR/cover/\$module" ]] || /bin/cat "$BATS_TEST_TMPDIR/cover/\$module" >>"\${arg#*=}"
+        ;;
+      esac
+    done ;;
+esac
 GO
   printf '#!/bin/bash\nexec "%s" gofmt "$@"\n' "$BATS_TEST_TMPDIR/fake" >"$BATS_TEST_TMPDIR/goroot/bin/gofmt"
   chmod +x "$BATS_TEST_TMPDIR/fake" "$BIN/go" "$BATS_TEST_TMPDIR/goroot/bin/gofmt"
 }
 
 broken() { # "CALL" STATUS [OUTPUT]
-  printf '%s\n%s\n' "$2" "${3:-}" >"$FAIL/${1//\//_}"
+  local call="${1/=.cover./=$REPO/.cover.}"
+  printf '%s\n%s\n' "$2" "${3:-}" >"$FAIL/${call//\//_}"
+}
+
+# MODULE has a package NAME at example.com/PATH whose tests run RUN of TOTAL statements.
+covered() { # MODULE NAME PATH RUN TOTAL
+  printf '%s example.com/%s\n' "$2" "$3" >>"$BATS_TEST_TMPDIR/cover/$1.packages"
+  {
+    [ "$4" -eq 0 ] || printf 'example.com/%s/a.go:1.2,3.4 %s 7\n' "$3" "$4"
+    [ "$4" -eq "$5" ] || printf 'example.com/%s/b.go:5.6,7.8 %s 0\n' "$3" "$(($5 - $4))"
+  } >>"$BATS_TEST_TMPDIR/cover/$1"
 }
 
 make_map() { PATH="$BIN" "$MAKE_BIN" --no-print-directory -C "$REPO" "$@"; }
 
-calls() { sed "s#^$REPO/map|##" "$GO_LOG"; } # a call made outside map/ keeps its folder
+# A call made in cli/ starts with cli:, and one made outside both keeps its folder.
+calls() { sed -e "s#^$REPO/map|##" -e "s#^$REPO/cli|#cli: #" -e "s#=$REPO/#=#" "$GO_LOG"; }
 
 ran() { calls | grep -qxF -- "$1"; }
 
@@ -77,25 +103,32 @@ not_ran() { # `! ran` would not fail a test
 @test "test-map: without Go it says it skipped, and succeeds, also with CI set" {
   run make_map test-map
   assert_success
-  assert_output 'test-map: Go is not installed; skipping the checks in map/ (CI runs them).'
+  assert_output 'test-map: Go is not installed; skipping the checks in map/ and cli/ (CI runs them).'
   CI=true run make_map test-map
   assert_success
-  assert_output 'test-map: Go is not installed; skipping the checks in map/ (CI runs them).'
+  assert_output 'test-map: Go is not installed; skipping the checks in map/ and cli/ (CI runs them).'
 }
 
-@test "test-map: runs every check in order, in map/, with pinned tools built by map's Go" {
+@test "test-map: runs every check in order, in map/ then cli/, with pinned tools built by their Go" {
   fake_go
   CI=true run make_map test-map
   assert_success
   assert_equal "$(calls)" "go list -m
+go $PROBE
 gofmt -l .
 go vet ./...
-go $PROBE
-go test -count=1 -race ./...
+go test -count=1 -race -coverprofile=.cover.map ./...
+go list -f {{.Name}} {{.ImportPath}} ./...
 go9.8.7 install honnef.co/go/tools/cmd/staticcheck@v0.8.2
 staticcheck ./...
 go9.8.7 install golang.org/x/vuln/cmd/govulncheck@v1.11.0
-govulncheck ./..."
+govulncheck ./...
+cli: gofmt -l .
+cli: go vet ./...
+cli: go test -count=1 -race -coverprofile=.cover.cli ./...
+cli: go list -f {{.Name}} {{.ImportPath}} ./...
+cli: staticcheck ./...
+cli: govulncheck ./..."
 }
 
 @test "test-map: a second run uses the tools already built" {
@@ -145,17 +178,17 @@ govulncheck ./..."
   broken 'go vet ./...' 1
   run make_map test-map
   assert_failure
-  not_ran 'go test -count=1 -race ./...'
+  not_ran 'go test -count=1 -race -coverprofile=.cover.map ./...'
 }
 
 @test "test-map: a failing race test fails, and is not run again without -race" {
   fake_go
-  broken 'go test -count=1 -race ./...' 1
+  broken 'go test -count=1 -race -coverprofile=.cover.map ./...' 1
   run make_map test-map
   assert_failure
   assert_output --partial 'go test failed'
-  ran 'go test -count=1 -race ./...'
-  not_ran 'go test -count=1 ./...'
+  ran 'go test -count=1 -race -coverprofile=.cover.map ./...'
+  not_ran 'go test -count=1 -coverprofile=.cover.map ./...'
   not_ran 'staticcheck ./...'
 }
 
@@ -165,21 +198,48 @@ govulncheck ./..."
   run make_map test-map
   assert_success
   assert_output --partial 'the race detector needs cgo and a C compiler; running the tests without it'
-  ran 'go test -count=1 ./...'
-  not_ran 'go test -count=1 -race ./...'
+  ran 'go test -count=1 -coverprofile=.cover.map ./...'
+  not_ran 'go test -count=1 -race -coverprofile=.cover.map ./...'
   : >"$GO_LOG"
   CI=true run make_map test-map
   assert_failure
   assert_output --partial 'go: -race requires cgo'
-  not_ran 'go test -count=1 ./...'
+  not_ran 'go test -count=1 -coverprofile=.cover.map ./...'
 }
 
 @test "test-map: the plain tests failing without race support fails" {
   fake_go
   broken "go $PROBE" 2
-  broken 'go test -count=1 ./...' 1
+  broken 'go test -count=1 -coverprofile=.cover.map ./...' 1
   run make_map test-map
   assert_failure
+}
+
+@test "test-map: a package below 90% coverage fails and is named, by whole statements (#92)" {
+  fake_go
+  covered map good good 9000 10000
+  covered map near near 8996 10000 # go prints this as 90.0%
+  covered map untested untested 0 3
+  run make_map test-map
+  assert_failure
+  assert_output --partial 'near: tests run 8996 of 10000 statements'
+  assert_output --partial 'untested: tests run 0 of 3 statements'
+  refute_output --partial 'good: tests run'
+  assert_output --partial 'below 90% test coverage'
+  not_ran 'staticcheck ./...'
+}
+
+@test "test-map: main packages and those without statements need no coverage, and cli/ is checked too (#92)" {
+  fake_go
+  covered map main map 1 10
+  covered map page page 0 0
+  covered map good good 9 10
+  run make_map test-map
+  assert_success
+  covered cli low low 8 10
+  run make_map test-map
+  assert_failure
+  assert_output --partial 'low: tests run 8 of 10 statements'
 }
 
 @test "test-map: staticcheck findings fail, before govulncheck" {
@@ -246,7 +306,7 @@ govulncheck ./..."
   run make_map test-map
   assert_failure
   assert_output --partial 'Vulnerability #1: GO-2026-0001'
-  assert_output --partial 'raise the Go version in map/go.mod'
+  assert_output --partial 'raise the Go version in map/go.mod and cli/go.mod'
 }
 
 @test "make check runs the map checks" {

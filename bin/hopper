@@ -1,7 +1,8 @@
 #!/bin/bash
 # hopper: a queue of GitHub issues, across repos, that feeds coding agents. State lives on
 # one GitHub Project (v2): Priority, Status and Queue fields plus the board's own order.
-# Works with bash 3.2 (macOS) and later. Needs gh and jq.
+# Works with bash 3.2 (macOS) and later. Needs gh and jq, and
+# Go for the commands that have moved to cli/ (see lib/hopper/go.sh).
 set -u
 
 HOPPER_VERSION=0.1.0
@@ -18,6 +19,14 @@ unset _p _t
 
 # shellcheck source=../lib/hopper/common.sh
 . "$LIB_DIR/common.sh"
+# shellcheck source=../lib/hopper/go.sh
+. "$LIB_DIR/go.sh"
+
+# A command that has moved to Go needs nothing below, except its help.
+if go_command "${1:-}"; then
+  case " $* " in *' --help '* | *' -h '*) ;; *) cli_exec "$@" ;; esac
+fi
+
 # shellcheck source=../lib/hopper/gh.sh
 . "$LIB_DIR/gh.sh"
 # shellcheck source=../lib/hopper/items.sh
@@ -204,12 +213,11 @@ main() {
     review-id) cmd_review_id "$@" ;; # for the skill; not in --help
     where) cmd_where "$@" ;;
     install-skill) cmd_install_skill "$@" ;;
-    train) cmd_train "$@" ;;   # before need_basics: the guard must never fail open
-    events) cmd_events "$@" ;; # local only: never needs gh
-    wake) cmd_wake "$@" ;;     # local only, and run by a timer: never needs gh
+    train) cmd_train "$@" ;; # before need_basics: the guard must never fail open
+    wake) cmd_wake "$@" ;;   # local only, and run by a timer: never needs gh
   esac
   case "$cmd" in
-    review-id | where | install-skill | train | events | wake) return 0 ;;
+    review-id | where | install-skill | train | wake) return 0 ;;
   esac
   need_basics
   case "$cmd" in

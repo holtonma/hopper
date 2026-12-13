@@ -1,5 +1,6 @@
 #!/bin/bash
-# Check the Go code in map/: gofmt, go vet, race tests, staticcheck and govulncheck.
+# Check the Go code in map/ and cli/: gofmt, go vet, race tests, test coverage, staticcheck and
+# govulncheck.
 # `make test-map` and the `go` CI job both run this, so they can't drift apart.
 #
 # With CI set, anything that can't run is a failure. Without it, a check that can't run on
@@ -7,9 +8,12 @@
 # PATH that holds nothing else.
 set -uo pipefail
 
-# The pinned tools. They are built into .deps/go/ and never added to map/go.mod.
+# The pinned tools. They are built into .deps/go/ and never added to a go.mod.
 STATICCHECK=honnef.co/go/tools/cmd/staticcheck@v0.8.2 # release 2026.2.2
 GOVULNCHECK=golang.org/x/vuln/cmd/govulncheck@v1.11.0
+
+MODULES=(map cli)
+FLOOR=90 # percent of statements that tests must run, in every package but the main ones
 
 root="$(cd "${0%/*}/.." && pwd -P)" || exit 2
 
@@ -21,34 +25,26 @@ fail() {
 in_ci() { [[ -n "${CI:-}" ]]; }
 
 if ! command -v go >/dev/null 2>&1; then
-  say 'Go is not installed; skipping the checks in map/ (CI runs them).'
+  say 'Go is not installed; skipping the checks in map/ and cli/ (CI runs them).'
   exit 0
 fi
 
 cd "$root/map" || exit 2
 
+# The modules name the same Go version (a test in cli/ checks that), so this is for both.
 # `go env` succeeds even when this Go is too old for go.mod; `go list -m` doesn't.
 if ! out="$(go list -m 2>&1)"; then
   printf '%s\n' "$out" >&2
   fail "go can't use the version map/go.mod names; install that version or newer, or unset GOTOOLCHAIN=local, then run make test-map again."
 fi
 
-# The Go that map/ uses, which may be newer than the one on PATH.
+# The Go that they use, which may be newer than the one on PATH.
 goroot="$(go env GOROOT)" || fail 'go env failed; check the Go installation.'
 version="$(go env GOVERSION)" || fail 'go env failed; check the Go installation.'
 version="${version%% *}"
 
-# gofmt -l exits 0 when files need formatting, so its output decides.
-unformatted="$("$goroot/bin/gofmt" -l .)" || fail 'gofmt failed (above); fix the files it names.'
-if [[ -n "$unformatted" ]]; then
-  printf '%s\n' "$unformatted" >&2
-  fail 'gofmt would reformat the files above; run go fmt ./... in map/.'
-fi
-
-go vet ./... || fail 'go vet found problems (above); fix them.'
-
-# Race support depends on the machine, so probe it without compiling anything from map/:
-# then a race build of map/ that fails is a problem in map/.
+# Race support depends on the machine, so probe it without compiling anything of ours: then a
+# race build of ours that fails is a problem in our code.
 race=(-race)
 if ! out="$(go build -race runtime/race 2>&1)"; then
   if in_ci; then
@@ -58,11 +54,47 @@ if ! out="$(go build -race runtime/race 2>&1)"; then
   say 'the race detector needs cgo and a C compiler; running the tests without it (CI runs them with it).'
   race=()
 fi
-# ${race[@]+...}: bash 3.2 calls an empty array unbound under set -u. -count=1: one test runs
-# bin/hopper, and Go's cache of results doesn't see a change outside map/.
-go test -count=1 ${race[@]+"${race[@]}"} ./... || fail 'go test failed (above); fix the tests or the code.'
 
-# Build a pinned tool with the Go that map/ uses (one built with another Go can't load the
+# Fail when tests run too few of a package's statements. It counts them from the profile, because
+# the percentage that go prints is rounded: 89.96 shows as 90.0. A package without tests has its
+# statements in the profile too, with none run; one without statements isn't in it.
+coverage() { # PROFILE
+  local line package name at statements times low="" i
+  local packages=() total=() run=()
+  while IFS= read -r line; do
+    # import/path/file.go:1.2,3.4 STATEMENTS TIMES
+    [[ "$line" == *.go:* ]] || continue
+    package="${line%%.go:*}"
+    package="${package%/*}"
+    read -r at statements times <<<"${line#*.go:}"
+    [[ "$statements$times" =~ ^[0-9]+$ ]] || fail "can't read the coverage profile at: $line ($at)"
+    for ((i = ${#packages[@]} - 1; i >= 0; i--)); do
+      [[ "${packages[i]}" != "$package" ]] || break
+    done
+    if [[ "$i" -lt 0 ]]; then
+      i=${#packages[@]}
+      packages[i]="$package"
+      total[i]=0
+      run[i]=0
+    fi
+    total[i]=$((total[i] + statements))
+    [[ "$times" == 0 ]] || run[i]=$((run[i] + statements))
+  done <"$1"
+  line="$(go list -f '{{.Name}} {{.ImportPath}}' ./...)" || fail 'go list failed (above); fix the code.'
+  while read -r name package; do
+    [[ "$name" != main ]] || continue # it only passes things on; the bats tests run it
+    for ((i = 0; i < ${#packages[@]}; i++)); do
+      [[ "${packages[i]}" == "$package" && "${total[i]}" -gt 0 ]] || continue
+      [[ $((run[i] * 100)) -ge $((total[i] * FLOOR)) ]] ||
+        low="$low$package: tests run ${run[i]} of ${total[i]} statements"$'\n'
+    done
+  done <<<"$line"
+  [[ -n "$low" ]] || return 0
+  printf '%s' "$low" >&2
+  fail "the packages above are below $FLOOR% test coverage; add tests for what they don't run yet."
+}
+
+# Build a pinned tool with the Go that our code uses (one built with another Go can't load the
 # code), unless it's there already, and set TOOL to its path. Returns 1 to skip the check.
 tool() { # PACKAGE@VERSION
   local name="${1##*/}" dir out
@@ -89,26 +121,48 @@ offline() { # OUTPUT
   return 1
 }
 
-if tool "$STATICCHECK"; then
-  "$TOOL" ./... || fail 'staticcheck found problems (above); fix them.'
-fi
+check() { # MODULE
+  local module="$1" unformatted profile out status
+  cd "$root/$module" || exit 2
 
-if tool "$GOVULNCHECK"; then
-  # It reads the standard library as the first go on PATH would, and an older one than map/
-  # uses rejects the newer language in it.
-  out="$(PATH="$goroot/bin:$PATH" "$TOOL" ./... 2>&1)"
-  status=$?
-  if [[ "$status" -eq 0 ]]; then
-    printf '%s\n' "$out"
-  elif [[ "$status" -eq 3 ]]; then
-    printf '%s\n' "$out" >&2
-    fail 'govulncheck found known holes (above); for one in the standard library, raise the Go version in map/go.mod.'
-  elif ! in_ci && offline "$out"; then
-    say "govulncheck can't reach its database; skipping it (CI runs it)."
-  else
-    printf '%s\n' "$out" >&2
-    fail 'govulncheck could not finish (above); fix the problem it names, or run it again.'
+  # gofmt -l exits 0 when files need formatting, so its output decides.
+  unformatted="$("$goroot/bin/gofmt" -l .)" || fail 'gofmt failed (above); fix the files it names.'
+  if [[ -n "$unformatted" ]]; then
+    printf '%s\n' "$unformatted" >&2
+    fail "gofmt would reformat the files above; run go fmt ./... in $module/."
   fi
-fi
+
+  go vet ./... || fail 'go vet found problems (above); fix them.'
+
+  # ${race[@]+...}: bash 3.2 calls an empty array unbound under set -u. -count=1: one test runs
+  # bin/hopper, and Go's cache of results doesn't see a change outside the module.
+  profile="$root/.cover.$module"
+  go test -count=1 ${race[@]+"${race[@]}"} "-coverprofile=$profile" ./... || fail 'go test failed (above); fix the tests or the code.'
+  coverage "$profile"
+
+  if tool "$STATICCHECK"; then
+    "$TOOL" ./... || fail 'staticcheck found problems (above); fix them.'
+  fi
+
+  if tool "$GOVULNCHECK"; then
+    # It reads the standard library as the first go on PATH would, and an older one than ours
+    # uses rejects the newer language in it.
+    out="$(PATH="$goroot/bin:$PATH" "$TOOL" ./... 2>&1)"
+    status=$?
+    if [[ "$status" -eq 0 ]]; then
+      printf '%s\n' "$out"
+    elif [[ "$status" -eq 3 ]]; then
+      printf '%s\n' "$out" >&2
+      fail 'govulncheck found known holes (above); for one in the standard library, raise the Go version in map/go.mod and cli/go.mod.'
+    elif ! in_ci && offline "$out"; then
+      say "govulncheck can't reach its database; skipping it (CI runs it)."
+    else
+      printf '%s\n' "$out" >&2
+      fail 'govulncheck could not finish (above); fix the problem it names, or run it again.'
+    fi
+  fi
+}
+
+for module in "${MODULES[@]}"; do check "$module"; done
 
 say 'ok'

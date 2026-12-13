@@ -171,7 +171,8 @@ pick their next item with `hopper lane next OWNER/REPO --claim` and read their s
 `hopper train settings`. Trains are built with `hopper train assemble` and departed with
 `hopper train depart`, which merges, deploys, verifies, and rolls back and reverts on its own
 when a check fails; a repo with nowhere to deploy yet can have trains that end with green checks on
-its default branch (`"deploy": {"none": true}`); `hopper train next` says what to do now and `hopper events` logs it all.
+its default branch (`"deploy": {"none": true}`); `hopper train next` says what to do now and `hopper events` logs it all
+(it needs Go, and builds itself on first use).
 The hopper plugin (`/plugin marketplace add holtonma/hopper`) adds the guard and the
 `/hopper:conductor` skill that runs a repo's trains unattended.
 See [docs/conductor.md](docs/conductor.md).
@@ -189,8 +190,10 @@ make hooks    # lint + unit tests on every commit
 make check    # lint and the full test suite
 ```
 
-Go is needed only for `map/`, the start of `hopper map`. Without it, `make check` skips that
-folder's checks and CI runs them.
+Go is needed too: the tests run hopper's Go program. `make test-map` checks the Go code in `map/` and
+`cli/`, and fails when the tests run less than 90% of a package's statements. While a command moves
+from shell to Go, `scripts/same-output` runs the old and the new version on the same inputs and
+compares everything they do; see [cli/README.md](cli/README.md).
 
 The tests never call GitHub. A mock `gh` answers each request and records it, so tests
 check exactly what would be sent. The two GitHub API behaviors Hopper relies on were

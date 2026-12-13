@@ -7,3 +7,7 @@
 /_site/
 # The map server, when built locally.
 /map/map
+# hopper's Go program, built on first use.
+/.build/
+# Coverage profiles from scripts/go-checks.
+/.cover.*
