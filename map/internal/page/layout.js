@@ -36,7 +36,7 @@ function stationOf(phase) {
 
 // One line per repo, dealt over the four corners. In a corner, the line nearest the desk leaves
 // it furthest from the centre, so the lines never cross.
-function layout(count) {
+function layout(count, machine) {
   const rows = Math.max(1, Math.ceil(count / 4));
   const height = 2 * (ROW * rows + 125);
   const cx = WIDTH / 2;
@@ -55,15 +55,20 @@ function layout(count) {
     lines.push({ points, stations, right, y: cy + down * level });
   }
   // A zone ends halfway between two stations, at the same x for every line.
-  const zone = (name, a, b, inset) => {
+  const zone = (kind, name, a, b, inset) => {
     const half = (offset(STATIONS[a].at) + offset(STATIONS[b].at)) / 2;
-    return { name, x: cx - half, y: inset, w: 2 * half, h: height - 2 * inset };
+    return { kind, name, x: cx - half, y: inset, w: 2 * half, h: height - 2 * inset };
   };
   return {
     width: WIDTH, height, lines, desk: { x: cx - DESK.w / 2, y: cy - DESK.h / 2, ...DESK },
-    zones: [zone('GitHub', 4, 5, 8), zone('On your Mac', 2, 3, 36)],
+    zones: [zone('github', 'GitHub', 4, 5, 8), zone('here', machineName(machine), 2, 3, 36)],
   };
 }
+
+// The machine the map runs on, without its domain. The browser may be on another one.
+const machineName = (name) => cut(String(name || '').split('.')[0].trim(), 24) || 'This machine';
+
+const cut = (text, most) => (text.length > most ? `${text.slice(0, most - 1)}…` : text);
 
 function lengthOf(points) {
   let sum = 0;
@@ -221,12 +226,29 @@ function clock(time, now) {
   return `${day}${two(t.getHours())}:${two(t.getMinutes())}`;
 }
 
-// The last train's end: only a shipped one is called shipped, and merged when nothing was deployed.
+// The live site, from the address of its version page: its host and folder, since a GitHub Pages host
+// is also the name of another repo. hopper found no host when `host` is null; URL() would make one up.
+function siteOf({ host, version_url: address }) {
+  if (!host || !URL.canParse(address)) return 'live site';
+  const url = new URL(address);
+  return url.host + url.pathname.replace(/\/+$/, '').replace(/\/[^/]*$/, '');
+}
+
+const liveWords = (to, most = Infinity) => `Live: ${to.commit ? to.commit.slice(0, 7) : 'unknown commit'} at ${cut(siteOf(to), most)}`;
+
+// How the last train ended: `said` in short, and `text` as a sentence. A train is called off only before
+// its merge. That is grey: nothing is broken, and its cars go back to their lanes by themselves.
+const ENDS = { shipped: ['shipped', 'go'], reverted: ['reverted', 'stop'], 'revert-failed': ['revert failed', 'stop', ' It needs you.'] };
+const CAUSES = { review: 'sent back in review', ci: 'CI failed', 'car-changed': 'called off, a car changed', 'base-moved': 'called off, the default branch moved' };
 function lastTrainWords(last, now) {
-  const known = { shipped: ['last shipped', 'go'], reverted: ['reverted', 'stop'], abandoned: ['abandoned', 'wait'], 'revert-failed': ['revert failed', 'stop'] };
-  const [words, tone] = Object.hasOwn(known, last.status) ? known[last.status] : [String(last.status), 'wait'];
-  const said = last.status === 'shipped' && last.merge_only ? 'last merged' : words;
-  return { text: `${said} ${clock(last.when, now)}`.trim(), tone };
+  let [said, tone, after = ''] = Object.hasOwn(ENDS, last.status) ? ENDS[last.status] : [String(last.status), 'muted'];
+  if (last.status === 'shipped' && last.merge_only) said = 'merged';
+  if (last.status === 'abandoned') {
+    said = Object.hasOwn(CAUSES, last.cause) ? CAUSES[last.cause] : 'called off';
+    after = ' Nothing merged.';
+  }
+  const time = clock(last.when, now);
+  return { said, text: `Last train: ${said}${time && `, ${time}`}.${after}`, tone };
 }
 
 // Frequent kinds, never pushed to the owner. The map itself shows what they say.
