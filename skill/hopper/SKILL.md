@@ -160,19 +160,6 @@ it, and it goes back to Todo by itself when the last of them ships. Never use ne
 An item waiting only on an owner step (a setting, a key, a manual check) stays needs-you,
 not done: `status done` and `shipped` close the issue.
 
-## Clean up worktrees
-
-"Clean up worktrees", "remove the old worktrees": list first, remove only on the user's yes.
-
-1. `hopper worktree prune [owner/repo | --all] --json >FILE`, with FILE in a temp folder. Without a
-   repo or `--all` it is this checkout's repo. Exit 3 means there are no worktrees.
-2. Show the removable ones (path, `why`, size), and for each its `ignored` files: they are deleted with
-   the folder and can't be brought back. Say in a line why the others stay (`reasons`).
-3. On the user's yes: the same command with `--yes --from FILE` instead of `--json`. It removes only what
-   that list showed and what hasn't changed since. Report what went and what stayed.
-
-Never remove a worktree another way (no `rm`, no `--force`, no `git branch -D`) because prune keeps it.
-
 ## Release trains
 
 In a repo the owner made a conductor repo, finished PRs ship in trains (see

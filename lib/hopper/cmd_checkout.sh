@@ -178,11 +178,6 @@ issue_open_prs() {
 # A fresh worktree for an issue, beside the base checkout, on a new branch from an up-to-date
 # origin/<default>. Prints only its path.
 cmd_worktree() {
-  if [ "${1:-}" = prune ]; then # never an issue ref
-    shift
-    cmd_worktree_prune "$@"
-    return
-  fi
   local ref="" dir="" base name def path start
   while [ $# -gt 0 ]; do
     case "$1" in

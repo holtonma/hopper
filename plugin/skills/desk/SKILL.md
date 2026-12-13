@@ -30,7 +30,7 @@ Run, in the background (the Bash tool's `run_in_background`):
 
 ```sh
 hopper events --since <CURSOR> --wait 3600 --as desk --json --kind \
-  parked,merging,shipped,bumped,abandoned,reverted,revert-failed,push-refused,stopped,post-deploy-failed,paused,resumed,prunable
+  parked,merging,shipped,bumped,abandoned,reverted,revert-failed,push-refused,stopped,post-deploy-failed,paused,resumed
 ```
 
 `--kind` names the kinds you push, so lanes claiming items and queue changes don't wake you.
@@ -55,7 +55,6 @@ repo, the ref, the event's text, and what to do.
 | `stopped` | yes | look, then `hopper train start OWNER/REPO`. When its text says a train is merged, not reverted, first do what it says to fix |
 | `post-deploy-failed` | yes | a `post_deploy` command failed after a train shipped; the train stays shipped |
 | `paused`, `resumed` | yes | nothing; a session hit a usage limit and was resumed |
-| `prunable` | yes | worktrees can be cleaned up; list them, and remove them only on the owner's yes (below) |
 | `in-review`, `assembled`, `stop`, `ready`, `claimed`, `queued`, `started`, `busy`, `idle` | no | (lanes, trains and the queue doing their job; `--kind` leaves them out) |
 
 Several events at once: one push per `revert-failed`, `reverted`, `push-refused`, `stopped`, `parked` and
@@ -78,17 +77,3 @@ it would be parked again once it is In review.
 If a parked item needs nothing from the owner, only another issue to ship first (or the owner
 answers "after #N"), run `hopper hold REF --until REF2 [REF3...]` instead. It stops counting as
 "needs you" and goes back to Todo by itself when the last of them ships: don't track it yourself.
-
-## Cleaning up worktrees
-
-The daily agent (`hopper worktree prune --install`) only lists. On a `prunable` event:
-
-1. Save the list: `hopper worktree prune --all --json >FILE`, with FILE in this session's temp folder.
-2. Show the removable ones here: path, why, size, and every entry of `ignored` (`.env`, notes, `tmp/`),
-   since those files are deleted too and can't be brought back. The push says how many and how big,
-   and names the worktrees that have `ignored` files.
-3. Only when the owner then says yes ("prune them"), run
-   `hopper worktree prune --all --yes --from FILE`. It removes what that list showed and what hasn't
-   changed since; say what went and what stayed. Never use `--yes` without `--from` here.
-
-If FILE is gone (a new session), list again, show it, and ask again: the old yes was for the old list.
