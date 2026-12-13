@@ -1,0 +1,30 @@
+// Package command names hopper's commands that have moved to Go, and runs them.
+package command
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/holtonma/hopper/cli/internal/events"
+	"github.com/holtonma/hopper/cli/internal/run"
+)
+
+// Env is what a command gets from outside.
+type Env = run.Env
+
+// commands are the moved ones. bin/hopper hands over only those that go_command in
+// lib/hopper/go.sh names; the others are for hopper's own shell code.
+var commands = map[string]func(context.Context, []string, Env) int{
+	"events":        events.Run,
+	"events-append": events.RunAppend,
+}
+
+// Run runs the command that args name and returns its exit code.
+func Run(ctx context.Context, args []string, env Env) int {
+	if len(args) > 0 {
+		if command, ok := commands[args[0]]; ok {
+			return command(ctx, args[1:], env)
+		}
+	}
+	return env.Fail(run.Usage, fmt.Sprintf("this program has no such command: %q. Use hopper itself (see hopper --help).", args))
+}

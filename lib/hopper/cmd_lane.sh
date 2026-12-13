@@ -250,6 +250,9 @@ cmd_lane_next() {
   [ -z "$lane" ] || [ "$claim" = true ] || usage_error "--lane only goes with --claim."
   valid_repo "$repo" || usage_error "lane next takes owner/repo: $repo"
 
+  # The claim writes an event. Building the program for that can take minutes, so it is done
+  # before the lock, or other lanes would give up waiting. Without it the claim still works.
+  [ "$claim" = false ] || cli_ready || true
   [ "$claim" = false ] || lane_lock "$repo"
   # Read the board only now, inside the lock: an earlier lane's claim is already on it.
   [ "$claim" = false ] || lane_trace board-read

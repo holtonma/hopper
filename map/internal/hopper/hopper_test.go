@@ -168,6 +168,16 @@ func TestFailures(t *testing.T) {
 	})
 }
 
+// hopper events builds its program first after an update; a short limit would kill each try (#92).
+func TestEventsHaveTimeToBuild(t *testing.T) {
+	c := New("/hopper")
+	for _, what := range []command{c.eventsEndCommand(), c.eventsSinceCommand(1)} {
+		if what.timeout < 2*time.Minute {
+			t.Errorf("%q may take %s, too short for a build with a download", what.args, what.timeout)
+		}
+	}
+}
+
 // A timeout, or the server stopping, kills hopper and what hopper started.
 func TestTheWholeGroupIsKilled(t *testing.T) {
 	tests := []struct {

@@ -7,6 +7,13 @@
 - Trains run the repo's commands and git hooks with `HOPPER_SLOT=train` (#58), so a repo can give
   its train and each of its lanes their own test database or port. `docs/conductor.md` has
   examples, under "Tests that run at the same time".
+- The move from shell to Go starts (#92, part of #56): `hopper events` and the writing of the
+  events log are now in a Go program in `cli/`. hopper builds it on first use and again after an
+  update, into the checkout's own `.build/`, so an update is still a `git pull`. **Go is now needed
+  for `hopper events` and for the notifications of the conductor and the desk**; without it the
+  other commands work and say that the event wasn't recorded. `hopper doctor` says whether it can
+  be built. The options, output, exit codes and the log stay the same, but `--since` and `--wait`
+  now take numbers with leading zeros as decimal, and a log that can't be read is an error.
 - A car that a repo's exclusions keep off every train is parked for the owner, instead of staying
   In review unnoticed (#32): `hopper train assemble` sets its item to Needs you once, with a `Train
   exclusion:` comment and a `parked` event, when no work is left for its lane. `train next` says
