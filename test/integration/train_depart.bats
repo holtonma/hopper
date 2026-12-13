@@ -3045,6 +3045,11 @@ assert_unproven() {
   assert_success
   assert_output --partial 'is reverted, in'
   assert_reverted
+  # Hopper's own revert PR isn't what merged: it is closed, and the report doesn't claim it.
+  grep -q '^arg=Train .* was already reverted in ' "$MOCK_GH_LOG"
+  run "$HOPPER" train report o/app
+  assert_line "- Reverted in: $(git -C "$HOME/origin.git" rev-parse main)"
+  refute_output --partial 'Revert PR'
 }
 
 @test "merge-only: checks that never ran stop departures and revert nothing (#86)" {
@@ -3181,6 +3186,25 @@ EOF2
   done
 }
 
+@test "merge-only: a train that a force-push took off main never ships (#86)" {
+  gone CANCELLED
+  assert_unproven
+  git -C "$HOME/origin.git" update-ref refs/heads/main "$BASE"
+  checks default SUCCESS
+  # GitHub's API still shows the old head: that isn't an answer yet.
+  cp "$MOCK_GH_DIR/HopperBranchHead.sh" "$HOME/head.sh"
+  answer HopperBranchHead "{\"data\": {\"repository\": {\"ref\": {\"target\": {\"oid\": \"$(merge_sha)\"}}}}}"
+  rm "$MOCK_GH_DIR/HopperBranchHead.sh"
+  depart
+  assert_failure 1
+  [[ "$stderr" == *"It stays open"* ]] || false
+  cp "$HOME/head.sh" "$MOCK_GH_DIR/HopperBranchHead.sh"
+  depart
+  assert_failure 1
+  assert_reverted
+  [ ! -f "$HOME/prs/901" ] || false
+}
+
 @test "merge-only: --revert and a plain check see a revert made by hand (#86)" {
   gone CANCELLED
   hand_revert "$(merge_sha)"
@@ -3222,12 +3246,12 @@ EOF2
   checks "$(git -C "$HOME/origin.git" rev-parse main)" SUCCESS
   depart
   assert_success
-  assert_output --partial 'are green: o/app#302. Reverted by hand, and back in their lanes: o/app#301'
+  assert_output --partial 'are green: o/app#302. Reverted by hand, so not shipped: o/app#301'
   assert_equal "$(grep -c "^arg=Merged in $m.$" "$MOCK_GH_LOG")" 1
   assert_equal "$(grep -c '^arg=Train revert: ' "$MOCK_GH_LOG")" 1
   grep -q 'this car was reverted by hand in' "$MOCK_GH_LOG"
   run "$HOPPER" train report o/app
-  assert_line --partial '- Reverted by hand: o/app#301, in '
+  assert_line --regexp '^- Reverted by hand: o/app#301, in [0-9a-f]{7}; it is back in its lane$'
 }
 
 @test "merge-only: an origin that can't be fetched doesn't ship (#86)" {

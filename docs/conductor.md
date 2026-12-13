@@ -130,7 +130,8 @@ When the default branch has moved on and still contains the train, the newer com
 too: a newer push may have cancelled the train's, or brought the fix. A train that someone reverted by
 hand is recorded as `reverted`, never as shipped. A single car reverted by hand goes back to its lane
 and the rest ships. Hopper knows a revert by the text that git and GitHub's Revert button write
-(`This reverts commit …`, `Reverts owner/repo#N`), so keep it in the commit message.
+(`This reverts commit …`, `Reverts owner/repo#N`), so keep it in the commit message. A
+default branch that was force-pushed back to before the train counts as a revert too.
 
 The required checks must run on pushes to the default branch, not only on pull requests.
 `hopper train check` reads the branch's latest commits and refuses when one never does, because the

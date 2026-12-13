@@ -1089,16 +1089,33 @@ undone_by() { # DIR BASE END COMMIT owner/repo PR
 }
 
 # Did someone take the train out of the default branch again? A newer head that reverts the train
-# contains its merge too. Sets REVERTED_BY to that commit, or "". Fails when origin can't be
-# fetched, so that this is never taken for "no".
+# contains its merge too. Sets REVERTED_BY to that commit, or "". A branch that was moved to before
+# the train (a force-push) no longer holds it either: then it is the branch's head. Fails when origin
+# can't be fetched, or it and GitHub's API don't agree yet, so that this is never taken for "no".
 REVERTED_BY=""
 reverted_by() { # owner/repo STATE
-  local wt
+  local wt def head
   REVERTED_BY=""
   wt="$(jq -r .worktree <<<"$2")"
+  def="$(jq -r .default_branch <<<"$2")"
   retry fetch_origin "$wt" "$DLOG" || return 1
-  REVERTED_BY="$(undone_by "$wt" "$(jq -r .merge <<<"$2")" "refs/remotes/origin/$(jq -r .default_branch <<<"$2")" \
+  if ! git -C "$wt" merge-base --is-ancestor "$(jq -r .merge <<<"$2")" "refs/remotes/origin/$def" 2>/dev/null; then
+    head="$(git -C "$wt" rev-parse -q --verify "refs/remotes/origin/$def")" &&
+      [ "$(gh_branch_head "$1" "$def" 2>>"$DLOG")" = "$head" ] || return 1
+    REVERTED_BY="$head"
+    return 0
+  fi
+  REVERTED_BY="$(undone_by "$wt" "$(jq -r .merge <<<"$2")" "refs/remotes/origin/$def" \
     "$(jq -r .merge <<<"$2")" "$1" "$(jq -r .release.pr <<<"$2")")"
+}
+
+# Someone else's commit took the train out, so hopper's own revert PR isn't wanted, unless it is what
+# merged.
+drop_revert_pr() { # owner/repo ID PR
+  [ "$(gh_pull_state "$1" "$3" 2>>"$DLOG" | jq -r '.state // empty' 2>/dev/null)" != MERGED ] || return 0
+  gh_pr_close "$1" "$3" "Train $2 was already reverted in ${REVERTED_BY:0:7}." 2>>"$DLOG" ||
+    printf "hopper: couldn't close the revert PR #%s; close it by hand.\n" "$3" >&2
+  state_edit "$1" "$2" 'del(.revert_pr, .revert_head)'
 }
 
 # The cars that were taken out of the default branch on their own, as [{number, by}].
@@ -1899,7 +1916,12 @@ depart_revert() { # owner/repo ID WHY
     reverted_by "$repo" "$st" ||
       die "couldn't fetch $repo to revert train $id; run hopper train depart $repo again to finish the revert."
     rm="$REVERTED_BY"
-    [ -z "$rm" ] || state_edit "$repo" "$id" '.revert_merge = $m' --arg m "$rm"
+    if [ -n "$rm" ]; then
+      state_edit "$repo" "$id" '.revert_merge = $m' --arg m "$rm"
+      rpr="$(jq -r '.revert_pr // empty' <<<"$st")"
+      [ -z "$rpr" ] || drop_revert_pr "$repo" "$id" "$rpr"
+      st="$(state_read "$repo" "$id")"
+    fi
   fi
   rb="$(jq -c 'if .deploy.none then null elif .deploy.rollback then .deploy.rollback
     elif any(.deploy.command[]; contains("{sha}")) then .deploy.command else null end' <<<"$s")"
@@ -1965,7 +1987,7 @@ depart_revert() { # owner/repo ID WHY
   reload_project
   local car told="" how
   how="reverted in ${rm:0:7}"
-  [ -z "$rpr" ] || [ -n "$REVERTED_BY" ] || how="revert PR #$rpr merged"
+  [ -z "$rpr" ] || how="revert PR #$rpr merged"
   if [ "$only" = true ]; then
     told="was merged, but $why. It is reverted in ${rm:0:7}. The failure may not be this car's fault."
     [ -n "$rm" ] || told="was merged, but $why. Its revert${rpr:+ (PR #$rpr)} isn't merged yet and needs the owner, so $def still holds it. The failure may not be this car's fault."
@@ -2088,6 +2110,7 @@ depart_recover() { # owner/repo ID check|revert|redeploy
     if [ -z "$rm" ]; then
       reverted_by "$repo" "$st" || die "couldn't fetch $repo; check your network and try again."
       rm="$REVERTED_BY"
+      [ -z "$rm" ] || [ -z "$rpr" ] || drop_revert_pr "$repo" "$id" "$rpr"
     fi
     if [ "$mode" = revert ]; then
       refresh_ci "$repo" "$id" "$def"
@@ -2234,7 +2257,7 @@ depart_finish() { # owner/repo ID
   went="$(jq -r --argjson out "$out" '.cars | map(select(.number as $n | any($out[]; .number == $n) | not) | .pr) | join(", ")' <<<"$st")"
   how="train $id shipped ${m:0:7}: $went"
   [ "$only" != true ] || how="train $id merged in ${m:0:7}, and its checks on $def are green: $went"
-  [ "$out" = "[]" ] || how="$how. Reverted by hand, and back in their lanes: $(jq -r --argjson out "$out" '.cars | map(select(.number as $n | any($out[]; .number == $n)) | .pr) | join(", ")' <<<"$st")"
+  [ "$out" = "[]" ] || how="$how. Reverted by hand, so not shipped: $(jq -r --argjson out "$out" '.cars | map(select(.number as $n | any($out[]; .number == $n)) | .pr) | join(", ")' <<<"$st")"
   events_append shipped "$repo" "$repo#$(jq -r .release.pr <<<"$st")" "$how" "$id" "$notify"
   if [ "$only" = true ]; then say "$how"; else say "train $id shipped: $went"; fi
 }
@@ -2286,7 +2309,8 @@ write_report() { # owner/repo ID
       (if .revert_pr then "- Revert PR: #\(.revert_pr)\(if .revert_merge then " (merged \(.revert_merge[:7]))" else " (not merged)" end)"
        elif .revert_merge then "- Reverted in: \(.revert_merge)" else empty end),
       ((.reverted_cars // [])[] as $r | .cars[] | select(.number == $r.number)
-        | "- Reverted by hand: \(.pr), in \($r.by[:7]); it is back in its lane"),
+        | "- Reverted by hand: \(.pr), in \($r.by[:7]); "
+          + (if .kind == "issue" then "it is back in its lane" else "a new PR has to bring it back" end)),
       (if .unchecked then "- Checks: \(.unchecked)", "", "## What next", "",
         "The train is merged, and its checks on \(.default_branch) prove nothing. Either:", "",
         "- \(.unchecked_fix), then `hopper train start \(.repo)` and `hopper train depart \(.repo)`, or",
