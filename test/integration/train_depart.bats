@@ -2566,6 +2566,17 @@ post $HOME/sdk"
   [ ! -f "$HOME/shadowed" ] || false
 }
 
+@test "env: a variable with the name of one of hopper's own doesn't change PATH (audit 1, #54)" {
+  hooked
+  # shellcheck disable=SC2016 # expanded when it runs
+  settings '.env = {path_prepend: ["~/tools"], set: {TRAIN_PATH: "/srv/train", TRAIN_GIT: "no-git", DLOG: "/no/log"}}
+    | .tests = [["bash", "-c", "pinned && echo $TRAIN_PATH >$HOME/seen"]]'
+  cars_ab
+  assemble
+  assert_success
+  assert_equal "$(cat "$HOME/seen")" /srv/train
+}
+
 @test "env: assemble makes the release folder when a checkout filter's program is only on path_prepend (#54)" {
   mkdir -p "$HOME/tools"
   printf '#!/bin/bash\ncat\n' >"$HOME/tools/smudge"

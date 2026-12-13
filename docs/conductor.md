@@ -534,7 +534,8 @@ release folder it will use.
 
 1. **gate**: `train check` must pass, every car must still be ready at the same head, and
    today's budget not spent. A refused gate leaves the train open for later; a car that
-   changed abandons it (its PR is closed; the cars return to the pool);
+   changed abandons it (its PR is closed; the cars return to the pool).
+
    Then the **push check**: could this train be reverted from this session? depart makes the
    revert commit on a temporary branch in the release folder (so signing and commit hooks are
    tried) and does a `git push --dry-run` there, which runs the `pre-push` hook and connects to

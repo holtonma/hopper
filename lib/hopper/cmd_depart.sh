@@ -249,8 +249,9 @@ use_train_env() { # SETTINGS
 }
 
 in_train_env() ( # CMD...
-  [ "${#TRAIN_SET[@]}" -eq 0 ] || export "${TRAIN_SET[@]}"
+  # PATH first: a setting may be called TRAIN_PATH too.
   [ -z "$TRAIN_PATH" ] || export PATH="$TRAIN_PATH$PATH"
+  [ "${#TRAIN_SET[@]}" -eq 0 ] || export "${TRAIN_SET[@]}"
   "$@"
 )
 
