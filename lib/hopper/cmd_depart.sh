@@ -866,10 +866,16 @@ settle_reruns() { # owner/repo ID SHA
   done < <(state_read "$1" "$2" | jq -r --arg sha "$3" '(.ci_reruns // [])[] | select(.sha == $sha and (.started or .pending) and .result == null) | .run')
 }
 
+# YAML's double-quoted text may go on after a backslash at the end of a line.
+join_escaped_lines() {
+  awk '{ sub(/\r$/, "") } on { sub(/^[ \t]+/, "") } { on = sub(/\\$/, ""); printf "%s%s", $0, (on ? "" : "\n") }'
+}
+
 # Could CI that finishes start the on-merge deploy (workflow_run)? A re-run could then deploy the train
 # again after its rollback. GitHub goes by the workflow's file on the default branch, and a revert
 # puts the file from before the train back, so both must be free of the word, even in a comment.
-# 0 as well when a file can't be read or may spell the word with an escape.
+# 0 as well when a file can't be read or may spell the word with an escape. A word that an escaped
+# line break splits is put together first, as YAML does.
 ci_starts_deploy() { # owner/repo ID
   local st wf ref text
   st="$(state_read "$1" "$2")" || return 0
@@ -879,7 +885,7 @@ ci_starts_deploy() { # owner/repo ID
       printf "hopper: couldn't tell from %s (%s) whether workflow_run starts it, so no CI is re-run now\n" "$wf" "${ref:-default branch}" >>"$DLOG"
       return 0
     fi
-    if grep -q workflow_run <<<"$text"; then
+    if join_escaped_lines <<<"$text" | grep -c workflow_run >/dev/null; then
       printf 'hopper: %s (%s) mentions workflow_run, so no CI is re-run\n' "$wf" "${ref:-default branch}" >>"$DLOG"
       return 0
     fi
@@ -892,7 +898,7 @@ ci_starts_deploy() { # owner/repo ID
 # workflow that deploys. MODE look only notes what became of earlier re-runs. Call it in a subshell
 # (gh_within): a state that can't be written ends it, before anything is re-run.
 rerun_failed_ci() { # owner/repo ID SHA rerun|look
-  local repo="$1" id="$2" sha="$3" st cx run r wf checks answer
+  local repo="$1" id="$2" sha="$3" st cx run r wf checks answer claim
   # jq: edit the entry of this run, and no other run of the same workflow.
   local this='.ci_reruns |= map(if .sha == $sha and .workflow == $wf and .run == $run then '
   settle_reruns "$repo" "$id" "$sha"
@@ -916,13 +922,20 @@ rerun_failed_ci() { # owner/repo ID SHA rerun|look
     ! ci_starts_deploy "$repo" "$id" || return 0
     # A request that is cut off stays pending for good, so leave it time.
     [ "$(gh_left)" -ge 15 ] || return 0
+    # Another depart of this train may have come this far too: only the one that makes this file asks.
+    # It stays, unless GitHub refused.
+    claim="$(runs_dir "$repo")/$id/rerun.$sha.$wf"
+    (set -C && : >"$claim") 2>>"$DLOG" || continue
     # Noted first: without a record, no re-run.
-    state_edit "$repo" "$id" '(.ci_reruns // []) as $all
+    (state_edit "$repo" "$id" '(.ci_reruns // []) as $all
       | ([$all[] | select(.sha == $e.sha and .workflow == $e.workflow and .run == $e.run) | .refused] | add // 0) as $refused
       | .ci_reruns = [$all[] | select((.sha == $e.sha and .workflow == $e.workflow and .run == $e.run) | not)]
           + [$e + {refused: $refused}]' \
       --argjson e "$(jq -c --arg sha "$sha" --arg wf "$wf" --argjson c "$checks" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-        '{sha: $sha, workflow: $wf, run: .id, url: .html_url, checks: $c, at: $t, started: false, pending: true}' <<<"$r")"
+        '{sha: $sha, workflow: $wf, run: .id, url: .html_url, checks: $c, at: $t, started: false, pending: true}' <<<"$r")") || {
+        rm -f "$claim"
+        return 1
+      }
     answer="$(gh_run_rerun "$repo" "$run" 2>>"$DLOG")"
     printf 'hopper: asked to re-run the failed jobs of run %s (%s) on %s: %s\n' "$run" "$wf" "$sha" "$answer" >>"$DLOG"
     case "$answer" in
@@ -934,6 +947,7 @@ rerun_failed_ci() { # owner/repo ID SHA rerun|look
       refused)
         state_edit "$repo" "$id" "$this"'.refused += 1 | .pending = false else . end)' \
           --arg sha "$sha" --arg wf "$wf" --argjson run "$run"
+        rm -f "$claim"
         ;;
     esac
   done < <(jq -r --argjson req "$(train_ci "$st" | jq -c .required)" "$JQ_BRANCH_CHECKS"'

@@ -517,6 +517,7 @@ gh_until() { # gh's arguments
     my $got;
     do { $got = waitpid($pid, 0) } while ($got < 0 && $!{EINTR});
     my $status = $?;
+    kill "KILL", -$pid; # what it left running could hold the output open past the limit
     exit 124 if $cut;
     exit($status & 127 ? 128 + ($status & 127) : $status >> 8);
   ' "$left" "$GH_REAL" "$@"

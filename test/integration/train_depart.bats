@@ -4368,6 +4368,49 @@ no_rerun_with() { # REF CONTENT
   no_rerun_with default-branch 'on: ["push", "workflow\x5frun"]'
 }
 
+@test "ci re-run: not when an escaped line break splits workflow_run (#110)" {
+  no_rerun_with default-branch '"on":
+  push:
+  ? "workflow_\
+    run"
+  : workflows: [CI]'
+}
+
+@test "ci re-run: a backslash at the end of a shell line in the deploy's file is fine (#110)" {
+  ci_waits
+  cat >"$HOME/wf/default-branch" <<'EOF'
+on: push
+jobs:
+  deploy:
+    steps:
+      - run: |
+          deploy \
+            --now
+EOF
+  echo 'ci_is SUCCESS; ci_run 10 completed success 2' >"$HOME/on-rerun"
+  assemble
+  depart
+  assert_success
+  assert_equal "$(reruns)" 1
+}
+
+@test "ci re-run: two departs of one train ask once between them (#110)" {
+  ci_waits
+  echo 'ci_is SUCCESS; ci_run 10 completed success 2' >"$HOME/on-rerun"
+  assemble
+  # While the first is between its checks and its request, a second one does it all.
+  cat >"$HOME/api-hook" <<EOF
+case "\$*" in *contents/.github/workflows/*) ;; *) exit 0 ;; esac
+[ ! -f "\$HOME/second" ] || exit 0
+touch "\$HOME/second"
+"$HOPPER" train depart o/app >"\$HOME/second" 2>&1
+EOF
+  depart
+  grep -q 're-running the failed jobs of ci.yml once' "$HOME/second" || fail "$(cat "$HOME/second")"
+  assert_equal "$(reruns)" 1
+  assert_equal "$(state | jq -r .status)" shipped
+}
+
 @test "ci re-run: a file that can't be read once is read again at the next poll (#110)" {
   ci_waits
   echo unread >"$HOME/wf/default-branch"
@@ -4463,4 +4506,16 @@ EOF
     "$GH" -c "echo as before"' _ "$REPO_ROOT"
   assert_success
   assert_output $'a  b\n7\n124\nas before'
+}
+
+@test "gh_until: what gh leaves running can't hold its output open (#110)" {
+  run bash -c '
+    now() { date +%s; }
+    . "$1/lib/hopper/common.sh"; . "$1/lib/hopper/gh.sh"
+    GH=/bin/sh
+    call() { "$GH" "$@"; }
+    out="$(gh_within 100 call -c "sleep 300 & echo \$!")"
+    ! kill -0 "$out" 2>/dev/null && echo gone' _ "$REPO_ROOT"
+  assert_success
+  assert_output gone
 }
