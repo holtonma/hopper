@@ -16,8 +16,8 @@ func TestThePageIsSafe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(names) != 4 {
-		t.Errorf("the page has %q, want 4 files", names)
+	if len(names) != 5 {
+		t.Errorf("the page has %q, want 5 files", names)
 	}
 	for _, name := range names {
 		data, err := Files.ReadFile(name)
