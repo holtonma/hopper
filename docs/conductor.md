@@ -94,6 +94,7 @@ default branch, never from a working tree, so a car can't change the rules it is
 | `guard.block` | more command texts only `train depart` may run, besides `deploy.command` |
 | `notify.push` | push notifications for this repo's events (default true); `email_fallback` is reserved |
 | `deploy.on_merge` | optional: a workflow file (`deploy.yml`) that deploys by itself when the merge lands; depart waits for its run of the merge commit instead of running `deploy.command` |
+| `deploy.rerun_failed_ci` | optional (default false), only with `deploy.on_merge`: when required CI fails on the merge commit while that workflow waits for it, re-run the failed jobs once. See [the deploy stop](#hopper-train-depart) |
 | `deploy.rollback` | optional: the command that deploys an earlier commit, with `{sha}` in its words. Without it, `deploy.command` is used when it has `{sha}` |
 | `deploy.timeout_minutes` | optional, 1 to 180 (default 30): how long a deploy may take, and the wait for `version_url` after a rollback or a deployed revert. Time the machine spends asleep doesn't count, here or in `ci.timeout_minutes` |
 | `deploy.verify.grace_minutes` | optional, 1 to 180 (default 3): how long `version_url` may lag once the deploy has finished (caches, the CDN) before the train fails. A `deploy.command` that only *starts* a deploy finishes at once: use `deploy.on_merge`, or a grace as long as the deploy |
@@ -639,6 +640,16 @@ release folder it will use.
    default branch hasn't moved and the release head is unchanged. GitHub marks each car's
    PR merged. A `merging` event goes out first: don't merge by hand until the train ships;
 5. **deploy** (`deploy.command` with `{sha}`, or wait for the `deploy.on_merge` run);
+
+   With `deploy.rerun_failed_ci`, depart also watches the `ci.required` checks of the commit while
+   the on-merge run waits. When one ran and failed, depart re-runs the failed jobs of its workflow
+   run **once** for each workflow and commit, as soon as that run has finished. The report's `CI
+   re-runs` section names the failed checks and says what became of them, so an unreliable test gets
+   fixed instead of hidden. Nothing else changes: the deploy run and its timeout still decide, and a
+   second failure reverts the train as usual. A workflow that deploys, a failed deploy and a failed
+   verification are never re-run. It helps only a deploy that keeps waiting while CI is red, and does
+   nothing for a deploy workflow that `workflow_run` starts (CI that finishes): a re-run could then
+   deploy the train again after its rollback. `gh` needs permission to re-run workflows;
 6. **verify**: `version_url` shows the merge commit, or a newer commit of the default branch
    that contains it, within `grace_minutes`; `health_url` and every page answer 2xx;
    A [merge-only train](#merge-only-trains) has one stop, **checks**, instead of these two;

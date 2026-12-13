@@ -831,8 +831,79 @@ wait_live() { # URL SHA TIMEOUT-MINUTES DEFAULT DIR
   done
 }
 
-# Wait for the on-merge deploy workflow's run of SHA to succeed.
-wait_workflow() { # owner/repo WORKFLOW SHA TIMEOUT-MINUTES
+# jq: the red checks of run $run, by name.
+JQ_RED_OF_RUN='[branch_checks[] | select(.state == "red" and .run == $run) | .name] | unique'
+
+# What became of the re-runs that the train's state has for SHA and no result yet. More than one
+# attempt means the failed jobs were re-run, also when the answer to that got lost.
+settle_reruns() { # owner/repo ID SHA
+  local run r cx again
+  while IFS= read -r run; do
+    r="$(gh_run "$1" "$run" 2>>"$DLOG")" || continue
+    [ "$(jq -r '.run_attempt // 1' <<<"$r")" -gt 1 ] || continue
+    again='[]'
+    if [ "$(jq -r '.status == "completed" and .conclusion != "success"' <<<"$r")" = true ] &&
+      cx="$(gh_commit_checks "$1" "$3" 2>>"$DLOG")"; then
+      again="$(jq -c --argjson run "$run" "$JQ_BRANCH_CHECKS$JQ_RED_OF_RUN" <<<"$cx" 2>>"$DLOG")" && [ -n "$again" ] || again='[]'
+    fi
+    state_edit "$1" "$2" '.ci_reruns |= map(if .sha == $sha and .run == $r.id then .started = true
+        | (if $r.status == "completed" then .result = $r.conclusion | .failed_again = $again else . end) else . end)' \
+      --arg sha "$3" --argjson r "$r" --argjson again "$again"
+  done < <(state_read "$1" "$2" | jq -r --arg sha "$3" '(.ci_reruns // [])[] | select(.sha == $sha and .result == null) | .run')
+}
+
+# While a deploy waits for SHA's CI: re-run the failed jobs of a required run that failed, once for
+# each workflow and commit, and keep it in the train's state for the report. Never a run of a
+# workflow that deploys. MODE look only notes what became of earlier re-runs. Call it in a subshell:
+# a state that can't be written ends it, before anything is re-run.
+rerun_failed_ci() { # owner/repo ID SHA rerun|look
+  local repo="$1" id="$2" sha="$3" st cx run r wf entry checks
+  settle_reruns "$repo" "$id" "$sha"
+  [ "$4" = rerun ] || return 0
+  cx="$(gh_commit_checks "$repo" "$sha" 2>>"$DLOG")" || return 0
+  st="$(state_read "$repo" "$id")"
+  while IFS= read -r run; do
+    r="$(gh_run "$repo" "$run" 2>>"$DLOG")" || continue
+    # GitHub re-runs only a finished run; one with more attempts was re-run already.
+    [ "$(jq -r '"\(.status) \(.run_attempt // 1)"' <<<"$r")" = "completed 1" ] || continue
+    wf="$(jq -r '(.path // "") | split("@")[0] | split("/") | last // empty' <<<"$r")"
+    [ -n "$wf" ] || continue
+    ! jq -e --arg wf "$wf" '.settings.deploy | [.on_merge, (.command // [])[], (.rollback // [])[]]
+      | any(.[]; . != null and (split("/") | last) == $wf)' <<<"$st" >/dev/null || continue
+    st="$(state_read "$repo" "$id")"
+    entry="$(jq -c --arg sha "$sha" --arg wf "$wf" 'first((.ci_reruns // [])[] | select(.sha == $sha and .workflow == $wf)) // {}' <<<"$st")"
+    [ "$(jq -r '.started == true or (.refused // 0) >= 3' <<<"$entry")" = false ] || continue
+    checks="$(jq -c --argjson run "$run" "$JQ_BRANCH_CHECKS$JQ_RED_OF_RUN" <<<"$cx")" || continue
+    # Noted first: without a record, no re-run.
+    state_edit "$repo" "$id" '.ci_reruns = [(.ci_reruns // [])[] | select((.sha == $e.sha and .workflow == $e.workflow) | not)] + [$e]' \
+      --argjson e "$(jq -c --arg sha "$sha" --arg wf "$wf" --argjson r "$r" --argjson c "$checks" \
+        --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{sha: $sha, workflow: $wf, run: $r.id, url: $r.html_url, checks: $c,
+          at: $t, started: false, refused: (.refused // 0)}' <<<"$entry")"
+    if gh_run_rerun "$repo" "$run" >>"$DLOG" 2>&1; then
+      state_edit "$repo" "$id" '.ci_reruns |= map(if .sha == $sha and .workflow == $wf then .started = true else . end)' \
+        --arg sha "$sha" --arg wf "$wf"
+      say "CI failed on ${sha:0:7} ($(jq -r 'join(", ")' <<<"$checks")) while its deploy waits; re-running the failed jobs of $wf once"
+      printf 'hopper: re-ran the failed jobs of run %s (%s) on %s\n' "$run" "$wf" "$sha" >>"$DLOG"
+    else
+      state_edit "$repo" "$id" '.ci_reruns |= map(if .sha == $sha and .workflow == $wf then .refused += 1 else . end)' \
+        --arg sha "$sha" --arg wf "$wf"
+      printf "hopper: couldn't re-run the failed jobs of run %s (%s) on %s\n" "$run" "$wf" "$sha" >>"$DLOG"
+    fi
+  done < <(jq -r --argjson req "$(train_ci "$st" | jq -c .required)" "$JQ_BRANCH_CHECKS"'
+    [branch_checks[] | select(.state == "red" and .actions and .run > 0 and (.name as $n | $req | index($n) != null)) | .run]
+    | unique[]' <<<"$cx" 2>>"$DLOG")
+}
+
+# Wait for the on-merge deploy workflow's run of SHA to succeed. With a train ID, failed CI on SHA is
+# re-run once meanwhile (deploy.rerun_failed_ci).
+wait_workflow() { # owner/repo WORKFLOW SHA TIMEOUT-MINUTES [ID]
+  local rc=0
+  watch_workflow "$@" || rc=$?
+  [ -z "${5:-}" ] || (rerun_failed_ci "$1" "$5" "$3" look) || true
+  return "$rc"
+}
+
+watch_workflow() { # as wait_workflow
   local none_since="" runs st
   WHY_FAILED=""
   wait_start
@@ -853,6 +924,13 @@ wait_workflow() { # owner/repo WORKFLOW SHA TIMEOUT-MINUTES
         if [ $((WAITED - none_since)) -ge 300 ]; then
           WHY_FAILED="no $2 run started for ${3:0:7}"
           return 1
+        fi
+        ;;
+      running)
+        # Not when CI that finishes can start the deploy (workflow_run): a re-run could then deploy
+        # the train again after its rollback.
+        if [ -n "${5:-}" ] && jq -e 'all(.[]; .event != "workflow_run")' <<<"$runs" >/dev/null; then
+          (rerun_failed_ci "$1" "$5" "$3" rerun) || true
         fi
         ;;
     esac
@@ -1009,17 +1087,18 @@ checkout_sha() { # DIR SHA LOG
 # REDEPLOY (train depart --redeploy) always runs the command: the on-merge run of SHA is an old
 # one.
 REDEPLOY=false
-deploy_sha() { # owner/repo SETTINGS SHA DIR LOG
-  local s="$2" wf tmo
+deploy_sha() { # owner/repo ID SETTINGS SHA DIR LOG
+  local s="$3" wf tmo watch=""
   wf="$(jq -r '.deploy.on_merge // empty' <<<"$s")"
   tmo="$(jq -r '.deploy.timeout_minutes // 30' <<<"$s")"
   if [ -n "$wf" ] && [ "$REDEPLOY" != true ]; then
-    wait_workflow "$1" "$wf" "$3" "$tmo"
+    [ "$(jq -r '.deploy.rerun_failed_ci // false' <<<"$s")" != true ] || watch="$2"
+    wait_workflow "$1" "$wf" "$4" "$tmo" "$watch"
   else
-    WHY_FAILED="couldn't check out ${3:0:7} to deploy it (see the train log)"
-    checkout_sha "$4" "$3" "$5" || return 1
+    WHY_FAILED="couldn't check out ${4:0:7} to deploy it (see the train log)"
+    checkout_sha "$5" "$4" "$6" || return 1
     WHY_FAILED="the deploy command failed (see the train log)"
-    run_commands "$4" "$5" "$(jq -c '[.deploy.command]' <<<"$s")" "$3"
+    run_commands "$5" "$6" "$(jq -c '[.deploy.command]' <<<"$s")" "$4"
   fi
 }
 
@@ -1091,7 +1170,7 @@ deploy_current() { # owner/repo ID SETTINGS SHA DIR DEFAULT
     fi
     since="$(now)"
     ok=false
-    if deploy_sha "$1" "$s" "$target" "$5" "$DLOG"; then
+    if deploy_sha "$1" "$2" "$s" "$target" "$5" "$DLOG"; then
       ok=true
       # A redeploy has no on-merge run to wait for, and its command may only start one.
       if [ "$REDEPLOY" = true ]; then
@@ -2552,6 +2631,18 @@ write_report() { # owner/repo ID
         "- put it back: `hopper train start \(.repo)`, then `hopper train depart \(.repo) --train \(.id) --redeploy`"
        else empty end),
       (if (.stops // {} | length) > 0 then "", "## Stops", "", stop_lines else empty end),
+      (if (.ci_reruns // [] | length) > 0 then "", "## CI re-runs", "", (.merge as $m | .ci_reruns[]
+        | "- \(.checks | join(", ")) failed on \(.sha[:7]) (\(.url)/attempts/1). "
+          + (if .started | not then
+               if .refused > 0 then "GitHub refused to re-run the failed jobs."
+               else "It isn'"'"'t known whether the failed jobs were re-run." end
+             elif .result == null then "The failed jobs were re-run once, and hadn'"'"'t finished when the deploy ended."
+             elif .result == "success" then "The failed jobs were re-run once and passed."
+             elif .result == "failure" then "The failed jobs were re-run once and failed again"
+               + (if (.failed_again // []) != [] then ": \(.failed_again | join(", "))." else "." end)
+             else "The failed jobs were re-run once, and that ended as \(.result)." end)
+          + (if .sha == $m then " The same code passed CI on the release PR, so the check is probably unreliable: fix it." else "" end))
+       else empty end),
       "", "## Cars", "",
       (.cars[] | "- \(.pr) (item \(.item)): \(.title)"),
       (if (.bumped | length) > 0 then "", "## Bumped", "", (.bumped[] | "- \(.pr): \(.reason | split("\n")[0])") else empty end)' <<<"$st"

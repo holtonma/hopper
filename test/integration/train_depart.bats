@@ -101,6 +101,13 @@ EOF
   # The REST API: the settings file, and the workflow runs that $HOME/runs prints as a list
   # (none without it; a failure there is a failed read).
   cat >"$MOCK_GH_DIR/api-rest.sh" <<'EOF'
+case "$*" in
+  *actions/runs/[0-9]*) # one run: $HOME/ciruns/<id>
+    [ ! -f "$HOME/ciruns/hook" ] || bash "$HOME/ciruns/hook"
+    for a in "$@"; do case "$a" in repos/*) id="${a##*/}" ;; esac; done
+    exec cat "$HOME/ciruns/$id"
+    ;;
+esac
 case "$*" in *actions/runs*) ;; *) exec cat "$MOCK_GH_DIR/api-rest.out" ;; esac
 runs='[]'
 [ ! -f "$HOME/runs" ] || runs="$(bash "$HOME/runs")" || exit 1
@@ -2906,12 +2913,10 @@ FAKE
 
 # ---- merge-only trains (#86) -------------------------------------------------------------
 
-# o/app has nowhere to deploy. The checks of a commit on main are what $HOME/checks/<sha> says, else
-# $HOME/checks/default, else SUCCESS: a conclusion or status, "missing", "nostart" (a job that got no
-# runner), or a whole JSON list of contexts.
-merge_only() { # [JQ-EDIT]
-  SETTINGS="$(jq -c ".deploy = {none: true} | ${1:-.}" <<<"$SETTINGS")"
-  settings '.'
+# The checks of a commit on main are what $HOME/checks/<sha> says, else $HOME/checks/default, else
+# SUCCESS: a conclusion or status, "missing", "nostart" (a job that got no runner), or a whole JSON
+# list of contexts.
+commit_checks() {
   mkdir -p "$HOME/checks"
   cat >"$MOCK_GH_DIR/HopperCommitChecks.sh" <<'SH'
 [ ! -f "$HOME/checks/hook" ] || bash "$HOME/checks/hook"
@@ -2936,6 +2941,13 @@ jq -n --arg o "$oid" --argjson c "$c" --argjson a "$after" '{data: {repository: 
     checkSuite: {app: {slug: "github-actions"},
       workflowRun: {databaseId: (.run // 1), event: (.event // "push"), workflow: {databaseId: 7}}}}]}}}}}}'
 SH
+}
+
+# o/app has nowhere to deploy.
+merge_only() { # [JQ-EDIT]
+  SETTINGS="$(jq -c ".deploy = {none: true} | ${1:-.}" <<<"$SETTINGS")"
+  settings '.'
+  commit_checks
   answer HopperBranchChecks '{"data": {"repository": {"defaultBranchRef": {"target": {"history": {
     "pageInfo": {"hasNextPage": false, "endCursor": "c"}, "nodes": [{"oid": "a", "parents": {"nodes": []},
     "statusCheckRollup": {"contexts": {"pageInfo": {"hasNextPage": false}, "nodes": [{"__typename": "StatusContext", "context": "test", "state": "SUCCESS"},
@@ -3944,4 +3956,288 @@ CASES
   assert_equal "$(parked)" 'o/app#3'
   [[ "$(events | jq -r 'select(.kind == "parked") | .text')" == "Train exclusion: o/app#303 "* ]] || false
   [ ! -e "$STATE/o/app/park-failed" ]
+}
+
+# ---- failed CI while an on-merge deploy waits for it (#110) --------------------------------
+
+# deploy.yml waits for green CI on the commit, up to 20 minutes, and then deploys it. CI is run 10
+# of ci.yml, and has failed. A re-run is noted in $HOME/reruns and makes $HOME/on-rerun happen.
+ci_waits() { # [JQ-EDIT]
+  cars_ab
+  fake_clock
+  SETTINGS="$(jq -c '.deploy += {on_merge: "deploy.yml", rerun_failed_ci: true, timeout_minutes: 30}'" | ${1:-.}" <<<"$SETTINGS")"
+  settings '.'
+  commit_checks
+  mkdir -p "$HOME/ciruns"
+  ci_is FAILURE
+  ci_run 10 completed failure 1
+  cat >"$MOCK_GH_DIR/run-list.sh" <<'EOF'
+[ ! -f "$HOME/on-poll" ] || bash "$HOME/on-poll"
+while [ $# -gt 0 ]; do case "$1" in --commit) sha="$2"; shift 2 ;; *) shift ;; esac; done
+[ -f "$HOME/first-poll" ] || cat "$HOME/slept" >"$HOME/first-poll"
+event="$(cat "$HOME/deploy-event" 2>/dev/null || echo push)"
+if [ -f "$HOME/deploy-fails" ]; then
+  echo "[{\"databaseId\": 1, \"status\": \"completed\", \"conclusion\": \"failure\", \"event\": \"$event\"}]"
+elif [ "$(jq -r '[.[].r] | unique | join(",")' "$HOME/checks/default")" = SUCCESS ]; then
+  echo "$sha" >"$HOME/site/version"
+  echo "[{\"databaseId\": 1, \"status\": \"completed\", \"conclusion\": \"success\", \"event\": \"$event\"}]"
+elif [ $(($(cat "$HOME/slept") - $(cat "$HOME/first-poll"))) -ge 1200 ]; then
+  rm "$HOME/first-poll"
+  echo "[{\"databaseId\": 1, \"status\": \"completed\", \"conclusion\": \"failure\", \"event\": \"$event\"}]"
+else
+  echo "[{\"databaseId\": 1, \"status\": \"in_progress\", \"conclusion\": null, \"event\": \"$event\"}]"
+fi
+EOF
+  cat >"$MOCK_GH_DIR/run-rerun.sh" <<'EOF'
+echo "$*" >>"$HOME/reruns"
+[ ! -f "$HOME/on-rerun" ] || bash "$HOME/on-rerun"
+EOF
+  # What the scripts above and those of a test use.
+  export -f ci_is ci_run
+}
+ci_is() { # CONCLUSION [RUN] [NAME]
+  printf '[{"name": "%s", "r": "%s", "run": %s}]\n' "${3:-test}" "$1" "${2:-10}" >"$HOME/checks/default"
+}
+ci_run() { # ID STATUS CONCLUSION ATTEMPT [PATH]
+  jq -n --argjson i "$1" --arg s "$2" --arg c "$3" --argjson a "$4" --arg p "${5:-.github/workflows/ci.yml}" \
+    '{id: $i, status: $s, conclusion: (if $c == "" then null else $c end), run_attempt: $a, path: $p,
+      html_url: "https://github.com/o/app/actions/runs/\($i)"}' >"$HOME/ciruns/$1"
+}
+reruns() { cat "$HOME/reruns" 2>/dev/null | wc -l | tr -d ' '; }
+# The report's CI re-runs section, without its heading.
+report_reruns() {
+  "$HOPPER" train report o/app | awk '/^## / { on = ($0 == "## CI re-runs"); next } on && NF'
+}
+first_failed() { printf -- '- test failed on %s (https://github.com/o/app/actions/runs/10/attempts/1).' "$(head -c 7 "$HOME/prs/900.merged")"; }
+UNRELIABLE="The same code passed CI on the release PR, so the check is probably unreliable: fix it."
+
+@test "ci re-run: CI that fails once on the merge commit is re-run once, and the train ships (#110)" {
+  ci_waits
+  echo 'ci_is SUCCESS; ci_run 10 completed success 2' >"$HOME/on-rerun"
+  assemble
+  depart
+  assert_success
+  assert_equal "$(cat "$HOME/reruns")" "run rerun 10 --failed -R o/app"
+  assert_equal "$(state | jq -r .status)" shipped
+  [[ "$output" == *"re-running the failed jobs of ci.yml once"* ]] || fail "$output"
+  assert_equal "$(report_reruns)" "$(first_failed) The failed jobs were re-run once and passed. $UNRELIABLE"
+}
+
+@test "ci re-run: CI that fails twice is re-run once, and the train is reverted (#110)" {
+  ci_waits
+  echo 'ci_run 10 completed failure 2' >"$HOME/on-rerun"
+  assemble
+  depart
+  assert_failure 1
+  assert_equal "$(reruns)" 1
+  assert_equal "$(state | jq -r .status)" reverted
+  [[ "$(state | jq -r .failure)" == "deploy failed: the deploy.yml run failure" ]] || fail "$(state | jq -r .failure)"
+  assert_equal "$(report_reruns)" "$(first_failed) The failed jobs were re-run once and failed again: test. $UNRELIABLE"
+}
+
+@test "ci re-run: a deploy that fails itself is never re-run (#110)" {
+  ci_waits
+  ci_is SUCCESS
+  touch "$HOME/deploy-fails"
+  assemble
+  depart
+  assert_failure 1
+  assert_equal "$(reruns)" 0
+  assert_equal "$(state | jq -r .status)" reverted
+  assert_equal "$(report_reruns)" ""
+}
+
+@test "ci re-run: off by default, CI on the merge commit isn't even looked at (#110)" {
+  ci_waits 'del(.deploy.rerun_failed_ci)'
+  assemble
+  depart
+  assert_failure 1
+  assert_equal "$(reruns)" 0
+  [ ! -f "$HOME/checks/asked" ] || false
+}
+
+@test "ci re-run: waits until the run with the failed job has finished (#110)" {
+  ci_waits
+  ci_run 10 in_progress "" 1
+  echo '[ "$(cat "$HOME/slept")" -lt 300 ] || [ -f "$HOME/reruns" ] || ci_run 10 completed failure 1' >"$HOME/ciruns/hook"
+  echo 'cp "$HOME/slept" "$HOME/rerun-at"; ci_is SUCCESS; ci_run 10 completed success 2' >"$HOME/on-rerun"
+  assemble
+  depart
+  assert_success
+  assert_equal "$(reruns)" 1
+  [ "$(cat "$HOME/rerun-at")" -ge 300 ] || false
+}
+
+@test "ci re-run: a refused re-run is tried 3 times, and the deploy still decides (#110)" {
+  ci_waits
+  echo 'exit 1' >"$HOME/on-rerun"
+  assemble
+  depart
+  assert_failure 1
+  assert_equal "$(reruns)" 3
+  assert_equal "$(state | jq -r .status)" reverted
+  assert_equal "$(report_reruns)" "$(first_failed) GitHub refused to re-run the failed jobs. $UNRELIABLE"
+}
+
+@test "ci re-run: a run that was re-run by hand is left alone (#110)" {
+  ci_waits
+  ci_run 10 completed failure 2
+  assemble
+  depart
+  assert_failure 1
+  assert_equal "$(reruns)" 0
+}
+
+@test "ci re-run: never a run of the on-merge deploy workflow (#110)" {
+  ci_waits
+  ci_run 10 completed failure 1 .github/workflows/deploy.yml@refs/heads/main
+  assemble
+  depart
+  assert_failure 1
+  grep -q 'actions/runs/10$' "$MOCK_GH_LOG" # it was looked at
+  assert_equal "$(reruns)" 0
+}
+
+@test "ci re-run: never a run of the rollback's workflow (#110)" {
+  ci_waits '.deploy.rollback = [.deploy.command[0], "{sha}", "roll.yml"]'
+  ci_run 10 completed failure 1 .github/workflows/roll.yml
+  assemble
+  depart
+  assert_failure 1
+  grep -q 'actions/runs/10$' "$MOCK_GH_LOG"
+  assert_equal "$(reruns)" 0
+}
+
+@test "ci re-run: only for a required check that ran and failed (#110)" {
+  ci_waits
+  echo '[{"name": "test", "r": "CANCELLED", "run": 10}, {"name": "extra", "r": "FAILURE", "run": 10}]' >"$HOME/checks/default"
+  assemble
+  depart
+  assert_failure 1
+  assert_equal "$(reruns)" 0
+}
+
+@test "ci re-run: a depart that was cut off doesn't re-run again (#110)" {
+  ci_waits
+  echo 'ci_run 10 in_progress "" 2; touch "$HOME/cut"' >"$HOME/on-rerun"
+  # Cut off at the poll after the re-run.
+  cat >"$HOME/on-poll" <<'EOF'
+[ -f "$HOME/cut" ] || exit 0
+rm "$HOME/cut"
+kill -9 "$(cat "$HOME/depart-pid")"
+EOF
+  assemble
+  run bash -c 'echo $$ >"$HOME/depart-pid"; exec "$1" train depart o/app' _ "$HOPPER"
+  assert_failure
+  assert_equal "$(reruns)" 1
+  assert_equal "$(state | jq -c '[.status, .ci_reruns[0].started]')" '["open",true]'
+  ci_is SUCCESS
+  ci_run 10 completed success 2
+  depart
+  assert_success
+  assert_equal "$(reruns)" 1
+}
+
+@test "ci re-run: CI of a revert that is deployed is re-run too (#110)" {
+  ci_waits '.deploy.command = ["bin/never"]'
+  cat >"$HOME/on-rerun" <<'EOF'
+if [ -f "$HOME/ciruns/20" ]; then ci_is SUCCESS 20; ci_run 20 completed success 2; else ci_run 10 completed failure 2; fi
+EOF
+  # The revert's commit has a run of its own.
+  echo '[ ! -f "$HOME/prs/901.merged" ] || [ -f "$HOME/ciruns/20" ] || { ci_is FAILURE 20; ci_run 20 completed failure 1; }' >"$HOME/on-poll"
+  assemble
+  depart
+  assert_failure 1
+  assert_equal "$(cut -d' ' -f3 "$HOME/reruns" | paste -sd, -)" 10,20
+  assert_equal "$(state | jq -r .status)" reverted
+  local line
+  line="$(report_reruns | sed -n 2p)"
+  [[ "$line" == *"/runs/20/attempts/1). The failed jobs were re-run once and passed." ]] || fail "$line"
+}
+
+@test "ci re-run: a later run of the same workflow isn't re-run either (#110)" {
+  ci_waits
+  echo 'ci_run 10 completed failure 2; ci_is FAILURE 11; ci_run 11 completed failure 1' >"$HOME/on-rerun"
+  assemble
+  depart
+  assert_failure 1
+  assert_equal "$(reruns)" 1
+  assert_equal "$(report_reruns)" "$(first_failed) The failed jobs were re-run once and failed again. $UNRELIABLE"
+}
+
+@test "ci re-run: old answers after a re-run don't start another (#110)" {
+  ci_waits
+  assemble
+  depart # run 10 stays at attempt 1
+  assert_failure 1
+  assert_equal "$(reruns)" 1
+  assert_equal "$(report_reruns)" "$(first_failed) The failed jobs were re-run once, and hadn't finished when the deploy ended. $UNRELIABLE"
+}
+
+@test "ci re-run: not for a deploy that finished CI starts (#110)" {
+  ci_waits
+  echo workflow_run >"$HOME/deploy-event"
+  assemble
+  depart
+  assert_failure 1
+  assert_equal "$(reruns)" 0
+}
+
+@test "ci re-run: not for a deploy that finished CI can start as well (#110)" {
+  ci_waits
+  # One run waits for CI, and CI that finished started another.
+  cat >"$MOCK_GH_DIR/run-list.sh" <<'EOF'
+echo '[{"databaseId": 1, "status": "in_progress", "conclusion": null, "event": "push"},
+  {"databaseId": 2, "status": "completed", "conclusion": "skipped", "event": "workflow_run"}]'
+EOF
+  assemble
+  depart
+  assert_failure 1
+  [[ "$(state | jq -r .failure)" == *"didn't finish within 30 minutes" ]] || fail "$(state | jq -r .failure)"
+  assert_equal "$(reruns)" 0
+}
+
+@test "ci re-run: not while there is no deploy run yet (#110)" {
+  ci_waits
+  echo "echo '[]'" >"$MOCK_GH_DIR/run-list.sh"
+  assemble
+  depart
+  assert_failure 1
+  [[ "$(state | jq -r .failure)" == *"no deploy.yml run started for"* ]] || fail "$(state | jq -r .failure)"
+  assert_equal "$(reruns)" 0
+}
+
+@test "ci re-run: the report has the second failure, though the deploy failed first (#110)" {
+  ci_waits
+  echo 'ci_run 10 in_progress "" 2' >"$HOME/on-rerun"
+  echo '[ ! -f "$HOME/reruns" ] || { ci_run 10 completed failure 2; touch "$HOME/deploy-fails"; }' >"$HOME/on-poll"
+  assemble
+  depart
+  assert_failure 1
+  [[ "$(report_reruns)" == *"re-run once and failed again: test."* ]] || fail "$(report_reruns)"
+}
+
+@test "ci re-run: a re-run whose answer got lost counts (#110)" {
+  ci_waits
+  echo 'ci_run 10 in_progress "" 2; exit 1' >"$HOME/on-rerun"
+  assemble
+  depart
+  assert_failure 1
+  assert_equal "$(reruns)" 1
+  [[ "$(report_reruns)" == *"re-run once, and hadn't finished when the deploy ended."* ]] || fail "$(report_reruns)"
+}
+
+@test "ci re-run: without a record there is no re-run, and the wait goes on (#110)" {
+  [ "$(id -u)" != 0 ] || skip "root can write anywhere"
+  ci_waits
+  local d
+  assemble
+  d="$STATE/o/app/runs/$(train_id)"
+  # No writing from the look at the run until CI is green.
+  echo "[ -f \"\$HOME/seen\" ] || { touch \"\$HOME/seen\"; chmod a-w '$d'; }" >"$HOME/ciruns/hook"
+  echo "[ ! -f \"\$HOME/seen\" ] || { chmod u+w '$d'; ci_is SUCCESS; }" >"$HOME/on-poll"
+  depart
+  assert_success
+  [ -f "$HOME/seen" ] || false
+  assert_equal "$(reruns)" 0
 }

@@ -4,6 +4,10 @@
 
 ### Added
 
+- `deploy.rerun_failed_ci` (#110), off by default: when required CI fails on the merge commit while the
+  `deploy.on_merge` workflow waits for it, `hopper train depart` re-runs the failed jobs once. One
+  unreliable test no longer has to revert a whole train, and the train's report names it under `CI
+  re-runs`. A second failure, a failed deploy or a failed verification still reverts as before.
 - A car that a repo's exclusions keep off every train is parked for the owner, instead of staying
   In review unnoticed (#32): `hopper train assemble` sets its item to Needs you once, with a `Train
   exclusion:` comment and a `parked` event, when no work is left for its lane. `train next` says
