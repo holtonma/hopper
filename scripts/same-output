@@ -1,0 +1,223 @@
+#!/bin/bash
+# Run hopper commands with an old and a new version on the same inputs, and compare everything
+# they did: output, exit codes, what was sent to gh, and the files they left. It is the check
+# before a shell command is deleted in the move to Go (#56), and goes with the last of them.
+#
+#   scripts/same-output [--old DIR|REF] [--new DIR] [CASES...]
+#
+# The old version is the commit where this branch left origin/main, unless --old names another;
+# the new one is this checkout. CASES are files such as test/same-output/events.sh (default: all).
+#
+# A case file says COMMAND=<the command it is about>, and has functions called case_*. Each runs
+# once with the old version and once with the new one, in the same empty folders, with the boards
+# and the mock gh of test/helpers.bash. In a case:
+#
+#   hopper_run ARGS...                      run hopper; its output and exit code are compared
+#   differs CHANNEL OLD NEW REASON          the last hopper_run is meant to differ: CHANNEL is
+#                                           stdout, stderr or code, and OLD and NEW are its whole
+#                                           text; a last line end is added to a text without one
+#   differs_like CHANNEL PATTERN NEW REASON the same, with a shell pattern for the old one
+#
+# A differs counts only while the old version hasn't moved COMMAND to Go yet. Once it has, the
+# two must be equal. $HOPPER_IMPL is shell for the old version and go for the new one.
+set -u
+
+die() {
+  printf 'same-output: %s\n' "$*" >&2
+  exit 2
+}
+
+# ---- Inside one case ---------------------------------------------------------------------
+
+# shellcheck disable=SC2329 # the case calls these
+if [ "${1:-}" = --run-case ]; then
+  load() { :; } # helpers.bash loads bats' own libraries, which a case doesn't need
+  # shellcheck source=../test/helpers.bash
+  . "$SAME_ROOT/test/helpers.bash"
+  HOPPER="$SAME_HOPPER"
+  CALL=0
+  hopper_run() {
+    CALL=$((CALL + 1))
+    printf 'hopper %s\n' "$*" >"$SAME_OUT/$CALL.call"
+    "$HOPPER" "$@" </dev/null >"$SAME_OUT/$CALL.stdout" 2>"$SAME_OUT/$CALL.stderr"
+    printf '%s\n' "$?" >"$SAME_OUT/$CALL.code"
+  }
+  expected() { # KIND CHANNEL OLD NEW REASON
+    case "$2" in stdout | stderr | code) ;; *) die "differs takes stdout, stderr or code, not: $2" ;; esac
+    printf '%s' "$1" >"$SAME_OUT/$CALL.$2.differs"
+    printf '%s' "$3" >"$SAME_OUT/$CALL.$2.old"
+    printf '%s' "$4" >"$SAME_OUT/$CALL.$2.new"
+    printf '%s' "$5" >"$SAME_OUT/$CALL.$2.reason"
+  }
+  differs() { expected exact "$@"; }
+  differs_like() { expected like "$@"; }
+  # shellcheck source=/dev/null
+  . "$2"
+  "$3"
+  : >"$SAME_OUT/done"
+  exit 0
+fi
+
+# ---- The two versions --------------------------------------------------------------------
+
+root="$(cd "$(dirname "$0")/.." && pwd -P)" || exit 2
+old=""
+new="$root"
+files=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --old | --new)
+      [ $# -ge 2 ] || die "$1 needs a value."
+      if [ "$1" = --old ]; then old="$2"; else new="$2"; fi
+      shift 2
+      ;;
+    -*) die "unknown option: $1 (see the top of scripts/same-output)" ;;
+    *)
+      files+=("$1")
+      shift
+      ;;
+  esac
+done
+[ ${#files[@]} -gt 0 ] || files=("$root"/test/same-output/*.sh)
+
+work="$(mktemp -d "${TMPDIR:-/tmp}/hopper-same.XXXXXX")" || die "can't make a temp folder."
+work="$(cd "$work" && pwd -P)" || exit 2
+trap 'chmod -R u+rwX "$work" 2>/dev/null; rm -rf "$work"' EXIT
+
+if [ ! -d "$old" ]; then
+  [ -n "$old" ] || old="$(git -C "$root" merge-base HEAD origin/main)" ||
+    die "can't tell where this branch left origin/main; run git fetch origin, or name a version with --old."
+  mkdir "$work/old"
+  git -C "$root" archive "$old" | tar -x -C "$work/old" || die "can't unpack $old; is it a commit of this repo?"
+  printf 'same-output: old is %s\n' "$(git -C "$root" rev-parse --short "$old")"
+  old="$work/old"
+fi
+old="$(cd "$old" && pwd -P)" || die "--old needs a folder that exists."
+new="$(cd "$new" && pwd -P)" || die "--new needs a folder that exists."
+
+# Built now, with the real HOME and Go's cache: a build says so on stderr, which would differ.
+for tree in "$old" "$new"; do
+  [ -x "$tree/bin/hopper" ] || die "$tree has no bin/hopper."
+  [ -d "$tree/cli" ] || continue
+  # shellcheck disable=SC2016 # for the inner shell to expand
+  HOPPER_HOME="$tree" /bin/bash -c '. "$HOPPER_HOME/lib/hopper/go.sh" && cli_ready' ||
+    die "couldn't build $tree/cli (above), so there is nothing to compare."
+done
+
+# 0 when the old version already runs COMMAND in Go.
+moved() { # COMMAND
+  [ -f "$old/lib/hopper/go.sh" ] || return 1
+  # shellcheck disable=SC2016 # for the inner shell to expand
+  /bin/bash -c '. "$1" && go_command "$2"' _ "$old/lib/hopper/go.sh" "$1"
+}
+
+# ---- Running and comparing ---------------------------------------------------------------
+
+# Run one case with one version, in folders that are the same for both, and keep all it left in
+# $work/KEEP. The environment is made from nothing, so no case can reach the real hopper's state.
+run_case() { # KEEP IMPL TREE FILE CASE
+  local run="$work/run" status=0 v
+  local env=(PATH="$root/test/fixtures/bin:$PATH" HOME="$run/user" XDG_STATE_HOME="$run/user/state"
+    XDG_CONFIG_HOME="$run/user/.config" TMPDIR="$run/tmp" BATS_TEST_TMPDIR="$run/tmp"
+    HOPPER_IMPL="$2" SAME_ROOT="$root" SAME_HOPPER="$3/bin/hopper" SAME_OUT="$run/out")
+  for v in LANG LC_ALL LC_CTYPE; do [ -z "${!v:-}" ] || env+=("$v=${!v}"); done
+  mkdir "$run" "$run/user" "$run/tmp" "$run/out" || exit 2
+  (cd "$run/user" && exec env -i "${env[@]}" /bin/bash "$root/scripts/same-output" --run-case "$4" "$5") \
+    >"$work/log" 2>&1 || status=$?
+  if [ "$status" -ne 0 ] || [ ! -e "$run/out/done" ]; then
+    cat "$work/log" >&2
+    die "$5 in $4 broke off with the $2 version (above); fix the case."
+  fi
+  chmod -R u+rwX "$run"
+  # Only the time differs between two good runs.
+  find "$run" -type f | while IFS= read -r f; do
+    LC_ALL=C sed -E 's/20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z/TIME/g' "$f" >"$work/plain" &&
+      cat "$work/plain" >"$f"
+  done
+  mv "$run" "$work/$1"
+}
+
+bad=0
+wrong() { # WHERE TEXT
+  printf 'DIFFERENT  %s: %s\n' "$1" "$2"
+  bad=$((bad + 1))
+}
+
+# The whole of FILE is the text, to the byte, or matches it as a pattern.
+holds() { # KIND FILE TEXT-FILE
+  local got want
+  if [ "$1" = like ]; then
+    got="$(cat "$2")"
+    want="$(cat "$3")"
+    # shellcheck disable=SC2053 # a pattern
+    [[ "$got" == $want ]]
+    return
+  fi
+  { cat "$3" && if [ -s "$3" ] && [ -n "$(tail -c 1 "$3")" ]; then echo; fi; } | cmp -s - "$2"
+}
+
+compare() { # WHERE MOVED
+  local a="$work/a" b="$work/b" call n channel x where kind
+  for call in "$a"/out/*.call; do
+    [ -e "$call" ] || die "$1 runs no hopper command."
+    n="${call##*/}"
+    n="${n%.call}"
+    for channel in stdout stderr code; do
+      x="$n.$channel"
+      where="$1, $(cat "$call"), $channel"
+      if [ "$2" = false ] && [ -e "$a/out/$x.differs" ]; then
+        kind="$(cat "$a/out/$x.differs")"
+        if cmp -s "$a/out/$x" "$b/out/$x"; then
+          wrong "$where" "is the same in both, but the case says it differs: $(cat "$a/out/$x.reason")"
+        elif ! holds "$kind" "$a/out/$x" "$a/out/$x.old"; then
+          wrong "$where" "the old version gave something else than the case says:"
+          cat "$a/out/$x"
+        elif ! holds exact "$b/out/$x" "$b/out/$x.new"; then
+          wrong "$where" "the new version gave something else than the case says:"
+          cat "$b/out/$x"
+        else
+          printf 'expected   %s: %s\n' "$where" "$(cat "$a/out/$x.reason")"
+          listed=$((listed + 1))
+        fi
+      elif ! cmp -s "$a/out/$x" "$b/out/$x"; then
+        wrong "$where" "old (-) and new (+):"
+        diff -u "$a/out/$x" "$b/out/$x" | tail -n +3
+      fi
+    done
+    calls=$((calls + 1))
+  done
+  rm -rf "$a/out" "$b/out"
+  # What is left: the mock gh's log, and every file under HOME.
+  if ! diff -r "$a" "$b" >"$work/diff"; then
+    wrong "$1" "the files or the calls to gh differ, old (<) and new (>):"
+    cat "$work/diff"
+  fi
+}
+
+cases=0
+calls=0
+listed=0
+for file in "${files[@]}"; do
+  [ -f "$file" ] || die "there is no case file $file."
+  file="$(cd "$(dirname "$file")" && pwd -P)/${file##*/}"
+  # shellcheck disable=SC2016 # for the inner shell to expand
+  about="$(/bin/bash -c '. "$1" && printf "%s" "$COMMAND"' _ "$file")" && [ -n "$about" ] ||
+    die "$file doesn't say COMMAND=, the command it is about."
+  # shellcheck disable=SC2016 # for the inner shell to expand
+  names="$(/bin/bash -c '. "$1" && compgen -A function case_' _ "$file")" || die "$file has no case_ functions."
+  was=false
+  if moved "$about"; then was=true; fi
+  for name in $names; do
+    run_case a shell "$old" "$file" "$name"
+    run_case b go "$new" "$file" "$name"
+    if [ "$(cd "$work/a/out" && printf '%s\n' *)" != "$(cd "$work/b/out" && printf '%s\n' *)" ]; then
+      wrong "$name" "the two versions took different ways through the case."
+    fi
+    compare "$name" "$was"
+    rm -rf "$work/a" "$work/b"
+    cases=$((cases + 1))
+  done
+done
+
+printf 'same-output: %s cases, %s commands, %s expected differences, %s other differences\n' "$cases" "$calls" "$listed" "$bad"
+[ "$bad" -eq 0 ]

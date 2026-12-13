@@ -59,13 +59,14 @@ stops with "go.mod requires go >= 1.27.5": unset it, or install Go 1.27.5 or new
 ## Checks
 
 `make test-map`, from the repo root, runs `scripts/go-checks`. `make check` and the `go` CI
-job run it too. In order, stopping at the first failure:
+job run it too. For this module and then `cli/`, in order, stopping at the first failure:
 
 1. `gofmt -l`: no file needs formatting.
 2. `go vet ./...`
 3. `go test -race ./...`, which includes a test that `go.mod` has no dependencies.
-4. `staticcheck ./...`
-5. `govulncheck ./...`: no known security hole in the code or the standard library it uses.
+4. Every package but `package main` has at least 90% of its statements run by the tests.
+5. `staticcheck ./...`
+6. `govulncheck ./...`: no known security hole in the code or the standard library it uses.
 
 `scripts/go-checks` pins the versions of staticcheck and govulncheck and builds them into
 `.deps/go/`, so they're never dependencies of this module.
@@ -76,4 +77,4 @@ never skips one.
 
 govulncheck reads the current list of known holes on every run. When a new one in the
 standard library affects this code, the `go` jobs fail for every pull request, and release
-trains wait, until the fix: raise the version in `go.mod` to the release that closes it.
+trains wait, until the fix: raise the version in both `go.mod` files to the release that closes it.
