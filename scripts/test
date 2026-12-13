@@ -27,6 +27,20 @@ dir="$1"
 shift
 flags=("$@")
 
+# hopper's Go program, once, with the real HOME and Go's cache there: each test has an empty HOME.
+# GitHub's macOS machines have Go, but not on PATH.
+if [ -f "$root/cli/go.mod" ]; then
+  if ! command -v go >/dev/null 2>&1; then
+    for found in "${RUNNER_TOOL_CACHE:-/nowhere}"/go/*/*/bin; do
+      [ ! -x "$found/go" ] || PATH="$found:$PATH" # the newest comes last, so first on PATH
+    done
+    export PATH
+  fi
+  # shellcheck source=../lib/hopper/go.sh
+  (HOPPER_HOME="$root" && . "$root/lib/hopper/go.sh" && cli_ready) ||
+    die "the tests need hopper's Go program (see above)."
+fi
+
 if [ -n "${JOBS:-}" ]; then
   case "$JOBS" in
     *[!0-9]* | 0* | ?????*) die "JOBS takes a whole number from 1 to 9999, not: $JOBS" ;;

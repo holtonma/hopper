@@ -11,8 +11,10 @@ load "$REPO_ROOT/.deps/bats-assert/load"
 # shellcheck disable=SC2034 # used by the test files
 HOPPER="$REPO_ROOT/bin/hopper"
 
-# A private, empty HOME for this test.
+# A private, empty HOME for this test. hopper's Go program is built before that, when scripts/test
+# hasn't done it: in an empty HOME, Go would compile everything again.
 use_temp_home() {
+  (HOPPER_HOME="$REPO_ROOT" && . "$REPO_ROOT/lib/hopper/go.sh" && cli_ready) || return 1
   export HOME="$BATS_TEST_TMPDIR/home"
   export XDG_CONFIG_HOME="$HOME/.config"
   unset CLAUDE_CONFIG_DIR HOPPER_OWNER HOPPER_PROJECT
