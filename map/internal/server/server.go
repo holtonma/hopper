@@ -1,5 +1,6 @@
-// Package server answers the map's pages and data on localhost. Everything it serves is
-// read-only, and may hold the titles of private issues: see secure.
+// Package server answers the map's pages and data, on this machine or, with NewLAN, on the local
+// network. Everything it serves is read-only, and may hold the titles of private issues: see
+// onlyHere and onlyInvited.
 package server
 
 import (
@@ -8,9 +9,11 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 
+	"github.com/holtonma/hopper/map/internal/door"
 	"github.com/holtonma/hopper/map/internal/hopper"
 )
 
@@ -30,6 +33,25 @@ type Log interface {
 
 // New returns the map's handler, for a server on the given port of this machine.
 func New(port int, files fs.FS, snapshots Snapshots, log Log, live Follower) http.Handler {
+	anyone := guard{still: func(*http.Request) bool { return true }}
+	return headers(onlyHere(port, routes(files, snapshots, log, live, anyone)))
+}
+
+// NewLAN returns the map's handler for a server on the given port that other devices reach. It
+// answers only those that came in by the private link.
+func NewLAN(port int, d *door.Door, files fs.FS, snapshots Snapshots, log Log, live Follower) http.Handler {
+	invited := guard{still: d.Cookie, refuse: unauthorized(port)}
+	return headers(onlyInvited(d, invited, routes(files, snapshots, log, live, invited)))
+}
+
+// guard says whether a request may still be answered, and answers one that may not. A route that
+// takes its time asks again before it sends anything, since the token can be replaced meanwhile.
+type guard struct {
+	still  func(*http.Request) bool
+	refuse http.HandlerFunc
+}
+
+func routes(files fs.FS, snapshots Snapshots, log Log, live Follower, g guard) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", file(files, "index.html", "text/html; charset=utf-8"))
 	mux.HandleFunc("GET /map.css", file(files, "map.css", "text/css; charset=utf-8"))
@@ -38,6 +60,10 @@ func New(port int, files fs.FS, snapshots Snapshots, log Log, live Follower) htt
 	mux.HandleFunc("GET /map.js", file(files, "map.js", "text/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /snapshot.json", func(w http.ResponseWriter, r *http.Request) {
 		data, err := snapshots.Get(r.Context())
+		if !g.still(r) {
+			g.refuse(w, r)
+			return
+		}
 		if err != nil {
 			fail(w, http.StatusBadGateway, err.Error())
 			return
@@ -51,6 +77,10 @@ func New(port int, files fs.FS, snapshots Snapshots, log Log, live Follower) htt
 			return
 		}
 		got, err := events(r.Context(), log, since)
+		if !g.still(r) {
+			g.refuse(w, r)
+			return
+		}
 		if err != nil {
 			fail(w, http.StatusBadGateway, err.Error())
 			return
@@ -62,17 +92,13 @@ func New(port int, files fs.FS, snapshots Snapshots, log Log, live Follower) htt
 		}
 		write(w, http.StatusOK, data)
 	})
-	mux.HandleFunc("GET /events", stream(live))
-	return secure(port, mux)
+	mux.HandleFunc("GET /events", stream(live, g.still))
+	return mux
 }
 
-// secure guards every route. The Host check stops a web page whose own name was pointed at
-// 127.0.0.1 from reading the map through the browser (DNS rebinding). The headers keep the
-// page from loading or sending anything elsewhere, and other sites from framing it.
-func secure(port int, next http.Handler) http.Handler {
-	hosts := []string{
-		fmt.Sprintf("127.0.0.1:%d", port), fmt.Sprintf("localhost:%d", port), fmt.Sprintf("[::1]:%d", port),
-	}
+// headers go on every answer. They keep the page from loading or sending anything elsewhere, and
+// other sites from framing it.
+func headers(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Content-Security-Policy", "default-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
@@ -80,12 +106,72 @@ func secure(port int, next http.Handler) http.Handler {
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Cross-Origin-Resource-Policy", "same-origin")
 		h.Set("Cache-Control", "no-store")
+		next.ServeHTTP(w, r)
+	})
+}
+
+// onlyHere guards every route on this machine. The Host check stops a web page whose own name was
+// pointed at 127.0.0.1 from reading the map through the browser (DNS rebinding).
+func onlyHere(port int, next http.Handler) http.Handler {
+	hosts := []string{
+		fmt.Sprintf("127.0.0.1:%d", port), fmt.Sprintf("localhost:%d", port), fmt.Sprintf("[::1]:%d", port),
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !slices.Contains(hosts, r.Host) {
 			fail(w, http.StatusForbidden, fmt.Sprintf("open the map at http://%s/", hosts[0]))
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// onlyInvited guards every route on the local network, unknown ones too. The private link, /?t=...,
+// swaps its token for a cookie and leaves the address bar; everything else needs the cookie. A
+// web page whose name was pointed at this machine has no cookie, so there is no Host check.
+func onlyInvited(d *door.Door, g guard, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" && r.Method == http.MethodGet {
+			// URL.Query would drop what it can't decode, and with it a bad token.
+			query, err := url.ParseQuery(r.URL.RawQuery)
+			given, has := query["t"]
+			if err != nil || has && (len(given) != 1 || !d.Link(given[0])) {
+				g.refuse(w, r)
+				return
+			}
+			if has {
+				http.SetCookie(w, door.NewCookie(given[0]))
+				w.Header().Set("Location", "/")
+				w.WriteHeader(http.StatusSeeOther)
+				return
+			}
+		}
+		if !g.still(r) {
+			g.refuse(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// unauthorized answers with one fixed page, which repeats nothing of the request. Its link is for
+// someone who followed the private link from another website: browsers hold the new cookie back
+// then, until a click on a page of the map itself.
+func unauthorized(port int) http.HandlerFunc {
+	page := fmt.Appendf(nil, `<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>hopper map</title>
+<h1>This map is private</h1>
+<p>Open it with its private link. On the computer that runs the map, this prints it: <code>hopper map --link --port %d</code></p>
+<p>Did you just open that link? <a href="/">Go to the map</a>.</p>
+</html>
+`, port)
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		send(w, http.StatusUnauthorized, page)
+	}
 }
 
 func file(files fs.FS, name, contentType string) http.HandlerFunc {

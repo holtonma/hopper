@@ -4,6 +4,10 @@
 
 ### Added
 
+- `hopper map --lan` opens the map to your phone or another laptop on the network, read-only and behind a
+  private link (#40). `hopper map --link` prints the link again, and `hopper map --new-token` replaces it
+  and shuts out every device that used the old one. It is plain HTTP, for a network you trust. Without
+  `--lan`, the map is on this machine only, as before.
 - The move from shell to Go starts (#92, part of #56): `hopper events` and the writing of the
   events log are now in a Go program in `cli/`. hopper builds it on first use and again after an
   update, into the checkout's own `.build/`, so an update is still a `git pull`. **Go is now needed
