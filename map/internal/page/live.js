@@ -186,24 +186,26 @@ function refresher({ read, now, later }) {
 }
 
 // What the page shows: the last snapshot, and what events changed since. `asked` is called when a
-// snapshot is asked for, and `got` with its repos: it returns what to draw, or null when the page
+// snapshot is asked for, and `got` with the snapshot: it returns what to draw, or null when the page
 // already shows that. `moved` returns the repos after these events.
 function pageRepos() {
   let drawn = ''; // the last snapshot drawn, as JSON; empty when an event changed the page since
+  let made = null; // when the last snapshot was made
   let late = []; // events that came after the snapshot under way was asked for, so it may not know them
   return {
     asked() {
       late = [];
     },
     got(snapshot, day) {
-      const repos = late.reduce(applyEvent, snapshot);
+      made = snapshot.generated_at;
+      const repos = late.filter((event) => isNews(event, made)).reduce(applyEvent, snapshot.repos);
       const now = day + JSON.stringify(repos);
       if (now === drawn) return null;
       drawn = now;
       return repos;
     },
     moved(repos, events, now) {
-      const recent = events.filter((event) => isRecent(event, now));
+      const recent = events.filter((event) => isRecent(event, now) && isNews(event, made));
       late.push(...recent);
       const after = recent.reduce(applyEvent, repos);
       if (after !== repos) drawn = '';

@@ -17,7 +17,7 @@ import (
 
 const address = "https://app.example.com/version"
 
-const printed = `{"v": 1, "generated_at": "2026-12-12T12:00:00Z", "later": {"n": 12345678901234567890},
+const printed = `{"v": 2, "generated_at": "2026-12-12T12:00:00Z", "later": {"n": 12345678901234567890},
   "repos": [
     {"repo": "o/app", "lanes": [{"lane": 1}], "destination": {"host": "app.example.com", "version_url": "` + address + `", "commit": null, "extra": true}},
     {"repo": "o/two", "destination": {"host": null, "version_url": "https://down.example.com/v", "commit": null}},
@@ -97,10 +97,10 @@ func TestNoSnapshotYet(t *testing.T) {
 	tests := []struct{ name, text, want string }{
 		{"not JSON", "hello", "can't read"},
 		{"no version", `{"repos": []}`, "can't read"},
-		{"another version", `{"v": 2, "repos": []}`, "format 2"},
-		{"no repos", `{"v": 1}`, "can't read"},
-		{"a bad destination", `{"v": 1, "repos": [{"destination": 3}]}`, "can't read"},
-		{"a bad address", `{"v": 1, "repos": [{"destination": {"version_url": 3}}]}`, "can't read"},
+		{"another version", `{"v": 1, "repos": []}`, "format 1"},
+		{"no repos", `{"v": 2}`, "can't read"},
+		{"a bad destination", `{"v": 2, "repos": [{"destination": 3}]}`, "can't read"},
+		{"a bad address", `{"v": 2, "repos": [{"destination": {"version_url": 3}}]}`, "can't read"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -195,7 +195,7 @@ func TestAfterAChangeGetWaitsForANewerSnapshot(t *testing.T) {
 			reads++
 			n := reads
 			time.Sleep(10 * time.Second)
-			return fmt.Appendf(nil, `{"v": 1, "n": %d, "repos": []}`, n), nil
+			return fmt.Appendf(nil, `{"v": 2, "n": %d, "repos": []}`, n), nil
 		}, noCommits)
 		began := time.Now()
 		get := func(name string, wantN float64, wantAfter time.Duration) func() {
