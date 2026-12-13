@@ -32,7 +32,7 @@ func startsProcesses(name, src string) (problems []string, calls int, err error)
 		allowed["syscall"] = []string{"SysProcAttr", "Kill", "SIGKILL"}
 	}
 	if strings.HasPrefix(name, "internal/door/") {
-		allowed["syscall"] = []string{"Stat_t"} // who owns the token file
+		allowed["syscall"] = []string{"Stat_t", "O_NONBLOCK"} // who owns the token file, and opening it
 	}
 	if name == "main.go" {
 		allowed["syscall"] = []string{"SIGTERM", "SIGHUP", "EADDRINUSE"}
@@ -65,7 +65,30 @@ func startsProcesses(name, src string) (problems []string, calls int, err error)
 			problems = append(problems, "an import of os/exec")
 		}
 	}
+	// is says whether an expression is a name of a package, like os.O_RDONLY.
+	is := func(e ast.Expr, imported, name string) bool {
+		sel, ok := e.(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != name {
+			return false
+		}
+		x, ok := sel.X.(*ast.Ident)
+		return ok && local[x.Name] == imported
+	}
+	// onlyReads is true for os.OpenFile(..., os.O_RDONLY|syscall.O_NONBLOCK, 0), to the letter.
+	onlyReads := func(call *ast.CallExpr) bool {
+		if !is(call.Fun, "os", "OpenFile") || len(call.Args) != 3 {
+			return false
+		}
+		how, ok := call.Args[1].(*ast.BinaryExpr)
+		mode, literal := call.Args[2].(*ast.BasicLit)
+		return ok && how.Op == token.OR && is(how.X, "os", "O_RDONLY") && is(how.Y, "syscall", "O_NONBLOCK") &&
+			literal && mode.Value == "0"
+	}
+	var reads ast.Expr // the os.OpenFile of the last such call in the door, which is let through
 	ast.Inspect(file, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok && strings.HasPrefix(name, "internal/door/") && onlyReads(call) {
+			reads = call.Fun // visited next; the arguments are looked at as everywhere
+		}
 		sel, ok := n.(*ast.SelectorExpr)
 		if !ok {
 			return true
@@ -79,7 +102,7 @@ func startsProcesses(name, src string) (problems []string, calls int, err error)
 		if names, checked := allowed[imported]; checked && !slices.Contains(names, sel.Sel.Name) {
 			problems = append(problems, used)
 		}
-		if used == "os.StartProcess" || (imported == "os" && slices.Contains(writes, sel.Sel.Name)) {
+		if used == "os.StartProcess" || (imported == "os" && slices.Contains(writes, sel.Sel.Name) && sel != reads) {
 			problems = append(problems, used)
 		}
 		if used == "os/exec.CommandContext" {
@@ -121,7 +144,8 @@ func TestOnlyTheRunnerStartsProcesses(t *testing.T) {
 }
 
 func TestStartsProcesses(t *testing.T) {
-	const in, out = "internal/hopper/x.go", "internal/server/x.go"
+	const in, out, door = "internal/hopper/x.go", "internal/server/x.go", "internal/door/x.go"
+	const both = `("os"; "syscall")`
 	tests := []struct{ name, file, imports, body, want string }{
 		{"nothing", out, `"os"`, `os.Getpid()`, "[]"},
 		{"the runner", in, `"os/exec"`, `exec.CommandContext(nil, "x")`, "[]"},
@@ -141,6 +165,14 @@ func TestStartsProcesses(t *testing.T) {
 		{"a file's owner", "internal/door/x.go", `"syscall"`, `_ = syscall.Stat_t{}`, "[]"},
 		{"a file's owner elsewhere", out, `"syscall"`, `_ = syscall.Stat_t{}`, "[syscall.Stat_t]"},
 		{"the door", "internal/door/x.go", `"syscall"`, `syscall.Unlink("x")`, "[syscall.Unlink]"},
+		{"the door's file", door, both, `os.OpenFile("x", os.O_RDONLY|syscall.O_NONBLOCK, 0)`, "[]"},
+		{"the door's file elsewhere", out, both, `os.OpenFile("x", os.O_RDONLY|syscall.O_NONBLOCK, 0)`, "[os.OpenFile syscall.O_NONBLOCK]"},
+		{"the door writing", door, both, `os.OpenFile("x", os.O_RDWR|syscall.O_NONBLOCK, 0)`, "[os.OpenFile]"},
+		{"the door creating", door, both, `os.OpenFile("x", os.O_RDONLY|syscall.O_NONBLOCK|os.O_CREATE, 0)`, "[os.OpenFile]"},
+		{"the door with a mode", door, both, `os.OpenFile("x", os.O_RDONLY|syscall.O_NONBLOCK, 0o600)`, "[os.OpenFile]"},
+		{"the door with other flags", door, both, `how := os.O_RDONLY | syscall.O_NONBLOCK; os.OpenFile("x", how, 0)`, "[os.OpenFile]"},
+		{"the door by another name", door, both, `f := os.OpenFile; f("x", os.O_RDONLY|syscall.O_NONBLOCK, 0)`, "[os.OpenFile]"},
+		{"inside the door's call", door, both, `os.OpenFile(func() string { os.Remove("x"); return "" }(), os.O_RDONLY|syscall.O_NONBLOCK, 0)`, "[os.Remove]"},
 		{"plugin", out, `"plugin"`, `plugin.Open("x")`, "[an import of plugin]"},
 		{"cgi", in, `"net/http/cgi"`, `_ = cgi.Handler{Path: "x"}`, "[an import of net/http/cgi]"},
 		{"cgo", out, `"C"`, `C.system(nil)`, "[an import of C]"},

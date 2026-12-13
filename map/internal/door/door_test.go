@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 const (
@@ -62,11 +64,57 @@ func TestOpen(t *testing.T) {
 			}
 		})
 	}
-	for name, file := range map[string]string{"missing": filepath.Join(t.TempDir(), "token"), "a folder": t.TempDir()} {
-		if _, err := Open(file); err == nil || !strings.HasSuffix(err.Error(), "run hopper map --new-token") {
-			t.Errorf("%s: error = %v", name, err)
+	missing := filepath.Join(t.TempDir(), "token")
+	for file, want := range map[string]string{missing: "can't read", t.TempDir(): "isn't a regular file", pipe(t): "isn't a regular file"} {
+		var err error
+		soon(t, func() { _, err = Open(file) })
+		if err == nil || !strings.Contains(err.Error(), want) || !strings.HasSuffix(err.Error(), "run hopper map --new-token") {
+			t.Errorf("%s: error = %v, want %q and what to run", file, err, want)
 		}
 	}
+}
+
+// pipe makes a named pipe that nobody writes to: opening it to read waits, unless told not to.
+func pipe(t *testing.T) string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "token")
+	if err := syscall.Mkfifo(file, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+// soon fails the test when do hangs. The time is long, as the machine may be busy.
+func soon(t *testing.T, do func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		do()
+	}()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("it still waits after 30 seconds")
+	}
+}
+
+func TestAPipeInTheTokensPlaceLetsNobodyIn(t *testing.T) {
+	file := tokenFile(t, token, 0o600)
+	d, err := Open(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(pipe(t), file); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)
+	r.AddCookie(NewCookie(token))
+	soon(t, func() {
+		if d.Link(token) || d.Cookie(r) {
+			t.Error("somebody gets in by a pipe")
+		}
+	})
 }
 
 func TestLinkAndCookie(t *testing.T) {

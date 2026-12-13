@@ -16,7 +16,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/holtonma/hopper/map/internal/door"
 )
@@ -201,6 +203,29 @@ func TestLinksArePrintedWhenAsked(t *testing.T) {
 		}
 		if strings.Contains(out.String(), want) != show {
 			t.Errorf("with --show-link %t, the link is printed: %t", show, !show)
+		}
+	}
+}
+
+// Opening a named pipe waits for somebody to write to it, unless told not to.
+func TestAPipeForATokenFileStopsTheStart(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "token")
+	if err := syscall.Mkfifo(file, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"--link", "--lan"} {
+		ended := make(chan error, 1)
+		go func() {
+			ended <- run(t.Context(), []string{"--hopper", "/nope", "--events", filepath.Join(t.TempDir(), "events.jsonl"),
+				"--port", "0", mode, "--token-file", file}, io.Discard)
+		}()
+		select {
+		case err := <-ended:
+			if err == nil || !strings.Contains(err.Error(), "isn't a regular file; run hopper map --new-token") {
+				t.Errorf("%s: error = %v, want what is wrong and what to run", mode, err)
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatalf("%s still waits after 30 seconds", mode)
 		}
 	}
 }

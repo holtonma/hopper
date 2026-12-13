@@ -748,6 +748,62 @@ named() { # OS
   assert_equal "$(ls -A "$(token_file)")" ''
 }
 
+# hopper map --new-token when the name that its pid gives is taken by a file others can read, or by
+# a link to TARGET. exec keeps the pid.
+over_planted() { # [TARGET]
+  # shellcheck disable=SC2016 # for the inner shell to expand
+  run --separate-stderr /bin/bash -c '
+    f="$1.tmp.$$"
+    printf "%s" "$f" >"$2"
+    if [ -n "$4" ]; then ln -s "$4" "$f"; else echo old >"$f" && chmod 644 "$f"; fi
+    exec "$3" map --new-token' planted "$(token_file)" "$HOME/planted" "$COPY/bin/hopper" "${1:-}"
+}
+
+@test "hopper map --new-token isn't led by a temporary file that already exists (#40)" {
+  live
+  mkdir -p "$XDG_STATE_HOME/hopper/map"
+  over_planted
+  assert_success
+  assert_equal "$(mode_of "$(token_file)")" 600
+  [[ "$(cat "$(token_file)")" =~ ^[A-Za-z0-9_-]{43}$ ]] || false
+  assert_equal "$(cat "$(cat "$HOME/planted")")" old
+
+  echo mine >"$HOME/mine"
+  over_planted "$HOME/mine"
+  assert_success
+  assert_equal "$(cat "$HOME/mine")" mine
+  [ ! -L "$(token_file)" ] || false
+  assert_equal "$(mode_of "$(token_file)")" 600
+}
+
+@test "hopper map --new-token sets the mode itself, and replaces a named pipe (#40)" {
+  live
+  mkdir -p "$XDG_STATE_HOME/hopper/map"
+  mkfifo "$(token_file)"
+  # A mktemp whose file others can read.
+  # shellcheck disable=SC2016 # for the fake to expand
+  printf '#!/bin/bash\nf="$(%s "$@")" && chmod 644 "$f" && echo "$f"\n' "$(command -v mktemp)" >"$FAKES/mktemp"
+  chmod +x "$FAKES/mktemp"
+  run --separate-stderr "$COPY/bin/hopper" map --new-token
+  assert_success
+  [ -f "$(token_file)" ] || false
+  assert_equal "$(mode_of "$(token_file)")" 600
+}
+
+@test "hopper map --new-token that can't put the token in place keeps the old one, and leaves nothing (#40)" {
+  live
+  local first
+  "$COPY/bin/hopper" map --new-token
+  first="$(cat "$(token_file)")"
+  printf '#!/bin/bash\nexit 1\n' >"$FAKES/mv"
+  chmod +x "$FAKES/mv"
+  run --separate-stderr "$COPY/bin/hopper" map --new-token
+  assert_failure 1
+  assert_equal "$stderr" "hopper: can't write the token in $XDG_STATE_HOME/hopper/map; check that the folder is yours."
+  assert_equal "$(cat "$(token_file)")" "$first"
+  assert_equal "$(cd "$XDG_STATE_HOME/hopper/map" && printf '%s ' *)" 'token '
+}
+
 @test "hopper map --lan makes the token once, and starts the server without showing the link or a browser (#40)" {
   live
   named Linux

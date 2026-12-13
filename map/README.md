@@ -41,7 +41,8 @@ read-only, and every request needs the private link or the cookie it was swapped
 
 - The token is 32 random bytes in the file `token` beside the built server, for this user only (mode
   600). `hopper map` makes and replaces it; the server only reads it, on every request, and refuses
-  everyone when other users could read it. It compares in constant time, and logs no requests.
+  everyone when other users could read it, or when it isn't a regular file (a named pipe doesn't hold
+  it up). It compares in constant time, and logs no requests.
 - `/?t=TOKEN` sets a cookie (HttpOnly, SameSite=Strict, 90 days) and redirects to `/`, so the
   token leaves the address bar. The cookie is made from the token but can't be turned back into it. Only `/`
   takes a token.
@@ -60,7 +61,8 @@ prints the link at the start.
 
 - It changes nothing. `internal/hopper` is the only package that starts a process, and it can run
   only `hopper map --json --board-max-age 55`, `hopper events --json --since N` and `hopper events
-  --end`. Tests (`readonly_test.go` and the package's own) fail on anything else, and on any function that writes a file. A new command
+  --end`. Tests (`readonly_test.go` and the package's own) fail on anything else, and on any function that writes a file;
+  `internal/door` may use `os.OpenFile`, but only with the flags that read without waiting. A new command
   must be read-only, and goes into both the package and its test.
 - When the map stops, or a command takes too long, the command's whole process group is killed, so
   no `gh` is left running.

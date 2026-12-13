@@ -175,13 +175,23 @@ map_serve() { # PORT BROWSER [lan]
 
 map_token_file() { printf '%s/token' "$(map_dir)"; }
 
-# Put 32 random bytes in the token file, as base64url, for this user only.
+# Put TOKEN in the token file all at once, for this user only. Not with publish: the name of its
+# temporary file can be guessed, and a file already there would keep its mode.
+map_write_token() ( # TOKEN
+  umask 077
+  mkdir -p "$(map_dir)" && tmp="$(mktemp "$(map_token_file).XXXXXX")" || exit 1
+  if chmod 600 "$tmp" && printf '%s\n' "$1" >"$tmp" && mv -f "$tmp" "$(map_token_file)"; then exit 0; fi
+  rm -f "$tmp"
+  exit 1
+)
+
+# Put 32 random bytes in the token file, as base64url.
 map_new_token() {
   local new
   [ ! -d "$(map_token_file)" ] || die "$(map_token_file) is a folder; remove it and run this again."
   new="$(head -c 32 /dev/urandom | base64 | tr '/+' '_-' | tr -d '=\n')"
   [[ "$new" =~ ^[A-Za-z0-9_-]{43}$ ]] || die "couldn't make a token; check that head, base64 and tr work here."
-  (umask 077 && mkdir -p "$(map_dir)" && printf '%s\n' "$new" | publish "$(map_token_file)") 2>/dev/null ||
+  map_write_token "$new" 2>/dev/null ||
     die "can't write the token in $(map_dir); check that the folder is yours."
 }
 

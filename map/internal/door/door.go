@@ -46,7 +46,8 @@ func Open(file string) (*Door, error) {
 
 // token reads the token. Its errors say what to do, and never what is in the file.
 func (d *Door) token() (token string, err error) {
-	f, err := os.Open(d.file)
+	// Opening a named pipe would wait for somebody to write to it; this way it doesn't.
+	f, err := os.OpenFile(d.file, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return "", fmt.Errorf("can't read the private link's token (%w); %s", err, fix)
 	}
@@ -55,8 +56,11 @@ func (d *Door) token() (token string, err error) {
 	if err != nil {
 		return "", fmt.Errorf("can't read the private link's token (%w); %s", err, fix)
 	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("%s isn't a regular file; %s", d.file, fix)
+	}
 	owner, ok := info.Sys().(*syscall.Stat_t)
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 || !ok || int64(owner.Uid) != int64(os.Getuid()) {
+	if info.Mode().Perm()&0o077 != 0 || !ok || int64(owner.Uid) != int64(os.Getuid()) {
 		return "", fmt.Errorf("other users may have read the token in %s; %s", d.file, fix)
 	}
 	data, err := io.ReadAll(io.LimitReader(f, 64))
