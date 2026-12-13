@@ -47,12 +47,14 @@ type News struct {
 type Log struct {
 	path    string
 	changed func()
+	same    func(a, b os.FileInfo) bool // os.SameFile, but for tests
 
 	// Only Run uses these.
 	info    os.FileInfo // the file being read; nil when there is none
 	offset  int64
 	partial []byte // the last line, so far without its newline
 	long    bool   // that line is over maxLine, and is being skipped
+	lost    bool   // a read failed since the last good one
 
 	mu         sync.Mutex
 	loaded     bool // the first read is done
@@ -67,7 +69,7 @@ type Log struct {
 // New returns a Log for the file at path, which may not exist yet. After the first read, changed
 // is called whenever the log has changed, before any reader hears of it.
 func New(path string, changed func()) *Log {
-	return &Log{path: path, changed: changed, more: make(chan struct{}), polled: make(chan struct{})}
+	return &Log{path: path, changed: changed, same: os.SameFile, more: make(chan struct{}), polled: make(chan struct{})}
 }
 
 // Run reads the log at once and then once a second, until ctx ends.
@@ -174,8 +176,23 @@ func (l *Log) poll() {
 }
 
 // read returns the whole lines added to the file since the last read, encoded. restart says that
-// they are the first lines of another log than the one read before.
+// they are the first lines of another log than the one read before. After an error the log starts
+// again: it may have been replaced meanwhile, and a new file can get the old one's inode number, so
+// comparing the files wouldn't show it.
 func (l *Log) read() (restart bool, lines [][]byte, err error) {
+	restart, lines, err = l.readOn()
+	if err != nil {
+		l.lost = l.lost || l.info != nil
+		l.begin(nil)
+		return false, nil, err
+	}
+	restart = restart || l.lost
+	l.lost = false
+	return restart, lines, nil
+}
+
+// readOn reads from where the last read ended, or from the start of another file.
+func (l *Log) readOn() (restart bool, lines [][]byte, err error) {
 	file, err := os.Open(l.path)
 	if errors.Is(err, fs.ErrNotExist) {
 		restart = l.info != nil
@@ -192,7 +209,7 @@ func (l *Log) read() (restart bool, lines [][]byte, err error) {
 	}
 	if l.info == nil {
 		l.begin(info)
-	} else if !os.SameFile(l.info, info) || info.Size() < l.offset {
+	} else if !l.same(l.info, info) || info.Size() < l.offset {
 		restart = true
 		l.begin(info)
 	}

@@ -271,6 +271,43 @@ func TestALogThatCannotBeRead(t *testing.T) {
 	})
 }
 
+// Linux often gives a new file the inode number of the one just removed, so the folder, and then the
+// new log, can pass for the old log. The new one is also exactly as long as the old one here.
+func TestALogReplacedWhileItCannotBeReadStartsFromZero(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	put(t, path, events(1, 1))
+	synctest.Test(t, func(t *testing.T) {
+		calls := 0
+		l := New(path, func() { calls++ })
+		l.same = func(_, _ os.FileInfo) bool { return true }
+		go l.Run(t.Context())
+		at := start(t, l, -1)
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		tick()
+		tick()
+		if _, err := l.Read(at); err == nil {
+			t.Error("Read gave no error for a folder")
+		}
+		if calls != 1 {
+			t.Errorf("changed was called %d times while the log couldn't be read, want once", calls)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		put(t, path, events(7, 7))
+		tick()
+		at = expect(t, l, at, `reset 1:{"n":7}`)
+		add(t, path, events(8, 8))
+		tick()
+		expect(t, l, at, `2:{"n":8}`)
+	})
+}
+
 func TestStartEndsWithItsContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
