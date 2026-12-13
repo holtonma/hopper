@@ -119,6 +119,10 @@ func TestProblems(t *testing.T) {
 		{"deploy.command", "[]", []string{command}},
 		{"deploy.command", `["-f", "{sha}"]`, []string{"deploy.command needs words before its {sha}"}},
 		{"deploy.command", `["x", "{ref}"]`, []string{"deploy.command: the only placeholder is {sha}"}},
+		{"deploy.command", `["x", "{ref}\n"]`, []string{
+			"deploy.command: a word of a command can't have a newline, a tab or another control character", "deploy.command: the only placeholder is {sha}",
+		}},
+		{"deploy.command", `["x\n", ""]`, []string{command}},
 		{"deploy.rollback", `[""]`, []string{"deploy.rollback must be a list of words, with {sha} for the commit to go back to"}},
 		{"deploy.on_merge", `"../x.sh"`, []string{"deploy.on_merge must be a workflow file name like deploy.yml"}},
 		{"deploy.verify", `{"version_url": "http://x", "health_url": "https://a\u00a0b", "pages": [1], "grace_minutes": 0}`, []string{

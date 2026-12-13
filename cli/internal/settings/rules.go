@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/holtonma/hopper/cli/internal/jsontext"
 )
@@ -223,7 +224,9 @@ func (c *checker) blackout(where string, v any) {
 func (c *checker) tests(v any) {
 	if !some(v, isCommand) {
 		c.add(`tests must be a non-empty list of commands, each a list of words like ["make", "check"]`)
+		return
 	}
+	c.oneLine("tests", list(v)...)
 }
 
 func (c *checker) ci(v any) {
@@ -275,6 +278,7 @@ func (c *checker) command(deploy *jsontext.Object, key, problem string) {
 		c.add("%s", problem)
 		return
 	}
+	c.oneLine("deploy."+key, deploy.Get(key))
 	var words []string
 	for _, word := range list(deploy.Get(key)) {
 		words = append(words, jsontext.Text(word))
@@ -293,6 +297,21 @@ func (c *checker) command(deploy *jsontext.Object, key, problem string) {
 func (c *checker) postDeploy(v any) {
 	if !all(v, isCommand) {
 		c.add("post_deploy must be a list of commands, each a list of words")
+		return
+	}
+	c.oneLine("post_deploy", list(v)...)
+}
+
+// oneLine checks that no word of the commands has a control character: the shell reads the words
+// line by line, so one with a newline would run as two, and it can't hold a NUL. The word isn't
+// shown, since what is said is one line too.
+func (c *checker) oneLine(where string, commands ...any) {
+	if slices.ContainsFunc(commands, func(command any) bool {
+		return !all(command, func(word any) bool {
+			return !strings.ContainsFunc(jsontext.Text(word), unicode.IsControl)
+		})
+	}) {
+		c.add("%s: a word of a command can't have a newline, a tab or another control character", where)
 	}
 }
 

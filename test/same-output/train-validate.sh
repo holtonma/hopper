@@ -262,6 +262,16 @@ case_numbers_that_are_not_plain() {
     "lanes.count must be a whole number from 1 to 20"$'\n'"$PLAIN (see line 5)" "$why"
 }
 
+case_control_characters_in_commands() {
+  local c why="the shell runs a command's words line by line, so a failing test could pass (owner, 2026-12-13)"
+  for c in '\n' '\t' '\u0000' '\u007f'; do
+    sed "s/\"check\"/\"a\\${c}b\"/" "$EXAMPLE" >c.json
+    hopper_run train validate c.json
+    differs stdout ok "tests: a word of a command can't have a newline, a tab or another control character" "$why"
+    differs code 0 1 "$why"
+  done
+}
+
 case_nested_too_deep() {
   local deep why="jq reads only so many levels, and each version another number of them, so there is a limit"
   deep="$(printf '[%.0s' {1..16})$(printf ']%.0s' {1..16})"

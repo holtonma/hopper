@@ -88,10 +88,10 @@ nested at most 16 levels deep. Anything else is refused, because the tools that 
 | `windows.timezone` | a zone this machine knows, like `America/New_York`; not one with leap seconds (`right/...`) |
 | `windows.open` | when trains may depart: days `mon` to `sun`, `from` before `to`, both `HH:MM` (`to` may be `24:00`). An overnight window is two entries. |
 | `windows.blackouts` | no departures from `from` to `to`, local `YYYY-MM-DDTHH:MM` |
-| `tests`, `post_deploy` | commands as lists of words; never run through a shell |
+| `tests`, `post_deploy` | commands as lists of [words](#words-of-a-command); never run through a shell |
 | `env` | optional: the [environment](#the-environment) the repo's commands and git hooks need |
 | `ci.required` | the check names that must be green on a car |
-| `deploy.command` | the deploy command, as a list of words |
+| `deploy.command` | the deploy command, as a list of [words](#words-of-a-command) |
 | `deploy.none` | `true` for a repo with nowhere to deploy: see [Merge-only trains](#merge-only-trains). It stands alone in `deploy` |
 | `deploy.verify` | `https://` URLs checked after a deploy |
 | `exclusions.paths`, `exclusions.migrations.paths` | shell patterns; `*` matches across folders |
@@ -100,12 +100,17 @@ nested at most 16 levels deep. Anything else is refused, because the tools that 
 | `guard.block` | more command texts only `train depart` may run, besides `deploy.command` |
 | `notify.push` | push notifications for this repo's events (default true); `email_fallback` is reserved |
 | `deploy.on_merge` | optional: a workflow file (`deploy.yml`) that deploys by itself when the merge lands; depart waits for its run of the merge commit instead of running `deploy.command` |
-| `deploy.rollback` | optional: the command that deploys an earlier commit, with `{sha}` in its words. Without it, `deploy.command` is used when it has `{sha}` |
+| `deploy.rollback` | optional: the command that deploys an earlier commit, with `{sha}` in its [words](#words-of-a-command). Without it, `deploy.command` is used when it has `{sha}` |
 | `deploy.timeout_minutes` | optional, 1 to 180 (default 30): how long a deploy may take, and the wait for `version_url` after a rollback or a deployed revert. Time the machine spends asleep doesn't count, here or in `ci.timeout_minutes` |
 | `deploy.verify.grace_minutes` | optional, 1 to 180 (default 3): how long `version_url` may lag once the deploy has finished (caches, the CDN) before the train fails. A `deploy.command` that only *starts* a deploy finishes at once: use `deploy.on_merge`, or a grace as long as the deploy |
 | `ci.timeout_minutes` | optional, 1 to 240 (default 60): the wait for a release PR's required checks |
 | `trains.review` | optional (default true): review each train with rex-pair before it departs |
 | `trains.bump_after_failed` | optional, 1 to 5 (default 2): failed trains (train CI) before a car is bumped |
+
+### Words of a command
+
+A word in `tests`, `post_deploy`, `deploy.command` or `deploy.rollback` can't have a newline, a tab or
+another control character. Put a command of several lines in a script, and run that.
 
 ### Merge-only trains
 
