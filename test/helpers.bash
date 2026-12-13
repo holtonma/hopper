@@ -60,7 +60,7 @@ use_pausing_mkdir() { # DIR
 "$REAL_MKDIR" "$@" || exit
 [ "${!#}" = "$PAUSE_AT" ] && [ ! -e "$GATE/made" ] || exit 0
 : >"$GATE/made"
-for _ in {1..100}; do
+for _ in {1..300}; do
   [ ! -e "$GATE/go" ] || exit 0
   sleep 0.1
 done
@@ -69,13 +69,30 @@ SH
   export PATH="$bin:$PATH"
 }
 
-# Wait up to 10 s for FILE.
+# Wait up to 30 s for FILE: much longer than it takes, for when many tests run at once.
 wait_for_file() { # FILE
-  for _ in {1..100}; do
+  for _ in {1..300}; do
     [ ! -e "$1" ] || return 0
     sleep 0.1
   done
-  printf 'no %s after 10 s\n' "$1" >&2
+  printf 'no %s after 30 s\n' "$1" >&2
+  return 1
+}
+
+# Sets PORT to one that nothing listens on and that no other test of this run gets: each is
+# claimed with a file in a folder that all the groups of scripts/test share. They are below
+# the ports that macOS (49152) and Linux (32768) hand out to outgoing connections.
+claim_port() {
+  local dir="${HOPPER_TEST_SHARED:-$BATS_RUN_TMPDIR}" tries
+  PORT=$((10000 + $$ % 20000))
+  for ((tries = 0; tries < 1000; tries++)); do
+    if (set -C && : >"$dir/port.$PORT") 2>/dev/null &&
+      ! (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null; then
+      return 0
+    fi
+    PORT=$((PORT + 1))
+  done
+  printf 'no free port from %s on\n' "$((PORT - tries))" >&2
   return 1
 }
 

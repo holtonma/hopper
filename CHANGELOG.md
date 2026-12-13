@@ -86,6 +86,8 @@
   `hopper claim` and `hopper lane next --claim` take `--lane NAME` (default: the rex-pair lane or
   the Rex pane). `hopper map --json` lists the claimed items that are still In progress under
   `lanes`. The desk waits only for the events it pushes.
+- For contributors: `make test` runs the tests several at a time (#90), about a minute instead of
+  eleven on 16 threads. `JOBS=N` sets how many; `JOBS=1` is one by one. It needs no new tool.
 - For contributors: `map/`, the Go module behind `hopper map`. `make check` runs its checks through `make test-map` when Go is installed,
   and a `go` CI job runs them on macOS and Linux (#37). The checks are gofmt, `go vet`, race
   tests, staticcheck, govulncheck and a test that keeps the module free of dependencies, and
