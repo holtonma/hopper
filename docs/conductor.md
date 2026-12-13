@@ -36,7 +36,10 @@ can't say whether there is such a PR, `worktree` stops rather than guess.
 
 Each conductor repo commits `.hopper/conductor.json`. hopper reads it from GitHub at the
 default branch, never from a working tree, so a car can't change the rules it is judged by.
-`hopper train validate [FILE] [--json]` checks a file offline; unknown keys are errors.
+`hopper train validate [FILE] [--json]` checks a file offline; unknown keys are errors. The rules are in
+hopper's Go program, for every command that checks settings: `train validate`, `window`, `settings`,
+`enable`, `check`, `next`, `assemble` and `depart` need Go. When it can't be built, the settings count as
+broken, so no train departs. `train status`, the status line and the map don't need it.
 
 ```json
 {

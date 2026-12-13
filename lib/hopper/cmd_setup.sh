@@ -121,13 +121,13 @@ cmd_doctor() {
   else
     printf 'note     hopper map needs Go (brew install go, or https://go.dev/dl)\n'
   fi
-  # Nor does the Go program: without it only the events log stays silent.
+  # Nor does the Go program: the queue works without it. Trains don't depart then.
   if ! cli_outdated "$HOPPER_HOME"; then
-    ok "events (built)"
+    ok "events and trains (built)"
   elif cli_go "$HOPPER_HOME" >/dev/null; then
-    ok "events (built on first use)"
+    ok "events and trains (built on first use)"
   else
-    printf 'note     hopper events, and so notifications, need Go (brew install go, or https://go.dev/dl)\n'
+    printf 'note     hopper events, notifications and release trains need Go (brew install go, or https://go.dev/dl)\n'
   fi
   [ "$bad" -eq 0 ] || return 1
   if reason="$(check_auth)"; then ok "gh auth (project scope)"; else problem "$reason"; fi
