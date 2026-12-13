@@ -2289,6 +2289,116 @@ EOF
   assert_equal "$(state | jq -r .status)" reverted
 }
 
+# Edit the settings the train left with.
+train_settings() { # JQ-EDIT [JQ-ARGS...]
+  local f="$STATE/o/app/runs/$TRAIN/state.json" edit="$1"
+  shift
+  jq "$@" ".settings |= ($edit)" "$f" >"$f.x" && mv "$f.x" "$f"
+}
+
+@test "redeploy: a script that fails over the old deployment isn't proven by another workflow's run (#53)" {
+  redeploy_over_itself
+  # shellcheck disable=SC2016 # jq's
+  train_settings '.deploy.command = [$d, "{sha}"]' --arg d "$HOME/bin/deploy"
+  # Each look at the runs finds a newer one, of another workflow, that succeeded.
+  cat >"$HOME/runs" <<'EOF'
+echo x >>"$HOME/reads"
+jq -nc --argjson n "$(wc -l <"$HOME/reads")" '[{id: $n, name: "Lint", path: ".github/workflows/lint.yml", status: "completed", conclusion: "success"}]'
+EOF
+  touch "$HOME/site/deploy-broken"
+  recover --redeploy
+  assert_failure 1
+  [[ "$stderr" == *"the deploy command failed"*"may already have shown ${M:0:7} before the command, so nothing proves"* ]] || false
+  assert_equal "$(state | jq -r .status)" reverted
+  assert_equal "$(cat "$HOME/site/version")" "$BASE"
+}
+
+# A redeploy with production back on the commit before the train. deploy.command is COMMAND, and
+# production shows the train SECONDS after it ran; no run of it is ever listed.
+unseen_deploy() { # SECONDS COMMAND-JSON
+  redeploy_over_itself
+  # shellcheck disable=SC2016 # jq's
+  train_settings '.deploy.command = $c' --argjson c "$2"
+  echo "$BASE" >"$HOME/site/version"
+  cat >"$HOME/runs" <<EOF
+echo '[]'
+[ -f "\$HOME/started" ] || exit 0
+[ \$((\$(cat "\$HOME/slept") - \$(tail -n 1 "\$HOME/started"))) -lt $1 ] || echo "$M" >"\$HOME/site/version"
+EOF
+}
+
+@test "redeploy: a run that can't be matched is proven by production changing, with no rollback (#53)" {
+  unseen_deploy 600 '["gh", "workflow", "run", "Deploy", "-f", "sha={sha}"]'
+  local before
+  before="$(kinds)"
+  recover --redeploy
+  assert_success
+  assert_equal "$(state | jq -r '[.status, .live] | join(" ")')" "shipped $M"
+  [ "$(cat "$HOME/slept")" -ge 600 ] || false
+  assert_equal "$(wc -l <"$HOME/started" | tr -d ' ')" 1
+  local after
+  after="$(kinds)"
+  [[ "${after#"$before"}" != *revert* ]] || false
+}
+
+@test "redeploy: a run on another branch is proven by production changing (#53)" {
+  unseen_deploy 600 '["gh", "workflow", "run", "deploy.yml", "--ref", "other", "-f", "sha={sha}"]'
+  recover --redeploy
+  assert_success
+  assert_equal "$(state | jq -r .status)" shipped
+}
+
+@test "redeploy: production changing proves a named workflow too, when its run is never listed (#53)" {
+  unseen_deploy 120 '["gh", "workflow", "run", "deploy.yml", "-f", "sha={sha}"]'
+  recover --redeploy
+  assert_success
+  assert_equal "$(state | jq -r .status)" shipped
+}
+
+@test "redeploy: a run that can't be matched and never changes production is rolled back at the timeout (#53)" {
+  unseen_deploy 999999 '["gh", "workflow", "run", "Deploy", "-f", "sha={sha}"]'
+  recover --redeploy
+  assert_failure 1
+  [[ "$stderr" == *"didn't show ${M:0:7} within 30 minutes"* ]] || false
+  [ "$(cat "$HOME/slept")" -ge 1800 ] || false
+  assert_equal "$(state | jq -r .status)" reverted
+}
+
+@test "redeploy: an interrupted one whose unmatched deploy went live meanwhile still ships (#53)" {
+  unseen_deploy 0 '["gh", "workflow", "run", "Deploy", "-f", "sha={sha}"]'
+  local f="$STATE/o/app/runs/$TRAIN/state.json"
+  jq --arg m "$M" '.status = "open" | .phase = "deploy" | .redeploy = true | .redeploy_off = true | .deploying = $m
+    | .reverting = false | .deployed = false | .verified = false | .rolled_back = false' "$f" >"$f.x" && mv "$f.x" "$f"
+  echo "$M" >"$HOME/site/version"
+  depart
+  assert_success
+  assert_equal "$(state | jq -r .status)" shipped
+}
+
+@test "redeploy: one that nothing could prove is refused, and departures stop again (#53)" {
+  redeploy_over_itself
+  train_settings '.deploy.command = ["gh", "workflow", "run", "Deploy", "-f", "sha={sha}"]'
+  local f="$STATE/o/app/runs/$TRAIN/state.json"
+  local was
+  was="$(jq -S . "$f")"
+  [ ! -f "$STATE/o/app/stop" ] || false
+  recover --redeploy
+  assert_failure 1
+  [[ "$stderr" == *"production already shows it"*"Departures are stopped again. Put production back on ${BASE:0:7}"* ]] || false
+  assert_equal "$(jq -S . "$f")" "$was"
+  [ -f "$STATE/o/app/stop" ] || false
+  [ ! -f "$HOME/started" ] || false
+  # No answer: production may be on the train.
+  rm "$HOME/site/version"
+  "$HOPPER" train start o/app
+  recover --redeploy
+  assert_failure 1
+  [[ "$stderr" == *"can't tell what production is on"* ]] || false
+  assert_equal "$(jq -S . "$f")" "$was"
+  [ -f "$STATE/o/app/stop" ] || false
+  [ ! -f "$HOME/started" ] || false
+}
+
 @test "revert-failed: --revert takes the revert PR as it is now, or makes a new one (audit 4, #36)" {
   revert_failed
   echo "$BASE" >"$HOME/site/version"
@@ -2390,13 +2500,36 @@ EOF
   run bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_depart.sh"
     for c in "[\"gh\",\"workflow\",\"run\",\"d.yml\"]" "[\"gh\",\"workflow\",\"run\",\"d.yml\",\"-R\",\"O/App\"]" \
       "[\"gh\",\"workflow\",\"run\",\"d.yml\",\"-R\",\"o/other\"]" "[\"bin/deploy\",\"{sha}\"]" "[\"gh\",\"workflow\",\"run\"]"; do
-      echo "<$(command_workflow o/app "$c")>"
+      echo "<$(command_workflow o/app "$c" main)>"
     done' _ "$REPO_ROOT"
   assert_output "<d.yml>
 <d.yml>
 <>
 <>
 <>"
+}
+
+@test "command_workflow: a name, an ID, or a run on another branch or repo can't be matched (#53)" {
+  # shellcheck disable=SC2016 # the inner bash's variables, and jq's
+  run bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_depart.sh"
+    shift
+    for words in "$@"; do
+      c="$(jq -nc --arg w "gh workflow run $words" "\$w / \" \"")"
+      command_dispatches "$c" || echo "not a dispatch: $words"
+      echo "$words <$(command_workflow o/app "$c" main)>"
+    done' _ "$REPO_ROOT" "d.yaml" "d.yml --ref main" "d.yml -r main -f ref=x" "d.yml -Ro/app" \
+    "Deploy" "12345" "d.yml --ref other" "d.yml -r other" "d.yml --ref=other" "d.yml -rother" "d.yml -Ro/other"
+  assert_output "d.yaml <d.yaml>
+d.yml --ref main <d.yml>
+d.yml -r main -f ref=x <d.yml>
+d.yml -Ro/app <d.yml>
+Deploy <>
+12345 <>
+d.yml --ref other <>
+d.yml -r other <>
+d.yml --ref=other <>
+d.yml -rother <>
+d.yml -Ro/other <>"
 }
 
 # ---- stop events and times (#42) ---------------------------------------------------------
@@ -2504,4 +2637,268 @@ EOF
   run "$HOPPER" train report o/app
   assert_success
   refute_line '## Stops'
+}
+
+# ---- the environment and the push check (#54) ----------------------------------------------
+
+# A pre-push hook in the release folder that needs the tool `pinned`, which is only in ~/tools.
+# Each run adds a line to ~/hook-runs, and its stdin goes to ~/hook-stdin.
+hooked() {
+  "$HOPPER" train worktree o/app >/dev/null 2>&1
+  mkdir -p "$HOME/tools"
+  # shellcheck disable=SC2016 # expanded when it runs
+  printf '#!/bin/bash\necho "$ANDROID_HOME" >>"$HOME/pinned"\n' >"$HOME/tools/pinned"
+  cat >"$HOME/git/app-train/.git/hooks/pre-push" <<'HOOK'
+#!/bin/bash
+echo run >>"$HOME/hook-runs"
+while read -r line; do echo "$line" >>"$HOME/hook-stdin"; done
+[ ! -f "$HOME/hook-extra" ] || . "$HOME/hook-extra"
+pinned || { echo "pinned: the tool is missing" >&2; exit 1; }
+HOOK
+  chmod +x "$HOME/tools/pinned" "$HOME/git/app-train/.git/hooks/pre-push"
+}
+
+ENV_PATH='.env = {path_prepend: ["~/tools"], set: {ANDROID_HOME: "~/sdk"}}'
+runs_of_hook() { wc -l <"$HOME/hook-runs" | tr -d ' '; }
+says_next() { "$HOPPER" train next o/app --json | jq -r .action; }
+folder_branch() { git -C "$HOME/git/app-train" symbolic-ref -q --short HEAD; }
+
+# Nothing merged, and the train still open.
+assert_not_merged() {
+  assert_failure 1
+  assert_equal "$(state | jq -r .status)" open
+  assert_equal "$(git -C "$HOME/origin.git" rev-parse main)" "$BASE"
+  [ ! -f "$HOME/prs/900.merged" ] || false
+}
+
+@test "env: a pre-push hook whose tool is only on path_prepend lets a train assemble and ship (#54)" {
+  hooked
+  settings "$ENV_PATH"
+  cars_ab
+  assemble
+  assert_success
+  depart
+  assert_success
+  assert_equal "$(state | jq -r '[.status, .push_check.result] | join(" ")')" 'shipped ok'
+  assert_equal "$(sort -u "$HOME/pinned")" "$HOME/sdk"
+}
+
+@test "env: and lets a failed train's revert be pushed and merged (#54)" {
+  hooked
+  settings "$ENV_PATH"
+  cars_ab
+  assemble
+  echo 500 >"$HOME/site/health"
+  depart
+  assert_failure 1
+  assert_equal "$(state | jq -r '[.status, .revert_merge != null] | map(tostring) | join(" ")')" 'reverted true'
+  assert_equal "$(git -C "$HOME/origin.git" diff "$BASE" main --stat)" ''
+}
+
+@test "env: set reaches the tests, deploy and post_deploy commands, and a git on path_prepend isn't hopper's (#54)" {
+  mkdir -p "$HOME/tools"
+  # shellcheck disable=SC2016 # expanded when it runs
+  printf '#!/bin/bash\necho "$1 $ANDROID_HOME" >>"$HOME/seen"\n' >"$HOME/tools/see"
+  # shellcheck disable=SC2016 # expanded when it runs
+  printf '#!/bin/bash\necho "$*" >>"$HOME/shadowed"\nexit 1\n' >"$HOME/tools/git"
+  # The usual fake deploy runs git, which is the broken one here.
+  # shellcheck disable=SC2016 # expanded when it runs
+  printf '#!/bin/bash\necho "deploy $ANDROID_HOME" >>"$HOME/seen"\nprintf "%%s\\n" "$1" >"$HOME/site/version"\n' >"$HOME/bin/deploy"
+  chmod +x "$HOME/tools/see" "$HOME/tools/git"
+  settings "$ENV_PATH"' | .tests = [["see", "tests"]] | .post_deploy = [["see", "post"]]'
+  cars_ab
+  assemble
+  assert_success
+  depart
+  assert_success
+  assert_equal "$(cat "$HOME/seen")" "tests $HOME/sdk
+deploy $HOME/sdk
+post $HOME/sdk"
+  [ ! -f "$HOME/shadowed" ] || false
+}
+
+@test "env: a variable with the name of one of hopper's own doesn't change PATH (audit 1, #54)" {
+  hooked
+  # shellcheck disable=SC2016 # expanded when it runs
+  settings '.env = {path_prepend: ["~/tools"], set: {TRAIN_PATH: "/srv/train", TRAIN_GIT: "no-git", DLOG: "/no/log"}}
+    | .tests = [["bash", "-c", "pinned && echo $TRAIN_PATH >$HOME/seen"]]'
+  cars_ab
+  assemble
+  assert_success
+  assert_equal "$(cat "$HOME/seen")" /srv/train
+}
+
+@test "env: assemble makes the release folder when a checkout filter's program is only on path_prepend (#54)" {
+  mkdir -p "$HOME/tools"
+  printf '#!/bin/bash\ncat\n' >"$HOME/tools/smudge"
+  chmod +x "$HOME/tools/smudge"
+  git config --global filter.x.smudge smudge
+  git config --global filter.x.clean smudge
+  git config --global filter.x.required true
+  printf '*.txt filter=x\n' >"$HOME/attributes"
+  git config --global core.attributesFile "$HOME/attributes"
+  cars_ab
+  assemble
+  assert_failure 1 # without env
+  settings "$ENV_PATH"
+  assemble
+  assert_success
+}
+
+@test "push check: a hook that fails stops the train before the merge, with its last lines (#54)" {
+  hooked
+  cars_ab
+  PATH="$HOME/tools:$PATH" "$HOPPER" train assemble o/app >/dev/null
+  depart
+  assert_not_merged
+  [[ "$stderr" == *"pinned: the tool is missing"* ]] || false
+  [[ "$stderr" == *"revert couldn't be pushed from this session"*"It stays open"* ]] || false
+  ! grep -qx 'arg=merge' "$MOCK_GH_LOG" || false
+  assert_equal "$(says_next)" stopped
+  depart
+  assert_not_merged
+  assert_equal "$(kinds)" assembled,push-refused # once, however often it's tried
+  # A session that has the tool may try, and goes.
+  assert_equal "$(PATH="$HOME/tools:$PATH" says_next)" depart
+  PATH="$HOME/tools:$PATH" depart
+  assert_success
+  assert_equal "$(state | jq -r '[.status, .push_check.result, .push_check.refusals] | map(tostring) | join(" ")')" 'shipped ok 0'
+}
+
+@test "push check: after three refusals in a row, next says stopped in any session (#54)" {
+  hooked
+  cars_ab
+  PATH="$HOME/tools:$PATH" "$HOPPER" train assemble o/app >/dev/null
+  depart
+  depart
+  assert_equal "$(FOO=1 says_next)" depart
+  depart
+  assert_equal "$(FOO=1 says_next)" stopped
+}
+
+@test "push check: the hook runs once per train and session, not on every try (#54)" {
+  hooked
+  settings "$ENV_PATH"' | .trains.review = true'
+  cars_ab
+  assemble
+  assert_equal "$(runs_of_hook)" 1
+  depart
+  assert_not_merged # no review yet
+  assert_equal "$(runs_of_hook)" 2
+  depart
+  assert_not_merged
+  assert_equal "$(runs_of_hook)" 2
+  PATH="$HOME/elsewhere:$PATH" depart
+  assert_equal "$(runs_of_hook)" 3
+}
+
+@test "push check: the hook sees the train's files, and nothing is left behind (#54)" {
+  hooked
+  settings "$ENV_PATH"' | .trains.review = true'
+  cars_ab
+  assemble
+  rm "$HOME/hook-stdin"
+  cat >"$HOME/hook-extra" <<'EXTRA'
+git diff --name-only HEAD '@{push}' >/dev/null 2>&1 && echo upstream >"$HOME/hook-files"
+git diff --name-only origin/main HEAD >>"$HOME/hook-files"
+EXTRA
+  depart
+  assert_not_merged
+  local b head
+  b="refs/heads/revert/$(train_id)"
+  head="$(state | jq -r .release.head)"
+  assert_equal "$(cat "$HOME/hook-stdin")" "$b $head $b 0000000000000000000000000000000000000000"
+  assert_equal "$(paste -sd, - <"$HOME/hook-files")" a.txt,b.txt
+  assert_equal "$(folder_branch)" "$(state | jq -r .release.branch)"
+  assert_equal "$(git -C "$HOME/git/app-train" rev-parse HEAD)" "$head"
+  run git -C "$HOME/git/app-train" rev-parse -q --verify "$b"
+  assert_failure
+  run git -C "$HOME/origin.git" rev-parse -q --verify "$b"
+  assert_failure
+}
+
+@test "push check: a revert that couldn't be signed stops the train (#54)" {
+  cars_ab
+  assemble
+  printf '#!/bin/bash\necho "no agent" >&2\nexit 1\n' >"$HOME/bin/nogpg"
+  chmod +x "$HOME/bin/nogpg"
+  git config --global commit.gpgsign true
+  git config --global gpg.program "$HOME/bin/nogpg"
+  depart
+  assert_not_merged
+  [[ "$stderr" == *"failed to sign"* ]] || false
+  assert_equal "$(folder_branch)" "$(state | jq -r .release.branch)"
+}
+
+@test "push check: a post-checkout hook that fails stops the train, back on its branch (#54)" {
+  cars_ab
+  assemble
+  printf '#!/bin/bash\nexit 1\n' >"$HOME/git/app-train/.git/hooks/post-checkout"
+  chmod +x "$HOME/git/app-train/.git/hooks/post-checkout"
+  depart
+  assert_not_merged
+  assert_equal "$(folder_branch)" "$(state | jq -r .release.branch)"
+}
+
+@test "push check: a revert that was cut off doesn't stop the next check (#54)" {
+  cars_ab
+  assemble
+  local wt="$HOME/git/app-train"
+  git -C "$wt" switch -q -C "revert/$(train_id)"
+  git -C "$wt" revert --no-commit -m 1 HEAD
+  git -C "$wt" rev-parse -q --verify REVERT_HEAD
+  depart
+  assert_success
+}
+
+# Dry-run pushes don't reach origin: the first N of them.
+unreachable() { # N
+  local real
+  real="$(command -v git)"
+  echo "$1" >"$HOME/unreachable"
+  cat >"$HOME/bin/git" <<FAKE
+#!/bin/bash
+n="\$(cat "\$HOME/unreachable")"
+case " \$* " in *" --dry-run "*)
+  if [ "\$n" -gt 0 ]; then
+    echo \$((n - 1)) >"\$HOME/unreachable"
+    echo "fatal: Could not read from remote repository." >&2
+    exit 128
+  fi
+  ;;
+esac
+exec "$real" "\$@"
+FAKE
+  chmod +x "$HOME/bin/git"
+}
+
+@test "push check: an origin that doesn't answer once is tried again (#54)" {
+  cars_ab
+  assemble
+  unreachable 1
+  depart
+  assert_success
+}
+
+@test "push check: an origin that never answers makes the train wait 10 minutes; a refusal after it is told too (#54)" {
+  hooked
+  cars_ab
+  PATH="$HOME/tools:$PATH" "$HOPPER" train assemble o/app >/dev/null
+  unreachable 8
+  depart
+  assert_not_merged
+  [[ "$stderr" == *"Could not read from remote repository"* ]] || false
+  local next
+  next="$("$HOPPER" train next o/app --json)"
+  assert_equal "$(jq -r .action <<<"$next")" wait
+  assert_equal "$(jq -r .until <<<"$next")" "$(state | jq '.push_check.at + 600')"
+  edit_state '.push_check.at -= 601'
+  assert_equal "$(says_next)" depart
+  depart
+  assert_not_merged
+  assert_equal "$(kinds)" assembled,push-refused
+  depart # the network is back, and the hook refuses
+  assert_not_merged
+  assert_equal "$(kinds)" assembled,push-refused,push-refused
+  assert_equal "$(says_next)" stopped
 }

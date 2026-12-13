@@ -62,6 +62,14 @@
     battery power or with the lid closed and no display connected.
   - `train depart --train ID` checks a `revert-failed` train again; `--revert` merges its revert
     PR and `--redeploy` deploys it again.
+- The environment a train needs, and a revert that can be pushed (#54):
+  - `env` in `.hopper/conductor.json` names folders to put first on `PATH` (`path_prepend`) and
+    variables (`set`). `train assemble` and `train depart` use it for the tests, the deploy,
+    rollback and post-deploy commands, and git and its hooks. Names that look like secrets are
+    refused, since the file is committed.
+  - `train depart` checks before the merge that a revert could be committed and pushed from this
+    session, hooks included. If not, nothing is merged, the train stays open, and a new
+    `push-refused` event tells the owner.
 - Where a train is, for the coming `hopper map` (#42): `train depart` keeps the time it came to
   each stop, writes a `stop` event for it, and the report says how long each stop took. A `ready`
   event says when a repo's number of ready cars changed. Neither is pushed to the owner's phone,
@@ -127,6 +135,11 @@
   Dependabot bumps always parked (#17).
 - On macOS, a deploy window's next opening could be off by up to a minute: the time was
   read with the current second filled in (#17).
+- `train depart --redeploy` no longer rolls back a healthy deploy when `deploy.command` is `gh
+  workflow run` with a workflow's name or ID, or with `--ref`: production changing to the train
+  proves it. When production already shows the train, it refuses such a command and stops departures
+  again. A redeploy script that fails is no longer taken for a success because another workflow's
+  run succeeded (#53).
 
 ### Changed
 

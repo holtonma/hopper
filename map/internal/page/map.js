@@ -299,7 +299,7 @@ function drawDepartures() {
   redraw($('departures'), ...out, ...done.sort((a, b) => b[0] - a[0]).map(([, el]) => el));
 }
 
-const TONES = { shipped: 'go', bumped: 'wait', parked: 'wait', paused: 'wait', abandoned: 'wait', reverted: 'stop', stopped: 'stop', 'revert-failed': 'stop', 'post-deploy-failed': 'stop' };
+const TONES = { shipped: 'go', bumped: 'wait', parked: 'wait', paused: 'wait', abandoned: 'wait', reverted: 'stop', stopped: 'stop', 'revert-failed': 'stop', 'push-refused': 'stop', 'post-deploy-failed': 'stop' };
 
 function drawEvents(fresh) {
   $('events').replaceChildren(...events.map((event) => h('li', { class: fresh.includes(event) ? 'new' : '' },
