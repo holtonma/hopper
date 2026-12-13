@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -68,30 +67,95 @@ func TestGoVersionIsTheMaps(t *testing.T) {
 	}
 }
 
-func TestStandardLibraryOnly(t *testing.T) {
-	if directives, _ := goMod(t, "go.mod"); !slices.Equal(directives, []string{"module", "go"}) {
-		t.Errorf("go.mod has %q; cli/ uses the standard library only, so ask the owner before adding anything", directives)
+// The one library from outside, which the owner allowed for the guard alone (#94): it reads shell
+// commands. Nothing else may come in, and nothing else may use it.
+func TestOneLibraryForTheGuard(t *testing.T) {
+	const library, version, user = "mvdan.cc/sh/v3", "v3.15.0", "internal/guard/"
+	text, err := os.ReadFile("go.mod")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Stat("go.sum"); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("go.sum should not exist (stat: %v)", err)
+	if directives, _ := goMod(t, "go.mod"); !slices.Equal(directives, []string{"module", "go", "require"}) ||
+		!strings.Contains(string(text), "\nrequire "+library+" "+version+"\n") {
+		t.Errorf("go.mod has %q; cli/ uses the standard library and %s %s only, so ask the owner before adding anything", text, library, version)
+	}
+	sums, err := os.ReadFile("go.sum")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range strings.Lines(string(sums)) {
+		if !strings.HasPrefix(line, library+" "+version) {
+			t.Errorf("go.sum has %q; keep only the lines of %s (go mod tidy adds what its own tests need)", line, library)
+		}
+	}
+	used := false
+	sources(t, func(name string, file *ast.File) {
+		for _, spec := range file.Imports {
+			path, _ := strconv.Unquote(spec.Path.Value)
+			if first, _, _ := strings.Cut(path, "/"); !strings.Contains(first, ".") || strings.HasPrefix(path, module) {
+				continue
+			}
+			if !strings.HasPrefix(path, library+"/") || !strings.HasPrefix(name, user) {
+				t.Errorf("%s imports %s; only %s may use a library from outside, and only %s", name, path, user, library)
+			}
+			used = true
+		}
+	})
+	if !used {
+		t.Errorf("no file imports %s, so this test checks nothing; update it", library)
 	}
 }
 
-// No command needs another program yet. The first that does brings the one package that may start
-// one, always with an argument list and a context with a timeout, and is allowed here.
-func TestNothingStartsAProcess(t *testing.T) {
+// Only internal/proc starts other programs: it takes an argument list, never a shell string, and
+// insists on a time limit. Elsewhere the program's name must be written out, so it is easy to see
+// what hopper runs.
+func TestWhoStartsAProcess(t *testing.T) {
+	const starter = "internal/proc/"
+	started := false
 	sources(t, func(name string, file *ast.File) {
 		for _, spec := range file.Imports {
-			if path, _ := strconv.Unquote(spec.Path.Value); path == "os/exec" || path == "plugin" || path == "C" {
-				t.Errorf("%s imports %s; nothing here may start a process", name, path)
+			path, _ := strconv.Unquote(spec.Path.Value)
+			if path == "os/exec" && strings.HasPrefix(name, starter) {
+				started = true
+			} else if path == "os/exec" || path == "plugin" || path == "C" {
+				t.Errorf("%s imports %s; only %s may start a process", name, path, starter)
+			}
+			if path == module+"internal/proc" && spec.Name != nil {
+				t.Errorf("%s renames internal/proc; import it as proc, so this test sees its use", name)
 			}
 		}
 		for _, used := range selectors(file) {
 			if used == "os.StartProcess" || used == "syscall.Exec" || used == "syscall.ForkExec" || used == "syscall.StartProcess" {
-				t.Errorf("%s uses %s; nothing here may start a process", name, used)
+				t.Errorf("%s uses %s; only %s may start a process, with os/exec", name, used, starter)
 			}
 		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			if cmd, ok := n.(*ast.CompositeLit); ok {
+				if sel, ok := cmd.Type.(*ast.SelectorExpr); ok && sel.Sel.Name == "Cmd" && programName(cmd) == "" {
+					t.Errorf("%s: write the program's name out in proc.Cmd{Name: ...}", name)
+				}
+			}
+			return true
+		})
 	})
+	if !started {
+		t.Errorf("no file imports os/exec, so this test checks nothing; update it")
+	}
+}
+
+// programName is the Name of a proc.Cmd, or "" when it isn't written out.
+func programName(cmd *ast.CompositeLit) string {
+	for _, element := range cmd.Elts {
+		if pair, ok := element.(*ast.KeyValueExpr); ok {
+			if key, ok := pair.Key.(*ast.Ident); ok && key.Name == "Name" {
+				if text, ok := pair.Value.(*ast.BasicLit); ok {
+					name, _ := strconv.Unquote(text.Value)
+					return name
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // The events log is a record, never the basis for a decision (#56): only internal/events may open

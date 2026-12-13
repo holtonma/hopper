@@ -1,0 +1,112 @@
+package guard
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// registry is what the owner enabled: the default branch of each repo, by its name in lower case,
+// and the command texts that only train depart may run.
+type registry struct {
+	branches map[string]string
+	blocks   []string
+}
+
+// loadRegistry reads the trains folder. Anything there that can't be read is an error: a repo that
+// is enabled must never look as if it weren't.
+func loadRegistry(trains string) (registry, error) {
+	reg := registry{branches: map[string]string{}}
+	owners, err := os.ReadDir(trains)
+	if errors.Is(err, fs.ErrNotExist) {
+		return reg, nil
+	}
+	if err != nil {
+		return reg, err
+	}
+	for _, owner := range owners {
+		if !isDir(filepath.Join(trains, owner.Name())) {
+			continue
+		}
+		repos, err := os.ReadDir(filepath.Join(trains, owner.Name()))
+		if err != nil {
+			return reg, err
+		}
+		for _, repo := range repos {
+			name := owner.Name() + "/" + repo.Name()
+			if !isDir(filepath.Join(trains, name)) {
+				continue
+			}
+			if err := reg.add(trains, name); err != nil {
+				return reg, err
+			}
+		}
+	}
+	return reg, nil
+}
+
+func (r *registry) add(trains, name string) error {
+	text, err := os.ReadFile(filepath.Join(trains, name, "enabled"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	branch, _, _ := strings.Cut(string(text), "\n")
+	if branch == "" {
+		return fmt.Errorf("%s is enabled without a default branch", name)
+	}
+	r.branches[strings.ToLower(name)] = branch
+	text, err = os.ReadFile(filepath.Join(trains, name, "block"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	for line := range strings.Lines(string(text)) {
+		if line = strings.TrimSuffix(line, "\n"); line != "" {
+			r.blocks = append(r.blocks, line)
+		}
+	}
+	return nil
+}
+
+func isDir(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
+}
+
+func (r registry) any() bool { return len(r.branches) > 0 }
+
+func (r registry) enabled(repo string) bool {
+	_, ok := r.branches[strings.ToLower(repo)]
+	return ok
+}
+
+// defaults are the branches that a push to repo must not touch: every enabled repo's when it is
+// unknown, none when it isn't enabled.
+func (r registry) defaults(repo string) []string {
+	if repo != unknownRepo {
+		if branch, ok := r.branches[strings.ToLower(repo)]; ok {
+			return []string{branch}
+		}
+		return nil
+	}
+	var all []string
+	for _, branch := range r.branches {
+		all = append(all, branch)
+	}
+	return all
+}
+
+// blockIn returns the block text that is in text, if any.
+func (r registry) blockIn(text string) string {
+	for _, block := range r.blocks {
+		if strings.Contains(text, block) {
+			return block
+		}
+	}
+	return ""
+}

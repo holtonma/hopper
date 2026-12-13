@@ -25,6 +25,16 @@ setup() { use_temp_home; }
   [ -f "$REPO_ROOT/lib/hopper/guard.sh" ]
 }
 
+@test "own trains: the guard's Go code and its library are excluded too (#94)" {
+  local p
+  for p in 'cli/internal/guard/*' cli/go.mod cli/go.sum; do
+    run jq -e --arg p "$p" '.exclusions.paths | index($p) != null' "$SETTINGS"
+    assert_success
+  done
+  [ -f "$REPO_ROOT/cli/internal/guard/guard.go" ]
+  [ -f "$REPO_ROOT/cli/go.sum" ]
+}
+
 @test "own trains: the deploy workflow exists" {
   [ -f "$REPO_ROOT/.github/workflows/$(jq -r .deploy.on_merge "$SETTINGS")" ]
 }

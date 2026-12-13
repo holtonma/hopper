@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/holtonma/hopper/cli/internal/events"
+	"github.com/holtonma/hopper/cli/internal/guard"
 	"github.com/holtonma/hopper/cli/internal/run"
 )
 
@@ -17,6 +18,7 @@ type Env = run.Env
 var commands = map[string]func(context.Context, []string, Env) int{
 	"events":        events.Run,
 	"events-append": events.RunAppend,
+	"train-guard":   guard.Run,
 }
 
 // Run runs the command that args name and returns its exit code.

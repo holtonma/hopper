@@ -4,6 +4,16 @@
 
 ### Added
 
+- The train guard is in Go and reads commands with a real shell parser (#94, part of #56), instead of
+  matching text. **It now needs Go, and without a working build it blocks every command** where its hook
+  is installed; `hopper doctor` says so.
+  - It also sees commands inside `if`, `for`, `{ }`, functions and here-documents, behind `sudo -u`,
+    `timeout`, `xargs` and `find -exec`, and more ways to name a repo, a remote or a branch.
+  - A `git push` to an enabled repo, a `git`, `gh` or `hopper train` subcommand, or the program of a
+    command about pushing or merging, must be written out: one in a variable is blocked.
+  - Comments no longer count, and reading rex-pair's review records with `2>/dev/null` or `2>&1` is fine.
+  - A crash, a kill, a hang or trains state that can't be read now blocks. Before, an empty `enabled`
+    file, or `hopper train depart` with another command on the next line, let commands through.
 - The move from shell to Go starts (#92, part of #56): `hopper events` and the writing of the
   events log are now in a Go program in `cli/`. hopper builds it on first use and again after an
   update, into the checkout's own `.build/`, so an update is still a `git pull`. **Go is now needed

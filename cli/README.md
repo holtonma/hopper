@@ -1,7 +1,7 @@
 # hopper's Go program
 
 hopper moves from shell to Go one command at a time ([#56](https://github.com/holtonma/hopper/issues/56)).
-This folder holds the commands that have moved: its own Go module, standard library only, and one
+This folder holds the commands that have moved: its own Go module and one
 binary. `bin/hopper` is still the command everyone runs. `lib/hopper/go.sh` names the moved commands,
 builds this program into the checkout's `.build/` when something here is newer than it, and hands
 over to it.
@@ -16,6 +16,8 @@ over to it.
 | `internal/clock` | the time and waiting, replaceable in tests |
 | `internal/lock` | the lock between processes, the same as `lock_take` in `lib/hopper/common.sh` |
 | `internal/jsontext` | reading and printing JSON exactly as jq does |
+| `internal/proc` | starting other programs: the only package that may, with an argument list and a time limit |
+| `internal/guard` | `hopper train guard`: which commands an agent may run. The only one that uses a library from outside, `mvdan.cc/sh`, to parse shell commands |
 | `internal/events` | the events log: `hopper events`, and `Append` for everything that writes to it |
 
 There are three layers, and a package imports only from the ones below its own: `command`, then one
@@ -26,7 +28,6 @@ What the next steps are expected to add, each in its own package:
 | Step | Packages |
 |---|---|
 | #93 | `internal/gh` (the only one that starts `gh`), `internal/board` (the project's items), `internal/settings` |
-| #94 | `internal/guard` |
 | #95, #96 | `internal/queue`: the reading, then the writing commands |
 | #97 | `internal/lane` |
 | #98 | `internal/wake` |
@@ -44,6 +45,8 @@ What the next steps are expected to add, each in its own package:
    request.
 5. The bats tests that run the command from outside must pass unchanged.
 
+A moved subcommand is named with its command, as `train guard` is.
+
 Shell code that still needs a moved part gets a command of its own in the table that `go_command`
 doesn't name, like `events-append`.
 
@@ -52,7 +55,13 @@ doesn't name, like `events-append`.
 - The command line, JSON, exit codes, the events log, state files and locks don't change.
 - The events log is never the basis for a decision. `rules_test.go` fails when a package other than
   `internal/events` names it, or when that package offers others a way to read it.
-- Nothing here starts a process yet. The first package that needs to is the only one that may.
+- Only `internal/proc` starts a process. Others give it the program's name, written out.
+  `rules_test.go` checks it.
+- Standard library only, but for `mvdan.cc/sh/v3` in `internal/guard`, which the owner allowed there alone.
+  `rules_test.go` pins its version. To raise it, change `go.mod`, run `go mod tidy`, and keep only its own
+  two lines in `go.sum`.
+- `train guard` is not handed over like the others: `lib/hopper/guard.sh` runs the program and turns
+  everything but a clean 0 into 2, because Claude Code goes ahead on any other exit code.
 - Code that waits takes a context and a `clock.Clock`.
 - Tests run at least 90% of each package's statements; `make test-map` checks that and the rest
   (see [map/README.md](../map/README.md#checks)).

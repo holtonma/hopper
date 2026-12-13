@@ -21,9 +21,11 @@ unset _p _t
 . "$LIB_DIR/common.sh"
 # shellcheck source=../lib/hopper/go.sh
 . "$LIB_DIR/go.sh"
+# shellcheck source=../lib/hopper/guard.sh
+. "$LIB_DIR/guard.sh"
 
 # A command that has moved to Go needs nothing below, except its help.
-if go_command "${1:-}"; then
+if go_command "${1:-}" "${2:-}"; then
   case " $* " in *' --help '* | *' -h '*) ;; *) cli_exec "$@" ;; esac
 fi
 
@@ -51,8 +53,6 @@ fi
 . "$LIB_DIR/cmd_wake.sh"
 # shellcheck source=../lib/hopper/cmd_map.sh
 . "$LIB_DIR/cmd_map.sh"
-# shellcheck source=../lib/hopper/guard.sh
-. "$LIB_DIR/guard.sh"
 
 usage() {
   cat <<'USAGE'
@@ -209,7 +209,7 @@ main() {
     review-id) cmd_review_id "$@" ;; # for the skill; not in --help
     where) cmd_where "$@" ;;
     install-skill) cmd_install_skill "$@" ;;
-    train) cmd_train "$@" ;; # before need_basics: the guard must never fail open
+    train) cmd_train "$@" ;; # its parts differ in what they need
     wake) cmd_wake "$@" ;;   # local only, and run by a timer: never needs gh
   esac
   case "$cmd" in

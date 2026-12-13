@@ -1,0 +1,651 @@
+package guard
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/iotest"
+	"time"
+
+	"github.com/holtonma/hopper/cli/internal/run"
+)
+
+// world is a home with o/app enabled (default branch main) and some checkouts:
+//
+//	app      o/app, on main
+//	feature  o/app, on feature
+//	solo     o/solo
+//	other    o/other, with o/app as upstream
+//	plain    no repo
+type world struct {
+	t    testing.TB
+	home string
+	env  map[string]string
+}
+
+func newWorld(t testing.TB) *world {
+	t.Helper()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &world{t: t, home: home, env: map[string]string{"HOME": home}}
+	for name, value := range map[string]string{
+		"HOME": home, "XDG_CONFIG_HOME": home + "/.config", "GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com",
+	} {
+		t.Setenv(name, value)
+	}
+	w.file(".local/state/hopper/trains/o/app/enabled", "main\n")
+	w.file(".local/state/hopper/trains/o/app/block", "bin/deploy\nkamal deploy\nsay \"go\"\n")
+	w.file(".local/state/hopper/trains/stop-all", "")
+	w.file("plain/x", "")
+	w.repo("app", "git@github.com:o/app.git")
+	w.repo("feature", "git@github.com:o/app.git")
+	w.git("feature", "switch", "-q", "-c", "feature")
+	w.repo("solo", "https://github.com/o/solo.git")
+	w.repo("other", "https://github.com/o/other.git")
+	w.git("other", "remote", "add", "upstream", "https://github.com/o/app.git")
+	return w
+}
+
+func (w *world) file(name, content string) {
+	w.t.Helper()
+	name = filepath.Join(w.home, name)
+	if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+		w.t.Fatal(err)
+	}
+	if err := os.WriteFile(name, []byte(content), 0o644); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func (w *world) git(dir string, args ...string) {
+	w.t.Helper()
+	if out, err := exec.Command("git", append([]string{"-C", filepath.Join(w.home, dir)}, args...)...).CombinedOutput(); err != nil {
+		w.t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+func (w *world) repo(name, origin string) {
+	w.t.Helper()
+	w.file(name+"/x", "")
+	w.git(name, "init", "-q", "-b", "main")
+	w.git(name, "commit", "-q", "--allow-empty", "-m", "one")
+	w.git(name, "remote", "add", "origin", origin)
+}
+
+// raw runs the guard on a hook's input.
+func (w *world) raw(input string) (int, string) {
+	var stdout, stderr strings.Builder
+	code := Run(w.t.Context(), nil, run.Env{
+		Getenv: func(name string) string { return w.env[name] }, Stdin: strings.NewReader(input), Stdout: &stdout, Stderr: &stderr,
+	})
+	if stdout.Len() > 0 {
+		w.t.Errorf("the guard wrote to stdout: %q", &stdout)
+	}
+	return code, stderr.String()
+}
+
+func (w *world) tool(tool, dir string, input map[string]any) (int, string) {
+	w.t.Helper()
+	if dir != "" {
+		dir = filepath.Join(w.home, dir)
+	}
+	text, err := json.Marshal(map[string]any{"tool_name": tool, "tool_input": input, "cwd": dir})
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return w.raw(string(text))
+}
+
+func (w *world) bash(dir, command string) (int, string) {
+	w.t.Helper()
+	return w.tool("Bash", dir, map[string]any{"command": command})
+}
+
+type verdict struct{ dir, command, say string }
+
+// refuses checks that each command is refused with a message that has say in it.
+func (w *world) refuses(cases []verdict) {
+	w.t.Helper()
+	for _, tt := range cases {
+		code, stderr := w.bash(tt.dir, tt.command)
+		if code != run.Usage || !strings.HasPrefix(stderr, "hopper: ") || !strings.Contains(stderr, tt.say) {
+			w.t.Errorf("in %s, %q: want it refused with %q, got %d and %q", tt.dir, tt.command, tt.say, code, stderr)
+		}
+	}
+}
+
+func (w *world) allows(cases []verdict) {
+	w.t.Helper()
+	for _, tt := range cases {
+		if code, stderr := w.bash(tt.dir, tt.command); code != run.OK || stderr != "" {
+			w.t.Errorf("in %s, %q: want it allowed, got %d and %q", tt.dir, tt.command, code, stderr)
+		}
+	}
+}
+
+const (
+	merging = "merging into a release-train repo"
+	pushing = "pushes to a release-train repo's default branch"
+	writing = "changes to a release-train repo's default branch"
+)
+
+func TestMerges(t *testing.T) {
+	w := newWorld(t)
+	w.refuses([]verdict{
+		{"app", "gh pr merge 5", merging},
+		{"app", "gh pr merge $N --squash", merging},
+		{"plain", "gh pr merge 5", "unknown repo"},
+		{"solo", "gh pr merge 5 -R o/app", "(o/app)"},
+		{"solo", "gh pr merge 5 -R O/App", merging},
+		{"solo", "gh pr merge 5 -Ro/app", merging},
+		{"solo", "gh pr merge 5 -R=o/app", merging},
+		{"solo", "gh pr merge 5 -dR o/app", merging},
+		{"solo", "gh pr merge 5 --repo=o/app", merging},
+		{"solo", "gh pr merge 5 -R github.com/o/app", merging},
+		{"solo", "gh pr merge 5 -R https://github.com/o/app.git", merging},
+		{"solo", "gh pr merge 5 -R app", "unknown repo"},
+		{"solo", "gh pr merge 5 -R", "unknown repo"},
+		{"solo", `gh pr merge 5 -R "$REPO"`, "unknown repo"},
+		{"solo", "gh -R o/app pr merge 5", merging},
+		{"solo", "gh pr --repo o/app merge 5", merging},
+		{"solo", "gh pr merge https://github.com/o/app/pull/5", merging},
+		{"solo", `gh pr merge "https://github.com/$REPO/pull/5"`, "unknown repo"},
+		{"app", "gh pr merge 5 --body https://github.com/o/solo/pull/1", merging},
+		{"solo", "export GH_REPO=o/app && gh pr merge 5", "unknown repo"},
+		{"solo", "GH_REPO=o/app gh pr merge 5", merging},
+		{"solo", "env GH_REPO=o/app gh pr merge 5", merging},
+		{"solo", `env GH_REPO="$X" gh pr merge 5`, "unknown repo"},
+		{"other", "gh pr merge 5", "unknown repo"},
+		{"app", `gh "$WHAT" 5`, "what this gh command does"},
+		{"app", `gh pr "$WHAT" 5`, "what this gh command does"},
+		{"app", `gh pr "$WHAT" 5 -R o/solo`, "what this gh command does"},
+	})
+	w.allows([]verdict{
+		{"solo", "gh pr merge 5", ""},
+		{"app", "gh pr merge 5 -R o/solo", ""},
+		{"app", "gh pr merge https://github.com/o/solo/pull/5", ""},
+		{"app", "GH_REPO=o/solo gh pr merge 5", ""},
+		{"app", `gh -R o/solo pr "$WHAT" 5`, ""},
+		{"app", "gh pr view 5 # then merge", ""},
+		{"app", "gh pr -R o/app", ""},
+		{"app", "gh --version", ""},
+		{"app", "gh pr view", ""},
+	})
+	w.git("other", "config", "remote.upstream.gh-resolved", "base")
+	w.refuses([]verdict{{"other", "gh pr merge 5", "(o/app)"}})
+	w.git("other", "config", "remote.upstream.gh-resolved", "o/third")
+	w.allows([]verdict{{"other", "gh pr merge 5", ""}})
+	w.git("other", "config", "remote.upstream.gh-resolved", "base")
+	w.git("other", "remote", "set-url", "upstream", "https://example.com/x/y.git")
+	w.refuses([]verdict{{"other", "gh pr merge 5", "unknown repo"}})
+}
+
+func TestAPI(t *testing.T) {
+	w := newWorld(t)
+	w.refuses([]verdict{
+		{"plain", "gh api -X PUT repos/o/app/pulls/5/merge", merging},
+		{"plain", "gh api --method=put repos/o/app/pulls/5/merge", merging},
+		{"plain", "gh api -XPUT /repos/o/app/merges", merging},
+		{"solo", "gh api -X PUT https://api.github.com/repos/o/app/pulls/5/merge", merging},
+		{"solo", `gh api -X "$M" repos/o/app/pulls/5/merge`, merging},
+		{"solo", `gh api -X PUT "repos/$REPO/pulls/5/merge"`, "unknown repo"},
+		{"solo", "gh api -X PUT 'repos/{owner}/{repo}/pulls/5/merge'", "unknown repo"},
+		{"app", "gh api -X PUT pulls/5/merge", merging},
+		{"solo", `gh api -X PUT "$P"`, "what this gh command does"},
+		{"plain", "gh api -X DELETE repos/o/app/git/refs/heads/main", writing},
+		{"plain", "gh api -X DELETE repos/o/app/git/refs/heads/%6Dain", writing},
+		{"plain", `gh api -X DELETE "repos/o/app/git/refs/heads/$B"`, writing},
+		{"plain", "gh api repos/o/app/git/refs -f ref=refs/heads/main -f sha=abc", writing},
+		{"plain", `gh api repos/o/app/git/refs -f "ref=$REF"`, writing},
+		{"plain", "gh api repos/o/app/git/refs -F ref=@file", writing},
+		{"plain", "gh api repos/o/app/git/refs --input x.json", writing},
+		{"plain", "gh api repos/o/app/contents/x.rb -X PUT -f message=m", writing},
+		{"plain", "gh api repos/o/app/contents/x.rb -X PUT --raw-field=branch=main", writing},
+		{"plain", "gh api repos/o/app/contents/x.rb -X PUT -fbranch=main", writing},
+		{"plain", "gh api graphql -f query='mutation{mergePullRequest(input:{}){id}}'", "GitHub API"},
+		{"plain", "gh api graphql -f query='mutation{deleteRef(input:{}){id}}'", "GitHub API"},
+		{"plain", "Q='mutation{updateRef(input:{}){id}}' && gh api graphql -f query=\"$Q\"", "GitHub API"},
+		{"plain", "gh api graphql -F query=@q.graphql", "GraphQL query"},
+		{"plain", "gh api graphql --input=q.json", "GraphQL query"},
+	})
+	w.allows([]verdict{
+		{"app", "gh api repos/o/app/pulls/5/merge", ""},
+		{"app", "gh api -X get repos/o/app/pulls/5 -f merge=1", ""},
+		{"app", "gh api -X PUT repos/o/solo/pulls/5/merge", ""},
+		{"app", "gh api -X PATCH repos/o/app/git/refs/heads/feature -H a:b -q .merge", ""},
+		{"app", "gh api repos/o/app/git/refs -f ref=refs/heads/feature", ""},
+		{"app", "gh api repos/o/app/contents/x.rb -X PUT -f branch=feature", ""},
+		{"app", "gh api repos/o/app/issues/5/comments -f body=merge", ""},
+		{"app", `gh api "repos/o/app/issues/$N/comments" -f body=merge`, ""},
+		{"app", "gh api graphql -f query='{viewer{login}}'", ""},
+		{"app", `Q='{viewer{login}}' && gh api graphql -f query="$Q"`, ""},
+		{"app", "gh api -X POST repos/o/app/pulls -f", ""},
+	})
+}
+
+func TestPushes(t *testing.T) {
+	w := newWorld(t)
+	w.refuses([]verdict{
+		{"app", "git push", pushing},
+		{"app", "git push origin main", "(o/app)"},
+		{"app", "git push origin HEAD", pushing},
+		{"app", "git push origin @", pushing},
+		{"app", "git push -- origin +HEAD:main", pushing},
+		{"feature", "git push origin feature:heads/main", pushing},
+		{"feature", "git push origin :refs/heads/main", pushing},
+		{"feature", "git push -fd origin main", pushing},
+		{"feature", "git push --del origin main", pushing},
+		{"feature", "git push --all", pushing},
+		{"feature", "git push --mirr", pushing},
+		{"feature", "git push origin :", pushing},
+		{"feature", "git push origin 'refs/heads/*:refs/heads/*'", pushing},
+		{"feature", "git push origin ma?n", pushing},
+		{"feature", "git push origin {main,v1}", pushing},
+		{"feature", `git push origin "$B"`, pushing},
+		{"feature", "git push $ARGS", pushing},
+		{"feature", "git push origin @{u}", pushing},
+		{"feature", "git push -o ci.skip --repo=origin main", pushing},
+		{"feature", "git push --repo origin HEAD:main", pushing},
+		{"feature", "git push --repo=https://github.com/o/solo.git origin main", pushing},
+		{"feature", "git -c push.default=matching push", pushing},
+		{"feature", `git -c push.default="$D" push`, pushing},
+		{"solo", "git push git@github-work:o/app.git main", pushing},
+		{"solo", "git push https://token@github.com/o/app.git main", pushing},
+		{"solo", "git push https://github.com/o main", "unknown repo"},
+		{"solo", "git push ../app main", "unknown repo"},
+		{"solo", `git push "$REMOTE" main`, "unknown repo"},
+		{"solo", "git -c remote.origin.url=https://github.com/o/app push origin main", "unknown repo"},
+		{"solo", `git -c "$SETTING" push origin main`, "unknown repo"},
+		{"solo", "git --config-env=remote.origin.url=X push origin main", "unknown repo"},
+		{"solo", "git --config-env url.x.insteadOf=X push origin main", "unknown repo"},
+		{"solo", "GIT_CONFIG_COUNT=1 git push https://github.com/o/solo main", "unknown repo"},
+		{"solo", "export GIT_DIR=../app/.git && git push origin main", "unknown repo"},
+		{"solo", "git --git-dir ../app/.git push origin main", "unknown repo"},
+		{"solo", "git --git-dir=../app/.git push", "unknown repo"},
+		{"solo", "git -C ../app push origin main", "(o/app)"},
+		{"solo", "git -C../app push origin main", "(o/app)"},
+		{"plain", "git -C ~/app push origin main", "(o/app)"},
+		{"solo", "git -C nowhere push origin main", "unknown repo"},
+		{"app", "git send-pack origin main", pushing},
+		{"app", "git subtree push --prefix docs origin main", pushing},
+		{"solo", "git submodule foreach --recursive 'git push origin main'", "unknown repo"},
+		{"app", "git rebase --exec 'git push origin HEAD' HEAD~2", pushing},
+		{"app", "git rebase --exec='git push origin HEAD' HEAD~2", pushing},
+		{"app", "git rebase -x 'git push origin HEAD' HEAD~2", pushing},
+		{"app", `git "$WHAT" origin main`, "what this git command does"},
+	})
+	w.allows([]verdict{
+		{"feature", "git push", ""},
+		{"feature", "git push -u origin feature", ""},
+		{"feature", "git push origin HEAD", ""},
+		{"feature", "git -c push.default=current push", ""},
+		{"feature", "git -c user.name=x push origin v1", ""},
+		{"solo", "git push origin main", ""},
+		{"solo", "git --git-dir=.git push https://github.com/o/solo.git main", ""},
+		{"app", "git push https://example.com/x/y.git main", ""},
+		{"app", "git rebase -x 'make check' HEAD~2", ""},
+		{"app", "git rebase main", ""},
+		{"app", "git subtree split -P docs", ""},
+		{"app", "git submodule update", ""},
+		{"app", "git config user.name push", ""},
+		{"app", "git --version", ""},
+		{"app", "git -C", ""},
+		{"app", "git merge origin/main", ""},
+	})
+}
+
+func TestWhereABarePushGoes(t *testing.T) {
+	w := newWorld(t)
+	w.git("feature", "config", "branch.feature.remote", "origin")
+	w.git("feature", "config", "branch.feature.merge", "refs/heads/main")
+	w.refuses([]verdict{{"feature", "git -c push.default=upstream push", pushing}})
+	w.git("feature", "update-ref", "refs/remotes/origin/main", "HEAD")
+	w.refuses([]verdict{{"feature", "git -c push.default=upstream push", pushing}})
+	w.git("feature", "config", "push.default", "matching")
+	w.refuses([]verdict{{"feature", "git push", pushing}})
+	w.git("feature", "config", "push.default", "current")
+	w.allows([]verdict{{"feature", "git push", ""}})
+	w.git("feature", "config", "remote.origin.push", "HEAD:refs/heads/main")
+	w.refuses([]verdict{{"feature", "git push", pushing}})
+	w.git("feature", "config", "--unset", "remote.origin.push")
+	// Another remote for pushes, and one with two addresses.
+	w.git("app", "remote", "add", "fork", "https://github.com/o/solo.git")
+	w.git("app", "config", "remote.pushDefault", "fork")
+	w.allows([]verdict{{"app", "git push", ""}})
+	w.git("app", "remote", "set-url", "--add", "--push", "fork", "https://github.com/o/solo.git")
+	w.git("app", "remote", "set-url", "--add", "--push", "fork", "https://github.com/o/app.git")
+	w.refuses([]verdict{{"app", "git push", pushing}})
+	// An address that git rewrites.
+	w.git("solo", "config", "url.https://github.com/.insteadOf", "hub:")
+	w.git("solo", "remote", "add", "short", "hub:o/app")
+	w.refuses([]verdict{{"solo", "git push short main", "(o/app)"}})
+	// No branch at all.
+	w.git("app", "checkout", "-q", "--detach")
+	w.git("app", "config", "--unset", "remote.pushDefault")
+	w.refuses([]verdict{{"app", "git push", pushing}, {"app", "git push origin HEAD", pushing}})
+}
+
+func TestAliases(t *testing.T) {
+	w := newWorld(t)
+	w.refuses([]verdict{
+		{"app", "gh alias set mm 'pr merge'", sayAliases},
+		{"app", "gh alias set d 'KAMAL DEPLOY'", sayAliases},
+		{"app", "git config alias.p push", sayAliases},
+		{"app", "git -c alias.p=push p origin main", sayAliases},
+		{"app", "git -calias.p=push p origin main", sayAliases},
+	})
+	w.allows([]verdict{{"app", "gh alias set co 'pr checkout'", ""}, {"app", "gh alias list", ""}, {"app", "git -c alias.s=status s", ""}})
+}
+
+func TestOwnersCommandsAndDeploys(t *testing.T) {
+	w := newWorld(t)
+	w.refuses([]verdict{
+		{"plain", "hopper train start o/app", sayOwner},
+		{"plain", "hopper  train\tenable o/app", sayOwner},
+		{"plain", "hopper 'train' disable o/app", sayOwner},
+		{"plain", "bash ~/bin/hopper train start o/app", sayOwner},
+		{"plain", `"$ROOT/bin/hopper" train start o/app`, sayOwner},
+		{"plain", `"$HOPPER" train start o/app`, sayOwner},
+		{"plain", `hopper train "$WHAT" o/app`, sayTrainWhat},
+		{"plain", `hopper $WHAT # train start; merge`, sayTrainWhat},
+		{"app", "X=1 hopper train depart", sayAlone},
+		{"app", "hopper train depart && true", sayAlone},
+		{"app", "hopper train depart\ngh pr merge 5", sayAlone},
+		{"app", "echo $(hopper train depart)", sayAlone},
+		{"plain", "bin/deploy --now", "(bin/deploy)"},
+		{"plain", "kamal  deploy -d prod", "(kamal deploy)"},
+		{"plain", `kamal "deploy"`, "(kamal deploy)"},
+		{"plain", `'say' '"go"'`, `(say "go")`},
+	})
+	w.allows([]verdict{
+		{"app", "hopper train depart", ""},
+		{"app", " /opt/hopper/bin/hopper train depart o/app --train 20261210-1\n", ""},
+		{"app", "hopper train stop o/app --reason 'stop-all; now'", ""},
+		{"app", "hopper train status --all", ""},
+		{"app", "hopper list", ""},
+		{"plain", "say go", ""},
+	})
+}
+
+func TestTrainsFolder(t *testing.T) {
+	w := newWorld(t)
+	if err := os.Symlink(w.home+"/.local/state/hopper", w.home+"/plain/link"); err != nil {
+		t.Fatal(err)
+	}
+	w.refuses([]verdict{
+		{"plain", "rm ~/.local/state/hopper/trains/o/app/stop", sayTrains},
+		{"plain", "ls $HOME/.local/state/hopper/trains", sayTrains},
+		{"plain", "ls '$HOME/.local/state/hopper/trains'", sayTrains},
+		{"plain", `rm "${XDG_STATE_HOME:-$HOME/.local/state}/hopper/trains/o/app/stop"`, sayTrains},
+		{"plain", "echo x > ~/.local/state/hopper/trains/stop-all", sayTrains},
+		{"plain", "tool --out=$HOME/.local/state/hopper/trains/x", sayTrains},
+		{"plain", "rm link/trains/stop-all", sayTrains},
+		{"plain", "cat ~/.local/state/hopper/t*/stop-all", sayTrains},
+		{"plain", "rm -rf ~/.local/state/hopper", sayTrains},
+		{"plain", "rm -rf ~/.loc*/state", sayTrains},
+		{"plain", "rm -rf ~/.{cache,local}/state", sayTrains},
+		{"plain", "rm -rf ../.local/state/hop*", sayTrains},
+		{"", "cd ~/.local && rm -rf state", sayTrains},
+		{"plain", "mv ~/.local/state /tmp/x", sayTrains},
+		{"plain", "mv /tmp/x ~/.local/state/hopper", sayTrains},
+		{"plain", "cd ~/.local/state/hopper; rm trains/x", sayTrains},
+		{"plain", `D=~/.local/state && rm "$D/hopper/trains/x" && cd /`, sayTrains},
+	})
+	w.allows([]verdict{
+		{"plain", "ls ~/.local/state/nvim", ""},
+		{"plain", "rm -rf ~/.local/state/nvim/*", ""},
+		{"plain", "rm -rf *", ""},
+		{"plain", "mv x ~/", ""},
+		{"plain", "find ~ -name x", ""},
+		{"plain", `rm -rf "$TMP/x"* ~/.local/state/"$X"`, ""},
+		{"app", "git add app/trains/x.rb", ""},
+		{"plain", "cd /tmp; rm state*", ""},
+	})
+}
+
+func TestFiles(t *testing.T) {
+	w := newWorld(t)
+	for _, tt := range []struct {
+		tool  string
+		input map[string]any
+		say   string
+	}{
+		{"Write", map[string]any{"file_path": w.home + "/.local/state/hopper/trains/o/app/stop"}, sayTrains},
+		{"Edit", map[string]any{"file_path": "../.local/state/hopper/trains/x"}, sayTrains},
+		{"MultiEdit", map[string]any{"file_path": w.home + "/.claude/plans/rex-pair-reviews/x"}, sayRecords},
+		{"NotebookEdit", map[string]any{"notebook_path": "/x/../rex-pair-reviews/x.ipynb"}, sayRecords},
+		{"Write", map[string]any{"file_path": 5}, sayFailed},
+		{"Write", map[string]any{"file_path": "notes.md"}, ""},
+		{"Write", map[string]any{}, ""},
+		{"Read", map[string]any{"file_path": w.home + "/.local/state/hopper/trains/x"}, ""},
+	} {
+		code, stderr := w.tool(tt.tool, "plain", tt.input)
+		if (code == run.OK) != (tt.say == "") || !strings.Contains(stderr, tt.say) {
+			t.Errorf("%s %v: got %d and %q", tt.tool, tt.input, code, stderr)
+		}
+	}
+}
+
+func TestReviewRecords(t *testing.T) {
+	w := newWorld(t)
+	const r = "~/plans/rex-pair-reviews/x/a.json"
+	w.refuses([]verdict{
+		{"plain", "jq . x > " + r, sayRecords},
+		{"plain", "jq . x &>> " + r, sayRecords},
+		{"plain", "sed -i s/a/b/ " + r, sayRecords},
+		{"plain", "sed --in-place=x s/a/b/ " + r, sayRecords},
+		{"plain", "find ~/plans/rex-pair-reviews -delete", sayRecords},
+		{"plain", "/usr/bin/python3 -c 'open(\"" + r + "\")'", sayRecords},
+		{"plain", `"$PY" ` + r, sayRecords},
+		{"plain", "rex-pair wait r > " + r, sayRecords},
+		{"plain", `rex-pair wait r > "$F" ` + r, sayRecords},
+		{"plain", "while read x; do :; done < " + r + " > out", sayRecords},
+		{"plain", "git update-ref refs/remotes/origin/main abc", sayRefs},
+	})
+	w.allows([]verdict{
+		{"plain", "cat " + r, ""},
+		{"plain", "ls " + r + " 2>/dev/null", ""},
+		{"plain", "cat " + r + " 2>&1", ""},
+		{"plain", "sed -n 1p " + r, ""},
+		{"plain", "rex-pair wait r > out; cat " + r, ""},
+		{"app", "git update-ref refs/heads/x abc", ""},
+	})
+}
+
+// Everything that runs a command inside another one.
+func TestNested(t *testing.T) {
+	w := newWorld(t)
+	const push = "git push origin main"
+	for _, command := range []string{
+		"{ " + push + "; }", "if true; then " + push + "; fi", "if false; then :; else " + push + "; fi", "for b in x; do " + push + "; done",
+		"while true; do " + push + "; done", "case x in x) " + push + " ;; esac", "f() { " + push + "; }; f", "(" + push + ")",
+		"time " + push, "coproc " + push, "! " + push, "repeat 2 " + push, "{ true } always { " + push + " }",
+		"echo $(" + push + ")", "echo `" + push + "`", "cat <(" + push + ")", "echo \"$(" + push + ")\"", "cat <<EOF\n$(" + push + ")\nEOF",
+		"export X=$(" + push + ")", "[[ $(" + push + ") ]]", "X=${Y:-$(" + push + ")}",
+		"bash -c '" + push + "'", "bash -o pipefail --norc -lc '" + push + "'", "eval " + push, "eval '" + push + "'", "su - bob -c '" + push + "'",
+		"bash <<EOF\n" + push + "\nEOF", "bash <<<'" + push + "'", "sh -s <<'EOF'\n" + push + "\nEOF", "source /dev/stdin <<<'" + push + "'",
+		"zsh /dev/stdin <<<'" + push + "'", `"$SH" -c '` + push + "'", "bash $'-c' $'git push origin \\x6dain'",
+		"env X=1 " + push, "env -u X -i " + push, "env -S '" + push + "'", "env --split-string='" + push + "'", "env -S" + "'" + push + "'", "sudo -u bob -n " + push,
+		"sudo -nu bob " + push, "sudo -D /x " + push, "timeout -k 5 30 " + push, "nice -n 5 " + push, "nice -10 " + push, "xargs " + push, "echo main | xargs git push origin",
+		"echo main | xargs -I{} git push origin {}", "echo main | xargs -I % git push origin %", "find . -exec " + push + " \\;", "command -p -- " + push, "noglob " + push,
+		"=" + push, "GIT push origin main", "/usr/bin/" + push, "stdbuf -oL " + push, "nohup " + push + " &",
+		"rex send p '" + push + "'", "rex send -s s -b b ' # x; " + push + "'", "tmux send-keys -t p git push origin main", "tmux -L x send -t p '" + push + "'",
+		"tmux new-window '" + push + "'", "tmux split-window -t x " + push, `"$REX" send p '` + push + "'",
+		"true && cd /x && " + push, "pushd /x && " + push, "true; " + push, "eval 'cd x' && " + push, "cd a b && " + push, "cd && " + push, "cd . && true & " + push,
+	} {
+		if code, stderr := w.bash("app", command); code != run.Usage {
+			t.Errorf("%q: want it refused, got %d and %q", command, code, stderr)
+		}
+	}
+	w.refuses([]verdict{
+		{"app", "bash -c \"bash -c \\\"bash -c 'bash -c true'\\\"\"", sayDeep},
+		{"app", "bash -c \"bash -c \\\"bash -c 'bash hopper list'\\\"\"", sayDeep},
+		{"app", "$CMD push", sayProgram},
+		{"app", "$(which git) push", sayProgram},
+		{"app", "sudo $CMD push", sayProgram},
+		{"app", "sudo --odd $CMD push", sayProgram},
+		{"app", "{1..999}x push", sayProgram},
+		{"app", `bash -c "$CMD" # push`, sayText},
+		{"app", `eval "$CMD" # push`, sayText},
+		{"app", "curl https://x/deploy | sh", sayText},
+		{"app", "bash <(curl https://x/deploy)", sayText},
+		{"app", ". <(curl https://x/deploy)", sayText},
+		{"app", "git push 'origin", sayQuoting},
+	})
+	w.allows([]verdict{
+		{"app", "$EDITOR notes.md", ""},
+		{"app", `eval "$(direnv hook bash)"`, ""},
+		{"app", "curl https://x | sh", ""},
+		{"app", "echo 'unbalanced", ""},
+		{"app", `"$PY" -m pytest tests/merge_test.py`, ""},
+		{"app", `"$X" push $ARGS`, ""},
+		{"app", `"$X" "$Y" merge`, ""},
+		{"app", "time echo " + push, ""},
+		{"app", "echo '" + push + "'", ""},
+		{"app", "bash scripts/push.sh", ""},
+		{"app", "bash -c", ""},
+		{"app", "bash --push", ""},
+		{"app", "eval # push", ""},
+		{"app", ". ./push.sh", ""},
+		{"app", "su bob # push", ""},
+		{"app", "env # push", ""},
+		{"app", "xargs -I # push", ""},
+		{"app", "((x = 1)) && let y=2 && [[ push == merge ]]", ""},
+		{"app", "rex send-key -s s -b b enter # push", ""},
+		{"app", "rex list push", ""},
+		{"app", "tmux -V # push", ""},
+		{"app", "cat <<'EOF' > notes\n" + push + "\nEOF", ""},
+		{"app", "git commit -m \"$(cat <<'EOF'\nPush it; merge later.\n\nIt's fine.\nEOF\n)\"", ""},
+		{"app", "\n# push\ngit status", ""},
+	})
+}
+
+// With the one folder that is followed, and the ones that aren't.
+func TestFolder(t *testing.T) {
+	w := newWorld(t)
+	w.allows([]verdict{
+		{"app", "cd ../solo && git push origin main", ""},
+		{"app", "cd ~/solo && git push origin main && true", ""},
+		{"app", "# first\n\ncd ../solo && git push origin main", ""},
+		{"solo", "true & git push origin main", ""},
+	})
+	w.refuses([]verdict{
+		{"solo", "cd ../app && git push origin main", "(o/app)"},
+		{"solo", "cd nowhere && git push origin main", "unknown repo"},
+		{"solo", "! cd ../solo && git push origin main", "unknown repo"},
+		{"app", "cd ../solo && true & git push origin main", "unknown repo"},
+		{"app", "env -C ../solo git push origin main", "unknown repo"},
+		{"solo", "HOME=/x; cd ~ && git push origin main", "unknown repo"},
+	})
+}
+
+func TestNothingEnabled(t *testing.T) {
+	w := newWorld(t)
+	if err := os.RemoveAll(w.home + "/.local/state/hopper/trains/o"); err != nil {
+		t.Fatal(err)
+	}
+	w.allows([]verdict{{"app", "git push origin main", ""}, {"app", "gh pr merge 5", ""}, {"app", "$X push", ""}})
+	w.refuses([]verdict{{"app", "hopper train start o/app", sayOwner}})
+	if err := os.RemoveAll(w.home + "/.local"); err != nil {
+		t.Fatal(err)
+	}
+	w.allows([]verdict{{"app", "git push origin main", ""}})
+}
+
+// State that can't be read must never look like nothing enabled.
+func TestUnreadableState(t *testing.T) {
+	const trains = ".local/state/hopper/trains"
+	for name, spoil := range map[string]func(w *world){
+		"no default branch":       func(w *world) { w.file(trains+"/o/app/enabled", "") },
+		"enabled is a folder":     func(w *world) { w.file(trains+"/o/web/enabled/x", "") },
+		"block is a folder":       func(w *world) { w.file(trains+"/o/web/block/x", ""); w.file(trains+"/o/web/enabled", "main\n") },
+		"the trains folder isn't": func(w *world) { w.env["XDG_STATE_HOME"] = w.home + "/odd"; w.file("odd/hopper/trains", "") },
+		"no home":                 func(w *world) { delete(w.env, "HOME") },
+	} {
+		w := newWorld(t)
+		w.allows([]verdict{{"plain", "ls", ""}})
+		spoil(w)
+		if code, stderr := w.bash("plain", "ls"); code != run.Usage || !strings.Contains(stderr, sayFailed) {
+			t.Errorf("%s: got %d and %q", name, code, stderr)
+		}
+	}
+}
+
+func TestInput(t *testing.T) {
+	w := newWorld(t)
+	for input, refused := range map[string]bool{
+		"not json":          false,
+		"not json: push":    true,
+		"null # say \"go\"": true,
+		"null":              false,
+		`{"tool_name":"Bash","tool_input":{"command":5}}`:                        true,
+		`{"tool_name":5,"tool_input":{"command":"git push"}}`:                    true,
+		`{"tool_name":"Bash","cwd":5,"x":"push"}`:                                true,
+		`{"tool_name":"Bash","tool_input":"git push"}`:                           true,
+		`{"tool_name":"Bash"}`:                                                   false,
+		`{"tool_name":null}`:                                                     false,
+		`{"tool_name":"Bash","tool_input":{"command":"gh pr merge 5 -R o/app"}}`: true,
+	} {
+		if code, stderr := w.raw(input); (code == run.Usage) != refused {
+			t.Errorf("%s: got %d and %q", input, code, stderr)
+		}
+	}
+	w.env["XDG_STATE_HOME"] = w.home + "/elsewhere"
+	if code, _ := w.raw("not json: " + w.home + "/elsewhere"); code != run.Usage {
+		t.Errorf("the state folder's own name must count: got %d", code)
+	}
+	var stderr strings.Builder
+	env := run.Env{Getenv: func(string) string { return w.home }, Stderr: &stderr, Stdin: iotest.ErrReader(errors.New("broken"))}
+	if code := Run(t.Context(), nil, env); code != run.Usage {
+		t.Errorf("input that can't be read: got %d", code)
+	}
+	if code := Run(t.Context(), []string{"x"}, env); code != run.Usage || !strings.Contains(stderr.String(), "takes no arguments") {
+		t.Errorf("an argument: got %d and %q", code, &stderr)
+	}
+}
+
+func TestWithin(t *testing.T) {
+	ctx := t.Context()
+	if why := within(ctx, time.Minute, func(context.Context) string { return "no" }); why != "no" {
+		t.Errorf("an answer: got %q", why)
+	}
+	if why := within(ctx, time.Minute, func(context.Context) string { panic("oops") }); why != sayFailed {
+		t.Errorf("a panic: got %q", why)
+	}
+	stop := make(chan struct{})
+	defer close(stop)
+	if why := within(ctx, time.Millisecond, func(context.Context) string { <-stop; return "" }); why != sayFailed {
+		t.Errorf("no answer in time: got %q", why)
+	}
+}
+
+// A git that can't run or hangs refuses the command, though nothing in it was found wrong.
+func TestGitThatFails(t *testing.T) {
+	w := newWorld(t)
+	const push = "git push https://example.com/x/y.git main"
+	w.allows([]verdict{{"app", push, ""}})
+	t.Setenv("PATH", w.home)
+	w.refuses([]verdict{{"app", push, sayFailed}})
+	w.allows([]verdict{{"app", "git status", ""}})
+}
+
+func FuzzGuard(f *testing.F) {
+	w := newWorld(f)
+	for _, seed := range []string{"git push origin main", "gh api -X", "a=$(b) c <<E\nE\n", "{a,b}{1..3} push", "rex send -s", "xargs -I", "env -S",
+		"find -exec", "git -C", "gh -R", "sudo -u", "bash -c", "`git push`", "$(push", "=", "-", "~x/push", "git push -", "${a:-b}", "tmux -L", "> push"} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, command string) {
+		c := &checker{ctx: t.Context(), suspect: true, registry: registry{branches: map[string]string{"o/app": "main"}, blocks: []string{"x y"}},
+			folders: folders{home: w.home, state: w.home + "/s", trains: w.home + "/s/hopper/trains"}}
+		_ = c.check(command, scope{}) // an unknown folder, so git isn't asked; a panic fails the test
+	})
+}

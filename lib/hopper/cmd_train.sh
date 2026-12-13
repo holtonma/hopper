@@ -1,7 +1,7 @@
 # shellcheck shell=bash disable=SC2016 # jq programs are single-quoted on purpose
 # Sourced by bin/hopper. Release trains, the safety floor: settings (validate, window), the
 # registry of enabled repos and the kill switch (enable, disable, stop, start), and the gate
-# (check). The guard is in guard.sh. Nothing here merges or deploys. See docs/conductor.md.
+# (check). The guard is in cli/internal/guard. Nothing here merges or deploys. See docs/conductor.md.
 
 SETTINGS_PATH=.hopper/conductor.json
 
@@ -39,7 +39,6 @@ cmd_train() {
   local sub="${1:-}"
   [ $# -eq 0 ] || shift
   case "$sub" in
-    guard) cmd_train_guard "$@" ;;
     validate) cmd_train_validate "$@" ;;
     window) cmd_train_window "$@" ;;
     enable | disable | stop | start)

@@ -4,9 +4,9 @@
 # changed, into this checkout's own .build/, so several checkouts never swap each other's.
 
 # The moved commands. scripts/same-output asks this too.
-go_command() { # NAME
-  case "$1" in
-    events) return 0 ;;
+go_command() { # NAME [SUBCOMMAND]
+  case "$1 ${2:-}" in
+    'events '* | 'train guard') return 0 ;;
   esac
   return 1
 }
@@ -63,8 +63,13 @@ cli_ready() {
   { printf '%s\n' "$go" >"$new.path" && mv -f "$new.path" "$home/.build/go-path"; } 2>/dev/null || true
 }
 
-# Become the Go program, for a moved command.
+# Become the Go program, for a moved command. Not for the guard, which must see how it ends.
 cli_exec() { # COMMAND ARGS...
+  if [ "$1 ${2:-}" = 'train guard' ]; then
+    shift 2
+    cli_guard "$@" || exit 2 # also when guard.sh is missing
+    exit 0
+  fi
   cli_ready || exit 1
   exec "$CLI" "$@"
 }
