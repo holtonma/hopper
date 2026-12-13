@@ -117,6 +117,9 @@ func TestTheLinkIsSwappedForACookie(t *testing.T) {
 
 	for _, target := range []string{
 		"/?t=", "/?t=" + other, "/?t=%3Cscript%3Ehello", "/?t=" + token + "&t=" + token, "/?t=" + token + "A", "/?t=" + strings.Repeat("A", 5000),
+		// What Go can't decode, it drops from the query, so these have no t, or one good one.
+		"/?t=%ZZ", "/?t=%", "/?t=" + token + "%ZZ", "/?t=" + token + "&t=%ZZ", "/?t=%ZZ&t=" + token, "/?%ZZ=1&t=" + token,
+		"/?t=" + token + ";", "/?t=" + token + "&t=" + token + ";",
 	} {
 		for _, cookie := range []*http.Cookie{nil, door.NewCookie(token)} {
 			res := visit(t, h, "GET", target, cookie)

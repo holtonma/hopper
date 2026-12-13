@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 
@@ -129,15 +130,20 @@ func onlyHere(port int, next http.Handler) http.Handler {
 // web page whose name was pointed at this machine has no cookie, so there is no Host check.
 func onlyInvited(d *door.Door, g guard, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if given, has := r.URL.Query()["t"]; has && r.URL.Path == "/" && r.Method == http.MethodGet {
-			if len(given) != 1 || !d.Link(given[0]) {
+		if r.URL.Path == "/" && r.Method == http.MethodGet {
+			// URL.Query would drop what it can't decode, and with it a bad token.
+			query, err := url.ParseQuery(r.URL.RawQuery)
+			given, has := query["t"]
+			if err != nil || has && (len(given) != 1 || !d.Link(given[0])) {
 				g.refuse(w, r)
 				return
 			}
-			http.SetCookie(w, door.NewCookie(given[0]))
-			w.Header().Set("Location", "/")
-			w.WriteHeader(http.StatusSeeOther)
-			return
+			if has {
+				http.SetCookie(w, door.NewCookie(given[0]))
+				w.Header().Set("Location", "/")
+				w.WriteHeader(http.StatusSeeOther)
+				return
+			}
 		}
 		if !g.still(r) {
 			g.refuse(w, r)
