@@ -198,6 +198,37 @@ take() { # DIR TRIES; prints LOCK_HOW
   assert_output abandoned
 }
 
+@test "lock: a folder that can't be made or written in is 2, not a lock that is held" {
+  [ "$(id -u)" -ne 0 ] || skip "root can write anywhere"
+  local d="$BATS_TEST_TMPDIR/d" rc=0
+  mkdir "$d"
+  chmod 500 "$d"
+  take "$d/l" 300 || rc=$?
+  assert_equal "$rc" 2
+  # Also with a lock folder left in it.
+  chmod 700 "$d"
+  mkdir "$d/l"
+  chmod 500 "$d"
+  rc=0
+  take "$d/l" 300 || rc=$?
+  chmod 700 "$d"
+  assert_equal "$rc" 2
+  # A dead holder's mark that can't be cleared.
+  bash -c 'touch "$1/pid.$$"' _ "$d/l"
+  chmod 500 "$d/l"
+  rc=0
+  take "$d/l" 300 || rc=$?
+  chmod 700 "$d/l"
+  assert_equal "$rc" 2
+  # mkdir fails for another reason, such as a full disk.
+  mkdir "$BATS_TEST_TMPDIR/bin"
+  printf '%s\n' '#!/bin/sh' 'exit 1' >"$BATS_TEST_TMPDIR/bin/mkdir"
+  chmod +x "$BATS_TEST_TMPDIR/bin/mkdir"
+  rc=0
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" take "$BATS_TEST_TMPDIR/new" 300 || rc=$?
+  assert_equal "$rc" 2
+}
+
 @test "lock: letting go of a lock we don't have leaves an empty folder alone" {
   mkdir "$BATS_TEST_TMPDIR/l"
   lock_drop "$BATS_TEST_TMPDIR/l"

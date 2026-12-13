@@ -1,5 +1,5 @@
 // Package snapshot keeps the last answer of hopper map --json, with the live commits filled
-// in, so that any number of open pages cost one refresh every few seconds.
+// in, so that any number of open pages share each refresh.
 package snapshot
 
 import (
@@ -13,7 +13,8 @@ import (
 
 const (
 	keep   = 5 * time.Second
-	format = 1 // the version of hopper map --json this server knows
+	gap    = 2 * time.Second // between refreshes, when events ask for them
+	format = 2               // the version of hopper map --json this server knows
 )
 
 // Cache serves the newest snapshot.
@@ -27,6 +28,8 @@ type Cache struct {
 	running  chan struct{} // closed when the refresh under way ends; nil when there is none
 	tried    time.Time     // when the last refresh ended
 	err      error         // how it ended
+	changes  int64         // how often Changed was called
+	seen     int64         // what changes was when the last refresh started
 	good     map[string]json.RawMessage
 	goodTime time.Time
 }
@@ -38,26 +41,71 @@ func New(ctx context.Context, now func() time.Time, read func(context.Context) (
 	return &Cache{ctx: ctx, now: now, read: read, commits: commits}
 }
 
+// Changed says that hopper did something. The next Get returns a snapshot read after this.
+func (c *Cache) Changed() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.changes++
+}
+
 // Get returns the snapshot as JSON, refreshed first when the last refresh ended 5 seconds ago
-// or more. It waits for a refresh only as long as ctx lets it. After a failed refresh it
-// returns the last good snapshot, marked stale; an error means there has been none.
+// or more, or started before the last Changed. It waits for a refresh only as long as ctx lets
+// it. After a failed refresh it returns the last good snapshot, marked stale; an error means
+// there has been none.
 func (c *Cache) Get(ctx context.Context) ([]byte, error) {
 	c.mu.Lock()
-	age := c.now().Sub(c.tried)
-	if c.running == nil && (c.tried.IsZero() || age < 0 || age >= keep) {
-		c.running = make(chan struct{})
-		go c.refresh(c.running)
-	}
-	running := c.running
+	want := c.changes // a change after this call is for the next one, so this ends
 	c.mu.Unlock()
-	if running != nil {
-		select {
-		case <-running:
-		case <-ctx.Done():
-			return nil, ctx.Err()
+	for {
+		running, pause := c.next(want)
+		if running == nil && pause == 0 {
+			return c.answer()
+		}
+		if err := wait(ctx, running, pause); err != nil {
+			return nil, err
 		}
 	}
-	return c.answer()
+}
+
+// next says what a Get must wait for before it can answer with a snapshot that has seen want
+// changes: the end of a refresh, which it starts when one is due, or a pause, or nothing.
+func (c *Cache) next(want int64) (<-chan struct{}, time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.running != nil {
+		return c.running, 0
+	}
+	age := c.now().Sub(c.tried)
+	if !c.tried.IsZero() && age >= 0 && age < keep {
+		if c.seen >= want {
+			return nil, 0
+		}
+		if age < gap {
+			return nil, gap - age
+		}
+	}
+	c.running = make(chan struct{})
+	c.seen = c.changes
+	go c.refresh(c.running)
+	return c.running, 0
+}
+
+// wait returns when done is closed or, without one, after the pause.
+func wait(ctx context.Context, done <-chan struct{}, pause time.Duration) error {
+	var over <-chan time.Time
+	if done == nil {
+		timer := time.NewTimer(pause)
+		defer timer.Stop()
+		over = timer.C
+	}
+	select {
+	case <-done:
+		return nil
+	case <-over:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // Wait returns when no refresh is under way, or when ctx ends.

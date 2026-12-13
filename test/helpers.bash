@@ -11,8 +11,10 @@ load "$REPO_ROOT/.deps/bats-assert/load"
 # shellcheck disable=SC2034 # used by the test files
 HOPPER="$REPO_ROOT/bin/hopper"
 
-# A private, empty HOME for this test.
+# A private, empty HOME for this test. hopper's Go program is built before that, when scripts/test
+# hasn't done it: in an empty HOME, Go would compile everything again.
 use_temp_home() {
+  (HOPPER_HOME="$REPO_ROOT" && . "$REPO_ROOT/lib/hopper/go.sh" && cli_ready) || return 1
   export HOME="$BATS_TEST_TMPDIR/home"
   export XDG_CONFIG_HOME="$HOME/.config"
   unset CLAUDE_CONFIG_DIR HOPPER_OWNER HOPPER_PROJECT
@@ -60,7 +62,7 @@ use_pausing_mkdir() { # DIR
 "$REAL_MKDIR" "$@" || exit
 [ "${!#}" = "$PAUSE_AT" ] && [ ! -e "$GATE/made" ] || exit 0
 : >"$GATE/made"
-for _ in {1..100}; do
+for _ in {1..300}; do
   [ ! -e "$GATE/go" ] || exit 0
   sleep 0.1
 done
@@ -69,13 +71,30 @@ SH
   export PATH="$bin:$PATH"
 }
 
-# Wait up to 10 s for FILE.
+# Wait up to 30 s for FILE: much longer than it takes, for when many tests run at once.
 wait_for_file() { # FILE
-  for _ in {1..100}; do
+  for _ in {1..300}; do
     [ ! -e "$1" ] || return 0
     sleep 0.1
   done
-  printf 'no %s after 10 s\n' "$1" >&2
+  printf 'no %s after 30 s\n' "$1" >&2
+  return 1
+}
+
+# Sets PORT to one that nothing listens on and that no other test of this run gets: each is
+# claimed with a file in a folder that all the groups of scripts/test share. They are below
+# the ports that macOS (49152) and Linux (32768) hand out to outgoing connections.
+claim_port() {
+  local dir="${HOPPER_TEST_SHARED:-$BATS_RUN_TMPDIR}" tries
+  PORT=$((10000 + $$ % 20000))
+  for ((tries = 0; tries < 1000; tries++)); do
+    if (set -C && : >"$dir/port.$PORT") 2>/dev/null &&
+      ! (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null; then
+      return 0
+    fi
+    PORT=$((PORT + 1))
+  done
+  printf 'no free port from %s on\n' "$((PORT - tries))" >&2
   return 1
 }
 
@@ -112,6 +131,7 @@ STD_FIELDS='[
 # One HopperProject page from a compact item list, in board order:
 #   [{"id": "I1", "ref": "o/app#1", "title": "...", "labels": ["bug"], "priority": "P1",
 #     "status": "Todo", "queue": 2, "state": "OPEN"}, ...]
+# "blocked_by": [{"ref": "o/app#2", "state": "CLOSED"}] links it to the issues it waits for.
 # "kind": "pr" makes the item a pull request (its state may be MERGED).
 # Optional: FIELDS (default STD_FIELDS), HAS_NEXT/CURSOR for pagination.
 project_page() { # ITEMS [FIELDS] [HAS_NEXT] [CURSOR]
@@ -133,7 +153,10 @@ project_page() { # ITEMS [FIELDS] [HAS_NEXT] [CURSOR]
             state: (.state // "OPEN"),
             repository: {nameWithOwner: (.ref | split("#")[0])},
             labels: {totalCount: (.label_count // (.labels // [] | length)),
-                     nodes: [(.labels // [])[] | {name: .}]}
+                     nodes: [(.labels // [])[] | {name: .}]},
+            blockedBy: (if .kind == "pr" then null else {nodes: [(.blocked_by // [])[]
+              | if . == null then null else {id: "C_\(.ref)", number: (.ref | split("#")[1] | tonumber),
+                 state: (.state // "OPEN"), repository: {nameWithOwner: (.ref | split("#")[0])}} end]} end)
           } end),
           priority: (if .priority then {name: .priority} else null end),
           status: (if .status then {name: .status} else null end),

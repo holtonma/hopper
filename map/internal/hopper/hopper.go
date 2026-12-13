@@ -20,9 +20,14 @@ const (
 	maxOutput  = 8 << 20
 	maxMessage = 4 << 10
 	// BoardMaxAge is how old, in seconds, the board in a snapshot may be. The snapshot is
-	// refreshed every few seconds, and reading the board costs GitHub API budget that the
+	// refreshed at every event, and reading the board costs GitHub API budget that the
 	// lanes and conductors share.
-	BoardMaxAge = 60
+	// It is a little under the minute between two polls of an open page: at 60, every other poll
+	// would come a second too early and show the board of two minutes ago.
+	BoardMaxAge = 55
+	// eventsLimit leaves room for a build: after an update, hopper events first builds hopper's Go
+	// program, and may download a newer Go for it. Killing that would only start it again.
+	eventsLimit = 5 * time.Minute
 )
 
 // command is one allowed way to run hopper.
@@ -63,7 +68,7 @@ type Client struct {
 
 // New returns a Client for the hopper command at path.
 func New(path string) *Client {
-	return &Client{path: path, snapshotTimeout: 60 * time.Second, eventsTimeout: 10 * time.Second}
+	return &Client{path: path, snapshotTimeout: 60 * time.Second, eventsTimeout: eventsLimit}
 }
 
 // Events is a part of the events log: End is the log's number of lines.

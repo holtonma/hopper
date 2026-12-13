@@ -2,6 +2,7 @@
 // test/unit/map_page.bats runs this file in Node.
 'use strict';
 
+const FORMAT = 2; // of hopper map --json; docs/map.md describes it
 const WIDTH = 1200;
 const ROW = 140; // between the lines of one corner
 const DESK = { w: 200, h: 72 };
@@ -9,7 +10,12 @@ const BEND = 40;
 const FIRST = 140; // from the centre to the Hopper station; the Terminus is at LAST
 const LAST = 575;
 const COLOURS = 6; // .line0 to .line5 in map.css
-const OLD_SECONDS = 30; // a snapshot older than this turns the light amber
+// A snapshot older than this turns the light amber: a minute between polls, then an answer that can
+// take FETCH_LIMIT_MS (map.js) at most.
+const OLD_SECONDS = 200;
+const READY_DRAWN = 6;
+const TIP_EDGE = 8; // between the tooltip and the window's edge
+const RECENT_MS = 90000; // older events, read after a pause, move nothing on the map
 
 const STATIONS = [
   { name: 'Hopper', at: 0 }, { name: 'Platform', at: 0.26 }, { name: 'Review', at: 0.4 }, { name: 'CI', at: 0.51 },
@@ -19,13 +25,13 @@ const offset = (at) => FIRST + at * (LAST - FIRST);
 
 const PHASES = {
   assembled: 'Platform', gate: 'Platform', review: 'Review', ci: 'CI', merge: 'Merge',
-  deploy: 'Deploy', verify: 'Verify', revert: 'Verify', finish: 'Terminus',
+  deploy: 'Deploy', verify: 'Verify', checks: 'Verify', revert: 'Verify', finish: 'Terminus',
 };
 
 // The station a train is at. A phase this page doesn't know is shown by its own name.
 function stationOf(phase) {
   const known = Object.hasOwn(PHASES, phase);
-  return { station: known ? PHASES[phase] : 'Platform', words: known && phase !== 'revert' ? PHASES[phase] : phase };
+  return { station: known ? PHASES[phase] : 'Platform', words: known && !['revert', 'checks'].includes(phase) ? PHASES[phase] : phase };
 }
 
 // One line per repo, dealt over the four corners. In a corner, the line nearest the desk leaves
@@ -77,6 +83,29 @@ function pointAt(line, distance) {
     }
     left -= long;
   }
+}
+
+// The track a train is working its way along: from the station before its own to its own.
+function stretch(line, phase) {
+  const at = line.stations.findIndex((s) => s.name === stationOf(phase).station);
+  return { from: line.stations[at - 1], to: line.stations[at] };
+}
+
+// Where ready cars stand, by PR: beside the line, the first at the platform. Those that aren't
+// drawn one by one share the last place.
+function berths({ stations: [, platform], right, y }, cars) {
+  return new Map(cars.map((car, i) => [car.pr, { x: platform.x - right * 13 * Math.min(i, READY_DRAWN - 1), y: y - 17 }]));
+}
+
+// The tooltip's corner: centred above its car and touching it, or below when there is no room,
+// and always inside the window.
+function tipPlace(anchor, size, view) {
+  const inside = (at, most) => Math.max(TIP_EDGE, Math.min(at, most - TIP_EDGE));
+  const above = anchor.top - size.height;
+  return {
+    left: inside((anchor.left + anchor.right - size.width) / 2, view.width - size.width),
+    top: above >= TIP_EDGE ? above : inside(anchor.bottom, view.height - size.height),
+  };
 }
 
 // What the Todo items wait for, a line each. Items with the status Needs you aren't among them.
@@ -132,6 +161,57 @@ function plainReason(reason) {
 }
 const plainReasons = (reasons) => [...new Set(reasons.map(plainReason))];
 
+// #12 for an item of this repo, else the whole ref.
+function shortRef(ref, repo) {
+  const [owner, number] = ref.split('#');
+  return sameRepo(owner, repo) ? `#${number}` : ref;
+}
+
+// What a held item waits for: other items, never the owner.
+const waitingWords = (item, repo) => `Waiting for ${item.for.map((ref) => shortRef(ref, repo)).join(', ')}`;
+
+// How long ago that was; nothing for a time that can't be read.
+function minutes(since, now) {
+  const all = Math.floor((now - Date.parse(since)) / 60000);
+  if (since === null || Number.isNaN(all)) return '';
+  if (all < 1) return 'under 1 min';
+  return all < 60 ? `${all} min` : `${Math.floor(all / 60)} h ${all % 60} min`;
+}
+
+// The station and the time there: "CI · 6 min". `known` is livenessKnown's answer: without it,
+// nobody knows whether the train waits.
+function trainWords(train, now, known) {
+  const place = [stationOf(train.phase).words, minutes(train.since, now)].filter(Boolean).join(' · ');
+  return known && !train.working ? `${place}, waiting` : place;
+}
+
+const assemblingWords = ({ id, since }, now) => [`assembling ${id}`, minutes(since, now)].filter(Boolean).join(' · ');
+
+// Why a car of the open train wouldn't be ready any more, by the last check; else nothing.
+function changedWords(platform, car) {
+  const parked = platform.parked.find(({ pr }) => pr === car.pr);
+  return parked ? `no longer ready: ${plainReasons(parked.reasons).join('; ')}` : '';
+}
+
+// That a ready car's tests run now, with the train it is tried on; else nothing.
+const testedWords = ({ assembling }, car, known) => (known && assembling && assembling.testing.includes(car.pr) ? `being tested for train ${assembling.id}` : '');
+
+// What a car is and how it is doing, for its tooltip and its name for screen readers.
+function carWords(line, car, known) {
+  const { repo, train, platform } = line;
+  const issue = car.item && !sameRepo(car.item, `${repo}#${car.pr}`) ? ` for issue ${shortRef(car.item, repo)}` : '';
+  let state = `ready, ${testedWords(line, car, known) || 'waiting for the next train'}`;
+  if (train && train.cars.some(({ pr }) => pr === car.pr)) {
+    const { words } = stationOf(train.phase);
+    const place = words === train.phase ? `on train ${train.id}: ${words}` : `on train ${train.id}, at ${words}`;
+    const why = changedWords(platform, car);
+    state = `${place}${known && !train.working ? ', waiting' : ''}${why && ` · ${why}`}`;
+  } else if (car.reasons) {
+    state = `parked: ${plainReasons(car.reasons).join('; ')}`;
+  }
+  return { title: car.title, detail: `PR #${car.pr}${issue} · ${state}` };
+}
+
 // 14:05 today, Dec 11 14:05 on another day, and nothing for a time that can't be read.
 function clock(time, now) {
   const t = new Date(time);
@@ -141,19 +221,59 @@ function clock(time, now) {
   return `${day}${two(t.getHours())}:${two(t.getMinutes())}`;
 }
 
-// The last train's end: only a shipped one is called shipped.
+// The last train's end: only a shipped one is called shipped, and merged when nothing was deployed.
 function lastTrainWords(last, now) {
   const known = { shipped: ['last shipped', 'go'], reverted: ['reverted', 'stop'], abandoned: ['abandoned', 'wait'], 'revert-failed': ['revert failed', 'stop'] };
   const [words, tone] = Object.hasOwn(known, last.status) ? known[last.status] : [String(last.status), 'wait'];
-  return { text: `${words} ${clock(last.when, now)}`.trim(), tone };
+  const said = last.status === 'shipped' && last.merge_only ? 'last merged' : words;
+  return { text: `${said} ${clock(last.when, now)}`.trim(), tone };
 }
 
 // Frequent kinds, never pushed to the owner. The map itself shows what they say.
-const QUIET = ['stop', 'ready', 'claimed', 'queued', 'started', 'in-review'];
+const QUIET = ['stop', 'ready', 'claimed', 'queued', 'started', 'in-review', 'busy', 'idle'];
 const shownEvents = (events) => events.filter((e) => !QUIET.includes(e.kind));
 
 // Events name a repo in lower case, the snapshot as the board does.
 const sameRepo = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+
+const isRecent = (event, now) => now - Date.parse(event.time) <= RECENT_MS; // false without a time
+
+// The snapshot may not know this event yet. hopper writes the train's state first, so it knows all
+// of the seconds before it was made. An event of the same second can move a train wrongly, until
+// the next snapshot a second later.
+const isNews = (event, made) => !(Date.parse(event.time) < Date.parse(made));
+
+// The repos after an event of a train: the map moves before the next snapshot comes. An event that
+// doesn't fit the train on the line changes nothing, and gives the same array back. No event says
+// that a process works on a train now: it may have ended since, and only a snapshot knows.
+// lib/hopper/cmd_depart.sh writes these events.
+function applyEvent(repos, event) {
+  const id = event.train;
+  const at = repos.findIndex((r) => sameRepo(r.repo, event.repo));
+  if (at < 0 || !id) return repos;
+  const { train, last_train: past, platform } = repos[at];
+  const text = String(event.text);
+  const since = event.time || null;
+  let { assembling } = repos[at];
+  let next;
+  if (event.kind === 'assembled') { // "train 20261212-7: o/app#12, o/app#14"
+    const cars = [...text.matchAll(/#(\d+)/g)].map(([, n]) => Number(n))
+      .map((pr) => platform.ready.find((car) => car.pr === pr) || { pr, title: null, item: null, url: null });
+    const release = /#(\d+)$/.exec(event.ref);
+    if (train || cars.length === 0 || !release || (past && past.id === id)) return repos;
+    next = { id, phase: 'assembled', since, working: false, cars, release_pr: Number(release[1]) };
+    assembling = null;
+  } else {
+    if (!train || train.id !== id) return repos;
+    const stop = /^train \S+ at (\S+)$/.exec(text);
+    const phases = { stop: stop && stop[1], merging: 'merge', shipped: 'finish' };
+    const phase = Object.hasOwn(phases, event.kind) ? phases[event.kind] : null;
+    if (event.kind === 'abandoned') next = null;
+    else if (phase && phase !== train.phase) next = { ...train, phase, since };
+    else return repos;
+  }
+  return repos.with(at, { ...repos[at], train: next, assembling });
+}
 
 // The first line of an event's text, at most 200 characters: a bump can carry a whole test log.
 function brief(text) {
@@ -161,28 +281,36 @@ function brief(text) {
   return line.length > 200 ? `${line.slice(0, 199)}…` : line;
 }
 
-// The cars at the platform. The list is from the last train check, so until the next one it can
-// still hold the open train's cars, or those of a train that shipped after it. `seen` holds the
-// cars of the trains this page saw, by train id.
-function waitingCars({ platform, train, last_train: past }, seen) {
-  const gone = new Set(train ? train.cars : []);
-  if (past && past.status === 'shipped' && seen.has(past.id) && Date.parse(platform.checked_at) < Date.parse(past.when)) {
-    for (const pr of seen.get(past.id)) gone.add(pr);
+// The PRs that aren't at the platform any more. Its list is from the last train check, so until the
+// next one it can still hold the open train's cars, or those of a train that shipped after it.
+function leftPlatform({ platform, train, last_train: past }) {
+  const gone = new Set(train ? train.cars.map((car) => car.pr) : []);
+  if (past && past.status === 'shipped' && Date.parse(platform.checked_at) < Date.parse(past.when)) {
+    for (const pr of past.cars) gone.add(pr);
   }
-  return platform.ready.filter((car) => !gone.has(car.pr));
+  return gone;
+}
+function waitingCars(repo) {
+  const gone = leftPlatform(repo);
+  return repo.platform.ready.filter((car) => !gone.has(car.pr));
+}
+function parkedCars(repo) {
+  const gone = leftPlatform(repo);
+  return repo.platform.parked.filter((car) => !gone.has(car.pr));
 }
 
 // ---- Which repos come first. docs/map.md describes the rule. ----
 
-// How active a repo is. Group 1 has a train out, 2 has work moving, 3 has something queued or
-// waiting for the owner, 4 is quiet. `ready` is how many cars wait at its platform: their items
-// are In review, so they aren't counted twice. Stopped departures don't matter here.
-function activityOf({ repo, train, hopper, platform, last_train: past }, ready) {
-  const moving = hopper.in_progress + Math.max(hopper.in_review, ready);
+// How active a repo is. Group 1 has a train out or being put together, 2 has work moving, 3 has
+// something queued or waiting for the owner, 4 is quiet. The items of ready cars are In review, so
+// they aren't counted twice. Stopped departures don't matter here.
+function activityOf(it) {
+  const { repo, train, assembling, hopper, last_train: past } = it;
+  const moving = hopper.in_progress + Math.max(hopper.in_review, waitingCars(it).length);
   const held = hopper.todo.held || {};
   const waits = hopper.queued > 0 || hopper.needs_you > 0 || held['needs-owner'] > 0 || held['owner-task'] > 0
-    || platform.parked.length > 0 || (past !== null && past.status === 'revert-failed');
-  return { repo, moving, group: train ? 1 : moving > 0 ? 2 : waits ? 3 : 4 };
+    || parkedCars(it).length > 0 || (past !== null && past.status === 'revert-failed');
+  return { repo, moving, group: train || assembling ? 1 : moving > 0 ? 2 : waits ? 3 : 4 };
 }
 
 // The busiest first: by group, in group 2 by how much is moving, then the newest event, then the
@@ -208,7 +336,8 @@ function newestEvents(before, events) {
 
 // The repos with a line and the quiet ones, in order, and the lines' colours. `groups` has each
 // repo's group at the last sort: only when one differs now is a new sort due, so the page doesn't
-// jump around. While the reader holds a line nothing moves, and the sort stays due.
+// jump around. While `held` (the reader holds a line, or a shipped train still runs to its terminus)
+// nothing moves, and the sort stays due.
 function arrange(before, activities, newest, held) {
   const names = activities.map((a) => a.repo);
   const due = !before || activities.some((a) => a.group !== before.groups.get(a.repo));
@@ -255,15 +384,25 @@ function ago(seconds) {
   return s < 120 ? `${s} s ago` : `${Math.round(s / 60)} min ago`;
 }
 
+const ageOf = ({ snap, at }, now) => snap.age_seconds + (now - at) / 1000;
+
+// The last snapshot still says what hopper works on now. Otherwise the map keeps still, and says
+// neither that a train is worked on nor that it waits. The board and the stream don't matter:
+// hopper reads the trains on this machine.
+function livenessKnown({ last, problem }, now) {
+  return last !== null && !problem && !last.snap.stale && ageOf(last, now) <= OLD_SECONDS;
+}
+
 // How old the data is, and why it can't be trusted, if so: then the light is amber. `last` is
-// {snap, at}, or null before the first snapshot; times are in milliseconds.
-function freshness({ last, opened, problem }, now) {
+// {snap, at}, or null before the first snapshot; `stream` is {live, down}; times are in milliseconds.
+function freshness({ last, opened, problem, stream }, now) {
+  const down = stream.down ? 'The live stream is down, so the map is updated once a minute.' : '';
   const late = `No new snapshot for more than ${OLD_SECONDS} seconds.`;
-  if (!last) return { text: 'Loading…', why: problem || (now - opened > OLD_SECONDS * 1000 ? late : '') };
-  const { snap, at } = last;
-  const age = snap.age_seconds + (now - at) / 1000;
+  if (!last) return { text: 'Loading…', why: problem || down || (now - opened > OLD_SECONDS * 1000 ? late : '') };
+  const { snap } = last;
+  const age = ageOf(last, now);
   const read = snap.board ? Date.parse(snap.board.read_at) : NaN;
-  const text = `Updated ${ago(age)}${Number.isNaN(read) ? '' : `, board read ${ago((now - read) / 1000)}`}`;
+  const text = `${stream.live ? 'Live. ' : ''}Updated ${ago(age)}${Number.isNaN(read) ? '' : `, board read ${ago((now - read) / 1000)}`}`;
   const failed = snap.error || (snap.stale ? 'The last refresh failed.' : '') || (snap.board && snap.board.error);
-  return { text, why: problem || failed || (age > OLD_SECONDS ? late : '') };
+  return { text, why: problem || down || failed || (age > OLD_SECONDS ? late : '') };
 }

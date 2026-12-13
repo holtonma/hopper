@@ -30,7 +30,7 @@ Run, in the background (the Bash tool's `run_in_background`):
 
 ```sh
 hopper events --since <CURSOR> --wait 3600 --as desk --json --kind \
-  parked,merging,shipped,bumped,abandoned,reverted,revert-failed,stopped,post-deploy-failed,paused,resumed
+  parked,merging,shipped,bumped,abandoned,reverted,revert-failed,push-refused,stopped,post-deploy-failed,paused,resumed
 ```
 
 `--kind` names the kinds you push, so lanes claiming items and queue changes don't wake you.
@@ -44,19 +44,20 @@ repo, the ref, the event's text, and what to do.
 
 | kind | push | what to do |
 |---|---|---|
-| `parked` | yes | answer in this session (below) |
+| `parked` | yes | answer in this session (below). When its text starts `Train exclusion:`, review and merge the PR, or close it; no answer is needed |
 | `merging` | yes, at once | don't merge into this repo by hand until the train ships |
 | `shipped` | yes | nothing; `hopper train report OWNER/REPO` has the details |
 | `bumped` | yes | nothing; the car went back to its lane |
 | `abandoned` | yes | nothing, unless it keeps happening |
 | `reverted` | yes | look at the report, then `hopper train start OWNER/REPO` |
-| `revert-failed` | yes, first | production may still be on the broken train: act now. `hopper train depart OWNER/REPO --train ID` checks production again and names the ways on |
-| `stopped` | yes | look, then `hopper train start OWNER/REPO` |
+| `revert-failed` | yes, first | production may still be on the broken train: act now. `hopper train depart OWNER/REPO --train ID` checks production again and names the ways on. For a merge-only train (its text says the default branch still holds it) there is no production: fix the revert PR, then the same command with `--revert` |
+| `push-refused` | yes | a train wasn't merged, because its revert couldn't be pushed; do what the text says (not `hopper train start`) |
+| `stopped` | yes | look, then `hopper train start OWNER/REPO`. When its text says a train is merged, not reverted, first do what it says to fix |
 | `post-deploy-failed` | yes | a `post_deploy` command failed after a train shipped; the train stays shipped |
 | `paused`, `resumed` | yes | nothing; a session hit a usage limit and was resumed |
-| `in-review`, `assembled`, `stop`, `ready`, `claimed`, `queued`, `started` | no | (lanes, trains and the queue doing their job; `--kind` leaves them out) |
+| `in-review`, `assembled`, `stop`, `ready`, `claimed`, `queued`, `started`, `busy`, `idle` | no | (lanes, trains and the queue doing their job; `--kind` leaves them out) |
 
-Several events at once: one push per `revert-failed`, `reverted`, `stopped`, `parked` and
+Several events at once: one push per `revert-failed`, `reverted`, `push-refused`, `stopped`, `parked` and
 `merging` event (skip a `merging` whose train has already shipped or failed), and one push summing up the rest.
 
 ## When the owner answers
@@ -68,3 +69,11 @@ The owner may answer a parked item here, from the phone through Remote Control. 
 
 The answer is now in the item's comments, and the next lane that takes it reads it. Confirm
 in one line. If the answer is unclear, ask before recording it.
+
+A `Train exclusion:` park asks for no answer: the repo's exclusions keep the PR off every train, so
+merging or closing it is the answer. Don't send it back to Todo unless the owner wants the PR changed;
+it would be parked again once it is In review.
+
+If a parked item needs nothing from the owner, only another issue to ship first (or the owner
+answers "after #N"), run `hopper hold REF --until REF2 [REF3...]` instead. It stops counting as
+"needs you" and goes back to Todo by itself when the last of them ships: don't track it yourself.

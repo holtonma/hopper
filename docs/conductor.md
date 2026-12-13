@@ -83,8 +83,10 @@ default branch, never from a working tree, so a car can't change the rules it is
 | `windows.open` | when trains may depart: days `mon` to `sun`, `from` before `to`, both `HH:MM` (`to` may be `24:00`). An overnight window is two entries. |
 | `windows.blackouts` | no departures from `from` to `to`, local `YYYY-MM-DDTHH:MM` |
 | `tests`, `post_deploy` | commands as lists of words; never run through a shell |
+| `env` | optional: the [environment](#the-environment) the repo's commands and git hooks need |
 | `ci.required` | the check names that must be green on a car |
 | `deploy.command` | the deploy command, as a list of words |
+| `deploy.none` | `true` for a repo with nowhere to deploy: see [Merge-only trains](#merge-only-trains). It stands alone in `deploy` |
 | `deploy.verify` | `https://` URLs checked after a deploy |
 | `exclusions.paths`, `exclusions.migrations.paths` | shell patterns; `*` matches across folders |
 | `exclusions.markers`, `exclusions.migrations.forbid` | text matched without case |
@@ -98,6 +100,78 @@ default branch, never from a working tree, so a car can't change the rules it is
 | `ci.timeout_minutes` | optional, 1 to 240 (default 60): the wait for a release PR's required checks |
 | `trains.review` | optional (default true): review each train with rex-pair before it departs |
 | `trains.bump_after_failed` | optional, 1 to 5 (default 2): failed trains (train CI) before a car is bumped |
+
+### Merge-only trains
+
+A new app in development or a library may have nowhere to deploy yet. Say so:
+
+```json
+"ci":     {"required": ["test", "lint"]},
+"deploy": {"none": true}
+```
+
+Everything before the merge is the same: the gate, the reviews, the train's tests, CI on the release
+PR, the exclusions, the window and the daily limit. After it, the train waits for the `ci.required`
+checks **on the merge commit, on the default branch**, for at most `ci.timeout_minutes`:
+
+- **Green:** the train shipped. Its items are Done with the comment `Merged in <sha>.`, and
+  `post_deploy` commands still run. Events, reports and the map say merged, never live.
+- **Red** (a required check ran and failed): the train is reverted by a PR that merges once its own
+  checks are green, the repo is stopped and the cars go back to their lanes: `reverted`. When that PR
+  can't merge it is `revert-failed`, since the default branch still holds the train.
+- **Nothing proven** (no runner, a spending limit, a cancelled or skipped check, no answer in time):
+  nothing is reverted. The repo is stopped, the owner gets a `stopped` event, and the train stays
+  open. Fix what it names, then `hopper train start` and `hopper train depart` look again. If a check
+  never ran at all, push a commit that runs it or correct `ci.required`: from then on the train uses
+  the `ci` settings committed on the default branch. Or take the train out with
+  `hopper train depart OWNER/REPO --train ID --revert`.
+
+When the default branch has moved on and still contains the train, the newer commit's checks count
+too: a newer push may have cancelled the train's, or brought the fix. A train that someone reverted by
+hand is recorded as `reverted`, never as shipped. A single car reverted by hand goes back to its lane
+and the rest ships. Hopper knows a revert by the text that git and GitHub's Revert button write
+(`This reverts commit …`, `Reverts owner/repo#N`), so keep it in the commit message. A
+default branch that was force-pushed back to before the train counts as a revert too.
+Depart looks for reverts again when it goes on with a train that was cut off after its checks were
+green. A newer commit's checks count only while that commit is on the default branch: when a
+force-push takes it away, the merge commit's own checks are looked at again.
+
+The required checks must run on pushes to the default branch, not only on pull requests.
+`hopper train check` reads the branch's latest commits and refuses when one never does, because the
+train would wait for nothing.
+
+`none` can't be combined with the other `deploy` settings, and leaving `deploy` out is an error, so
+no repo gets merge-only trains by accident. **When the repo gets somewhere to deploy,** replace `none`
+with the real settings, like any other settings change. A train that is already open finishes as
+merge-only, or is abandoned first.
+
+### The environment
+
+A conductor session may not have the tools on `PATH` that the repo's tests, deploy or git hooks
+need. Name them:
+
+```json
+"env": {
+  "path_prepend": ["~/.asdf/shims", "~/.asdf/bin"],
+  "set": {"ANDROID_HOME": "~/Library/Android/sdk"}
+}
+```
+
+- `path_prepend` is a list of folders put first on `PATH`, in this order. Each starts with `/` or
+  `~/`. Prefer a version manager's shims to a folder with a version in its name, so the version
+  still comes only from `.tool-versions`. Shims need the version manager itself on `PATH` too.
+- `set` is names and values, one line each. A leading `~` is the home folder.
+- `train assemble` and `train depart` use it for everything they run in the release folder:
+  `tests`, `deploy.command`, `deploy.rollback`, `post_deploy`, and git with its hooks and filters.
+  A train keeps the settings it was assembled with, also for its revert. hopper itself doesn't
+  use it, nor does `train worktree`, which reads no settings.
+- **No secrets.** The file is committed, and may be public. Names that end in `_KEY` or `_TOKEN`,
+  or contain `SECRET`, `PASSWORD`, `PASSWD` or `CREDENTIAL`, are refused. Keep secrets where the
+  commands can read them themselves.
+- `PATH` (use `path_prepend`), `HOME`, `HOPPER_*`, `GH_*`, `GIT_*`, `XDG_*`, `LD_*`, `DYLD_*` and
+  the shell's own names are refused too.
+- The folders are those of the machine that runs the trains. There is no setting for a second
+  machine.
 
 `{sha}` is the only placeholder. The guard blocks a command with a placeholder by its words
 before the placeholder, without trailing flags: `gh workflow run deploy.yml -R o/app -f
@@ -117,9 +191,10 @@ A lane is a rex-pair greenlight session that keeps taking items in one repo
 picks its next one.
 
 Candidates are the repo's items in **Todo** (In progress means another lane or person has
-it), without the labels `needs-owner`, `owner-task`, `store-release` or `wontfix`. In order:
+it, and Waiting means it waits for another issue to ship), without the labels `needs-owner`, `owner-task`, `store-release` or `wontfix`. In order:
 
 1. **bumped**: the newest comment's first line starts `Train bump:` (the queued ones first);
+   hopper's `No longer waiting:` comments don't count as newer;
 2. **the queue**, in queue order;
 3. the label `ready-for-claude`;
 4. everything else, in hopper priority.
@@ -141,11 +216,15 @@ A **Duet prep** is a comment whose first line is exactly `Duet prep:` or `Duet p
 in it, else the `ready-for-claude` or `needs-owner` label. `planned_at` is the SHA on its
 `Planned at:` line. A prep only orders and informs; an item without one is still taken.
 
-Comments whose first line starts `Duet prep`, `Lane park:`, `Train bump:` or `Train
-revert:`, and hopper's own `Implemented in` and `Shipped` notes, are machine comments and
-never owner answers. An owner answer is a comment starting `Owner answer:`, or, when there
+Comments whose first line starts `Duet prep`, `Lane park:`, `Train bump:`, `Train
+revert:` or `Train exclusion:`, and hopper's own `Implemented in`, `Shipped`, `Merged in <sha>.` and `No longer waiting:` notes, are
+machine comments and never owner answers. An owner answer is a comment starting `Owner answer:`, or, when there
 is a prep, any other comment after it. Comments are compared by their order, not their
 times, and the newest 100 are read.
+
+A lane that can't go on only because another issue must ship first runs `hopper hold REF --until
+REF2 [REF3...]`, not `hopper status REF needs-you`: the owner has nothing to answer. The item is
+Todo again by itself when the last of them ships, and `shipped` or the train comments on it.
 
 `--claim` takes a lock in `~/.local/state/hopper/lanes/` (or `$XDG_STATE_HOME`), reads the
 board inside it, claims the item (In progress, assigned to you, as `hopper claim`) and lets
@@ -196,6 +275,9 @@ itself or the one board issue it closes. A car is **ready** when all of these ho
     `forbid` word;
   - a major Dependabot bump, or a Dependabot title hopper can't read.
 
+  No train ever takes such a car: the owner reviews and merges it, or closes it. `check` only
+  lists it; `train assemble` [parks it](#hopper-train-assemble) for the owner.
+
 The **gate** is ok when the repo is enabled, its settings are valid, neither kill switch is
 set, and the deploy window is open. Exit codes: 0 ok with at least one car ready, 1 refused
 (the reasons are listed), 3 ok but nothing ready. `train depart` will depart only on 0 and
@@ -214,7 +296,7 @@ hopper keeps its state in `${XDG_STATE_HOME:-~/.local/state}/hopper/trains/`:
 
 | Command | Who |
 |---|---|
-| `hopper train enable OWNER/REPO` | the owner: reads the committed settings, validates them, writes `block` then `enabled` |
+| `hopper train enable OWNER/REPO` | the owner: reads the committed settings, validates them, writes `block` then `enabled`, and prints the checkout and release folder |
 | `hopper train disable OWNER/REPO` | the owner |
 | `hopper train stop (OWNER/REPO \| --all) [--reason TEXT]` | anyone, any session |
 | `hopper train start (OWNER/REPO \| --all)` | the owner |
@@ -332,8 +414,8 @@ every command it checks, so it never lets one through unchecked; disable the plu
 isn't installed. A guard you added to `settings.json` by hand (below) can stay: two copies
 do no harm.
 
-Open one conductor per repo, in its release worktree, so rex-pair's audit of a train reads
-the release branch:
+Open one conductor per repo, in its [release folder](#the-release-folder), so rex-pair's audit
+of a train reads the release branch:
 
 ```sh
 rex-pair open "$(hopper train worktree o/app)" --name conductor-app -- "/hopper:conductor o/app"
@@ -363,15 +445,17 @@ While it runs, conductors leave the pushes to it.
 
 | Event | Written by |
 |---|---|
-| `parked` | `hopper status REF needs-you` (the comment's first 200 characters) |
+| `parked` | `hopper status REF needs-you` (the comment's first 200 characters), also when its comment couldn't be posted; `train assemble`, for a car the exclusions keep off every train (the text starts `Train exclusion:`) |
 | `in-review` | `hopper done` (lane speed in the status line; not pushed) |
 | `claimed` | `hopper claim` and `hopper lane next --claim`, with the lane's name (not pushed) |
 | `queued` | `hopper add`, `set`, `move`, and `queue add`, `rm` and `clear`: what changed (not pushed) |
 | `started` | `hopper train start` (not pushed) |
-| `stopped` | `hopper train stop`, and depart when a train fails after deploying |
+| `push-refused` | `train depart`, when a train's revert couldn't be pushed from its session, so it wasn't merged; once until a check passes, and again when an origin that couldn't be reached turns into a refusal |
+| `stopped` | `hopper train stop`, and depart when a train fails after it merged, or when a merge-only train's checks prove nothing |
 | `merging` | `train depart`, just before it merges: don't merge by hand until the train ships |
 | `assembled`, `shipped`, `bumped`, `abandoned`, `reverted`, `revert-failed`, `post-deploy-failed` | `train assemble`, `train depart`, `train bump` |
 | `stop` | `train depart`, the first time a train comes to each stop (not pushed) |
+| `busy`, `idle` | `train assemble` and `train depart`: what they start to work on, and that they stopped, however they ended, for the live map (not pushed) |
 | `ready` | any check of a repo (`train check`, `next`, `assemble`, `depart`) that finds another number of ready cars than the last one (not pushed) |
 
 An event that can't be written never fails the command; it is a note on stderr.
@@ -389,44 +473,73 @@ limit, `hopper wake` resumes it after the reset, so a night of trains doesn't st
 first limit. It needs Rex: each session runs in a Rex pane.
 
 - `hopper wake register --role lane|conductor|desk` (the conductor and desk skills run it)
-  records the pane (`REX_BLOCK`, or `--block`).
-- `hopper wake install` writes a launchd agent
-  (`~/Library/LaunchAgents/com.github.holtonma.hopper.wake.plist`) that runs `hopper wake
-  run` every 5 minutes, with `PATH` set to hopper's, jq's and rex's folders. Elsewhere it
-  prints a cron line. `--dry-run` prints the plist; `uninstall` removes it.
-- Each `wake run` reads the last 15 lines of each pane (`rex capture`). Text matching the
-  limit pattern (default `usage limit|limit reached|resets? (at )?<digit>`; set
-  `wake_pattern=` in the config to change it) is a pause: it records a `paused` event once,
-  with the reset time read from `resets 3pm`, `resets at 3:30pm (America/New_York)` or
-  `resets 15:00`. An unreadable time is tried 30 minutes after it was seen.
-- Two minutes after the reset, if the pane still shows the limit, it sends `continue` and
-  Enter, once per limit, and records `resumed`. A pane that's gone is unregistered.
+  records the pane (`REX_BLOCK`, or `--block`). It refuses a block Rex can't find or read.
+- `hopper wake install` sets up `hopper wake run` every 5 minutes, with `PATH` set to hopper's,
+  jq's and rex's folders. `--dry-run` prints what it would write; `uninstall` removes it.
+  - macOS: a launchd agent (`~/Library/LaunchAgents/com.github.holtonma.hopper.wake.plist`).
+  - Linux: a systemd user timer (`hopper-wake.timer` and `hopper-wake.service`, in
+    `~/.config/systemd/user`). It stops when you log out unless lingering is on (`loginctl
+    enable-linger`); install says so when it's off. `hopper wake log` needs systemd 240 or
+    later; on an older one, read `journalctl --user -u hopper-wake`.
+  - Without a systemd user session it prints a cron line to add instead. When you install the
+    timer later, remove that line; install says so when your crontab still has it.
+- One `wake run` goes at a time, so that two never both send `continue`. A second one waits a
+  few seconds for the first; if that isn't done by then, it does nothing and says so. When it
+  can't write in hopper's wake folder, it fails with an error instead.
+- Typing into a working session is worse than missing a limit, so `wake run` counts a pane as
+  stopped only when all of this holds:
+  - Claude Code's limit banner is the last message above the input box (within 5 lines of it; a
+    hint such as `/upgrade ...` and a `Worked for 3m` line may follow), and it is the whole line:
+    `You've hit your 5-hour limit · resets 3pm (America/New_York)`, or `Usage limit reached`
+    alone. Limit words in a sentence or in quotes don't count;
+  - the input box is there and empty: no draft, no menu;
+  - nothing says that Claude is working or will go on by itself: not the footer, and not the
+    program status Rex reports;
+  - two runs, at least a minute apart, saw the same screen above the input box.
+
+  So a limit is noted about 5 minutes after it appears. Limit words that don't pass are written
+  to the log once ("left alone"): look there when a stopped session wasn't resumed.
+- A pause is a `paused` event, once, with the reset time read from `resets 3pm`, `resets at
+  3:30pm (America/New_York)`, `resets 15:00` or `resets Nov 20 at 11pm`. An unreadable time is
+  tried 30 minutes after it was seen. `wake_pattern=` in the config replaces the words a banner
+  starts with (an extended regular expression); the other rules still hold.
+- Two minutes after the reset, if the pane still shows the same banner, it sends `continue` and
+  Enter, once per limit, and records `resumed`. Another banner is a new limit with its own reset.
+- A pane Rex says doesn't exist is unregistered. After any other Rex error it stays registered.
 - The session then carries on from hopper's state: the conductor starts again at
   `hopper train next`, and an interrupted depart resumes where it stopped.
 
-`hopper wake list` shows the registered panes.
+`hopper wake list` shows the registered panes, and `hopper wake log [-n N]` the last lines of the
+log (20 by default), so a session never has to read it by its path.
 
 ### `hopper train next`
 
 One action, decided in this order:
 
 1. **depart** when a train has merged but not finished (deploying, verifying or reverting),
-   whatever else is true, so a revert is never left half done;
+   whatever else is true, so a revert is never left half done. Only a merge-only train whose checks
+   proved nothing is **stopped** instead, until the owner starts departures again;
 2. **stopped** when the repo is stopped, disabled or its settings are invalid;
 3. for an open train that hasn't merged: **review** until rex-pair has reviewed it, then
    **depart** when the window is open and today's budget isn't spent, else **wait**;
 4. with no open train: **wait** while the window is closed or the budget is spent;
    **assemble** when `cars_per_train` cars are ready, or at least one is and `every_hours`
    has passed since the last train (or none left today), or a car must go back to its lane
-   (below); **done** when nothing is ready and
-   no item of the repo is Todo, In progress or In review; else **wait** (30 minutes when
+   or be parked for the owner (below; a car that is ready then leaves with that train, before the
+   timer); **done** when nothing is ready and
+   no item of the repo is Todo, Waiting, In progress or In review; else **wait** (30 minutes when
    nothing is ready yet). While a car In review only waits for its CI, or for GitHub to
    work out whether it merges, the wait is at most 3 minutes, since no event says when that
    ends; `pending_ci` lists those PRs.
 
-On a Mac, an assembled and reviewed train also **waits** while the Mac could sleep during the
-deploy: on battery power, or with its lid closed and no display connected. The reason says what
+On a Mac, an assembled and reviewed train also **waits** while the Mac could sleep while
+the train is out: on battery power, or with its lid closed and no display connected. The reason says what
 to do; look again in 5 minutes.
+
+After a [push check](#hopper-train-depart) that failed, an open train is **stopped** in the
+session where it was refused (in any session after three refusals in a row), so a slow hook isn't
+run in a loop. In a new session, `train next` says `depart` and the check runs again. When origin
+couldn't be reached, the train **waits** 10 minutes first.
 
 A `wait` carries `until`, the epoch time to look again (the next window opening, the timer,
 or local midnight's first opening when the budget is spent).
@@ -443,8 +556,23 @@ First it sends back to their lanes the cars no train can take (In review, not dr
 `train next` says `assemble` when there is such a car, even with nothing ready. Pending
 checks, and cars GitHub is still checking for conflicts, are left alone.
 
+Next it parks for the owner the items In review that only the [exclusions](#when-a-car-is-ready)
+keep off every train: Needs you, with a comment that starts `Train exclusion:`, gives the reasons
+and says to merge or close the PR, and a `parked` event. It happens once, since the item isn't In
+review afterwards.
+
+- A car with something left for its lane (failed or running CI, a conflict, a draft, no review of
+  its head) isn't parked until that is done. Being from a fork or having over 100 files doesn't
+  hold it up. A fork's review can only be checked when the main checkout has its head commit.
+- An item with several open PRs is parked once, when all of them are excluded.
+- `train next` says `assemble` for such an item too. When its status can't be set (say, the board has
+  no Needs you option), assemble says so, and `next` asks again after 30 minutes.
+
+`ci_failed`, `conflicts` and `parked` in the output list the PRs. With no ready car there is no
+output, only the lines on stderr.
+
 Then it goes through the ready cars in `train check`'s order (`--skip N,N` left out), in a
-release worktree beside the repo's checkout (`<checkout>-train`), until the train has
+[release folder](#the-release-folder) (`<checkout>-train`), until the train has
 `cars_per_train` cars or none are left:
 
 1. merges each car onto the default branch with its own merge commit. A car that conflicts
@@ -461,11 +589,48 @@ release worktree beside the repo's checkout (`<checkout>-train`), until the trai
    behavior); then a diff audit of the release branch (`--base` the default branch commit
    it was built on) reviews the whole train.
 
+### The release folder
+
+Trains are built, reviewed and deployed from `<checkout>-train`, beside the repo's checkout.
+`hopper train worktree` and `train assemble` make it when it isn't there. It is a **clone** with
+its own `.git` folder and its own copy of every object, not a git worktree: a worktree keeps its
+git data in the main checkout, and a reviewer that may read only the folder it was opened in (agy)
+can't see it there. A clone also can't break when the main checkout prunes objects.
+
+- **Settings.** These come from the checkout's local git config, as a worktree would have them: URL
+  rewrites, `core.sshCommand`, the commit identity and signing, line-ending and ignore settings,
+  and `.git/info/exclude`. They are copied once, when the clone is made. Credential settings and
+  hooks are not copied: set them globally if the release folder needs them, or let the repo's
+  `tests` install its hooks there, as husky and lefthook do. Hopper's pushes, the push check's
+  too, run the hooks git finds for the release folder: global ones, or those installed there.
+- **Reuse.** It must be clean. A broken one (a missing object, a damaged `.git`) is renamed to
+  `<checkout>-train.broken-<time>` and made again; with a train open, hopper stops and says to
+  abandon the train first.
+- **From a worktree.** A release worktree made by an older hopper becomes a clone the next time no
+  train is open. It must be clean. The folder and its ignored files stay, so sessions open in it
+  go on working.
+- **One per repo.** hopper refuses to build in another folder than the repo's last train used,
+  for as long as that one exists. To change it for good, rename the old folder.
+
+**Which checkout counts.** Lanes can work in clones of their own beside the checkout, like
+`app-lane1` and `app-lane2` beside `app`. Of several clones, hopper uses the one named like the
+repo, else the first by name; never a release folder. To choose another, set
+`checkout.OWNER/REPO=<dir>` in hopper's config. `hopper train enable` prints the checkout and the
+release folder it will use.
+
 ### `hopper train depart`
 
 1. **gate**: `train check` must pass, every car must still be ready at the same head, and
    today's budget not spent. A refused gate leaves the train open for later; a car that
-   changed abandons it (its PR is closed; the cars return to the pool);
+   changed abandons it (its PR is closed; the cars return to the pool).
+
+   Then the **push check**: could this train be reverted from this session? depart makes the
+   revert commit on a temporary branch in the release folder (so signing and commit hooks are
+   tried) and does a `git push --dry-run` there, which runs the `pre-push` hook and connects to
+   origin. The hook sees the train's own files as changed. If the check fails, depart exits 1 with the
+   last lines, nothing is merged and the train stays open. It runs once per train and session:
+   only another environment, or an earlier failure, makes it run again. If the fix is a change
+   to the settings, abandon the train and assemble a new one;
 2. **review** (with `trains.review`): the train's rex-pair records must show plan SHIP and a
    clean diff audit SHIP of the release head that covers the whole branch;
 3. **ci**: the release PR's required checks green. A failure abandons the train and counts
@@ -476,12 +641,13 @@ release worktree beside the repo's checkout (`<checkout>-train`), until the trai
 5. **deploy** (`deploy.command` with `{sha}`, or wait for the `deploy.on_merge` run);
 6. **verify**: `version_url` shows the merge commit, or a newer commit of the default branch
    that contains it, within `grace_minutes`; `health_url` and every page answer 2xx;
+   A [merge-only train](#merge-only-trains) has one stop, **checks**, instead of these two;
 7. **finish**: `hopper shipped` for each car's item, `post_deploy` (from a checkout of the
    live commit, which is also its `{sha}`), the car and release
    branches deleted, a report (`hopper train report OWNER/REPO`), a `shipped` event.
 
 **When the train was where.** The first time a train comes to a stop (`gate`, `review`, `ci`,
-`merge`, `deploy`, `verify`, `finish`, or `revert` after a failure), depart keeps the time under
+`merge`, `deploy`, `verify` (or `checks`), `finish`, or `revert` after a failure), depart keeps the time under
 `stops` in the train's `state.json`, writes a `stop` event (never pushed), and the report says how
 long each stop took. Going back to a stop, or resuming, changes neither. So `gate` runs from the
 first try, however often it refuses; `ci` includes the second gate; `merge` runs from the first try
@@ -500,9 +666,10 @@ verifying or reverting.
 depart looks at what really happened before it acts. It reads the repo's workflow runs (those of
 the train's commit, and those on the default branch since the command started; never scheduled or
 PR runs) and waits while one is unfinished, up to `timeout_minutes`. Then `version_url` must show
-the commit within `grace_minutes`. A failed run counts as proof only when the command is `gh
-workflow run FILE` and the run is FILE's; after a script, only production decides. So a deploy
-that really failed is rolled back after the grace, not at once.
+the commit within `grace_minutes`. A failed run counts as proof only when hopper can match it to the
+command: `gh workflow run FILE.yml` (or `.yaml`) in this repo, on the default branch. After a script,
+or a workflow's name or ID, only production decides. So a deploy that really failed is rolled back
+after the grace, not at once.
 
 **Keeping the Mac awake.** depart runs `caffeinate` while it works, and won't merge a train while
 the Mac could sleep anyway (see `train next`). A train that has merged always goes on. Waits try
@@ -519,16 +686,28 @@ the owner restarts departures, with `hopper train start`.
 
 - `hopper train depart OWNER/REPO --train ID` on a `revert-failed` train checks production
   again, and deploys nothing. If the rollback worked after all, the train becomes `reverted`.
+  On a merge-only train it looks whether the revert is merged by now.
 - `... --train ID --revert` makes (or finds) the revert PR and merges it once its CI is green. If
   its CI failed, push a fix to the PR and run this again; if it was closed, this opens a new one. It
   rolls back first if production isn't on a good commit. Like every revert, it exits 1 and leaves
   departures stopped.
-- `... --train ID --redeploy` puts the train back: it runs `deploy.command`, verifies and ships
-  as usual, and closes the revert PR. When the command is `gh workflow run`, only a new run of
-  that workflow that succeeds counts: production may still show the commit from the first time.
-  The owner runs `hopper train start` first. It doesn't work
+- `... --train ID --redeploy` (not for a merge-only train) puts the train back: it runs `deploy.command`, verifies and ships
+  as usual, and closes the revert PR. The owner runs `hopper train start` first. It doesn't work
   once the revert is merged. Its cars went back to their lanes when the train failed, so check
   that no lane is redoing them.
+
+  Production may still show the train from the first time, so what proves the new deploy depends on
+  `deploy.command`:
+  - `gh workflow run FILE.yml` (or `.yaml`): a new run of that workflow that succeeds, or production
+    changing to the train.
+  - `gh workflow run` with a workflow's name or ID, with `--ref` another branch, or in another repo:
+    hopper can't match its run, so only production changing to the train counts, within
+    `timeout_minutes`. An unfinished run of another workflow can delay the answer. When production
+    already shows the train, or hopper can't tell, it deploys nothing, stops departures again and
+    says what to do.
+  - a script: its success is trusted. One that fails while production already showed the train is
+    handled like any failed deploy: rolled back when the settings say how, and the revert PR merged
+    once its CI is green.
 
 All three refuse while a workflow run that could be deploying is unfinished, or when the runs
 can't be read: an old rollback would change production afterwards. Hopper can't see deploys
@@ -548,8 +727,11 @@ These are the contract with rex-pair lanes (holtonma/rex-pair#42):
 - **Reverted**: a comment whose first line is `Train revert: <train id>`. An issue car goes
   back to Todo, reopened if the merge closed it; its PR is merged and reverted, so the lane makes a new branch and a new PR.
   A PR car (Dependabot) is set Done, and Dependabot or the owner makes a new PR.
-- **Machine comments**: `Lane park:`, `Train bump:` and `Train revert:` are written by lanes
-  and the conductor, never by the owner. `Owner answer:` is the owner's, recorded by the
+- **Excluded** (assemble): a comment whose first line starts `Train exclusion:`; the item is Needs
+  you. Nothing comes back to a lane unless the owner makes the item Todo, and then it is parked again
+  once it is In review, as long as the PR is excluded.
+- **Machine comments**: `Lane park:`, `Train bump:`, `Train revert:` and `Train exclusion:` are
+  written by lanes and the conductor, never by the owner. `Owner answer:` is the owner's, recorded by the
   desk.
 
 ### Other commands
@@ -559,7 +741,7 @@ These are the contract with rex-pair lanes (holtonma/rex-pair#42):
 | `hopper train status [OWNER/REPO \| --all] [--json]` | each repo's state from local files only: stopped, the window now (by the settings last read), ready cars at the last check, the open train, the last train, trains today out of the budget |
 | `hopper train report OWNER/REPO [ID]` | a train's report, with how long each stop took and each car PR's verification steps |
 | `hopper train abandon OWNER/REPO ID` | close a train that hasn't merged |
-| `hopper train worktree [OWNER/REPO]` | the release worktree, `<checkout>-train`, made if needed; prints its path |
+| `hopper train worktree [OWNER/REPO]` | the release folder, `<checkout>-train` (a clone), made if needed; prints its path |
 | `hopper train statusline` | one line for Claude Code's status line (reads its JSON on stdin) |
 | `hopper train budget OWNER/REPO (N \| --clear)` | fewer trains today than `per_day` (it can only go down); it ends at local midnight |
 | `hopper events [--since N] [--wait SECS] [--repo O/R] [--kind K,K] [--as desk] [--json]` | the events log; `--end` prints the current cursor, `--desk-alive` says whether a desk is running |
@@ -567,7 +749,10 @@ These are the contract with rex-pair lanes (holtonma/rex-pair#42):
 Train state lives in the trains folder (`runs/<id>/state.json`, `train.log`, `report.md`),
 so sessions read it through these commands. The events log is
 `${XDG_STATE_HOME:-~/.local/state}/hopper/events.jsonl`: anyone may append to it, so it
-only ever causes a notification.
+only ever causes a notification. `hopper events`, and the part of other commands that writes to the
+log, are a Go program that hopper builds on first use and after an update, which takes some seconds.
+Without Go, `hopper events` says what to install, and other commands do their work and say on stderr
+that the event wasn't recorded, so nobody is notified.
 
 ### Example: a repo that deploys on merge
 

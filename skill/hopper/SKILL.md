@@ -132,6 +132,8 @@ the user. If it exits 3, say nothing is left in this repo and offer `hopper next
    push to its branch instead).
 6. `hopper done REF --pr <PR URL>`. This leaves the issue open until the PR merges.
 7. When the change is live in production, run `hopper shipped REF --commit <deployed sha>`.
+   For a repo with nowhere to deploy, run it with `--merged` once the merge commit's checks on the
+   default branch are green: `hopper shipped REF --commit <merge sha> --merged`.
    It sets Done, takes the item off the queue, notes the SHA on the issue and closes it. Use
    it whenever work ships without a merged PR (a direct push, an ops task with no PR); then
    it is the whole finish. Running it twice is safe.
@@ -144,6 +146,16 @@ away and asked you to keep going), post the question on the issue and move on:
 ```sh
 hopper status REF needs-you --comment "<the question, self-contained>"
 ```
+
+An item that needs nobody, only another issue to ship first, is held instead:
+
+```sh
+hopper hold REF --until REF2 [REF3...]
+```
+
+It shows as "Waiting for #N" (`"status": "Waiting"` and `waiting_for` in `--json`), no lane takes
+it, and it goes back to Todo by itself when the last of them ships. Never use needs-you for that.
+`hopper hold REF --clear` stops the waiting. Only issues can wait or be waited for.
 
 An item waiting only on an owner step (a setting, a key, a manual check) stays needs-you,
 not done: `status done` and `shipped` close the issue.
@@ -162,7 +174,7 @@ In a repo the owner made a conductor repo, finished PRs ship in trains (see
 - "Only 3 trains today for o/app": `hopper train budget o/app 3` (it can only go down;
   `--clear` ends it).
 - "Run the trains for o/app": that's the conductor. Tell the user to open it in the release
-  worktree: `rex-pair open "$(hopper train worktree o/app)" --name conductor-app --
+  folder: `rex-pair open "$(hopper train worktree o/app)" --name conductor-app --
   "/hopper:conductor o/app"` (the hopper plugin provides `/hopper:conductor`).
 - "Stop the trains": `hopper train stop owner/repo --reason "<why>"` (`--all` for every
   repo). Any session may stop them.

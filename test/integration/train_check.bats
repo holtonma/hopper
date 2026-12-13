@@ -231,6 +231,18 @@ CASES
 CASES
 }
 
+@test "check: an excluded car is only listed: no writes, and the same JSON as before (#32)" {
+  with_project '[{"id": "I215", "ref": "o/app#215", "status": "In review"}]'
+  review hopper-app-215 SHIP SHIP "$HEAD215"
+  car 300 "$HEAD215" fix-215 "$(closes 215 'CONFIRM_PRODUCTION') | .files.nodes = [{path: \"app/auth/session.rb\", changeType: \"MODIFIED\"}]"
+  : >"$MOCK_GH_LOG"
+  check
+  assert_failure 3
+  assert_equal "$(jq -c '.cars[0] | [.reasons, has("exclusions")]' <<<"$output")" \
+    '[["marker CONFIRM_PRODUCTION","touches app/auth/session.rb"],false]'
+  run ! grep -qE '^arg=(query=HopperSet.*|comment)$' "$MOCK_GH_LOG"
+}
+
 @test "check: a rename out of an excluded folder is caught by its old name" {
   with_project '[{"id": "I215", "ref": "o/app#215", "status": "In review"}]'
   review hopper-app-215 SHIP SHIP "$HEAD215"
@@ -385,4 +397,113 @@ ready_events() {
   check
   assert_success
   assert_equal "$(ready_events)" '["o/app",null,"2 cars ready",false]'
+}
+
+# ---- merge-only trains (#86) -------------------------------------------------------------
+
+# A page of main's history: MORE is true when there is another. COMMITS is a list of
+# {oid, parent, runs: [{name, event, s, r}], cut}; cut: GitHub has more checks than these.
+history() { # N MORE COMMITS
+  answer "HopperBranchChecks.$1" "$(jq -nc --argjson more "$2" --argjson c "$3" '{data: {repository: {defaultBranchRef: {target: {history: {
+    pageInfo: {hasNextPage: $more, endCursor: "cur"}, nodes: [$c[] | {oid, parents: {nodes: [select(.parent) | {oid: .parent}]},
+      statusCheckRollup: (if .runs then {contexts: {pageInfo: {hasNextPage: (.cut // false)}, nodes: [.runs[] | {__typename: "CheckRun", name,
+        status: (.s // "COMPLETED"), conclusion: (.r // "SUCCESS"), checkSuite: {app: {slug: "github-actions"},
+        workflowRun: {databaseId: 1, event: (.event // "push"), workflow: {databaseId: 7}}}}]}} else null end)}]}}}}}}')"
+}
+
+nowhere_to_deploy() {
+  settings '.deploy = {none: true} | .windows.open = [{"days": ["mon","tue","wed","thu","fri","sat","sun"], "from": "00:00", "to": "24:00"}]'
+  ready_pair
+}
+
+problems() { jq -r '.problems | join("; ")' <<<"$output"; }
+
+@test "check: a merge-only repo whose required checks run on pushes is ok (#86)" {
+  nowhere_to_deploy
+  history 1 true '[{"oid": "a", "parent": "b", "runs": [{"name": "test"}]}, {"oid": "b", "runs": [{"name": "lint", "r": "FAILURE"}]}]'
+  check
+  assert_success
+  assert_equal "$(problems)" ''
+  assert_equal "$(grep -c 'arg=query=HopperBranchChecks' "$MOCK_GH_LOG")" 1
+}
+
+@test "check: a required check that never runs on pushes refuses a merge-only train (#86)" {
+  nowhere_to_deploy
+  # lint only runs for pull requests, and is skipped on a push.
+  history 1 false '[{"oid": "a", "parent": "b", "runs": [{"name": "test"}, {"name": "lint", "r": "SKIPPED"}]},
+    {"oid": "b", "runs": [{"name": "lint", "event": "pull_request"}]}]'
+  check
+  assert_failure 1
+  assert_equal "$(problems)" 'CI: no run of lint was found on pushes to main, so a merge-only train would wait for nothing; run it on pushes to main, or correct ci.required'
+  # Not while another check is unfinished: lint may still come.
+  history 2 false '[{"oid": "a", "runs": [{"name": "test", "s": "IN_PROGRESS", "r": null}]}]'
+  check
+  assert_success
+}
+
+@test "check: later pages count, and too little history is only a note (#86)" {
+  nowhere_to_deploy
+  history 1 true '[{"oid": "a", "parent": "c", "runs": [{"name": "test"}]}]'
+  history 2 false '[{"oid": "c", "runs": [{"name": "lint"}]}]'
+  check
+  assert_success
+  grep -qx 'arg=after=cur' "$MOCK_GH_LOG"
+  # Three pages with more to come: two commits of main itself, the rest of merged PRs.
+  history 3 true '[{"oid": "a", "parent": "b", "runs": [{"name": "test"}]}, {"oid": "x", "parent": "y"}]'
+  history 4 true '[{"oid": "y", "parent": "z"}, {"oid": "z", "parent": "w"}, {"oid": "w", "parent": "b"}]'
+  history 5 true '[{"oid": "b", "parent": "c", "runs": [{"name": "test"}]}]'
+  check
+  assert_success
+  [[ "$stderr" == *"no run of lint was found on the latest pushes"* ]] || false
+  # Five commits of main itself are enough.
+  history 6 true '[{"oid": "a", "parent": "b"}, {"oid": "b", "parent": "c"}]'
+  history 7 true '[{"oid": "c", "parent": "d"}, {"oid": "d", "parent": "e"}]'
+  history 8 true '[{"oid": "e", "parent": "f"}]'
+  check
+  assert_failure 1
+  [[ "$(problems)" == *"no run of test, lint was found"* ]] || false
+}
+
+@test "check: a required check beyond a commit's first 100 is looked up, not taken for absent (#86)" {
+  nowhere_to_deploy
+  history 1 false '[{"oid": "a", "cut": true, "runs": [{"name": "test"}]}]'
+  # The commit's own checks, in two pages.
+  page() { # N MORE NAME
+    answer "HopperCommitChecks.$1" "{\"data\": {\"repository\": {\"object\": {\"oid\": \"a\", \"statusCheckRollup\": {\"contexts\": {
+      \"totalCount\": 2, \"pageInfo\": {\"hasNextPage\": $2, \"endCursor\": \"p$1\"},
+      \"nodes\": [{\"__typename\": \"StatusContext\", \"context\": \"$3\", \"state\": \"SUCCESS\"}]}}}}}}"
+  }
+  page 1 true test
+  page 2 false lint
+  check
+  assert_success
+  assert_equal "$(problems)" ''
+  grep -qx 'arg=after=p1' "$MOCK_GH_LOG"
+  # All read, and not there.
+  history 2 false '[{"oid": "a", "cut": true, "runs": [{"name": "test"}]}]'
+  page 3 true test
+  page 4 false other
+  check
+  assert_failure 1
+  [[ "$(problems)" == *"no run of lint was found"* ]] || false
+  # The rest can't be read: a note.
+  history 3 false '[{"oid": "a", "cut": true, "runs": [{"name": "test"}]}]'
+  page 5 true test
+  answer_exit HopperCommitChecks.6 1 'HTTP 502'
+  check
+  assert_success
+  [[ "$stderr" == *"couldn't read the checks on o/app's main"* ]] || false
+}
+
+@test "check: a history that can't be read is a note; a repo that deploys isn't asked for it (#86)" {
+  nowhere_to_deploy
+  answer_exit HopperBranchChecks 1 'HTTP 502'
+  check
+  assert_success
+  [[ "$stderr" == *"couldn't read the checks on o/app's main"* ]] || false
+  settings '.windows.open = [{"days": ["mon","tue","wed","thu","fri","sat","sun"], "from": "00:00", "to": "24:00"}]'
+  : >"$MOCK_GH_LOG"
+  check
+  assert_success
+  run ! grep -q HopperBranchChecks "$MOCK_GH_LOG"
 }

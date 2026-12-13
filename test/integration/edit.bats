@@ -159,6 +159,15 @@ already present: o/app#3'
   grep -q '^arg=Which API: v1 or v2?$' "$MOCK_GH_LOG"
 }
 
+@test "status needs-you: a comment that fails still leaves the event for the desk (#32)" {
+  with_project '[{"id": "I1", "ref": "o/app#1"}]'
+  echo 1 >"$MOCK_GH_DIR/issue-comment.exit"
+  run --separate-stderr "$HOPPER" status 1 needs-you --comment 'Which API?'
+  assert_failure 1
+  [[ "$stderr" == *"set o/app#1 to Needs you, but couldn't post the comment."* ]] || fail "$stderr"
+  assert_equal "$(jq -r '"\(.kind) \(.ref) \(.text)"' "${XDG_STATE_HOME:-$HOME/.local/state}/hopper/events.jsonl")" 'parked o/app#1 Which API?'
+}
+
 @test "status: unknown status is a usage error; a missing option says run init" {
   with_project '[{"id": "I1", "ref": "o/app#1"}]'
   run "$HOPPER" status 1 blocked
@@ -470,6 +479,27 @@ view() { # STATE [COMMENT-BODY...]
 Deployed"
   assert_equal "$(routes | grep '^issue-' | tail -2)" "issue-comment
 issue-close"
+}
+
+@test "shipped --merged: the comment says merged, once, and it needs the commit (#86)" {
+  with_project '[{"id": "I1", "ref": "o/app#1", "status": "In review"}]'
+  view OPEN
+  run "$HOPPER" shipped 1 --merged
+  assert_failure 2
+  assert_output --partial '--merged needs the merge commit'
+  assert_equal "$(count_op HopperSetOption)" 0
+  run "$HOPPER" shipped 1 --commit abc1234 --merged
+  assert_success
+  assert_output 'o/app#1: Done, merged in abc1234, issue closed'
+  assert_equal "$(comment_body)" "Merged in abc1234."
+  with_project '[{"id": "I1", "ref": "o/app#1", "state": "CLOSED", "status": "Done"}]'
+  view CLOSED 'Merged in abc1234.'
+  : >"$MOCK_GH_LOG"
+  run "$HOPPER" shipped 1 --commit abc1234 --merged
+  assert_success
+  run "$HOPPER" shipped 1
+  assert_success
+  assert_equal "$(routes | grep -c issue-comment)" 0
 }
 
 @test "shipped without a SHA says Shipped." {

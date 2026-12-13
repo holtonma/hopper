@@ -29,14 +29,78 @@ state_edit() { # owner/repo ID JQ [jq args...]
 }
 
 # Move a train to a stop. The first time there, `stops` keeps when, and a quiet event says so;
-# a second gate, a resume or a step back to ci changes neither.
+# a second gate, a resume or a step back to ci changes neither. `phase_at` is when it last came
+# to the stop it is at.
 state_phase() { # owner/repo ID PHASE
   local pr
   pr="$(state_read "$1" "$2" | jq -r --arg p "$3" 'select(.stops[$p] == null) | .release.pr')" || pr=""
-  state_edit "$1" "$2" '.phase = $p | .updated = $t | .stops[$p] //= $t' --arg p "$3" \
+  state_edit "$1" "$2" '(if .phase != $p then .phase_at = $t else . end)
+    | .phase = $p | .updated = $t | .stops[$p] //= $t' --arg p "$3" \
     --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   # After the state: a crash in between loses the event, and never repeats it.
   [ -z "$pr" ] || events_append stop "$1" "$1#$pr" "train $2 at $3" "$2" false
+}
+
+# ---- who is working ----------------------------------------------------------------------
+# hopper map moves only what a process is working on now. So assemble and depart keep a record,
+# <repo dir>/busy.<pid>.json, and write a quiet busy or idle event whenever it changes. One record
+# per process: a second command in the repo can't touch the record of the one at work. None of
+# this ever fails a train.
+BUSY_FILE=""
+BUSY_SINCE=""
+BUSY_REPO=""
+BUSY_ID=""
+
+# When a process started, to tell it from a later one with the same pid.
+process_started() { LC_ALL=C TZ=UTC ps -o lstart= -p "$1" 2>/dev/null | tr -s ' '; } # PID
+
+# The process of a busy record still runs.
+busy_alive() { # FILE
+  local pid started
+  pid="$(jq -r '.pid | numbers' "$1" 2>/dev/null)" && [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || return 1
+  started="$(jq -r '.started | strings' "$1" 2>/dev/null)" && [ -n "$started" ] &&
+    [ "$started" = "$(process_started "$pid")" ]
+}
+
+# Say what this process does for a train, from now until it ends. TESTING is the numbers of the
+# PRs whose tests run now.
+train_busy() { # owner/repo ID assemble|depart TEXT [TESTING-JSON]
+  local f
+  if [ -z "$BUSY_FILE" ]; then
+    for f in "$(repo_dir "$1")"/busy.*.json; do
+      [ ! -f "$f" ] || busy_alive "$f" || rm -f "$f"
+    done
+    BUSY_FILE="$(repo_dir "$1")/busy.$$.json"
+    BUSY_SINCE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    BUSY_REPO="$1"
+    BUSY_ID="$2"
+    trap busy_end EXIT
+  fi
+  jq -cn --arg id "$2" --arg doing "$3" --arg since "$BUSY_SINCE" --argjson testing "${5:-[]}" \
+    --argjson pid "$$" --arg started "$(process_started "$$")" '
+    {train: $id, doing: $doing, since: $since, testing: $testing, pid: $pid, started: $started}' |
+    publish "$BUSY_FILE" 2>/dev/null || true
+  events_append busy "$1" "" "$4" "$2" false
+}
+
+# The exit trap of a process that called train_busy. It keeps the exit status.
+busy_end() {
+  rm -f "$BUSY_FILE" 2>/dev/null
+  events_append idle "$BUSY_REPO" "" "train $BUSY_ID: hopper stopped working on it" "$BUSY_ID" false
+}
+
+# The records of the processes that work on REPO's trains now, oldest first. One that is damaged,
+# or left by a process that was killed, doesn't count.
+train_busy_json() { # owner/repo
+  local f
+  for f in "$(repo_dir "$1")"/busy.*.json; do
+    [ ! -f "$f" ] || ! busy_alive "$f" || jq -c '
+      select((.train | type) == "string" and (.train | test("^[0-9]{8}-[0-9]+$")))
+      | select(.doing == "assemble" or .doing == "depart")
+      | select((.since | type) == "string" and (.since | fromdateiso8601? // null) != null)
+      | select((.testing | type) == "array" and all(.testing[]; type == "number"))
+      | {train, doing, since, testing}' "$f" 2>/dev/null
+  done | jq -cs 'sort_by(.since)'
 }
 
 # Train IDs of REPO, oldest first.
@@ -124,13 +188,13 @@ awake_problem() {
   [ "$(uname -s)" = Darwin ] || return 0
   case "$(pmset -g batt 2>/dev/null)" in
     *"'Battery Power'"* | *"'UPS Power'"*)
-      printf 'this Mac is on battery power and could sleep during the deploy; plug it in'
+      printf 'this Mac is on battery power and could sleep while the train is out; plug it in'
       return 0
       ;;
   esac
   lid="$(ioreg -r -k AppleClamshellState -d 1 2>/dev/null)" || return 0
   if [[ "$lid" == *'"AppleClamshellState" = Yes'* && "$lid" == *'"AppleClamshellCausesSleep" = Yes'* ]]; then
-    printf "this Mac's lid is closed and it could sleep during the deploy; open it"
+    printf "this Mac's lid is closed and it could sleep while the train is out; open it"
   fi
 }
 
@@ -226,6 +290,47 @@ train_review_id() { # owner/repo ID
   printf 'train-%s-%s' "$slug" "$2"
 }
 
+# ---- a train's environment ------------------------------------------------------------------
+# The settings' `env`: what the repo's commands and git hooks need. Only the commands that run in
+# the release folder get it, never hopper's own process. With no settings read, it is empty.
+
+TRAIN_PATH=""
+TRAIN_SET=()
+TRAIN_GIT=git
+
+use_train_env() { # SETTINGS
+  local line
+  TRAIN_PATH=""
+  TRAIN_SET=()
+  # Found now: a folder on path_prepend mustn't change which git hopper runs.
+  TRAIN_GIT="$(type -P git)" && [ -n "$TRAIN_GIT" ] || TRAIN_GIT=git
+  while IFS= read -r line; do
+    [ -z "$line" ] || TRAIN_PATH="$TRAIN_PATH$(expand_tilde "$line"):"
+  done < <(jq -r '(.env.path_prepend // [])[]' <<<"$1")
+  while IFS= read -r line; do
+    [ -z "$line" ] || TRAIN_SET+=("${line%%=*}=$(expand_tilde "${line#*=}")")
+  done < <(jq -r '(.env.set // {}) | to_entries[] | "\(.key)=\(.value)"' <<<"$1")
+}
+
+in_train_env() ( # CMD...
+  # PATH first: a setting may be called TRAIN_PATH too.
+  [ -z "$TRAIN_PATH" ] || export PATH="$TRAIN_PATH$PATH"
+  [ "${#TRAIN_SET[@]}" -eq 0 ] || export "${TRAIN_SET[@]}"
+  "$@"
+)
+
+# git in DIR with the train's environment, for whatever can run a hook or a filter.
+train_git() { # DIR GIT-ARGS...
+  local dir="$1"
+  shift
+  in_train_env "$TRAIN_GIT" -C "$dir" "$@"
+}
+
+# A mark of this session's environment: the same for each command of one session.
+session_mark() {
+  env | LC_ALL=C sort | grep -vE '^(PWD|OLDPWD|SHLVL|_)=' | cksum | cut -d' ' -f1
+}
+
 # ---- argument helpers ----------------------------------------------------------------------
 
 # Sets REPO_ARG from the first non-option argument or the current repo.
@@ -239,7 +344,8 @@ repo_or_current() { # WHAT [REPO]
   fi
 }
 
-# Run COMMAND words with {sha} replaced and a leading ~ expanded, in DIR.
+# Run COMMAND words with {sha} replaced and a leading ~ expanded, in DIR, with the train's
+# environment.
 run_argv() { # DIR SHA WORD...
   local dir="$1" sha="$2" w words=()
   shift 2
@@ -247,7 +353,7 @@ run_argv() { # DIR SHA WORD...
     w="${w//\{sha\}/$sha}"
     words+=("$(expand_tilde "$w")")
   done
-  (cd "$dir" && "${words[@]}")
+  (cd "$dir" && in_train_env "${words[@]}")
 }
 
 # Run each command of a JSON list of argv lists in DIR, appending output to LOG.
@@ -307,15 +413,71 @@ bump_send_back() { # owner/repo SETTINGS
   jq -c '{ci_failed: map(select(.ci_failures | length > 0) | .pr), conflicts: map(select(.conflict) | .pr)}' <<<"$back"
 }
 
+# Items In review whose PRs only the owner can merge: every PR has an exclusion, and nothing left
+# for a lane to do. Being from a fork or having over 100 files never changes, so those don't hold
+# a park up. From GATE_CARS; prints [{item, prs: [PR], cars: [{pr, why: [REASON]}]}].
+JQ_EXCLUDED='[[.[] | select(.item != null)] | group_by(.item)[]
+  | select(all(.[]; .exclusions != []
+      and (.reasons - .exclusions - ["from a fork", "too many files to check (over 100)"]) == []))
+  | {item: .[0].item, prs: map(.pr), cars: map({pr, why: .reasons})}]'
+
+# Park each of those items once for the owner: Needs you, a comment, and the event the desk
+# pushes. Prints the PRs parked as a JSON list. When an item's status can't be set, train next
+# waits PARK_RETRY seconds before it asks for another try.
+PARK_RETRY=1800
+park_excluded() { # owner/repo
+  local group text set parked="[]" failed=false f
+  f="$(repo_dir "$1")/park-failed"
+  while IFS= read -r group; do
+    [ -n "$group" ] || continue
+    # Reasons hold file names: in backticks, with none inside, an @name in one notifies nobody.
+    text="$(jq -r '(.prs | length > 1) as $many
+      | "Train exclusion: \(.prs | join(", ")) \(if $many then "need" else "needs" end) the owner'"'"'s merge\n\n"
+      + "This repo'"'"'s exclusions keep \(if $many then "them" else "it" end) off every train:\n"
+      + ([.cars[] | .pr as $pr | .why[] | "- \(if $many then "\($pr): " else "" end)`\(gsub("`"; "?"))`"] | join("\n"))
+      + "\n\nReview and merge \(if $many then "them yourself, or close them" else "it yourself, or close it" end)."' <<<"$group")"
+    # cmd_status exits on an error. The trap says whether the status was set by then, on the
+    # real stdout: in the trap, cmd_status's own redirect may still hold.
+    set="$(
+      STATUS_SET=false
+      exec 3>&1
+      trap 'printf "%s" "$STATUS_SET" >&3' EXIT
+      cmd_status "$(jq -r .item <<<"$group")" needs-you --comment "$text" >/dev/null
+    )"
+    if [ "$set" = true ]; then
+      parked="$(jq -c --argjson g "$group" '. + $g.prs' <<<"$parked")"
+    else
+      failed=true
+      printf "hopper: couldn't park %s; set it to Needs you by hand.\n" "$(jq -r .item <<<"$group")" >&2
+    fi
+  done < <(jq -c "$JQ_EXCLUDED | .[]" <<<"$GATE_CARS")
+  if [ "$failed" = true ]; then
+    now | publish "$f" || true
+  else
+    rm -f "$f"
+  fi
+  printf '%s\n' "$parked"
+}
+
+# Did a park of REPO fail less than PARK_RETRY seconds ago?
+park_failed_lately() { # owner/repo
+  local t
+  t="$(cat "$(repo_dir "$1")/park-failed" 2>/dev/null)" || return 1
+  [[ "$t" =~ ^[0-9]+$ ]] && [ $(($(now) - t)) -lt "$PARK_RETRY" ]
+}
+
 # After a revert: issue cars go back to Todo for a new PR; PR cars (their PR is merged and
 # reverted) are Done, and Dependabot or the owner makes a new one.
-revert_car() { # owner/repo TRAIN CAR-JSON NOTIFY
+# WHAT-HAPPENED is for a merge-only train: one or more sentences that start after "Train ID".
+revert_car() { # owner/repo TRAIN CAR-JSON NOTIFY [WHAT-HAPPENED]
   local train="$2" car="$3" item kind text
   item="$(jq -r .item <<<"$car")"
   kind="$(jq -r .kind <<<"$car")"
   text="Train revert: $train
 Train $train failed its post-deploy checks and was rolled back and reverted. The failure may
 not be this car's fault. $(jq -r .pr <<<"$car") is merged and reverted, so it can't be reused"
+  [ -z "${5:-}" ] || text="Train revert: $train
+Train $train $5 $(jq -r .pr <<<"$car") is merged, so it can't be reused"
   if [ "$kind" = issue ]; then
     (cmd_status "$item" todo --comment "$text: bring the change back on a new branch from the default branch and open a new PR.") >/dev/null ||
       printf "hopper: couldn't send %s back to Todo; do it by hand.\n" "$item" >&2
@@ -325,16 +487,188 @@ not be this car's fault. $(jq -r .pr <<<"$car") is merged and reverted, so it ca
   fi
 }
 
-# The release worktree beside CHECKOUT (<checkout>-train): reused when clean, else created
-# detached. Prints its path. Trains are built there, and the conductor session runs there so
-# rex-pair's audit of the train reads the release branch.
-release_worktree() { # CHECKOUT
-  local wt="$1-train"
-  if [ -e "$wt" ]; then
-    git -C "$wt" rev-parse --git-dir >/dev/null 2>&1 || die "$wt exists and isn't a git worktree; move it away."
-    [ -z "$(git -C "$wt" status --porcelain 2>/dev/null)" ] || die "the release worktree $wt has uncommitted changes; clean it first."
+# ---- the release folder ---------------------------------------------------------------------
+# <checkout>-train: a clone of the repo's main checkout, with its own .git folder. Trains are
+# built there, and the conductor session runs there so rex-pair's audit of the train reads the
+# release branch. Not a worktree: that keeps its git data in the main checkout, where a reviewer
+# that may only read its own folder can't see it (#28).
+
+# The real path of DIR's common git dir, or fails.
+common_dir() { # DIR
+  local c
+  c="$(git -C "$1" rev-parse --git-common-dir 2>/dev/null)" && [ -n "$c" ] || return 1
+  (cd "$1" && cd -P "$c" 2>/dev/null && pwd -P)
+}
+
+# Why REPO's trains can't be built beside CHECKOUT, or nothing: a repo has one release folder,
+# the one its newest train was built in, for as long as that folder exists.
+release_folder_problem() { # owner/repo CHECKOUT
+  local id w last="" old=""
+  for id in $(train_ids "$1"); do
+    w="$(state_read "$1" "$id" | jq -r '.worktree // empty' 2>/dev/null)" || w=""
+    [ -z "$w" ] || { last="$id" old="$w"; }
+  done
+  [ -n "$old" ] && [ -d "$old" ] || return 0
+  old="$(cd -P "$old" && pwd -P)" || return 0
+  [ ! "$old" -ef "$2-train" ] || return 0 # the same folder, even through a symlink
+  printf "%s's last train, %s, was built in %s, but this would build in %s. Set checkout.%s=%s in %s, or rename the old folder to change it for good." \
+    "$1" "$last" "$old" "$2-train" "$1" "${old%-train}" "$(config_file)"
+}
+
+# Clone CHECKOUT's origin into DEST (which must not exist), with its own copy of every object.
+# The checkout's local git settings that a worktree would share come along. On failure
+# CLONE_ERROR is git's first error line.
+CLONE_ERROR=""
+clone_release() { # CHECKOUT DEST [GIT-CLONE-OPTION...]
+  local co="$1" dest="$2" url common f entry fetch_env=() conf=(-c hopper.releaseFolder=true)
+  shift 2
+  CLONE_ERROR="$co has no origin"
+  url="$(git -C "$co" config --get remote.origin.url 2>/dev/null)" && [ -n "$url" ] || return 1
+  # Each entry is "key<newline>value"; a key alone means true.
+  while IFS= read -r -d '' entry; do
+    case "$entry" in
+      *$'\n'*) conf+=(-c "${entry%%$'\n'*}=${entry#*$'\n'}") ;;
+      *) conf+=(-c "$entry=true") ;;
+    esac
+  done < <(git -C "$co" config --local --includes -z --get-regexp \
+    '^(url\..*\.(insteadof|pushinsteadof)|remote\.origin\.pushurl|core\.(sshcommand|excludesfile|attributesfile|autocrlf|eol)|user\.(name|email|signingkey)|commit\.gpgsign|gpg\.format)$' 2>/dev/null)
+  no_prompt_env "$co"
+  conf+=(--origin origin) # whatever clone.defaultRemoteName says
+  # Borrowing the checkout's objects only saves time. When it lacks some (a partial clone), that
+  # fails, and a plain clone works.
+  if ! (export "${fetch_env[@]}" && in_train_env "$TRAIN_GIT" clone -q --reference-if-able "$co" --dissociate \
+    "${conf[@]}" "$@" -- "$url" "$dest") >/dev/null 2>&1 &&
+    ! { rm -rf "$dest" && CLONE_ERROR="$(export "${fetch_env[@]}" && in_train_env "$TRAIN_GIT" clone -q \
+      "${conf[@]}" "$@" -- "$url" "$dest" 2>&1 >/dev/null)"; }; then
+    CLONE_ERROR="$(grep -E '^(fatal|error):' <<<"$CLONE_ERROR" | head -n 1)"
+    return 1
+  fi
+  CLONE_ERROR="couldn't copy $co's ignore rules"
+  common="$(common_dir "$co")" || return 1
+  for f in exclude attributes; do
+    [ -f "$common/info/$f" ] || continue
+    mkdir -p "$dest/.git/info" && cp "$common/info/$f" "$dest/.git/info/$f" || return 1
+  done
+}
+
+# Make the release folder WT from CHECKOUT. It is built in a temp folder first, so a failure
+# leaves nothing half made.
+new_release_folder() { # CHECKOUT WT
+  local tmp def
+  tmp="$(mktemp -d "$2.XXXXXX")" || die "can't make a temp folder beside $2."
+  if ! clone_release "$1" "$tmp/clone"; then
+    rm -rf "$tmp"
+    die "git couldn't clone the release folder $2: ${CLONE_ERROR:-no reason given}"
+  fi
+  if ! def="$(default_branch "$tmp/clone")" ||
+    ! train_git "$tmp/clone" switch -q --detach "origin/$def" >/dev/null 2>&1 ||
+    [ -e "$2" ] || ! mv "$tmp/clone" "$2"; then
+    rm -rf "$tmp"
+    die "couldn't put the new release folder at $2; try again."
+  fi
+  rmdir "$tmp" 2>/dev/null || true
+}
+
+# Turn the clean worktree WT of CHECKOUT (from before #28) into a clone, in place: sessions are
+# open in the folder, and its ignored files (local config, installed packages) must stay. Only
+# .git is replaced, and only once the clone is known to see the folder as clean.
+migrate_release_folder() { # CHECKOUT WT
+  local co="$1" wt="$2" tmp def="" h="" dirty
+  local git_dir
+  git_dir="$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null)" || die "git can't read $wt; move it away."
+  [ ! -e "$git_dir/modules" ] ||
+    die "the release folder $wt is a worktree with submodules, which hopper can't turn into a clone; remove it with git worktree remove."
+  tmp="$(mktemp -d "$wt.XXXXXX")" || die "can't make a temp folder beside $wt."
+  if ! clone_release "$co" "$tmp/clone" --no-checkout; then
+    rm -rf "$tmp"
+    die "git couldn't clone the release folder $wt: ${CLONE_ERROR:-no reason given}"
+  fi
+  # The folder's files become exactly commit H, then the clone's index does.
+  if ! def="$(default_branch "$tmp/clone")" ||
+    ! h="$(git -C "$tmp/clone" rev-parse -q --verify "refs/remotes/origin/$def^{commit}")" ||
+    ! git_origin "$co" fetch -q origin "$def" >/dev/null 2>&1; then
+    rm -rf "$tmp"
+    die "couldn't fetch $def to turn the worktree $wt into a clone; it is still a worktree. Try again."
+  fi
+  # Never over an ignored file: git would replace it without a word when H has that path.
+  if ! train_git "$wt" switch -q --no-overwrite-ignore --detach "$h" >/dev/null 2>&1; then
+    rm -rf "$tmp"
+    die "couldn't move the release folder $wt to origin/$def; nothing in it changed. If git switch --no-overwrite-ignore --detach ${h:0:12} there names an ignored file, move that file away, then try again."
+  fi
+  if ! git -C "$tmp/clone" update-ref --no-deref HEAD "$h" >/dev/null 2>&1 ||
+    ! git -C "$tmp/clone" read-tree "$h" >/dev/null 2>&1 ||
+    ! dirty="$(in_train_env "$TRAIN_GIT" --git-dir="$tmp/clone/.git" --work-tree="$wt" status --porcelain 2>/dev/null)"; then
+    rm -rf "$tmp"
+    die "couldn't turn the worktree $wt into a clone; it is still a worktree. Try again."
+  fi
+  if [ -n "$dirty" ]; then
+    rm -rf "$tmp"
+    die "the release folder $wt would have uncommitted changes as a clone ($(head -n 3 <<<"$dirty" | cut -c4- | paste -sd, - | sed 's/,/, /g')); clean it first."
+  fi
+  # The old .git file goes into an empty stand-in, for git to remove with its registration.
+  if ! mkdir "$tmp/old" || ! mv "$wt/.git" "$tmp/old/.git"; then
+    rm -rf "$tmp"
+    die "couldn't move $wt/.git; it is still a worktree."
+  fi
+  if ! mv "$tmp/clone/.git" "$wt/.git"; then
+    mv "$tmp/old/.git" "$wt/.git" || die "couldn't put $wt/.git back; it is in $tmp/old."
+    rm -rf "$tmp"
+    die "couldn't move the clone into $wt; it is still a worktree."
+  fi
+  printf 'gitdir: %s\n' "$git_dir" >"$tmp/old/.git" # absolute: a relative one is wrong here
+  git -C "$co" worktree repair "$tmp/old" >/dev/null 2>&1 || true
+  git -C "$co" worktree remove --force "$tmp/old" >/dev/null 2>&1 ||
+    printf 'hopper: %s is a clone now, but git could not remove its old worktree entry; delete the folder %s by hand.\n' "$wt" "$git_dir" >&2
+  rm -rf "$tmp"
+  printf 'hopper: the release folder %s is a clone now, not a worktree.\n' "$wt" >&2
+}
+
+# 0 when WT is a whole repo of its own: nothing borrowed, nothing missing.
+release_folder_ok() { # WT
+  [ "$(common_dir "$1")" = "$(cd -P "$1" && pwd -P)/.git" ] &&
+    [ ! -e "$1/.git/objects/info/alternates" ] &&
+    train_git "$1" status --porcelain >/dev/null 2>&1 &&
+    git -C "$1" fsck --connectivity-only --no-dangling >/dev/null 2>&1
+}
+
+release_folder_clean() { # WT
+  local out
+  out="$(train_git "$1" status --porcelain 2>/dev/null)" || die "git can't read the release folder $1; move it away."
+  [ -z "$out" ] || die "the release folder $1 has uncommitted changes; clean it first."
+}
+
+# REPO's release folder beside CHECKOUT: made if needed, else reused when clean. Prints its path.
+release_folder() { # owner/repo CHECKOUT
+  local co="$2" wt="$2-train" why open aside
+  why="$(release_folder_problem "$1" "$co")"
+  [ -z "$why" ] || die "$why"
+  open="$(open_train "$1")"
+  if [ ! -e "$wt" ]; then
+    new_release_folder "$co" "$wt"
+  elif [ -f "$wt/.git" ]; then
+    why="$(common_dir "$wt")" && [ "$why" = "$(common_dir "$co")" ] ||
+      die "$wt exists and isn't a worktree of $co; move it away."
+    release_folder_clean "$wt"
+    # An open train's release branch and review are in there: the next one gets the clone.
+    [ -n "$open" ] || migrate_release_folder "$co" "$wt"
+  elif [ -d "$wt/.git" ]; then
+    [ "$(git config --file "$wt/.git/config" --get hopper.releaseFolder 2>/dev/null)" = true ] ||
+      die "$wt exists and isn't a release folder that hopper made; move it away."
+    if release_folder_ok "$wt"; then
+      release_folder_clean "$wt"
+    else
+      [ -z "$open" ] ||
+        die "the release folder $wt is broken, and train $open is open in it; abandon it first (hopper train abandon $1 $open)."
+      # Kept, not deleted: a broken repo can't show that it had nothing to lose.
+      aside="$wt.broken-$(date +%Y%m%d%H%M%S)"
+      if [ -e "$aside" ] || ! mv "$wt" "$aside"; then
+        die "couldn't move the broken release folder $wt away; do it by hand."
+      fi
+      printf 'hopper: the release folder %s was broken; it is now %s. Reopen any session that was in it.\n' "$wt" "$aside" >&2
+      new_release_folder "$co" "$wt"
+    fi
   else
-    git -C "$1" worktree add -q --detach "$wt" >/dev/null 2>&1 || die "git couldn't create the release worktree $wt."
+    die "$wt exists and isn't a git checkout; move it away."
   fi
   printf '%s\n' "$wt"
 }
@@ -353,7 +687,7 @@ cmd_train_worktree() {
   done
   repo_or_current worktree "$repo"
   co="$(find_checkout "$REPO_ARG" 2>/dev/null)" || die "no local checkout of $REPO_ARG; clone it first."
-  release_worktree "$co" || exit
+  release_folder "$REPO_ARG" "$co" || exit
 }
 
 # ---- CI -----------------------------------------------------------------------------------
@@ -473,6 +807,20 @@ probe_live() { # URL SHA DEFAULT DIR
   return 1
 }
 
+# Is production off SHA? 0 when it answers and shows neither SHA nor a newer commit that contains
+# it; 1 when it shows one; 2 when that can't be known after 4 tries: no answer, or no fetch to
+# look the answer up in.
+off_commit() { # URL SHA DEFAULT DIR
+  local i
+  for i in 1 2 3 4; do
+    LIVE_SEEN=""
+    ! probe_live "$@" || return 1
+    [ -z "$VERSION_BODY" ] || [ "$LIVE_SEEN" != "$VERSION_BODY" ] || return 0
+    [ "$i" -eq 4 ] || sleep $((POLL_SECONDS * i))
+  done
+  return 2
+}
+
 wait_live() { # URL SHA TIMEOUT-MINUTES DEFAULT DIR
   LIVE_SEEN=""
   wait_start
@@ -516,16 +864,27 @@ wait_workflow() { # owner/repo WORKFLOW SHA TIMEOUT-MINUTES
   done
 }
 
-# The workflow file a command starts (gh workflow run FILE, in this repo), or nothing: a
-# script's workflow isn't known.
-command_workflow() { # owner/repo COMMAND-JSON
-  jq -r --arg repo "$1" '
+# Is the command gh workflow run? It only starts a deploy, so its success proves nothing.
+command_dispatches() { # COMMAND-JSON
+  jq -e '((.[0] // "") | split("/") | last) == "gh" and .[1:3] == ["workflow", "run"]' <<<"$1" >/dev/null
+}
+
+# The workflow file a command starts (gh workflow run FILE.yml, in this repo and on the default
+# branch), or nothing when its runs can't be told from others: a script's workflow isn't known,
+# runs carry the file and not the workflow's name or ID, and those on another branch aren't listed.
+command_workflow() { # owner/repo COMMAND-JSON DEFAULT
+  command_dispatches "$2" || return 0
+  jq -r --arg repo "$1" --arg def "$3" '
     . as $w
     | ([range(0; length) | select(($w[.] == "-R" or $w[.] == "--repo")) | $w[. + 1]]
-       + [$w[] | select(startswith("--repo=")) | ltrimstr("--repo=")]) as $r
-    | if (($w[0] // "") | split("/") | last) == "gh" and $w[1:3] == ["workflow", "run"]
-        and (($w[3] // "-") | startswith("-") | not)
+       + [$w[] | select(startswith("--repo=")) | ltrimstr("--repo=")]
+       + [$w[] | select(startswith("-R") and . != "-R") | ltrimstr("-R")]) as $r
+    | ([range(0; length) | select(($w[.] == "-r" or $w[.] == "--ref")) | $w[. + 1]]
+       + [$w[] | select(startswith("--ref=")) | ltrimstr("--ref=")]
+       + [$w[] | select(startswith("-r") and . != "-r") | ltrimstr("-r")]) as $refs
+    | if (($w[3] // "-") | (startswith("-") | not) and test("\\.ya?ml$"))
         and all($r[]; (. // "" | ascii_downcase) == ($repo | ascii_downcase))
+        and all($refs[]; . == $def)
       then $w[3] else empty end' <<<"$2"
 }
 
@@ -537,9 +896,10 @@ JQ_DEPLOY_RUNS='map(select(.event as $e | ["schedule", "pull_request", "pull_req
 # could be deploying has finished; 1 when it didn't, or (MODE deploy) when the run the command
 # started failed. Runs count when they are of COMMIT, or on the default branch since SINCE.
 # Other workflows' results prove nothing, so they only say how long to wait.
-# For a redeploy, production may already show SHA from the first time (SETTLE_STALE), which
-# proves nothing either. SETTLE_NEED then asks for a run newer than run SETTLE_AFTER that
-# succeeded: one of the command's own workflow (own), or any that could be a deploy (any).
+# For a redeploy, production may already have shown SHA from the first time (SETTLE_STALE), which
+# proves nothing either. SETTLE_NEED then says what would: a run of the command's own workflow
+# newer than run SETTLE_AFTER that succeeded (own), or nothing (none). Production that changed to
+# SHA since proves it as well; for a command whose run can't be matched, only that does (change).
 SETTLE_NEED=""
 SETTLE_AFTER=0
 SETTLE_STALE=false
@@ -551,7 +911,7 @@ settle_deploy() { # owner/repo SETTINGS SHA COMMIT SINCE DEFAULT MODE COMMAND-JS
   grace="$(jq -r '.deploy.verify.grace_minutes // 3' <<<"$s")"
   wf=""
   if [ "$mode" = deploy ]; then
-    wf="$(command_workflow "$1" "$8")"
+    wf="$(command_workflow "$1" "$8" "$6")"
     need="$SETTLE_NEED"
     after="$SETTLE_AFTER"
   fi
@@ -569,9 +929,7 @@ settle_deploy() { # owner/repo SETTINGS SHA COMMIT SINCE DEFAULT MODE COMMAND-JS
         | . as $all
         | ([.[] | select($wf != "" and ((.path // "") | split("@")[0] | split("/") | last) == $wf
               and .id > $after and (.created_at | fromdateiso8601) >= $since)] | max_by(.id)) as $own
-        | (if $need == "own" then $own != null and $own.conclusion == "success"
-           elif $need == "any" then any($all[]; .id > $after and .conclusion == "success")
-           else true end) as $proven
+        | ($need == "" or ($need == "own" and $own != null and $own.conclusion == "success")) as $proven
         | if $own != null and $own.status == "completed" and $own.conclusion != "success"
           then "failed: \($own.conclusion)"
           elif any($all[]; .status != "completed") then "running \($proven)"
@@ -596,10 +954,16 @@ settle_deploy() { # owner/repo SETTINGS SHA COMMIT SINCE DEFAULT MODE COMMAND-JS
         fi
         ;;
       missing) # 5 minutes for the run to appear, from the first answer without it
+        [ "$SETTLE_STALE" = true ] || ! settled "$@" || return 0
         mark="$WAITED"
         [ -n "$none_since" ] || none_since="$WAITED"
-        if [ $((WAITED - none_since)) -ge 300 ]; then
-          WHY_FAILED="${why:+$why; }no new ${wf:-deploy} run of ${sha:0:7} succeeded"
+        # A run that can't be matched may be going on unseen, so only the timeout ends that wait.
+        if [ "$need" != change ] && [ $((WAITED - none_since)) -ge 300 ]; then
+          if [ "$need" = none ]; then
+            WHY_FAILED="${why:+$why; }production may already have shown ${sha:0:7} before the command, so nothing proves it was deployed again"
+          else
+            WHY_FAILED="${why:+$why; }no new $wf run of ${sha:0:7} succeeded"
+          fi
           return 1
         fi
         ;;
@@ -624,7 +988,10 @@ git_origin() { # DIR GIT-ARGS...
   local dir="$1" fetch_env=()
   shift
   no_prompt_env "$dir"
-  env "${fetch_env[@]}" git -C "$dir" "$@"
+  (
+    export "${fetch_env[@]}"
+    train_git "$dir" "$@"
+  )
 }
 
 fetch_origin() { # DIR LOG
@@ -635,7 +1002,7 @@ fetch_origin() { # DIR LOG
 # commit's files.
 checkout_sha() { # DIR SHA LOG
   retry fetch_origin "$1" "$3" &&
-    git -C "$1" switch -q --discard-changes --detach "$2" >>"$3" 2>&1
+    train_git "$1" switch -q --discard-changes --detach "$2" >>"$3" 2>&1
 }
 
 # Deploy SHA: wait for the on-merge workflow, or run deploy.command from a checkout of SHA.
@@ -697,8 +1064,7 @@ before_redeploy() { # owner/repo ID SETTINGS SHA DIR DEFAULT
   done
   SETTLE_AFTER="$(jq -r 'map(.id) | max // 0' <<<"$runs")"
   SETTLE_STALE=true
-  LIVE_SEEN=""
-  probe_live "$url" "$4" "$6" "$5" || [ -z "$VERSION_BODY" ] || SETTLE_STALE=false
+  ! off_commit "$url" "$4" "$6" "$5" || SETTLE_STALE=false
 }
 
 # Deploy SHA. When that fails but the default branch has moved on and still contains SHA, the
@@ -714,7 +1080,14 @@ deploy_current() { # owner/repo ID SETTINGS SHA DIR DEFAULT
     SETTLE_NEED="" SETTLE_AFTER=0 SETTLE_STALE=false
     if [ "$REDEPLOY" = true ]; then
       before_redeploy "$1" "$2" "$s" "$target" "$5" "$6"
-      [ -z "$(command_workflow "$1" "$cmd")" ] || SETTLE_NEED=own
+      if [ -n "$(command_workflow "$1" "$cmd" "$6")" ]; then
+        SETTLE_NEED=own
+      elif command_dispatches "$cmd"; then
+        SETTLE_NEED=change
+        # depart_recover saw production off the train, so whatever shows it now is a change, even
+        # when an interrupted redeploy made it.
+        [ "$(state_read "$1" "$2" | jq -r '.redeploy_off // false')" != true ] || SETTLE_STALE=false
+      fi
     fi
     since="$(now)"
     ok=false
@@ -730,7 +1103,7 @@ deploy_current() { # owner/repo ID SETTINGS SHA DIR DEFAULT
       commit="$target"
       if [ "$REDEPLOY" = true ]; then
         commit="" # its earlier runs are old news
-        [ -n "$SETTLE_NEED" ] || [ "$SETTLE_STALE" != true ] || SETTLE_NEED=any
+        [ -n "$SETTLE_NEED" ] || [ "$SETTLE_STALE" != true ] || SETTLE_NEED=none
       fi
       ! settle_deploy "$1" "$s" "$target" "$commit" "$since" "$6" deploy "$cmd" "$5" || ok=true
     fi
@@ -776,15 +1149,291 @@ verify_sha() { # SETTINGS SHA DEFAULT DIR
   done < <(jq -r '(.deploy.verify.pages // [])[]' <<<"$s")
 }
 
+# ---- merge-only trains: the checks on the default branch ------------------------------------
+
+# The ci settings for a train's waits after the merge: those it was assembled with, or the ones
+# refresh_ci took over.
+train_ci() { jq -c '.ci_now // .settings.ci' <<<"$1"; } # STATE
+
+# After checks that never ran, the fix may be in ci.required itself: from then on the train uses the
+# committed ci settings, when they can be read and are valid.
+refresh_ci() { # owner/repo ID DEFAULT
+  fetch_settings "$1" "$3"
+  [ "$SETTINGS_FETCH" = ok ] && [ -z "$(settings_errors "$SETTINGS_TEXT")" ] || return 0
+  state_edit "$1" "$2" '.ci_now = $c' --argjson c "$(jq -c .ci <<<"$SETTINGS_TEXT")"
+}
+
+# The PR that brought COMMIT into the branch at END, by the commit messages, or nothing.
+commit_pr() { # DIR COMMIT END
+  local n m
+  n="$(git -C "$1" log -1 --format=%s "$2" | sed -nE 's/.*\(#([0-9]+)\)$/\1/p')"
+  if [ -z "$n" ]; then
+    while IFS= read -r m; do
+      git -C "$1" merge-base --is-ancestor "$2" "$m^1" 2>/dev/null && continue
+      n="$(git -C "$1" log -1 --format=%s "$m" | sed -nE 's/^Merge pull request #([0-9]+) .*/\1/p')"
+      [ -z "$n" ] || break
+    done < <(git -C "$1" log --reverse --merges --ancestry-path --format=%H "$2..$3" 2>/dev/null)
+  fi
+  printf '%s' "$n"
+}
+
+# The commit in BASE..END that took COMMIT (which PR brought in) out again, or nothing. By what git
+# and GitHub write: "This reverts commit <hash>" of COMMIT or of a merge that brought it in, or
+# "Reverts owner/repo#PR". A revert that was itself taken out doesn't count.
+undone_by() { # DIR BASE END COMMIT owner/repo PR
+  local dir="$1" base="$2" end="$3" x="$4" repo="$5" pr="$6" r body h t hit
+  while IFS= read -r r; do
+    [ -n "$r" ] && [ "$r" != "$x" ] || continue
+    body="$(git -C "$dir" log -1 --format=%B "$r")"
+    hit=false
+    while IFS= read -r h; do
+      t="$(git -C "$dir" rev-parse -q --verify "$h^{commit}" 2>/dev/null)" || continue
+      if [ "$t" = "$x" ]; then
+        hit=true
+      elif git -C "$dir" rev-parse -q --verify "$t^2" >/dev/null 2>&1 &&
+        git -C "$dir" merge-base --is-ancestor "$x" "$t" 2>/dev/null &&
+        ! git -C "$dir" merge-base --is-ancestor "$x" "$t^1" 2>/dev/null; then
+        hit=true
+      fi
+    done < <(grep -oE 'This reverts commit [0-9a-f]{7,40}' <<<"$body" | awk '{print $4}')
+    if [ -n "$pr" ] && grep -qiE "(^|[[:space:]])Reverts ${repo//./\\.}#$pr([^0-9]|\$)" <<<"$body"; then hit=true; fi
+    [ "$hit" = true ] || continue
+    [ -z "$(undone_by "$dir" "$r" "$end" "$r" "$repo" "$(commit_pr "$dir" "$r" "$end")")" ] || continue
+    printf '%s' "$r"
+    return 0
+  done < <(git -C "$dir" log --format=%H -E -i --grep='This reverts commit [0-9a-f]{7,40}' --grep='Reverts [^ ]+#[0-9]+' "$base..$end" 2>/dev/null)
+  return 0
+}
+
+# Did someone take the train out of the default branch again? A newer head that reverts the train
+# contains its merge too. Sets REVERTED_BY to that commit, or "". A branch that was moved to before
+# the train (a force-push) no longer holds it either: then it is the branch's head. Fails when origin
+# can't be fetched, or it and GitHub's API don't agree yet, so that this is never taken for "no".
+REVERTED_BY=""
+reverted_by() { # owner/repo STATE
+  local wt def head
+  REVERTED_BY=""
+  wt="$(jq -r .worktree <<<"$2")"
+  def="$(jq -r .default_branch <<<"$2")"
+  retry fetch_origin "$wt" "$DLOG" || return 1
+  if ! git -C "$wt" merge-base --is-ancestor "$(jq -r .merge <<<"$2")" "refs/remotes/origin/$def" 2>/dev/null; then
+    head="$(git -C "$wt" rev-parse -q --verify "refs/remotes/origin/$def")" &&
+      [ "$(gh_branch_head "$1" "$def" 2>>"$DLOG")" = "$head" ] || return 1
+    REVERTED_BY="$head"
+    return 0
+  fi
+  REVERTED_BY="$(undone_by "$wt" "$(jq -r .merge <<<"$2")" "refs/remotes/origin/$def" \
+    "$(jq -r .merge <<<"$2")" "$1" "$(jq -r .release.pr <<<"$2")")"
+}
+
+# Is SHA on the train's default branch, as it was last fetched?
+on_default() { # STATE SHA
+  git -C "$(jq -r .worktree <<<"$1")" merge-base --is-ancestor "$2" \
+    "refs/remotes/origin/$(jq -r .default_branch <<<"$1")" 2>/dev/null
+}
+
+# Does a revert that was merged once, in COMMIT by PR, still hold? It can have been reverted itself,
+# or force-pushed away.
+revert_holds() { # owner/repo STATE COMMIT PR
+  local wt
+  wt="$(jq -r .worktree <<<"$2")"
+  retry fetch_origin "$wt" "$DLOG" ||
+    die "couldn't fetch $1 to see whether the revert of train $(jq -r .id <<<"$2") is still there; check your network and try again."
+  on_default "$2" "$3" &&
+    [ -z "$(undone_by "$wt" "$3" "refs/remotes/origin/$(jq -r .default_branch <<<"$2")" "$3" "$1" "$4")" ]
+}
+
+# Someone else's commit took the train out, so hopper's own revert PR isn't wanted, unless it is what
+# merged.
+drop_revert_pr() { # owner/repo ID PR
+  [ "$(gh_pull_state "$1" "$3" 2>>"$DLOG" | jq -r '.state // empty' 2>/dev/null)" != MERGED ] || return 0
+  gh_pr_close "$1" "$3" "Train $2 was already reverted in ${REVERTED_BY:0:7}." 2>>"$DLOG" ||
+    printf "hopper: couldn't close the revert PR #%s; close it by hand.\n" "$3" >&2
+  state_edit "$1" "$2" 'del(.revert_pr, .revert_head)'
+}
+
+# The cars that were taken out of the default branch on their own, as [{number, by}].
+reverted_cars() { # owner/repo STATE
+  local wt m car by out="[]"
+  wt="$(jq -r .worktree <<<"$2")"
+  m="$(jq -r .merge <<<"$2")"
+  while IFS= read -r car; do
+    by="$(undone_by "$wt" "$m" "refs/remotes/origin/$(jq -r .default_branch <<<"$2")" \
+      "$(jq -r .head <<<"$car")" "$1" "$(jq -r .number <<<"$car")")"
+    [ -z "$by" ] || out="$(jq -c --argjson c "$car" --arg by "$by" '. + [{number: $c.number, by: $by}]' <<<"$out")"
+  done < <(jq -c '.cars[]' <<<"$2")
+  printf '%s' "$out"
+}
+
+# How the required checks of a commit did, waiting for them. Sets CHECKS:
+#   green;  red: one ran and failed;  never: one didn't run to an end, so nothing is proven.
+# WHY_FAILED says which, and CHECKS_FIX what to do about never.
+CHECKS=""
+CHECKS_FIX=""
+wait_checks() { # owner/repo SHA REQUIRED-JSON TIMEOUT-MINUTES
+  local cx v last="" verdict
+  wait_start
+  while :; do
+    v=""
+    if cx="$(gh_commit_checks "$1" "$2" 2>>"$DLOG")"; then
+      v="$(jq -c --argjson req "$3" "$JQ_BRANCH_CHECKS"'
+        def words: "\(.name) \(if .state == "running" then .status else .result end | ascii_downcase | gsub("_"; " "))"
+          + (if .state == "notrun" and .result == "FAILURE" then " without starting" else "" end);
+        (branch_checks) as $all
+        | [$req[] as $n | ([$all[] | select(.name == $n)] | if length == 0 then {name: $n, state: "missing"} else .[] end)] as $c
+        | def those($s): [$c[] | select(.state == $s)];
+          if those("red") != [] then {v: "red", why: (those("red") | map(words) | unique | join(", "))}
+          elif those("running") != [] then {v: "wait", fix: "run",
+            why: (those("running") | map(words) | unique | join(", "))}
+          elif those("notrun") != [] then {v: "never", fix: "run", why: (those("notrun") | map(words) | unique | join(", "))}
+          elif those("missing") != [] then {v: "wait", fix: "push", why: (those("missing") | map("\(.name) has not run") | unique | join(", "))}
+          else {v: "green"} end' <<<"$cx" 2>>"$DLOG")" || v=""
+    fi
+    if [ -n "$v" ]; then
+      last="$v"
+      verdict="$(jq -r .v <<<"$v")"
+      if [ "$verdict" != wait ]; then
+        CHECKS="$verdict"
+        break
+      fi
+    fi
+    if [ "$WAITED" -ge $(($4 * 60)) ]; then
+      CHECKS=never
+      break
+    fi
+    if [ -n "$v" ]; then wait_tick; else wait_tick unread; fi
+  done
+  [ -n "$last" ] || last='{"v": "wait", "fix": "run", "why": "GitHub did not say how they did"}'
+  WHY_FAILED="$(jq -r '.why // ""' <<<"$last")"
+  if [ "$(jq -r .fix <<<"$last")" = push ]; then
+    CHECKS_FIX="push a commit that runs it, or correct ci.required"
+  else
+    CHECKS_FIX="fix the runner or limit and re-run it"
+  fi
+}
+
+# jq: record $r as the cars that are out of the default branch. With another list the items are gone
+# through again, also those already marked: a car that is out now goes back to its lane, and one that
+# is in again ships.
+JQ_CARS_OUT='(if (.reverted_cars // []) != $r then .items_shipped = false else . end)
+  | .reverted_cars = $r | .returned = [(.returned // [])[] | select(. as $n | any($r[]; .number == $n))]'
+
+# After the merge of a merge-only train: the required checks on the default branch decide. Returns
+# when they are green; else the train is reverted, or stays open when nothing is proven.
+depart_checks() { # owner/repo ID
+  local repo="$1" id="$2" st m def wt required tmo target limit first red="" head
+  st="$(state_read "$repo" "$id")"
+  m="$(jq -r .merge <<<"$st")"
+  def="$(jq -r .default_branch <<<"$st")"
+  wt="$(jq -r .worktree <<<"$st")"
+  required="$(train_ci "$st" | jq -c .required)"
+  tmo="$(train_ci "$st" | jq -r '.timeout_minutes // 60')"
+  state_phase "$repo" "$id" checks
+  target="$m"
+  limit="$tmo"
+  # On another try the fix may be a newer commit, so the merge gets only a look at first.
+  [ -z "$(jq -r '.unchecked // empty' <<<"$st")" ] || limit=0
+  first="$limit"
+  while :; do
+    wait_checks "$repo" "$target" "$required" "$limit"
+    reverted_by "$repo" "$st" ||
+      die "couldn't fetch $repo to see whether train $id is still on $def. It stays open; run hopper train depart $repo again."
+    if [ -n "$REVERTED_BY" ]; then
+      [ "$target" != "$m" ] || [ "$CHECKS" != red ] || red="$WHY_FAILED"
+      depart_revert "$repo" "$id" "${red:+its checks failed on $def: $red; }it was reverted by hand"
+    fi
+    # What a newer commit's checks say counts only while that commit is there (a force-push can take
+    # it away): else the merge is looked at afresh.
+    if ! on_default "$st" "$target"; then
+      say "${target:0:7} isn't on $def any more, so its checks don't count; looking at ${m:0:7} again"
+      target="$m"
+      limit="$first"
+      red=""
+      continue
+    fi
+    [ "$CHECKS" != green ] || break
+    [ "$target" != "$m" ] || [ "$CHECKS" != red ] || red="$WHY_FAILED"
+    # A newer push can cancel the checks of this one, or bring the fix. reverted_by just fetched it.
+    head="$(git -C "$wt" rev-parse -q --verify "refs/remotes/origin/$def")" || head="$target"
+    if [ "$head" != "$target" ]; then
+      say "the checks of ${target:0:7} aren't green ($WHY_FAILED), but $def has moved on to ${head:0:7}; looking at that"
+      target="$head"
+      limit="$tmo"
+      continue
+    fi
+    if [ -n "$red" ] && [ "$target" != "$m" ]; then
+      # That was before the wait for the newer commit: the merge's checks may have been run again.
+      target="$m"
+      wait_checks "$repo" "$m" "$required" 0
+      [ "$CHECKS" != green ] || break
+      red="$WHY_FAILED"
+      if [ "$CHECKS" != red ]; then
+        red=""
+        limit="$tmo"
+        continue
+      fi
+    fi
+    [ -z "$red" ] || depart_revert "$repo" "$id" "its checks failed on $def: $red"
+    if [ "$target" = "$m" ] && [ "$CHECKS" = never ] && [ "$limit" != "$tmo" ]; then
+      limit="$tmo"
+      continue
+    fi
+    checks_unproven "$repo" "$id" "$target"
+  done
+  state_edit "$repo" "$id" "$JQ_CARS_OUT"' | .verified = true | .checked = $c | del(.unchecked)' \
+    --arg c "$target" --argjson r "$(reverted_cars "$repo" "$st")"
+  if [ "$target" = "$m" ]; then
+    say "train $id: the checks of ${m:0:7} on $def are green"
+  else
+    say "train $id: the checks of ${target:0:7}, a newer commit of $def that contains ${m:0:7}, are green"
+  fi
+}
+
+# A merge-only train whose checks were green before it was cut off: someone may have taken it, or one
+# of its cars, out of the default branch since, or the commit whose checks were green. Returns when the
+# train is still there: with .reverted_cars up to date, or with .verified false when its checks have
+# to be looked at again.
+depart_recheck() { # owner/repo ID
+  local repo="$1" id="$2" st
+  st="$(state_read "$repo" "$id")"
+  reverted_by "$repo" "$st" ||
+    die "couldn't fetch $repo to see whether train $id is still on $(jq -r .default_branch <<<"$st"). It stays open; run hopper train depart $repo again."
+  [ -z "$REVERTED_BY" ] || depart_revert "$repo" "$id" "it was reverted by hand"
+  if ! on_default "$st" "$(jq -r '.checked // .merge' <<<"$st")"; then
+    say "the commit whose checks were green isn't on $(jq -r .default_branch <<<"$st") any more; looking at the checks again"
+    state_edit "$repo" "$id" '.verified = false | del(.checked)'
+    return 0
+  fi
+  state_edit "$repo" "$id" "$JQ_CARS_OUT" --argjson r "$(reverted_cars "$repo" "$st")"
+}
+
+# Nothing shows that the train is broken, or that it isn't: stop, tell the owner, revert nothing.
+checks_unproven() { # owner/repo ID COMMIT
+  local repo="$1" id="$2" why="$WHY_FAILED" fix="$CHECKS_FIX" def notify
+  def="$(state_read "$repo" "$id" | jq -r .default_branch)"
+  notify="$(state_read "$repo" "$id" | jq -r '.settings.notify.push != false')"
+  if [ "$CHECKS" = red ]; then
+    why="$why on ${3:0:7}, a newer commit, and the train's own checks didn't finish"
+    fix="fix $def"
+  fi
+  state_edit "$repo" "$id" '.unchecked = $w | .unchecked_fix = $f' --arg w "$why" --arg f "$fix"
+  (STOP_EVENT=false cmd_train_switch stop "$repo" --reason "train $id is merged, but its checks on $def prove nothing: $why") >/dev/null 2>&1 ||
+    printf "hopper: couldn't stop %s; run hopper train stop %s.\n" "$repo" "$repo" >&2
+  events_append stopped "$repo" "$repo#$(state_read "$repo" "$id" | jq -r .release.pr)" \
+    "train $id is merged, not reverted: its checks on $def prove nothing. To go on, $fix, then hopper train start $repo. Checks: $why" "$id" "$notify"
+  write_report "$repo" "$id"
+  die "train $id is merged, but its checks on $def prove nothing: $why. Nothing was reverted, and departures for $repo are stopped. To go on, $fix, then run hopper train start $repo and hopper train depart $repo. Or revert it: hopper train depart $repo --train $id --revert"
+}
+
 # ---- assemble -----------------------------------------------------------------------------
 
 # Merge HEAD into DIR's current branch. On a conflict, undo it, set CONFLICT_PATHS, fail.
 CONFLICT_PATHS=""
 merge_car() { # DIR HEAD MESSAGE LOG
   CONFLICT_PATHS=""
-  git -C "$1" merge -q --no-ff --no-edit -m "$3" "$2" >>"$4" 2>&1 && return 0
+  train_git "$1" merge -q --no-ff --no-edit -m "$3" "$2" >>"$4" 2>&1 && return 0
   CONFLICT_PATHS="$(git -C "$1" diff --name-only --diff-filter=U 2>/dev/null | paste -sd, - | sed 's/,/, /g')"
-  git -C "$1" merge --abort >/dev/null 2>&1 || git -C "$1" reset -q --hard >/dev/null 2>&1
+  train_git "$1" merge --abort >/dev/null 2>&1 || train_git "$1" reset -q --hard >/dev/null 2>&1
   return 1
 }
 
@@ -792,10 +1441,10 @@ merge_car() { # DIR HEAD MESSAGE LOG
 # away from BRANCH, which is checked out again afterwards.
 conflicts_alone() { # DIR DEFAULT HEAD BRANCH LOG
   local rc=1
-  git -C "$1" switch -q --discard-changes --detach "origin/$2" >>"$5" 2>&1 ||
+  train_git "$1" switch -q --discard-changes --detach "origin/$2" >>"$5" 2>&1 ||
     die "couldn't check out origin/$2 in $1; see $5."
   merge_car "$1" "$3" "Trial merge" "$5" || rc=0
-  git -C "$1" switch -q --discard-changes "$4" >>"$5" 2>&1 || die "couldn't go back to $4 in $1; see $5."
+  train_git "$1" switch -q --discard-changes "$4" >>"$5" 2>&1 || die "couldn't go back to $4 in $1; see $5."
   return "$rc"
 }
 
@@ -827,21 +1476,31 @@ cmd_train_assemble() {
   [ "$(jq -r .ok <<<"$GATE_JSON")" = true ] ||
     die "$repo can't depart: $(jq -r '.problems | join("; ")' <<<"$GATE_JSON")"
   [ -n "$GATE_CO" ] || die "no local checkout of $repo; clone it first."
-  local s="$GATE_SETTINGS" def="$GATE_DEF" co="$GATE_CO" notify per cars
+  local s="$GATE_SETTINGS" def="$GATE_DEF" co="$GATE_CO" notify per cars why
+  use_train_env "$s"
+  why="$(release_folder_problem "$repo" "$co")" # before anything is written
+  [ -z "$why" ] || die "$why"
   notify="$(jq -r '.notify.push != false' <<<"$s")"
   per="$(jq -r .trains.cars_per_train <<<"$s")"
   local back
   back="$(bump_send_back "$repo" "$s")"
   jq -r '(.ci_failed | select(length > 0) | "sent back to their lanes (CI failed): \(join(", "))"),
     (.conflicts | select(length > 0) | "sent back to their lanes (conflict with the default branch): \(join(", "))")' <<<"$back" >&2
+  local parked
+  parked="$(park_excluded "$repo")"
+  [ "$parked" = "[]" ] || jq -r '"parked for the owner (excluded from trains): \(join(", "))"' <<<"$parked" >&2
   # Every ready car, in check order: the first cars_per_train that fit together make the train.
   cars="$(jq -c --arg skip "$skip" '
     ($skip | split(",") | map(select(. != "") | tonumber)) as $sk
     | [.[] | select(.ready) | select(.number as $n | $sk | index($n) | not)]' <<<"$GATE_CARS")"
   [ "$(jq length <<<"$cars")" -gt 0 ] || nothing "no ready cars in $repo; lanes are working."
 
-  # The train's ID and folders.
-  local tz day n id branch wt d log
+  # The release folder, beside the checkout.
+  local wt="$co-train"
+  release_folder "$repo" "$co" >/dev/null || exit
+
+  # The train's ID and records.
+  local tz day n id branch d log
   tz="$(jq -r .windows.timezone <<<"$s")"
   day="$(local_day "$(now)" "$tz")"
   n=1
@@ -852,14 +1511,9 @@ cmd_train_assemble() {
   mkdir -p "$d" || die "can't create $d"
   log="$d/train.log"
   : >"$log"
-  wt="$co-train"
-
-  # The release worktree, beside the checkout.
-  local fetch_env=()
-  no_prompt_env "$co"
-  release_worktree "$co" >/dev/null || exit
+  train_busy "$repo" "$id" assemble "train $id: assembling"
   # shellcheck disable=SC2046 # branch names, one per word
-  env "${fetch_env[@]}" git -C "$wt" fetch -q origin "$def" $(jq -r '.[].head_branch' <<<"$cars") >>"$log" 2>&1 ||
+  git_origin "$wt" fetch -q origin "$def" $(jq -r '.[].head_branch' <<<"$cars") >>"$log" 2>&1 ||
     die "couldn't fetch $repo's branches; check your network and access."
 
   # Cars whose branch moved since check are stale: leave them out.
@@ -883,7 +1537,7 @@ cmd_train_assemble() {
   #   blame it for an older car's fault.
   local merged bumped="[]" left_out with reason tail limit="$per" passed="" set n_merged
   while :; do
-    git -C "$wt" switch -q --discard-changes -C "$branch" "origin/$def" >>"$log" 2>&1 ||
+    train_git "$wt" switch -q --discard-changes -C "$branch" "origin/$def" >>"$log" 2>&1 ||
       die "couldn't start $branch from origin/$def in $wt."
     merged="[]"
     left_out="[]"
@@ -913,8 +1567,8 @@ cmd_train_assemble() {
     done < <(jq -c '.[]' <<<"$cars")
     if [ "$(jq length <<<"$merged")" -eq 0 ]; then
       rm -rf "$d"
-      git -C "$wt" checkout -q --detach "origin/$def" >/dev/null 2>&1 || true
-      git -C "$wt" branch -q -D "$branch" >/dev/null 2>&1 || true
+      train_git "$wt" checkout -q --detach "origin/$def" >/dev/null 2>&1 || true
+      train_git "$wt" branch -q -D "$branch" >/dev/null 2>&1 || true
       events_append abandoned "$repo" "" "no train: every car was bumped" "$id" "$notify"
       nothing "no train for $repo: every car was bumped."
     fi
@@ -924,7 +1578,9 @@ cmd_train_assemble() {
     if [ "$set" != "$passed" ]; then # the same cars again need no second run
       printf -- '--- tests with %s\n' "$set" >>"$log"
       : >"$tlog"
+      train_busy "$repo" "$id" assemble "train $id: testing $set" "$(jq -c 'map(.number)' <<<"$merged")"
       run_commands "$wt" "$tlog" "$(jq -c .tests <<<"$s")" || ok=false
+      train_busy "$repo" "$id" assemble "train $id: assembling"
       cat "$tlog" >>"$log"
     fi
     if [ "$ok" = true ]; then
@@ -954,7 +1610,7 @@ $tail
   rhead="$(git -C "$wt" rev-parse HEAD)"
   base="$(git -C "$wt" rev-parse "origin/$def")"
   manifest="$(train_manifest "$repo" "$id" "$def" "$base" "$merged" "$bumped" "$left_out")"
-  env "${fetch_env[@]}" git -C "$wt" push -q -u origin "$branch" >>"$log" 2>&1 ||
+  git_origin "$wt" push -q -u origin "$branch" >>"$log" 2>&1 ||
     die "couldn't push $branch to $repo; see $log."
   url="$(gh_pr_create "$repo" "$def" "$branch" "Train $id" "$manifest")" ||
     die "pushed $branch, but couldn't open its PR; open it by hand or run hopper train abandon $repo $id."
@@ -983,11 +1639,12 @@ $tail
   events_append assembled "$repo" "$repo#$pr" "train $id: $(jq -r 'map(.pr) | join(", ")' <<<"$merged")" "$id" "$notify"
   jq -n --arg id "$id" --argjson pr "$pr" --arg url "$url" --arg wt "$wt" --arg rid "$review_id" \
     --arg plan "$plan" --arg base "$base" --argjson cars "$merged" --argjson bumped "$bumped" \
-    --argjson left "$left_out" --argjson back "$back" '
+    --argjson left "$left_out" --argjson back "$back" --argjson parked "$parked" '
     {train: $id, release_pr: $pr, url: $url, worktree: $wt, base: $base,
      review_id: (if $rid == "" then null else $rid end), plan: (if $plan == "" then null else $plan end),
      cars: [$cars[].pr], bumped: [$bumped[] | {pr, reason}],
-     left_out: [$left[] | {pr, reason}], ci_failed: $back.ci_failed, conflicts: $back.conflicts}'
+     left_out: [$left[] | {pr, reason}], ci_failed: $back.ci_failed, conflicts: $back.conflicts,
+     parked: $parked}'
 }
 
 # The release PR's body: its cars and what each touches.
@@ -1082,8 +1739,19 @@ cmd_train_depart() {
   local st
   st="$(state_read "$repo" "$id")" || die "no train $id for $repo."
   DLOG="$(runs_dir "$repo")/$id/train.log"
+  use_train_env "$(jq -c .settings <<<"$st")"
   case "$(jq -r .status <<<"$st")" in
     open)
+      if [ -n "$(jq -r '.unchecked // empty' <<<"$st")" ]; then
+        # A merge-only train whose checks never ran: look again, or revert it as the owner asks.
+        [ "$recover" != redeploy ] || die "train $id has nothing to deploy; look at its checks again with hopper train depart $repo."
+        refresh_ci "$repo" "$id" "$(jq -r .default_branch <<<"$st")"
+        if [ "$recover" = revert ]; then
+          state_edit "$repo" "$id" '.reverting = true | .failure = "its checks never ran (\(.unchecked)), and the owner asked for the revert" | del(.unchecked)'
+          recover=""
+        fi
+        st="$(state_read "$repo" "$id")"
+      fi
       [ -z "$recover" ] || die "train $id is still open; finish it with hopper train depart $repo."
       ;;
     revert-failed) ;;
@@ -1091,6 +1759,7 @@ cmd_train_depart() {
     *) nothing "train $id of $repo is $(jq -r .status <<<"$st")." ;;
   esac
   keep_awake
+  train_busy "$repo" "$id" depart "train $id: departing"
   if [ "$(jq -r .status <<<"$st")" != open ]; then
     depart_recover "$repo" "$id" "${recover:-check}"
     [ -n "$recover" ] || return 0
@@ -1109,6 +1778,7 @@ cmd_train_depart() {
   fi
   if [ -z "$(jq -r '.merge // empty' <<<"$st")" ]; then
     depart_gate "$repo" "$id"
+    depart_push_check "$repo" "$id"
     depart_review "$repo" "$id"
     depart_ci "$repo" "$id"
     depart_gate "$repo" "$id" # again, right before the merge: CI may have taken an hour
@@ -1118,8 +1788,16 @@ cmd_train_depart() {
   if [ "$(jq -r '.reverting // false' <<<"$st")" = true ]; then
     depart_revert "$repo" "$id" "$(jq -r '.failure // "verification failed"' <<<"$st")"
   fi
+  if [ "$(jq -r '.verified // false' <<<"$st")" = true ] && merge_only "$(jq -c .settings <<<"$st")"; then
+    depart_recheck "$repo" "$id"
+    st="$(state_read "$repo" "$id")"
+  fi
   if [ "$(jq -r '.verified // false' <<<"$st")" != true ]; then
-    depart_deploy_verify "$repo" "$id"
+    if merge_only "$(jq -c .settings <<<"$st")"; then
+      depart_checks "$repo" "$id"
+    else
+      depart_deploy_verify "$repo" "$id"
+    fi
   fi
   depart_finish "$repo" "$id"
 }
@@ -1151,6 +1829,78 @@ depart_gate() { # owner/repo ID
   fi
 }
 
+# Could a revert of this train be committed and pushed from here? Does what revert_branch does,
+# hooks, signing and all, but pushes with --dry-run. 0 yes, 1 no, 128 origin can't be reached.
+rehearse_revert() { # DIR ID BASE HEAD BRANCH LOG
+  local b="revert/$2" m i rc=1
+  # A revert that was cut off would stop git switch.
+  train_git "$1" revert --quit >/dev/null 2>&1 || true
+  train_git "$1" reset -q --hard >>"$6" 2>&1 || true
+  # The merge as GitHub would make it, then its revert.
+  if m="$(train_git "$1" commit-tree -p "$3" -p "$4" -m "Rehearsal of train $2" "$4^{tree}" 2>>"$6")" &&
+    train_git "$1" switch -q --discard-changes --no-track -C "$b" "$m" >>"$6" 2>&1 &&
+    train_git "$1" revert -m 1 --no-edit "$m" >>"$6" 2>&1 &&
+    # What is pushed is the release head: its diff from the default branch is the train's files,
+    # as the real revert's is, so hooks limited to changed files run. The branch has no
+    # upstream, which hook managers would compare it with.
+    train_git "$1" switch -q --discard-changes --no-track -C "$b" "$4" >>"$6" 2>&1; then
+    for i in 1 2 3 4; do
+      rc=0
+      git_origin "$1" push --dry-run -q origin "$b" >>"$6" 2>&1 || rc=$?
+      [ "$rc" -eq 128 ] && [ "$i" -lt 4 ] || break
+      sleep $((POLL_SECONDS * i))
+    done
+  fi
+  train_git "$1" revert --quit >/dev/null 2>&1 || true
+  train_git "$1" reset -q --hard >/dev/null 2>&1 || true
+  train_git "$1" switch -q --discard-changes "$5" >/dev/null 2>&1 || true
+  [ "$(git -C "$1" symbolic-ref -q --short HEAD)" != "$b" ] ||
+    train_git "$1" switch -q --discard-changes --detach "$4" >/dev/null 2>&1 || true
+  train_git "$1" branch -q -D "$b" >/dev/null 2>&1 || true
+  case "$rc" in 0 | 128) return "$rc" ;; *) return 1 ;; esac
+}
+
+# A train whose revert couldn't be pushed doesn't merge. A pass counts for this release head and
+# this session's environment, so a slow hook runs once; the next session may lack its tools.
+depart_push_check() { # owner/repo ID
+  local repo="$1" id="$2" st head mark log rc=0 result=ok why next
+  st="$(state_read "$repo" "$id")"
+  head="$(jq -r .release.head <<<"$st")"
+  mark="$(session_mark)"
+  ! jq -e --arg h "$head" --arg m "$mark" '.push_check | .result == "ok" and .head == $h and .session == $m' \
+    >/dev/null <<<"$st" || return 0
+  log="$(runs_dir "$repo")/$id/push-check.log"
+  : >"$log"
+  rehearse_revert "$(jq -r .worktree <<<"$st")" "$id" "$(jq -r .base <<<"$st")" "$head" \
+    "$(jq -r .release.branch <<<"$st")" "$log" || rc=$?
+  { printf -- '--- push check\n' && cat "$log"; } >>"$DLOG"
+  case "$rc" in
+    0) ;;
+    128) result=unreachable ;;
+    *) result=refused ;;
+  esac
+  state_edit "$repo" "$id" '.push_check = {result: $r, head: $h, session: $m, at: $t,
+      refusals: (if $r == "ok" then 0 else (.push_check.refusals // 0) + (if $r == "refused" then 1 else 0 end) end),
+      announced: (if $r == "ok" then null elif $r == "refused" then $r else (.push_check.announced // $r) end)}' \
+    --arg r "$result" --arg h "$head" --arg m "$mark" --argjson t "$(now)"
+  [ "$result" != ok ] || return 0
+  if [ "$result" = refused ]; then
+    why="its revert couldn't be pushed from this session"
+    next="Fix the hook, key or tool it names, then run hopper train depart $repo"
+  else
+    why="git couldn't reach origin to check that its revert could be pushed"
+    next="Check the network and this session's access to origin, then run hopper train depart $repo"
+  fi
+  # Once for each kind of trouble; an outage that the owner let pass must not hide a refusal.
+  if [ "$(jq -r '.push_check.announced // empty' <<<"$st")" != "$(state_read "$repo" "$id" | jq -r .push_check.announced)" ]; then
+    events_append push-refused "$repo" "$repo#$(jq -r .release.pr <<<"$st")" "$next. Train $id can't depart: $why" "$id" \
+      "$(jq -r '.settings.notify.push != false' <<<"$st")"
+  fi
+  printf 'hopper: the last lines of %s:\n' "$log" >&2
+  tail -n 20 "$log" | sed 's/^/  /' >&2
+  die "train $id can't depart: $why. It stays open. $next. If the fix is a commit on $(jq -r .default_branch <<<"$st") (the settings' env, say), run hopper train abandon $repo $id and assemble a new train instead."
+}
+
 depart_review() { # owner/repo ID
   local repo="$1" id="$2" st rid plans dir why="" first=""
   st="$(state_read "$repo" "$id")"
@@ -1160,7 +1910,8 @@ depart_review() { # owner/repo ID
   plans="${REX_PAIR_PLANS:-$HOME/.claude/plans}/rex-pair-reviews"
   for dir in "$plans"/*/runs/"$rid"; do
     [ -d "$dir" ] || continue
-    why="$(run_problem "$dir" "$repo" "$(jq -r .release.head <<<"$st")" "$(jq -r .default_branch <<<"$st")" "$GATE_CO")"
+    # The release head is only in the release folder.
+    why="$(run_problem "$dir" "$repo" "$(jq -r .release.head <<<"$st")" "$(jq -r .default_branch <<<"$st")" "$(jq -r .worktree <<<"$st")")"
     [ -n "$why" ] || return 0
     [ -n "$first" ] || first="$why"
   done
@@ -1207,7 +1958,7 @@ merged_now() { # owner/repo ID MERGE-SHA
 }
 
 depart_merge() { # owner/repo ID
-  local repo="$1" id="$2" st before ps m
+  local repo="$1" id="$2" st before ps m text
   st="$(state_read "$repo" "$id")"
   before="$(gh_branch_head "$repo" "$(jq -r .default_branch <<<"$st")")" && [ -n "$before" ] ||
     die "can't read $repo's default branch head; train $id stays open."
@@ -1219,8 +1970,10 @@ depart_merge() { # owner/repo ID
   state_edit "$repo" "$id" '.before = $b' --arg b "$before"
   state_phase "$repo" "$id" merge
   if [ "$(jq -r '.merge_announced // false' <<<"$st")" != true ]; then # once, however often it's tried
-    events_append merging "$repo" "$repo#$(jq -r .release.pr <<<"$st")" \
-      "train $id is merging and deploying; don't merge by hand until it ships" "$id" \
+    text="train $id is merging and deploying; don't merge by hand until it ships"
+    ! merge_only "$(jq -c .settings <<<"$st")" ||
+      text="train $id is merging; don't merge by hand until its checks on $(jq -r .default_branch <<<"$st") are done"
+    events_append merging "$repo" "$repo#$(jq -r .release.pr <<<"$st")" "$text" "$id" \
       "$(jq -r '.settings.notify.push != false' <<<"$st")"
     state_edit "$repo" "$id" '.merge_announced = true'
   fi
@@ -1295,11 +2048,11 @@ revert_branch() { # DIR ID DEFAULT MERGE
   case "$rc" in
     0)
       retry git_origin "$1" fetch -q origin "$b" >>"$DLOG" 2>&1 &&
-        git -C "$1" switch -q --discard-changes -C "$b" FETCH_HEAD >>"$DLOG" 2>&1
+        train_git "$1" switch -q --discard-changes -C "$b" FETCH_HEAD >>"$DLOG" 2>&1
       ;;
     2)
-      git -C "$1" switch -q --discard-changes -C "$b" "origin/$3" >>"$DLOG" 2>&1 &&
-        git -C "$1" revert -m 1 --no-edit "$4" >>"$DLOG" 2>&1 &&
+      train_git "$1" switch -q --discard-changes -C "$b" "origin/$3" >>"$DLOG" 2>&1 &&
+        train_git "$1" revert -m 1 --no-edit "$4" >>"$DLOG" 2>&1 &&
         retry push_branch "$1" "$b"
       ;;
     *) return 1 ;;
@@ -1334,7 +2087,7 @@ merge_or_merged() { # owner/repo PR HEAD
 
 # Roll back, revert, stop departures, send the cars back. Exits 1.
 depart_revert() { # owner/repo ID WHY
-  local repo="$1" id="$2" why="$3" st s m before def wt notify rb ok=false rpr rm="" since unmerged
+  local repo="$1" id="$2" why="$3" st s m before def wt notify rb ok=false rpr rm="" since unmerged only=false again=false
   REDEPLOY=false
   st="$(state_read "$repo" "$id")"
   s="$(jq -c .settings <<<"$st")"
@@ -1343,14 +2096,30 @@ depart_revert() { # owner/repo ID WHY
   def="$(jq -r .default_branch <<<"$st")"
   wt="$(jq -r .worktree <<<"$st")"
   notify="$(jq -r '.notify.push != false' <<<"$s")"
-  state_edit "$repo" "$id" '.reverting = true | .failure = $w' --arg w "$why"
+  ! merge_only "$s" || only=true
+  state_edit "$repo" "$id" '.reverting = true | .failure = $w | del(.unchecked)' --arg w "$why"
   state_phase "$repo" "$id" revert
   (STOP_EVENT=false cmd_train_switch stop "$repo" --reason "train $id failed: $why") >/dev/null 2>&1 ||
     printf "hopper: couldn't stop %s; run hopper train stop %s.\n" "$repo" "$repo" >&2
   events_append stopped "$repo" "" "departures stopped: train $id failed: $why" "$id" "$notify"
 
-  # 1. Roll back to the commit before the train, when the settings say how.
-  rb="$(jq -c 'if .deploy.rollback then .deploy.rollback
+  # 1. Roll back to the commit before the train, when the settings say how. A merge-only train has
+  # nothing to roll back, but someone may have reverted it already.
+  if [ "$only" = true ]; then
+    reverted_by "$repo" "$st" ||
+      die "couldn't fetch $repo to revert train $id; run hopper train depart $repo again to finish the revert."
+    rm="$REVERTED_BY"
+    if [ -n "$rm" ]; then
+      state_edit "$repo" "$id" '.revert_merge = $m' --arg m "$rm"
+      rpr="$(jq -r '.revert_pr // empty' <<<"$st")"
+      [ -z "$rpr" ] || drop_revert_pr "$repo" "$id" "$rpr"
+    else
+      # A revert noted before may be gone again; its PR is asked below.
+      state_edit "$repo" "$id" 'del(.revert_merge)'
+    fi
+    st="$(state_read "$repo" "$id")"
+  fi
+  rb="$(jq -c 'if .deploy.none then null elif .deploy.rollback then .deploy.rollback
     elif any(.deploy.command[]; contains("{sha}")) then .deploy.command else null end' <<<"$s")"
   if [ "$(jq -r '.rolled_back // false' <<<"$st")" != true ] && [ "$rb" != null ]; then
     since="$(now)"
@@ -1368,10 +2137,10 @@ depart_revert() { # owner/repo ID WHY
 
   # 2. A revert PR on the default branch, merged once its CI is green.
   rpr="$(jq -r '.revert_pr // empty' <<<"$st")"
-  if [ -z "$rpr" ]; then
+  if [ -z "$rpr" ] && [ -z "$rm" ]; then
     if retry find_revert_pr "$repo" "$id" "$def" && {
       [ -n "$REVERT_PR" ] || { revert_branch "$wt" "$id" "$def" "$m" &&
-        retry open_revert_pr "$repo" "$id" "$def" "Train $id failed after deploying: $why. This reverts its merge ${m:0:7}."; }
+        retry open_revert_pr "$repo" "$id" "$def" "Train $id failed after $([ "$only" = true ] && echo merging || echo deploying): $why. This reverts its merge ${m:0:7}."; }
     }; then
       rpr="$(jq -r .number <<<"$REVERT_PR")"
     else
@@ -1383,21 +2152,43 @@ depart_revert() { # owner/repo ID WHY
     rm="$(jq -r '.revert_merge // empty' <<<"$st")"
     if [ -z "$rm" ]; then # merged before an interruption?
       rm="$(gh_pull_state "$repo" "$rpr" | jq -r 'select(.state == "MERGED") | .mergeCommit.oid // empty')" || rm=""
+      if [ "$only" = true ] && [ -n "$rm" ] && ! revert_holds "$repo" "$st" "$rm" "$rpr"; then
+        printf "hopper: the revert PR #%s was merged in %s, but %s holds the train again.\n" "$rpr" "${rm:0:7}" "$def" >&2
+        rm="" again=true
+      fi
       [ -z "$rm" ] || state_edit "$repo" "$id" '.revert_merge = $m' --arg m "$rm"
     fi
-    if [ -z "$rm" ]; then
+    if [ -z "$rm" ] && [ "$again" = false ]; then
       unmerged=""
-      if ! wait_ci "$repo" "$rpr" "$(jq -c .ci.required <<<"$s")" "$(jq -r '.ci.timeout_minutes // 60' <<<"$s")" "$(jq -r .revert_head <<<"$st")"; then
+      if ! wait_ci "$repo" "$rpr" "$(train_ci "$st" | jq -c .required)" "$(train_ci "$st" | jq -r '.timeout_minutes // 60')" "$(jq -r .revert_head <<<"$st")"; then
         unmerged="$WHY_FAILED"
+      fi
+      # CI can take an hour: someone may have reverted the train by now.
+      if [ "$only" = true ]; then
+        if ! reverted_by "$repo" "$st"; then
+          unmerged="couldn't fetch $repo to see whether the train is still on $def"
+        elif [ -n "$REVERTED_BY" ]; then
+          rm="$REVERTED_BY"
+          unmerged=""
+          state_edit "$repo" "$id" '.revert_merge = $m' --arg m "$rm"
+          drop_revert_pr "$repo" "$id" "$rpr"
+          rpr="$(state_read "$repo" "$id" | jq -r '.revert_pr // empty')"
+        fi
+      fi
+      if [ -n "$unmerged" ] || [ -n "$rm" ]; then
+        :
       elif ! retry merge_or_merged "$repo" "$rpr" "$(jq -r .revert_head <<<"$st")"; then
         unmerged="GitHub refused the merge (see the train log)"
       else
         rm="$(gh_pull_state "$repo" "$rpr" | jq -r '.mergeCommit.oid // empty')" || rm=""
+        if [ -z "$rm" ] && [ "$only" = true ] && reverted_by "$repo" "$st"; then rm="$REVERTED_BY"; fi
         [ -z "$rm" ] || state_edit "$repo" "$id" '.revert_merge = $m' --arg m "$rm"
       fi
       [ -z "$unmerged" ] || printf "hopper: the revert PR #%s wasn't merged: %s.\n" "$rpr" "$unmerged" >&2
     fi
   fi
+  # For a merge-only train, the merged revert is the whole way back.
+  [ "$only" != true ] || [ -z "$rm" ] || ok=true
   # With no rollback, production gets back to a good state only by deploying the revert.
   if [ "$ok" != true ] && [ -n "$rm" ]; then
     if deploy_current "$repo" "$id" "$s" "$rm" "$wt" "$def" &&
@@ -1409,15 +2200,30 @@ depart_revert() { # owner/repo ID WHY
   # 3. The cars go back. The merge closed their issues after the board was read, so read it
   # again (in revert_car): an issue believed open wouldn't be reopened.
   reload_project
-  local car
+  local car told="" how
+  how="reverted in ${rm:0:7}"
+  [ -z "$rpr" ] || how="revert PR #$rpr merged"
+  if [ "$only" = true ]; then
+    told="was merged, but $why. It is reverted in ${rm:0:7}. The failure may not be this car's fault."
+    [ -n "$rm" ] || told="was merged, but $why. Its revert${rpr:+ (PR #$rpr)} isn't merged yet and needs the owner, so $def still holds it. The failure may not be this car's fault."
+  fi
   if [ "$(jq -r '.cars_returned // false' <<<"$st")" != true ]; then
-    while IFS= read -r car; do revert_car "$repo" "$id" "$car" "$notify"; done < <(jq -c '.cars[]' <<<"$st")
+    while IFS= read -r car; do revert_car "$repo" "$id" "$car" "$notify" "$told"; done < <(
+      # Not those that went back on their own before.
+      jq -c '(.returned // []) as $r | .cars[] | select(.number as $n | $r | index($n) | not)' <<<"$st"
+    )
     state_edit "$repo" "$id" '.cars_returned = true'
   fi
   # An event keeps only its first 200 characters, so what to do comes before why.
   local text event
   text="train $id failed ($why)"
-  if [ "$ok" = true ]; then
+  if [ "$only" = true ] && [ "$ok" = true ]; then
+    text="$text; $how"
+    event="train $id: $how. Departures are stopped; the owner runs hopper train start $repo. It failed: $why"
+  elif [ "$only" = true ]; then
+    text="$text and could NOT be reverted${rpr:+ (revert PR #$rpr)}: $def still holds it"
+    event="train $id could NOT be reverted${rpr:+ (PR #$rpr)}; $def still holds it. The owner must act now: hopper train report $repo $id. It failed: $why"
+  elif [ "$ok" = true ]; then
     text="$text and was rolled back"
     if [ -n "$rm" ]; then
       text="$text; revert PR #$rpr merged"
@@ -1426,15 +2232,20 @@ depart_revert() { # owner/repo ID WHY
       text="$text; the revert PR${rpr:+ #$rpr} needs the owner (not merged). $(ways_on "$repo" "$id" "$def")"
       event="train $id was rolled back, but $def still holds it: revert it or redeploy it, see hopper train report $repo $id. Departures are stopped. It failed: $why"
     fi
+  else
+    text="$text and production could NOT be shown back on a good commit${rpr:+ (revert PR #$rpr)}"
+    event="train $id: production could NOT be shown back on a good commit. The owner must act now. Check again: hopper train depart $repo --train $id. It failed: $why"
+  fi
+  if [ "$ok" = true ]; then
     state_edit "$repo" "$id" '.status = "reverted" | .reverting = false | .failed_at //= $t' \
       --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     events_append reverted "$repo" "$repo#$(jq -r .release.pr <<<"$st")" "$event" "$id" "$notify"
   else
-    text="$text and production could NOT be shown back on a good commit${rpr:+ (revert PR #$rpr)}"
     state_edit "$repo" "$id" '.status = "revert-failed" | .reverting = false | .failed_at //= $t' \
       --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    events_append revert-failed "$repo" "$repo#$(jq -r .release.pr <<<"$st")" "train $id: production could NOT be shown back on a good commit. The owner must act now. Check again: hopper train depart $repo --train $id. It failed: $why" "$id" "$notify"
+    events_append revert-failed "$repo" "$repo#$(jq -r .release.pr <<<"$st")" "$event" "$id" "$notify"
     write_report "$repo" "$id"
+    [ "$only" != true ] || die "$text. Departures for $repo are stopped. $(ways_on_merged "$repo" "$id")."
     die "$text. Departures for $repo are stopped. When nothing is deploying any more, check production again with hopper train depart $repo --train $id."
   fi
   write_report "$repo" "$id"
@@ -1448,10 +2259,25 @@ ways_on() { # owner/repo ID DEFAULT
     "$3" "$1" "$2" "$1" "$1" "$2"
 }
 
+# The ways on for a merge-only train that couldn't be reverted.
+ways_on_merged() { # owner/repo ID
+  printf 'Fix the revert PR and try again: hopper train depart %s --train %s --revert. If you reverted it by hand, record that: hopper train depart %s --train %s' \
+    "$1" "$2" "$1" "$2"
+}
+
+# Refuse a redeploy that the owner must prepare first. They had to start departures to ask for it,
+# and the default branch still holds the train, so stop them again: the next train would deploy it.
+refuse_redeploy() { # owner/repo ID WHY WHAT-TO-DO
+  local stopped="Departures are stopped again."
+  (cmd_train_switch stop "$1" --reason "train $2 can't be redeployed: $3") >/dev/null 2>&1 ||
+    stopped="Departures couldn't be stopped; run hopper train stop $1 now."
+  die "train $2 can't be redeployed: $3. Nothing was deployed. $stopped $4."
+}
+
 # After a failed train: MODE check looks at production again and records a rollback that worked
 # after all; revert and redeploy reopen the train so that depart finishes it that way.
 depart_recover() { # owner/repo ID check|revert|redeploy
-  local repo="$1" id="$2" mode="$3" st s m before def wt url rpr rm ps why runs since notify
+  local repo="$1" id="$2" mode="$3" st s m before def wt url rpr rm ps why runs since notify cmd off=false rc only=false
   st="$(state_read "$repo" "$id")"
   s="$(jq -c .settings <<<"$st")"
   m="$(jq -r .merge <<<"$st")"
@@ -1468,6 +2294,8 @@ depart_recover() { # owner/repo ID check|revert|redeploy
   # revert PR since, or closed it.
   rpr="$(jq -r '.revert_pr // empty' <<<"$st")"
   rm="$(jq -r '.revert_merge // empty' <<<"$st")"
+  # A merge-only train has no production to ask, so a revert noted before is looked up again.
+  ! merge_only "$s" || { only=true && rm=""; }
   if [ -z "$rm" ]; then
     find_revert_pr "$repo" "$id" "$def" || die "can't tell whether train $id has a revert PR; try again when GitHub answers."
     if [ -n "$REVERT_PR" ]; then
@@ -1480,13 +2308,19 @@ depart_recover() { # owner/repo ID check|revert|redeploy
   if [ -n "$rpr" ] && [ -z "$rm" ]; then
     ps="$(gh_pull_state "$repo" "$rpr")" && [ -n "$ps" ] || die "can't read the revert PR #$rpr; try again when GitHub answers."
     rm="$(jq -r 'select(.state == "MERGED") | .mergeCommit.oid // empty' <<<"$ps")"
+    [ "$only" != true ] || [ -z "$rm" ] || revert_holds "$repo" "$st" "$rm" "$rpr" || rm=""
+  fi
+  if [ "$only" = true ] && [ -z "$rm" ]; then
+    reverted_by "$repo" "$st" || die "couldn't fetch $repo; check your network and try again."
+    rm="$REVERTED_BY"
+    [ -z "$rm" ] || [ -z "$rpr" ] || drop_revert_pr "$repo" "$id" "$rpr"
   fi
   if [ "$mode" = revert ] && [ -n "$rm" ] && [ "$(jq -r .status <<<"$st")" = reverted ]; then
     nothing "the revert of train $id is already merged."
   fi
   [ "$mode" != redeploy ] || [ -z "$rm" ] ||
     die "the revert of train $id is merged, so $def no longer holds it; bring its changes back with new PRs."
-  if [ "$mode" = redeploy ]; then
+  if [ "$mode" = redeploy ] && [ "$only" = false ]; then
     train_gate "$repo"
     [ "$GATE_HARD" = "[]" ] || die "train $id can't be redeployed: $(jq -r 'join("; ")' <<<"$GATE_HARD")."
     why="$(awake_problem)"
@@ -1494,6 +2328,24 @@ depart_recover() { # owner/repo ID check|revert|redeploy
     fetch_origin "$wt" "$DLOG" || die "couldn't fetch $repo; check your network and try again."
     git -C "$wt" merge-base --is-ancestor "$m" "refs/remotes/origin/$def" 2>/dev/null ||
       die "$def of $repo doesn't contain train $id's merge ${m:0:7}; it can't be redeployed."
+  fi
+
+  if [ "$only" = true ]; then
+    [ "$mode" != redeploy ] ||
+      die "train $id has nothing to deploy. To keep it, close its revert PR, run hopper shipped ITEM --commit ${m:0:7} --merged for each of its items, then hopper train start $repo."
+    if [ "$mode" = revert ]; then
+      refresh_ci "$repo" "$id" "$def"
+      state_edit "$repo" "$id" '.status = "open" | .reverting = true
+        | if $rm == "" then del(.revert_merge) else .revert_merge = $rm end' --arg rm "$rm"
+      return 0
+    fi
+    [ -n "$rm" ] || die "train $id is still revert-failed: $def still holds it. The owner must act now. $(ways_on_merged "$repo" "$id")."
+    state_edit "$repo" "$id" '.status = "reverted" | .revert_merge = $rm' --arg rm "$rm"
+    write_report "$repo" "$id"
+    events_append reverted "$repo" "$repo#$(jq -r .release.pr <<<"$st")" \
+      "train $id is reverted after all, in ${rm:0:7}. Departures are stopped; the owner runs hopper train start $repo" "$id" "$notify"
+    say "train $id is reverted, in ${rm:0:7}. The owner runs hopper train start $repo."
+    return 0
   fi
 
   # Never over a deploy or rollback that is still going: it would change production afterwards.
@@ -1505,10 +2357,23 @@ depart_recover() { # owner/repo ID check|revert|redeploy
   [ -z "$why" ] || die "a workflow run of $repo hasn't finished ($why); nothing was changed. Try again when it has."
 
   if [ "$mode" = redeploy ]; then
+    # Only a change of production proves a run that can't be matched, so it must be off the train.
+    cmd="$(jq -c .deploy.command <<<"$s")"
+    if command_dispatches "$cmd" && [ -z "$(command_workflow "$repo" "$cmd" "$def")" ]; then
+      rc=0
+      off_commit "$url" "$m" "$def" "$wt" || rc=$?
+      case "$rc" in
+        0) off=true ;;
+        1) refuse_redeploy "$repo" "$id" "production already shows it, and hopper can't match the runs of its deploy command, so nothing would prove a new deploy" \
+          "Put production back on ${before:0:7} yourself (run your rollback command, or deploy that commit), then run hopper train start $repo and this command again. For later trains, let deploy.command name a workflow's .yml file in $repo, without another --ref or -R" ;;
+        *) refuse_redeploy "$repo" "$id" "hopper can't tell what production is on from $url, and can't match the runs of its deploy command" \
+          "When the URL answers, run hopper train start $repo and this command again" ;;
+      esac
+    fi
     # An earlier rollback says nothing about this deploy, so every result starts over.
-    state_edit "$repo" "$id" '.status = "open" | .redeploy = true | .rolled_back = false
+    state_edit "$repo" "$id" '.status = "open" | .redeploy = true | .redeploy_off = $off | .rolled_back = false
       | .reverting = false | .deployed = false | .verified = false | del(.deploying, .live, .failure)
-      | del(.stops.deploy, .stops.verify, .stops.revert, .stops.finish, .failed_at)'
+      | del(.stops.deploy, .stops.verify, .stops.revert, .stops.finish, .failed_at)' --argjson off "$off"
     say "putting train $id back: deploying ${m:0:7} again"
     return 0
   fi
@@ -1549,25 +2414,46 @@ depart_recover() { # owner/repo ID check|revert|redeploy
 }
 
 depart_finish() { # owner/repo ID
-  local repo="$1" id="$2" st s m def wt notify car item live rpr fetch_env=()
+  local repo="$1" id="$2" st s m def wt notify car item live rpr fresh only=false out by went how args
   st="$(state_read "$repo" "$id")"
   s="$(jq -c .settings <<<"$st")"
   m="$(jq -r .merge <<<"$st")"
   def="$(jq -r .default_branch <<<"$st")"
   wt="$(jq -r .worktree <<<"$st")"
   notify="$(jq -r '.notify.push != false' <<<"$s")"
+  ! merge_only "$s" || only=true
+  # Cars that someone took out again by hand aren't on the default branch: they don't ship.
+  out="$(jq -c '.reverted_cars // []' <<<"$st")"
   state_phase "$repo" "$id" finish
   if [ "$(jq -r '.items_shipped // false' <<<"$st")" != true ]; then
+    # The loaded board can be from before CI and the deploy: read it again, so cmd_shipped sees
+    # the holds made since. The old one will do if that fails.
+    if fresh="$(
+      exec 2>>"$DLOG"
+      reload_project
+      load_project >&2
+      printf '%s' "$PROJECT"
+    )" && [ -n "$fresh" ]; then PROJECT="$fresh"; fi
     while IFS= read -r car; do
       item="$(jq -r .item <<<"$car")"
-      (cmd_shipped "$item" --commit "$m") >>"$DLOG" 2>&1 ||
-        printf "hopper: couldn't mark %s shipped; run hopper shipped %s --commit %s.\n" "$item" "$item" "$m" >&2
+      by="$(jq -r --argjson c "$car" '.[] | select(.number == $c.number) | .by' <<<"$out")"
+      if [ -n "$by" ]; then
+        # Once: a lane may have it again by now.
+        ! jq -e --argjson c "$car" '(.returned // []) | index($c.number)' >/dev/null <<<"$st" || continue
+        revert_car "$repo" "$id" "$car" "$notify" "was merged, and this car was reverted by hand in ${by:0:7}; the rest of the train stays."
+        state_edit "$repo" "$id" '.returned = (.returned // []) + [$n]' --argjson n "$(jq .number <<<"$car")"
+        continue
+      fi
+      args=(--commit "$m")
+      [ "$only" != true ] || args+=(--merged)
+      (cmd_shipped "$item" "${args[@]}") >>"$DLOG" 2>&1 ||
+        printf "hopper: couldn't mark %s shipped; run hopper shipped %s %s.\n" "$item" "$item" "${args[*]}" >&2
     done < <(jq -c '.cars[]' <<<"$st")
     state_edit "$repo" "$id" '.items_shipped = true'
   fi
   if [ "$(jq 'has("post_deploy")' <<<"$s")" = true ] && [ "$(jq -r '.post_deployed // false' <<<"$st")" != true ]; then
-    # From a checkout of the live commit, which may be newer than the merge.
-    live="$(jq -r '.live // .merge' <<<"$st")"
+    # From a checkout of the live (or checked) commit, which may be newer than the merge.
+    live="$(jq -r '.live // .checked // .merge' <<<"$st")"
     if ! checkout_sha "$wt" "$live" "$DLOG" || ! run_commands "$wt" "$DLOG" "$(jq -c .post_deploy <<<"$s")" "$live"; then
       events_append post-deploy-failed "$repo" "" "train $id shipped, but a post-deploy command failed; see hopper train report $repo $id" "$id" "$notify"
     fi
@@ -1580,35 +2466,38 @@ depart_finish() { # owner/repo ID
       printf "hopper: couldn't close the revert PR #%s; close it by hand.\n" "$rpr" >&2
   fi
   # Branches: the cars' and the release branch on origin (never the default), then local.
-  no_prompt_env "$wt"
   while IFS= read -r b; do
     [ -n "$b" ] && [ "$b" != "$def" ] || continue
-    env "${fetch_env[@]}" git -C "$wt" push -q origin --delete "$b" >>"$DLOG" 2>&1 || true
+    git_origin "$wt" push -q origin --delete "$b" >>"$DLOG" 2>&1 || true
   done < <(
     jq -r '.cars[].head_branch' <<<"$st"
     jq -r .release.branch <<<"$st"
     [ -z "$rpr" ] || printf 'revert/%s\n' "$id"
   )
-  git -C "$wt" checkout -q --detach "origin/$def" >>"$DLOG" 2>&1 || git -C "$wt" checkout -q --detach >>"$DLOG" 2>&1 || true
-  git -C "$wt" branch -q -D "$(jq -r .release.branch <<<"$st")" >>"$DLOG" 2>&1 || true
+  train_git "$wt" checkout -q --detach "origin/$def" >>"$DLOG" 2>&1 || train_git "$wt" checkout -q --detach >>"$DLOG" 2>&1 || true
+  train_git "$wt" branch -q -D "$(jq -r .release.branch <<<"$st")" >>"$DLOG" 2>&1 || true
   state_edit "$repo" "$id" '.status = "shipped" | .shipped_at = $t' --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   write_report "$repo" "$id"
-  events_append shipped "$repo" "$repo#$(jq -r .release.pr <<<"$st")" \
-    "train $id shipped ${m:0:7}: $(jq -r '.cars | map(.pr) | join(", ")' <<<"$st")" "$id" "$notify"
-  say "train $id shipped: $(jq -r '.cars | map(.pr) | join(", ")' <<<"$st")"
+  went="$(jq -r --argjson out "$out" '.cars | map(select(.number as $n | any($out[]; .number == $n) | not) | .pr) | join(", ")' <<<"$st")"
+  how="train $id shipped ${m:0:7}: $went"
+  [ "$only" != true ] || how="train $id merged in ${m:0:7}, and its checks on $def are green: $went"
+  [ "$out" = "[]" ] || how="$how. Reverted by hand, so not shipped: $(jq -r --argjson out "$out" '.cars | map(select(.number as $n | any($out[]; .number == $n)) | .pr) | join(", ")' <<<"$st")"
+  events_append shipped "$repo" "$repo#$(jq -r .release.pr <<<"$st")" "$how" "$id" "$notify"
+  if [ "$only" = true ]; then say "$how"; else say "train $id shipped: $went"; fi
 }
 
 abandon_train() { # owner/repo ID WHY
   local st notify
   st="$(state_read "$1" "$2")"
+  use_train_env "$(jq -c .settings <<<"$st")"
   notify="$(jq -r '.settings.notify.push != false' <<<"$st")"
   gh_pr_close "$1" "$(jq -r .release.pr <<<"$st")" "Train $2 abandoned: $3" 2>/dev/null ||
     printf "hopper: couldn't close train %s's PR #%s; close it by hand.\n" "$2" "$(jq -r .release.pr <<<"$st")" >&2
   state_edit "$1" "$2" '.status = "abandoned" | .abandoned = $w' --arg w "$3"
   local wt
   wt="$(jq -r .worktree <<<"$st")"
-  git -C "$wt" checkout -q --detach >/dev/null 2>&1 || true
-  git -C "$wt" branch -q -D "$(jq -r .release.branch <<<"$st")" >/dev/null 2>&1 || true
+  train_git "$wt" checkout -q --detach >/dev/null 2>&1 || true
+  train_git "$wt" branch -q -D "$(jq -r .release.branch <<<"$st")" >/dev/null 2>&1 || true
   events_append abandoned "$1" "$1#$(jq -r .release.pr <<<"$st")" "train $2 abandoned: $3" "$2" "$notify"
 }
 
@@ -1630,16 +2519,31 @@ write_report() { # owner/repo ID
         | "- \($stop.key): " + (if $end then
             "\([($end | fromdateiso8601) - ($stop.value | fromdateiso8601), 0] | max | took) (from \($stop.value))"
           else "from \($stop.value)" end);
-      "# Train \(.id) of \(.repo): \(.status)", "",
+      (.settings.deploy.none == true) as $only
+      | "# Train \(.id) of \(.repo): \(.status)", "",
+      (if $only then "- Merge-only: nothing is deployed. Shipped means merged, with green checks on \(.default_branch)" else empty end),
       "- Release PR: \(.release.url)",
       (if .merge then "- Merge commit: \(.merge)" else empty end),
       (if .live != null and .live != .merge then "- Live commit: \(.live) (newer, and contains the merge)" else empty end),
+      (if .checked != null and .checked != .merge then "- Checked commit: \(.checked) (newer, and contains the merge)" else empty end),
       "- Assembled: \(.created)",
       (if .merged_at then "- Merged: \(.merged_at)" else empty end),
       (if .shipped_at then "- Shipped: \(.shipped_at)" else empty end),
       (if .failure then "- Failure: \(.failure)" else empty end),
-      (if .revert_pr then "- Revert PR: #\(.revert_pr)\(if .revert_merge then " (merged \(.revert_merge[:7]))" else " (not merged)" end)" else empty end),
-      (if (.status == "reverted" or .status == "revert-failed") and .revert_merge == null then
+      (if .revert_pr then "- Revert PR: #\(.revert_pr)\(if .revert_merge then " (merged \(.revert_merge[:7]))" else " (not merged)" end)"
+       elif .revert_merge then "- Reverted in: \(.revert_merge)" else empty end),
+      ((.reverted_cars // [])[] as $r | .cars[] | select(.number == $r.number)
+        | "- Reverted by hand: \(.pr), in \($r.by[:7]); "
+          + (if .kind == "issue" then "it is back in its lane" else "a new PR has to bring it back" end)),
+      (if .unchecked then "- Checks: \(.unchecked)", "", "## What next", "",
+        "The train is merged, and its checks on \(.default_branch) prove nothing. Either:", "",
+        "- \(.unchecked_fix), then `hopper train start \(.repo)` and `hopper train depart \(.repo)`, or",
+        "- revert it: `hopper train depart \(.repo) --train \(.id) --revert`" else empty end),
+      (if $only and .status == "revert-failed" and .revert_merge == null then
+        "", "## What next", "", "\(.default_branch) still holds the train. Either:", "",
+        "- fix the revert PR and try again: `hopper train depart \(.repo) --train \(.id) --revert`, or",
+        "- if you reverted it by hand, record that: `hopper train depart \(.repo) --train \(.id)`" else empty end),
+      (if ($only | not) and (.status == "reverted" or .status == "revert-failed") and .revert_merge == null then
         "", "## What next", "",
         (if .status == "revert-failed" then
           "Production could not be shown back on a good commit. When nothing is deploying any more, check it again: `hopper train depart \(.repo) --train \(.id)`.", "" else empty end),
@@ -1710,7 +2614,15 @@ train_next_json() { # owner/repo
   if [ -n "$id" ]; then
     st="$(state_read "$repo" "$id")"
     if [ -n "$(jq -r '.merge // empty' <<<"$st")" ] || [ "$(jq -r .phase <<<"$st")" = merge ]; then
-      decision depart "train $id merged; finish deploying, verifying or reverting it" "" "$id" "$st"
+      if ! merge_only "$(jq -c .settings <<<"$st")"; then
+        decision depart "train $id merged; finish deploying, verifying or reverting it" "" "$id" "$st"
+      elif [ "$(jq -r '.reverting // false' <<<"$st")" != true ] && [ "$(stop_json "$repo")" != null ] &&
+        [ -n "$(jq -r '.unchecked // empty' <<<"$st")" ]; then
+        # Looking again finds the same until the owner has done something.
+        decision stopped "train $id is merged, but its checks prove nothing: $(jq -r .unchecked <<<"$st"). To go on, $(jq -r .unchecked_fix <<<"$st"), then hopper train start $repo; or revert it: hopper train depart $repo --train $id --revert" "" "$id" ""
+      else
+        decision depart "train $id merged; finish its checks on $(jq -r .default_branch <<<"$st"), or its revert" "" "$id" "$st"
+      fi
       return
     fi
   fi
@@ -1720,7 +2632,7 @@ train_next_json() { # owner/repo
     why="$(jq -r 'join("; ")' <<<"$GATE_HARD")"
     st="$(last_departed "$repo")"
     [ "$(jq -r '.status // empty' <<<"$st")" != revert-failed ] ||
-      why="$why. Check production again with hopper train depart $repo --train $(jq -r .id <<<"$st")"
+      why="$why. $(merge_only "$(jq -c .settings <<<"$st")" && echo 'See whether it is reverted' || echo 'Check production again') with hopper train depart $repo --train $(jq -r .id <<<"$st")"
     decision stopped "$why" "" "$id" ""
     return
   fi
@@ -1740,7 +2652,16 @@ train_next_json() { # owner/repo
   }
   if [ -n "$id" ]; then
     st="$(state_read "$repo" "$id")"
-    if [ -n "$(jq -r '.review_id // empty' <<<"$st")" ] && ! review_done "$repo" "$st"; then
+    # The last push check: a refusal holds for the session it ran in, or for all after three in
+    # a row; an origin that couldn't be reached is tried again after 10 minutes.
+    t="$(jq -r --arg m "$(session_mark)" --argjson now "$now_s" '.push_check // {}
+      | if .result == "refused" and (.session == $m or .refusals >= 3) then "refused"
+        elif .result == "unreachable" and .at + 600 > $now then .at + 600 else "" end' <<<"$st")"
+    if [ "$t" = refused ]; then
+      decision stopped "train $id can't depart: its revert couldn't be pushed. Fix what hopper train depart $repo printed and run it again, or run hopper train abandon $repo $id" "" "$id" ""
+    elif [ -n "$t" ]; then
+      decision wait "train $id waits: git couldn't reach origin to check that its revert could be pushed" "$t" "$id" "$st"
+    elif [ -n "$(jq -r '.review_id // empty' <<<"$st")" ] && ! review_done "$repo" "$st"; then
       decision review "train $id needs its rex-pair review" "" "$id" "$st"
     elif [ "$wopen" = true ] && [ "$today" -lt "$budget" ]; then
       t="$(awake_problem)"
@@ -1768,8 +2689,9 @@ train_next_json() { # owner/repo
     lt="$(jq -r '.merged_at | fromdateiso8601' <<<"$last")"
   fi
   due="$(jq -rn --argjson lt "$lt" --argjson e "$every" '$lt + ($e * 3600) | floor')"
-  local back pending soon
+  local back excluded pending soon
   back="$(jq "$JQ_SEND_BACK | length" <<<"$GATE_CARS")"
+  excluded="$(jq "$JQ_EXCLUDED | length" <<<"$GATE_CARS")"
   pending="$(jq -c "$JQ_PENDING_CI" <<<"$GATE_CARS")"
   soon=$((now_s + 180))
   # Wait until UNTIL, or look again in 3 minutes while a car waits for its CI.
@@ -1785,6 +2707,8 @@ train_next_json() { # owner/repo
     decision assemble "$ready cars ready" "" "" ""
   elif [ "$back" -gt 0 ]; then
     decision assemble "$back car(s) failed CI or conflict with the default branch; assemble sends them back to their lanes" "" "" ""
+  elif [ "$excluded" -gt 0 ] && ! park_failed_lately "$repo"; then
+    decision assemble "$excluded item(s) excluded from trains; assemble parks them for the owner" "" "" ""
   elif [ "$ready" -ge 1 ] && { [ "$today" -eq 0 ] || [ "$now_s" -ge "$due" ]; }; then
     decision assemble "$ready car(s) ready and the timer is due" "" "" ""
   elif [ "$ready" -eq 0 ] && [ "$(active_items "$repo")" -eq 0 ]; then
@@ -1804,10 +2728,10 @@ window_or_budget() {
   fi
 }
 
-# Board items of REPO that are Todo, In progress or In review.
+# Board items of REPO that are Todo, In progress, In review, or Waiting (Todo again by themselves).
 active_items() { # owner/repo
   pj '[.items[] | select((.ref | ascii_downcase | split("#")[0]) == $r)
-       | select((.status // "Todo" | ascii_downcase) as $s | ["todo", "in progress", "in review"] | index($s))] | length' \
+       | select((.status // "Todo" | ascii_downcase) as $s | ["todo", "waiting", "in progress", "in review"] | index($s))] | length' \
     -r --arg r "$1"
 }
 
@@ -1817,7 +2741,7 @@ review_done() { # owner/repo STATE
   plans="${REX_PAIR_PLANS:-$HOME/.claude/plans}/rex-pair-reviews"
   for dir in "$plans"/*/runs/"$rid"; do
     [ -d "$dir" ] || continue
-    [ -n "$(run_problem "$dir" "$1" "$(jq -r .release.head <<<"$2")" "$(jq -r .default_branch <<<"$2")" "$GATE_CO")" ] || return 0
+    [ -n "$(run_problem "$dir" "$1" "$(jq -r .release.head <<<"$2")" "$(jq -r .default_branch <<<"$2")" "$(jq -r .worktree <<<"$2")")" ] || return 0
   done
   return 1
 }
@@ -1892,7 +2816,7 @@ cmd_train_status() {
       + (if .ready != null then ", \(.ready) ready" else "" end)
       + (if .open_train then ", train \(.open_train.id) \(.open_train.phase)"
           + (if .open_train.hold then ": don'"'"'t merge by hand now" else "" end) else "" end)
-      + (if .last_train then ", last \(.last_train.id) \(.last_train.status)" else "" end)
+      + (if .last_train then ", last \(.last_train.id) \(if .last_train.merge_only and .last_train.status == "shipped" then "merged" else .last_train.status end)" else "" end)
       + (if .today != null then ", \(.today)/\(.budget) today" else "" end)' <<<"$out"
   fi
 }
@@ -1910,13 +2834,16 @@ repo_status_json() { # owner/repo
   s="$(cat "$d/settings.json" 2>/dev/null)" || s=""
   id="$(open_train "$r")"
   if [ -n "$id" ]; then
+    # Once a merge-only train's checks proved nothing, the owner may have to merge the fix.
     open="$(state_read "$r" "$id" | jq -c '{id, phase, release_pr: .release.pr,
-      hold: (.phase as $p | ["merge", "deploy", "verify", "revert"] | index($p) != null)}')"
+      hold: (.unchecked == null and (.phase as $p | ["merge", "deploy", "verify", "checks", "revert"] | index($p) != null)),
+      merge_only: (.settings.deploy.none == true)}')"
   fi
   for id in $(train_ids "$r"); do
     st="$(state_read "$r" "$id")" || continue
     [ "$(jq -r .status <<<"$st")" = open ] && continue
-    last="$(jq -c '{id, status, merge, when: (.shipped_at // .merged_at // .updated)}' <<<"$st")"
+    last="$(jq -c '{id, status, merge, cars: [(.cars // [])[].number], when: (.shipped_at // .merged_at // .updated),
+      merge_only: (.settings.deploy.none == true)}' <<<"$st")"
   done
   if [ -n "$s" ] && jq -e .windows.timezone >/dev/null 2>&1 <<<"$s"; then
     today="$(trains_today "$r" "$s")"

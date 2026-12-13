@@ -52,6 +52,7 @@ Ask in plain words in any Claude Code session:
 | "Let's tackle the next 3 features" | Offers a picker, then queues your picks in that order |
 | "Bump the Gemini one above notifications" | Resolves both, confirms, then reorders |
 | `/hopper work owner/repo#12` | Checks it's in the right repo, claims it, plans from the issue, builds it, opens a PR with `Closes owner/repo#12` |
+| "Hold this until #9 ships" | Marks it as waiting for #9; it comes back to Todo by itself |
 | "Park this, I'll answer later" | Posts the open question on the issue and marks it **Needs you** |
 
 Before working an issue in a folder that isn't a clean starting point (uncommitted changes,
@@ -81,6 +82,7 @@ hopper name 12                      # a short session name: repo-keywords
 hopper checkout-state               # is this folder clean, on the default branch, pushed?
 hopper worktree 12                  # a fresh worktree for #12 beside the checkout
 hopper status 12 needs-you --comment "Which API version?"
+hopper hold 12 --until 9           # wait for other issues; --clear stops waiting
 hopper done 12 --pr 34              # In review, off the queue, PR noted on the issue
 hopper shipped 12 --commit abc1234  # it's live: Done, off the queue, SHA noted, issue closed
 ```
@@ -104,6 +106,7 @@ see and edit it on the project board too:
 | Priority | `Priority` field: P0, P1, P2, P3 |
 | Order within a priority | The board's own order (drag on GitHub, or `hopper move`) |
 | Status | `Status` field: Todo, In progress, Needs you, In review, Done |
+| Waiting for other issues | GitHub's own "blocked by" links between issues |
 | The queue | `Queue` number field: 1, 2, 3, ... |
 | Kind (security, feature, ...) | Your usual issue labels |
 
@@ -114,6 +117,20 @@ close the issue as completed (`status ... --no-close` doesn't). Moving a closed 
 todo, in-progress or needs-you reopens it. `done --pr` leaves the issue open for the PR's
 "Closes #N" to close. `shipped` treats an issue closed as "not planned" as closed: reopen it
 first if it did ship.
+
+**Waiting.** `hopper hold 12 --until 9` is for an item that needs nobody, only another issue to
+ship first. It links the two on GitHub, and while #9 is open, #12 is listed as `Waiting for #9`:
+`next` and lanes pass it by, and it isn't counted as needing you. When the last issue it waits
+for closes, it is Todo again in its old place in the queue, and `hopper shipped` (or the train)
+says so in a comment. To know:
+
+- Closed is what counts, however it was closed. A release train's merge closes issues before its
+  deploy is verified, so a lane may take the waiting item during the deploy. If the train is then
+  reverted, its issues are reopened and the item waits again, but not if a lane already has it:
+  it stays In progress.
+- `hopper status 9 done --no-close` leaves #9 open, so #12 keeps waiting.
+- "Blocked by" links you make on GitHub's page count too, for items in Todo.
+- GitHub links only issues, so a pull request can't wait or be waited for.
 
 GitHub Projects has built-in workflows that react to these events. "Item closed" sets Done,
 which agrees with Hopper. "Item reopened" sets a Status of its own (often Todo) a moment after a
@@ -130,8 +147,9 @@ checkout.owner/repo=~/work/x   # an exact path for one repo
 ```
 
 `hopper where` looks one level deep in each root for a folder whose `origin` is the repo.
-A main checkout wins over a linked worktree of it; a worktree is used only when there is no
-main checkout, and `where` says so.
+Of several clones, the one named like the repo wins, else the first by name. A main checkout wins
+over a linked worktree of it; a worktree is used only when there is no main checkout, and `where`
+says so.
 
 ## With rex-pair
 
@@ -152,7 +170,9 @@ so nothing merges, pushes to the default branch or deploys outside a train. rex-
 pick their next item with `hopper lane next OWNER/REPO --claim` and read their settings with
 `hopper train settings`. Trains are built with `hopper train assemble` and departed with
 `hopper train depart`, which merges, deploys, verifies, and rolls back and reverts on its own
-when a check fails; `hopper train next` says what to do now and `hopper events` logs it all.
+when a check fails; a repo with nowhere to deploy yet can have trains that end with green checks on
+its default branch (`"deploy": {"none": true}`); `hopper train next` says what to do now and `hopper events` logs it all
+(it needs Go, and builds itself on first use).
 The hopper plugin (`/plugin marketplace add holtonma/hopper`) adds the guard and the
 `/hopper:conductor` skill that runs a repo's trains unattended.
 See [docs/conductor.md](docs/conductor.md).
@@ -169,8 +189,10 @@ make hooks    # lint + unit tests on every commit
 make check    # lint and the full test suite
 ```
 
-Go is needed only for `map/`, the start of `hopper map`. Without it, `make check` skips that
-folder's checks and CI runs them.
+Go is needed too: the tests run hopper's Go program. `make test-map` checks the Go code in `map/` and
+`cli/`, and fails when the tests run less than 90% of a package's statements. While a command moves
+from shell to Go, `scripts/same-output` runs the old and the new version on the same inputs and
+compares everything they do; see [cli/README.md](cli/README.md).
 
 The tests never call GitHub. A mock `gh` answers each request and records it, so tests
 check exactly what would be sent. The two GitHub API behaviors Hopper relies on were

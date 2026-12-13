@@ -1,0 +1,268 @@
+#!/bin/bash
+# Run the bats tests under DIR several at a time, with nothing but bash and the pinned bats.
+#
+#   scripts/test DIR [BATS-FLAG...]     (make test, test-unit and test-integration call it)
+#
+# JOBS=N sets how many run at once; without it, the number of cores, at most 16. JOBS=1 is
+# plain bats, one test after another.
+#
+# Each file is split into groups of a few tests, because one file holds most of the work. JOBS
+# workers take group after group. Only this process prints, a whole group at a time, so the
+# output of two tests never mixes. A test that is missing or runs twice fails the run.
+set -u
+
+GROUP_SIZE=6
+
+die() {
+  printf 'test: %s\n' "$*" >&2
+  exit 2
+}
+
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
+cd "$root" || exit 2
+bats="$root/.deps/bats-core/bin/bats"
+[ -x "$bats" ] || die 'bats is missing; run: make deps'
+[ $# -ge 1 ] && [ -d "$1" ] || die 'name a folder with tests, such as: scripts/test test/unit'
+dir="$1"
+shift
+flags=("$@")
+
+# hopper's Go program, once, with the real HOME and Go's cache there: each test has an empty HOME.
+# GitHub's macOS machines have Go, but not on PATH.
+if [ -f "$root/cli/go.mod" ]; then
+  if ! command -v go >/dev/null 2>&1; then
+    for found in "${RUNNER_TOOL_CACHE:-/nowhere}"/go/*/*/bin; do
+      [ ! -x "$found/go" ] || PATH="$found:$PATH" # the newest comes last, so first on PATH
+    done
+    export PATH
+  fi
+  # shellcheck source=../lib/hopper/go.sh
+  (HOPPER_HOME="$root" && . "$root/lib/hopper/go.sh" && cli_ready) ||
+    die "the tests need hopper's Go program (see above)."
+fi
+
+if [ -n "${JOBS:-}" ]; then
+  case "$JOBS" in
+    *[!0-9]* | 0* | ?????*) die "JOBS takes a whole number from 1 to 9999, not: $JOBS" ;;
+  esac
+  jobs="$JOBS"
+else
+  jobs="$(getconf _NPROCESSORS_ONLN 2>/dev/null)"
+  case "$jobs" in '' | *[!0-9]* | 0*) jobs=2 ;; esac
+  [ "$jobs" -le 16 ] || jobs=16
+fi
+unset JOBS
+
+# Flags that only change what is shown work for each group. Others, such as --filter or a
+# formatter, are about the whole run.
+if [ "$jobs" -gt 1 ]; then
+  for flag in ${flags[@]+"${flags[@]}"}; do
+    case "$flag" in
+      --print-output-on-failure | --show-output-of-passing-tests | --verbose-run | --timing | --trace) ;;
+      *)
+        printf 'test: running one at a time, because of %s\n' "$flag" >&2
+        jobs=1
+        break
+        ;;
+    esac
+  done
+fi
+[ "$jobs" -gt 1 ] || exec "$bats" ${flags[@]+"${flags[@]}"} -r "$dir"
+
+# ---- Cleaning up and stopping ----------------------------------------------------------
+
+work="$(mktemp -d "${TMPDIR:-/tmp}/hopper-test.XXXXXX")" || die "can't make a temp folder."
+work="$(cd "$work" && pwd)" || exit 2 # macOS's TMPDIR ends in a slash
+workers=()
+counter=""
+
+clean_up() {
+  rm -rf "$work" 2>/dev/null || {
+    sleep 1 # something a test left behind was still writing
+    rm -rf "$work"
+  }
+}
+
+# Each worker leads its own process group, which also holds its tests and what they started.
+# The saved ones, because bash forgets a worker that ended, though its group may live on; and
+# jobs -p, for one that was started but not yet saved.
+signal_workers() { # SIGNAL; fails when nothing is left to signal
+  local p any=1
+  for p in $counter ${workers[@]+"${workers[@]}"} $(jobs -p); do
+    if kill "-$1" -- "-$p" 2>/dev/null; then any=0; fi
+  done
+  return "$any"
+}
+
+stop() { # EXIT-CODE
+  trap '' INT TERM HUP
+  signal_workers TERM
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    signal_workers 0 || break
+    sleep 0.1
+  done
+  signal_workers KILL
+  printf '\ntest: stopped.\n' >&2
+  exit "$1"
+}
+
+trap clean_up EXIT
+trap 'stop 130' INT
+trap 'stop 143' TERM
+trap 'stop 129' HUP
+
+# ---- The groups ------------------------------------------------------------------------
+
+# What bats-preprocess looks for. The name stays as the file has it, shell quoting included,
+# because that is what bats compares --filter with.
+test_line='^[[:blank:]]*@test[[:blank:]]+(.*[^[:blank:]])[[:blank:]]+\{(.*)$'
+
+test_names() { # FILE; its names with every regex character escaped, one per line
+  local line name
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line//$'\r'/}"
+    [[ "$line" =~ $test_line ]] || continue
+    name="${BASH_REMATCH[1]#[\'\"]}"
+    printf '%s\n' "${name%[\'\"]}"
+  done <"$1" | sed 's/[][\\.^$*+?(){}|]/\\&/g'
+}
+
+groups=0
+planned=0
+add_group() { # FILE COUNT REGEX
+  groups=$((groups + 1))
+  planned=$((planned + $2))
+  printf '%s\n' "$1" "$2" "^($3)\$" >"$work/group.$groups"
+}
+
+# The biggest file first: it has the slowest tests, and a slow group started last makes
+# everyone wait for it.
+while read -r _ file; do
+  count=0
+  regex=""
+  while IFS= read -r name; do
+    regex="${regex:+$regex|}$name"
+    count=$((count + 1))
+    if [ "$count" -eq "$GROUP_SIZE" ]; then
+      add_group "$file" "$count" "$regex"
+      count=0
+      regex=""
+    fi
+  done < <(test_names "$file")
+  [ "$count" -eq 0 ] || add_group "$file" "$count" "$regex"
+done < <(find "$dir" -name '*.bats' -type f | while IFS= read -r file; do
+  printf '%s %s\n' "$(wc -c <"$file" | tr -d ' ')" "$file"
+done | sort -k1,1nr -k2)
+[ "$groups" -gt 0 ] || die "no tests found in $dir."
+[ "$jobs" -le "$groups" ] || jobs="$groups"
+
+# ---- Running them ----------------------------------------------------------------------
+
+# Everything the tests make lands in the one folder that clean_up removes. What tests in
+# different groups must agree on (such as ports) goes in HOPPER_TEST_SHARED.
+export TMPDIR="$work/tmp" HOPPER_TEST_SHARED="$work/shared"
+mkdir "$TMPDIR" "$HOPPER_TEST_SHARED" || exit 2
+
+worker() {
+  local i file count regex
+  for ((i = 1; i <= groups; i++)); do
+    # Not mkdir, which can report success to two at once (#51).
+    (set -C && : >"$work/claim.$i") 2>/dev/null || continue
+    {
+      read -r file
+      read -r count
+      IFS= read -r regex
+    } <"$work/group.$i"
+    "$bats" ${flags[@]+"${flags[@]}"} --filter "$regex" "$file" >"$work/out.$i" 2>&1
+    printf '%s\n' "$?" >"$work/exit.$i.new"
+    mv "$work/exit.$i.new" "$work/exit.$i"
+  done
+}
+
+SECONDS=0
+set -m # a process group for each
+"$bats" --count -r "$dir" </dev/null >"$work/counted" 2>&1 &
+counter=$!
+for ((i = 0; i < jobs; i++)); do
+  worker </dev/null &
+  workers+=("$!")
+done
+set +m
+
+# ---- Showing the results ---------------------------------------------------------------
+
+ran=0
+failed=0
+problems=()
+: >"$work/failed"
+
+show_group() { # N
+  local file count regex status group_ran group_failed
+  {
+    read -r file
+    read -r count
+    IFS= read -r regex
+  } <"$work/group.$1"
+  read -r status <"$work/exit.$1"
+  # Number the tests through the whole run; bats starts every group at 1.
+  LC_ALL=C awk -v n="$ran" -v counts="$work/counts" -v failures="$work/failed.new" '
+    /^1\.\.[0-9]+$/ { next }
+    /^ok [0-9]+/ { ran++; sub(/^ok [0-9]+/, "ok " (n + ran)) }
+    /^not ok [0-9]+/ { ran++; bad++; sub(/^not ok [0-9]+/, "not ok " (n + ran)); print >failures }
+    { print }
+    END { print ran + 0, bad + 0 >counts }' "$work/out.$1"
+  read -r group_ran group_failed <"$work/counts"
+  if [ -e "$work/failed.new" ]; then
+    cat "$work/failed.new" >>"$work/failed"
+    rm "$work/failed.new"
+  fi
+  ran=$((ran + group_ran))
+  failed=$((failed + group_failed))
+  [ "$group_ran" -eq "$count" ] ||
+    problems+=("a group of $count tests in $file ran $group_ran; run that file alone: .deps/bats-core/bin/bats $file")
+  [ "$status" -eq 0 ] || [ "$group_failed" -gt 0 ] ||
+    problems+=("bats failed on $file with exit code $status, though no test did; see its output above.")
+  rm -f "$work/out.$1"
+}
+
+workers_alive() {
+  local p
+  for p in "${workers[@]}"; do
+    if kill -0 "$p" 2>/dev/null; then return 0; fi
+  done
+  return 1
+}
+
+waiting=()
+for ((i = 1; i <= groups; i++)); do waiting+=("$i"); done
+while [ ${#waiting[@]} -gt 0 ]; do
+  # Asked before looking, so the last results of a worker that just ended are seen.
+  if workers_alive; then alive=true; else alive=false; fi
+  left=()
+  for i in "${waiting[@]}"; do
+    if [ -e "$work/exit.$i" ]; then show_group "$i"; else left+=("$i"); fi
+  done
+  waiting=(${left[@]+"${left[@]}"})
+  if [ "$alive" = false ]; then break; fi
+  sleep 0.2
+done
+
+for i in ${waiting[@]+"${waiting[@]}"}; do
+  read -r file <"$work/group.$i"
+  [ ! -e "$work/out.$i" ] || cat "$work/out.$i"
+  problems+=("a group of tests in $file stopped without a result.")
+done
+
+wait "$counter"
+counted="$(cat "$work/counted")"
+[ "$counted" = "$planned" ] ||
+  problems+=("bats counts other tests in $dir than the $planned found here: $counted")
+
+printf '1..%s\n' "$ran"
+if [ "$failed" -gt 0 ]; then
+  printf '\nFailed (their output is above):\n'
+  cat "$work/failed"
+fi
+for problem in ${problems[@]+"${problems[@]}"}; do printf 'test: %s\n' "$problem" >&2; done
+printf '\ntest: %s tests, %s failed, %s s, %s at a time\n' "$ran" "$failed" "$SECONDS" "$jobs"
+[ "$failed" -eq 0 ] && [ ${#problems[@]} -eq 0 ]

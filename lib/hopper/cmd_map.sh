@@ -8,7 +8,7 @@ MAP_NEXT_MAX=5 # items listed in hopper.next
 MAP_PORT=7811
 
 cmd_map() {
-  local repo="" json=false age="" port="" browser=true repos r all
+  local repo="" json=false age="" port="" browser=true repos r all at
   while [ $# -gt 0 ]; do
     case "$1" in
       --json)
@@ -48,22 +48,24 @@ cmd_map() {
   MAP_BOARD=null
   if [ -n "$age" ]; then map_load_board "$age"; else load_project; fi
   repos="$(map_repos "$repo")" || die "couldn't list the repos on the board."
+  # Before the train state is read: what an event of an earlier second says is in the snapshot.
+  at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   all="$(
     while IFS= read -r r; do
       [ -n "$r" ] || continue
       map_repo_json "$r" || exit
     done <<<"$repos"
   )" || exit
-  jq -s --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson board "$MAP_BOARD" '
-    {v: 1, generated_at: $t} + (if $board == null then {} else {board: $board} end) + {repos: .}' <<<"$all"
+  jq -s --arg t "$at" --argjson board "$MAP_BOARD" '
+    {v: 2, generated_at: $t} + (if $board == null then {} else {board: $board} end) + {repos: .}' <<<"$all"
 }
 
 # The map's own folder: the built server and its copy of the board.
 map_dir() { printf '%s/hopper/map' "${XDG_STATE_HOME:-$HOME/.local/state}"; }
 
 # ---- The board, kept for a while -------------------------------------------------------
-# The server asks for a snapshot every few seconds, and each board read costs API budget that
-# the lanes and conductors share. board.json holds {owner, project, tried_at, read_at, error,
+# The server asks for a snapshot after events and once a minute, and each board read costs API
+# budget that the lanes and conductors share. board.json holds {owner, project, tried_at, read_at, error,
 # board}. GitHub is asked again only when the last try is more than SECS old. A failed read
 # counts as a try and keeps the last good board, so a GitHub that fails isn't asked more often.
 MAP_BOARD=null # {read_at, error} of the board in use, for the snapshot
@@ -135,7 +137,7 @@ map_serve() { # PORT BROWSER
       done
     ) </dev/null >/dev/null 2>&1 &
   fi
-  exec "$(map_dir)/hopper-map" --hopper "$HOPPER_HOME/bin/hopper" --port "$1"
+  exec "$(map_dir)/hopper-map" --hopper "$HOPPER_HOME/bin/hopper" --events "$(events_file)" --port "$1"
 }
 
 # The server must be built: there is none, it is of another checkout, or something in map/ is
@@ -189,16 +191,19 @@ json_object() { # FILE
 
 # One repo of the map.
 map_repo_json() { # owner/repo
-  local r d st id cars="[]" check settings next lanes
+  local r d st id train="null" busy check settings next lanes
   r="$(lower "$1")"
   d="$(repo_dir "$r")"
   st="$(repo_status_json "$r" 2>/dev/null)" && [ -n "$st" ] ||
     die "can't read the train state of $1 in $d; look for a damaged state.json under its runs folder."
   id="$(jq -r '.open_train.id // empty' <<<"$st")"
   if [ -n "$id" ]; then
-    cars="$(state_read "$r" "$id" | jq -ce '[(.cars // [])[].number]' 2>/dev/null)" ||
+    train="$(state_read "$r" "$id" | jq -ce '
+      {since: (.phase_at // .stops[.phase // ""] // (if .phase == "assembled" then .created else null end)),
+       cars: [(.cars // [])[] | {number, title, item, url}]}' 2>/dev/null)" ||
       die "can't read the cars of train $id of $1 in $(state_file "$r" "$id")."
   fi
+  busy="$(train_busy_json "$r")" && [ -n "$busy" ] || busy="[]"
   check="$(json_object "$d/last-check.json")"
   settings="$(json_object "$d/settings.json")"
   next="$(lane_order "$1" '[]' | jq -c --argjson n "$MAP_NEXT_MAX" '[.[:$n][] | {ref, title, why, url}]')" &&
@@ -213,8 +218,13 @@ map_repo_json() { # owner/repo
     | def in_status($s): $statuses | map(select(. == $s)) | length;
       [lane_todo($repo)] as $todo
     | [$todo[] | lane_hold] as $holds
+    | [.items[] | select(.archived | not) | select(statusname == "waiting")
+       | select((.repo | ascii_downcase) == ($repo | ascii_downcase))
+       | {ref, title, for: waiting_for, url}] as $waiting
     | def held($l): $holds | map(select(. == $l)) | length;
-      def car: {pr: (.pr | split("#")[1] | tonumber), url};
+      def title: .title | if type == "string" and . != "" then . else null end;
+      def item: .item | if . == null then null else $refs[ascii_downcase] // . end;
+      def car: {pr: (.pr | split("#")[1] | tonumber), title: title, item: item, url};
       (if $st.enabled then $check.cars // [] else [] end) as $platform
     | {
         repo: $repo, enabled: $st.enabled,
@@ -227,7 +237,8 @@ map_repo_json() { # owner/repo
         hopper: {
           queued: ($todo | map(select(.queue != null)) | length),
           in_progress: in_status("in progress"), in_review: in_status("in review"),
-          needs_you: in_status("needs you"),
+          needs_you: in_status("needs you"), waiting: in_status("waiting"),
+          waiting_items: $waiting,
           todo: {takeable: ($holds | map(select(. == null)) | length),
                  held: {"needs-owner": held("needs-owner"), "owner-task": held("owner-task"),
                         "store-release": held("store-release"), wontfix: held("wontfix")}},
@@ -238,17 +249,21 @@ map_repo_json() { # owner/repo
                 | sort_by([.claimed_at, (.ref | split("#")[1] | tonumber)])),
         platform: {
           checked_at: (if $st.enabled and $st.checked_at != null then $st.checked_at | todate else null end),
-          ready: [$platform[] | select(.ready)
-                  | car + {item: (.item | if . == null then null else $refs[ascii_downcase] // . end)}],
+          ready: [$platform[] | select(.ready) | car],
           parked: [$platform[] | select(.ready | not) | car + {reasons}]
         },
-        train: ($st.open_train | if . == null then null else {id, phase, cars: $cars, release_pr} end),
-        last_train: ($st.last_train | if . == null then null else {id, status, when} end),
+        train: ($st.open_train | if . == null then null else {
+            id, phase, since: $train.since, working: (.id as $id | any($busy[]; .doing == "depart" and .train == $id)),
+            cars: [$train.cars[] | {pr: .number, title: title, item: item, url}], release_pr} end),
+        assembling: (if $st.enabled and $st.open_train == null
+                     then [$busy[] | select(.doing == "assemble") | {id: .train, since, testing}][0] else null end),
+        last_train: ($st.last_train | if . == null then null else {id, status, when, merge_only, cars} end),
+        merge_only: ($settings.deploy.none? == true),
         destination: ($settings.deploy.verify.version_url? // null
           | if . == null then null
             else {host: ([capture("^https://(?<h>[^/?#]+)").h][0]), version_url: ., commit: null} end)
       }
-  ' --arg repo "$1" --argjson st "$st" --argjson cars "$cars" --argjson check "$check" \
+  ' --arg repo "$1" --argjson st "$st" --argjson train "$train" --argjson busy "$busy" --argjson check "$check" \
     --argjson settings "$settings" --argjson next "$next" --argjson lanes "$lanes" ||
     die "couldn't put together the map of $1 from its train state in $d."
 }

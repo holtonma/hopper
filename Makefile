@@ -24,18 +24,18 @@ $(BATS):
 	@scripts/deps
 
 test-unit: $(BATS) ## Fast unit tests.
-	@$(BATS) $(BATS_FLAGS) -r test/unit
+	@scripts/test test/unit $(BATS_FLAGS)
 
 test-integration: $(BATS) ## Integration tests (mock gh).
-	@if [ -d test/integration ]; then $(BATS) $(BATS_FLAGS) -r test/integration; fi
+	@scripts/test test/integration $(BATS_FLAGS)
 
-test: $(BATS) ## All tests.
-	@$(BATS) $(BATS_FLAGS) -r test
+test: $(BATS) ## All tests, several at a time (JOBS=N sets how many; JOBS=1 is one by one).
+	@scripts/test test $(BATS_FLAGS)
 
-test-map: ## gofmt, vet, race tests, staticcheck and govulncheck in map/ (skipped without Go).
+test-map: ## gofmt, vet, race tests, coverage, staticcheck and govulncheck in map/ and cli/ (skipped without Go).
 	@scripts/go-checks
 
 check: lint test test-map ## Everything CI runs, locally.
 
 clean: ## Remove fetched dependencies and scratch output.
-	@rm -rf .deps .tmp
+	@rm -rf .deps .tmp .build .cover.*

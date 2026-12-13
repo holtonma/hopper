@@ -65,6 +65,7 @@ Q_PROJECT='query HopperProject($owner: String!, $number: Int!, $cursor: String) 
                 id number title url state
                 repository { nameWithOwner }
                 labels(first: 100) { totalCount nodes { name } }
+                blockedBy(first: 50) { nodes { id number state repository { nameWithOwner } } }
               }
               ... on PullRequest {
                 id number title url state
@@ -129,6 +130,15 @@ M_MOVE='mutation HopperMove($project: ID!, $item: ID!, $after: ID) {
   }
 }'
 
+# "Blocked by" links between issues (GitHub has none for pull requests; at most 50 per issue).
+M_BLOCK='mutation HopperBlock($issue: ID!, $blocker: ID!) {
+  addBlockedBy(input: {issueId: $issue, blockingIssueId: $blocker}) { issue { id } }
+}'
+
+M_UNBLOCK='mutation HopperUnblock($issue: ID!, $blocker: ID!) {
+  removeBlockedBy(input: {issueId: $issue, blockingIssueId: $blocker}) { issue { id } }
+}'
+
 # These two take a list of option objects, so they are sent whole with gql_json.
 M_CREATE_FIELD='mutation HopperCreateField($project: ID!, $name: String!, $type: ProjectV2CustomFieldType!, $options: [ProjectV2SingleSelectFieldOptionInput!]) {
   createProjectV2Field(input: {projectId: $project, name: $name, dataType: $type,
@@ -187,6 +197,9 @@ gh_add_item() { gql "$M_ADD" -f project="$1" -f content="$2" --jq '.data.addProj
 gh_set_option() { gql "$M_SET_OPTION" -f project="$1" -f item="$2" -f field="$3" -f option="$4" >/dev/null; }
 gh_set_number() { gql "$M_SET_NUMBER" -f project="$1" -f item="$2" -f field="$3" -F number="$4" >/dev/null; }
 gh_clear() { gql "$M_CLEAR" -f project="$1" -f item="$2" -f field="$3" >/dev/null; }
+
+gh_block() { gql "$M_BLOCK" -f issue="$1" -f blocker="$2" >/dev/null; }     # ISSUE-ID BLOCKER-ID
+gh_unblock() { gql "$M_UNBLOCK" -f issue="$1" -f blocker="$2" >/dev/null; } # ISSUE-ID BLOCKER-ID
 
 gh_move() { # PROJECT ITEM [AFTER]  (no AFTER: to the top)
   if [ -n "${3:-}" ]; then
@@ -351,6 +364,63 @@ Q_PULL_STATE='query HopperPullState($owner: String!, $name: String!, $number: In
 Q_BRANCH_HEAD='query HopperBranchHead($owner: String!, $name: String!, $ref: String!) {
   repository(owner: $owner, name: $name) { ref(qualifiedName: $ref) { target { oid } } }
 }'
+
+# What says how a commit's checks did, and which event ran them (merge-only trains).
+BRANCH_CONTEXTS='statusCheckRollup { contexts(first: 100) { totalCount pageInfo { hasNextPage endCursor } nodes {
+        __typename
+        ... on CheckRun { name conclusion status steps(first: 1) { totalCount }
+          checkSuite { app { slug } workflowRun { databaseId event workflow { databaseId } } } }
+        ... on StatusContext { context state }
+      } } }'
+
+Q_COMMIT_CHECKS='query HopperCommitChecks($owner: String!, $name: String!, $oid: GitObjectID!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    object(oid: $oid) { ... on Commit { oid '"${BRANCH_CONTEXTS/first: 100/first: 100, after: \$after}"' } }
+  }
+}'
+
+# Without the steps: 20 commits with them are often too much for GitHub (HTTP 502).
+Q_BRANCH_CHECKS='query HopperBranchChecks($owner: String!, $name: String!, $after: String) {
+  repository(owner: $owner, name: $name) { defaultBranchRef { target { ... on Commit {
+    history(first: 20, after: $after) {
+      pageInfo { hasNextPage endCursor }
+      nodes { oid parents(first: 1) { nodes { oid } } '"${BRANCH_CONTEXTS/ steps(first: 1) { totalCount \}/}"' }
+    }
+  } } } }
+}'
+
+# All the checks of a commit, as a JSON list of contexts. A failure when there is no such commit, or
+# when GitHub didn't give the whole list: a check that isn't in it could be the one that failed.
+gh_commit_checks() { # owner/repo SHA
+  local all="[]" page after="" next more
+  while :; do
+    more=()
+    [ -z "$after" ] || more=(-f after="$after")
+    page="$(gql "$Q_COMMIT_CHECKS" -f owner="${1%%/*}" -f name="${1#*/}" -f oid="$2" ${more[@]+"${more[@]}"} |
+      jq -ce '.data.repository.object | select(.oid) | if .statusCheckRollup == null
+        then {totalCount: 0, pageInfo: {hasNextPage: false}, nodes: []} else .statusCheckRollup.contexts end')" || return 1
+    all="$(printf '%s\n%s\n' "$all" "$page" | jq -cse '.[0] + .[1].nodes')" || return 1
+    case "$(jq -r .pageInfo.hasNextPage <<<"$page")" in
+      false) break ;;
+      true) ;;
+      *) return 1 ;;
+    esac
+    next="$(jq -r '.pageInfo.endCursor // empty' <<<"$page")"
+    [ -n "$next" ] && [ "$next" != "$after" ] || return 1
+    after="$next"
+  done
+  printf '%s\n%s\n' "$all" "$page" |
+    jq -cse 'select((.[1].totalCount | type) == "number" and (.[0] | length) >= .[1].totalCount) | .[0]'
+}
+
+# A page of the default branch's history, newest first, each commit with its first 100 checks; its
+# contexts.pageInfo says whether there are more (gh_commit_checks has them all).
+gh_branch_checks() { # owner/repo AFTER
+  local more=()
+  [ -z "$2" ] || more=(-f after="$2")
+  gql "$Q_BRANCH_CHECKS" -f owner="${1%%/*}" -f name="${1#*/}" ${more[@]+"${more[@]}"} |
+    jq -ce '.data.repository.defaultBranchRef.target.history | select(.nodes)'
+}
 
 # A PR's state, head, merge commit, body and the head commit's checks.
 gh_pull_state() { # owner/repo NUMBER

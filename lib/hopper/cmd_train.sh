@@ -20,8 +20,14 @@ JQ_CUT='
 # commands (cut at {sha}), then every guard.block.
 block_strings() { # SETTINGS-JSON
   jq -r "$JQ_CUT"'
-    [(.deploy.command | cut_words), ((.deploy.rollback // empty) | cut_words), (.guard.block // [])[]]
+    [((.deploy.command // empty) | cut_words), ((.deploy.rollback // empty) | cut_words), (.guard.block // [])[]]
     | map(select(. != "")) | .[]' <<<"$1"
+}
+
+# 0 when the repo has nowhere to deploy ("deploy": {"none": true}): its trains end once the merge's
+# checks on the default branch are green.
+merge_only() { # SETTINGS-JSON
+  jq -e '.deploy.none == true' >/dev/null 2>&1 <<<"$1"
 }
 
 trains_dir() { printf '%s/hopper/trains' "${XDG_STATE_HOME:-$HOME/.local/state}"; }
@@ -84,6 +90,16 @@ settings_errors_json() {
       if isint and . >= $lo and . <= $hi then [] else ["\($where) must be a whole number from \($lo) to \($hi)"] end;
     def check($cond; $msg): if $cond then [] else [$msg] end;
     def days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+    def plain: type == "string" and all(explode[]; . >= 32 and . != 127);
+    # What is wrong with a name in env.set, or nothing. Never shows the value.
+    def env_name_problem:
+      if (plain and test("^[A-Z_][A-Z0-9_]*$")) | not then "\(tojson) must be a name like ANDROID_HOME (A-Z, 0-9, _)"
+      elif . == "PATH" then "PATH can'"'"'t be set; use env.path_prepend"
+      elif test("(^|_)(KEY|TOKEN)$|SECRET|PASSWORD|PASSWD|CREDENTIAL")
+        then "\(.) looks like a secret, and this file is committed; keep it out"
+      elif test("^(HOPPER_|GH_|GIT_|XDG_|BASH|LD_|DYLD_)|^(HOME|ENV|SHELLOPTS|IFS|UID|EUID|PPID)$")
+        then "\(.) is reserved"
+      else empty end;
     # Placeholders in a command: only {sha}, with words before it.
     def placeholders($where):
       (if any(.[]; test("[{}]") and (gsub("\\{sha\\}"; "") | test("[{}]")))
@@ -94,7 +110,7 @@ settings_errors_json() {
     if type != "object" then ["the settings must be a JSON object"]
     else
       obj("settings"; ["version", "lanes", "trains", "windows", "tests", "ci", "deploy",
-        "post_deploy", "exclusions", "guard", "notify", "why"];
+        "post_deploy", "env", "exclusions", "guard", "notify", "why"];
         ["version", "lanes", "trains", "windows", "tests", "ci", "deploy", "exclusions"])
       + (if has("version") then check(.version == 1; "version must be 1") else [] end)
       + (if has("lanes") then (.lanes as $l
@@ -157,7 +173,13 @@ settings_errors_json() {
               + (if $c | has("timeout_minutes") then $c.timeout_minutes | int_in("ci.timeout_minutes"; 1; 240) else [] end)
             else [] end) else [] end)
       + (if has("deploy") then (.deploy as $d
-          | ($d | obj("deploy"; ["command", "verify", "on_merge", "rollback", "timeout_minutes"]; ["command", "verify"]))
+          | ["command", "verify", "on_merge", "rollback", "timeout_minutes"] as $real
+          | (($d | type) == "object" and $d.none == true) as $none
+          | ($d | obj("deploy"; $real + ["none"]; if $none then [] else ["command", "verify"] end))
+          + (if $none then [$real[] as $k | select($d | has($k))
+               | "deploy.none can'"'"'t be combined with deploy.\($k); remove deploy.\($k) (or deploy.none, when the repo has somewhere to deploy)"]
+             elif ($d | type) == "object" and ($d | has("none"))
+             then ["deploy.none must be true; leave it out for a repo that deploys"] else [] end)
           + if ($d | type) == "object" then
               (if $d | has("command") then
                 if $d.command | argv then $d.command | placeholders("deploy.command")
@@ -182,6 +204,18 @@ settings_errors_json() {
             else [] end) else [] end)
       + (if has("post_deploy") then check((.post_deploy | type) == "array" and all(.post_deploy[]; argv);
           "post_deploy must be a list of commands, each a list of words") else [] end)
+      + (if has("env") then (.env as $e
+          | ($e | obj("env"; ["path_prepend", "set"]; []))
+          + if ($e | type) == "object" then
+              (if $e | has("path_prepend") then check(($e.path_prepend | type) == "array"
+                  and all($e.path_prepend[]; plain and test("^(/|~/)") and (contains(":") | not));
+                  "env.path_prepend must be a list of folders, each starting with / or ~/, without a :") else [] end)
+              + (if $e | has("set") then
+                  if ($e.set | type) != "object" then ["env.set must be an object of names and values"]
+                  else [$e.set | to_entries[] | (.key | env_name_problem | "env.set: \(.)"),
+                    (select(.value | plain | not) | "env.set: the value of \(.key | tojson) must be one line of text")] end
+                else [] end)
+            else [] end) else [] end)
       + (if has("exclusions") then (.exclusions as $x
           | ($x | obj("exclusions"; ["paths", "labels", "markers", "migrations", "dependabot_major"]; []))
           + if ($x | type) == "object" then
@@ -440,6 +474,16 @@ cmd_train_switch() { # enable|disable|stop|start ARGS...
       d="$(repo_dir "$repo")"
       printf '%s\n' "$def" | publish "$d/enabled" || die "can't write $d/enabled"
       say "enabled $repo (default branch $def)"
+      # Where its trains will be built, so a wrong checkout is noticed now.
+      local co why
+      if co="$(find_checkout "$repo" 2>/dev/null)"; then
+        say "checkout: $co"
+        say "release folder: $co-train"
+        why="$(release_folder_problem "$(lower "$repo")" "$co")"
+        [ -z "$why" ] || printf 'hopper: %s\n' "$why" >&2
+      else
+        say "no local checkout found: clone $repo, or set checkout.$repo=<dir> in $(config_file), before its first train."
+      fi
       ;;
     disable)
       d="$(repo_dir "$repo")"
@@ -595,6 +639,80 @@ review_verdict() { # owner/repo N HEAD DEFAULT CHECKOUT
   printf '%s' "${first:-no rex-pair review found for $(review_id "$1" "$2")}"
 }
 
+# jq: the runs that say how a commit of the default branch did, from a list of rollup contexts:
+# not those of a pull request or a schedule, and for each check and workflow only the newest
+# workflow run (a new dispatch replaces an old cancelled run). Each is {name, state}:
+#   green; running; red: it ran, and failed;
+#   notrun: it says nothing about the code. GitHub reports a job that got no runner, or hit a
+#   spending limit, as a failure with no steps.
+JQ_BRANCH_CHECKS='
+  def branch_checks:
+    [.[]? | if .__typename == "CheckRun" then
+        {name, steps: (.steps.totalCount // 0), status: (.status // "COMPLETED"), result: (.conclusion // "PENDING"),
+         actions: (.checkSuite.app.slug == "github-actions"), event: (.checkSuite.workflowRun.event // ""),
+         workflow: (.checkSuite.workflowRun.workflow.databaseId // 0), run: (.checkSuite.workflowRun.databaseId // 0)}
+      else {name: .context, steps: 0, result: (.state // "PENDING"),
+         status: (if .state == "PENDING" or .state == "EXPECTED" then .state else "COMPLETED" end),
+         actions: false, event: "", workflow: -1, run: 0} end
+      | select(.event as $e | ["pull_request", "pull_request_target", "schedule"] | index($e) | not)]
+    | group_by([.name, .workflow])
+    | map((map(.run) | max) as $newest | .[] | select(.run == $newest)
+        | . as $c
+        | {name, result, status, state: (
+            if .status != "COMPLETED" or .result == "PENDING" or .result == "EXPECTED" then "running"
+            elif .result == "SUCCESS" then "green"
+            elif (["FAILURE", "TIMED_OUT", "ERROR"] | index($c.result)) and ((.actions and .steps == 0) | not) then "red"
+            else "notrun" end)});
+'
+
+# Would a merge-only train wait for nothing? Sets BRANCH_CHECKS_PROBLEM when a required check was
+# never seen on a push to the default branch, by its latest commits. It takes the whole history, or
+# 5 commits of the branch itself (not those of merged PRs), to say so; with less it is only a note.
+BRANCH_CHECKS_PROBLEM=""
+branch_checks_problem() { # owner/repo DEFAULT SETTINGS
+  local page nodes="[]" after="" out="" more=true missing pages=0 oid full
+  local unread="hopper: couldn't read the checks on $1's $2, so not checked whether its required checks run there."
+  BRANCH_CHECKS_PROBLEM=""
+  while [ "$more" = true ] && [ "$pages" -lt 3 ]; do
+    pages=$((pages + 1))
+    if ! page="$(gh_branch_checks "$1" "$after" 2>/dev/null)" ||
+      ! nodes="$(printf '%s\n%s\n' "$nodes" "$page" | jq -cse '.[0] + .[1].nodes' 2>/dev/null)"; then
+      printf '%s\n' "$unread" >&2
+      return 0
+    fi
+    while :; do
+      out="$(jq -c --argjson req "$(jq -c .ci.required <<<"$3")" "$JQ_BRANCH_CHECKS"'
+      (map({key: .oid, value: .}) | from_entries) as $by
+      | map(.statusCheckRollup.contexts.nodes // [] | branch_checks | .[]) as $runs
+      | {missing: ($req - [$runs[] | select(.result != "SKIPPED") | .name]),
+         running: any($runs[]; .state == "running"),
+         own: ([.[0].oid // empty | recurse($by[.].parents.nodes[0].oid // empty; $by[.] != null)] | length)}' <<<"$nodes")" ||
+        return 0
+      [ "$(jq '.missing | length' <<<"$out")" -gt 0 ] || return 0
+      # It may be among the checks that the page left out of a commit with more than 100.
+      oid="$(jq -r 'map(select(.statusCheckRollup != null and .statusCheckRollup.contexts.pageInfo.hasNextPage != false))
+      | .[0].oid // empty' <<<"$nodes")"
+      [ -n "$oid" ] || break
+      if ! full="$(gh_commit_checks "$1" "$oid" 2>/dev/null)" ||
+        ! nodes="$(printf '%s\n%s\n' "$nodes" "$full" | jq -cse --arg oid "$oid" '.[1] as $f | .[0]
+        | map(if .oid == $oid then .statusCheckRollup.contexts = {pageInfo: {hasNextPage: false}, nodes: $f} else . end)')"; then
+        printf '%s\n' "$unread" >&2
+        return 0
+      fi
+    done
+    more="$(jq -r .pageInfo.hasNextPage <<<"$page")"
+    after="$(jq -r .pageInfo.endCursor <<<"$page")"
+  done
+  # A check can still appear on a commit whose others are running.
+  [ "$(jq -r .running <<<"$out")" = false ] || return 0
+  missing="$(jq -r '.missing | join(", ")' <<<"$out")"
+  if [ "$more" != true ] || [ "$(jq -r .own <<<"$out")" -ge 5 ]; then
+    BRANCH_CHECKS_PROBLEM="CI: no run of $missing was found on pushes to $2, so a merge-only train would wait for nothing; run it on pushes to $2, or correct ci.required"
+  else
+    printf "hopper: no run of %s was found on the latest pushes to %s's %s; a merge-only train waits for it there.\n" "$missing" "$1" "$2" >&2
+  fi
+}
+
 cmd_train_check() {
   local repo="" json=false
   while [ $# -gt 0 ]; do
@@ -636,7 +754,7 @@ cmd_train_check() {
 # The departure gate for REPO, in the main shell. Sets:
 #   GATE_JSON      what train check --json prints
 #   GATE_CARS      every car with all its data (number, head_branch, files, item_number,
-#                  review, reasons, ready)
+#                  review, reasons, ready, and exclusions: the reasons that are exclusions)
 #   GATE_HARD      the problems other than the window, as a JSON list: stopped, not enabled,
 #                  settings missing or invalid
 #   GATE_DEF       the default branch;  GATE_CO  the main checkout ("" when there is none)
@@ -695,6 +813,10 @@ train_gate() { # owner/repo
     w="$(window_state "$SETTINGS_TEXT" "$(date +%s)")" || w="closed: couldn't work out the deploy window"
     window="$(window_json "$w")"
     [ "$w" = open ] || addp "window ${w}"
+    if merge_only "$SETTINGS_TEXT"; then
+      branch_checks_problem "$repo" "$def" "$SETTINGS_TEXT"
+      [ -z "$BRANCH_CHECKS_PROBLEM" ] || addp "$BRANCH_CHECKS_PROBLEM"
+    fi
   fi
 
   # The board: which PRs are cars.
@@ -729,6 +851,14 @@ train_gate() { # owner/repo
       | select($link != null)
       | (($pr.author.login // "") | test("^(app/)?dependabot(\\[bot\\])?$")) as $bot
       | ($pr | ctxs) as $cx
+      | (if $s == null then [] else
+           [($s.exclusions.labels // [])[] as $l | select([$pr.labels.nodes[]?.name] | index($l)) | "label \($l)"]
+           + [($s.exclusions.markers // [])[] as $mk
+              | select([$pr.body // "", $closes[].body] | any(ascii_downcase | contains($mk | ascii_downcase)))
+              | "marker \($mk)"]
+           + (if $bot and ($s.exclusions.dependabot_major != false) and major($pr.title)
+              then ["Dependabot major version bump (or a title hopper cannot read)"] else [] end)
+         end) as $excluded
       | {
           pr: "\($repo)#\($pr.number)", number: $pr.number, url: $pr.url, title: $pr.title,
           head: $pr.headRefOid, head_branch: $pr.headRefName,
@@ -754,18 +884,14 @@ train_gate() { # owner/repo
                      elif all($m[]; .result == "SUCCESS") then empty
                      else "CI: \($req) is \($m | map(.result | ascii_downcase) | unique | join("/"))" end]
                 | unique)
-                + ([($s.exclusions.labels // [])[] as $l | select([$pr.labels.nodes[]?.name] | index($l)) | "label \($l)"])
-                + ([($s.exclusions.markers // [])[] as $mk
-                    | select([$pr.body // "", $closes[].body] | any(ascii_downcase | contains($mk | ascii_downcase)))
-                    | "marker \($mk)"])
-                + (if $bot and ($s.exclusions.dependabot_major != false) and major($pr.title)
-                   then ["Dependabot major version bump (or a title hopper cannot read)"] else [] end)
+                + $excluded
               end)
-          )
+          ),
+          exclusions: $excluded
         }]' <<<"$prs")" || die "couldn't work out the cars."
 
   # Per-car checks that need files, git or other API calls.
-  local co="" fetch_env=() full="[]" car n head reasons extra path renamed exclude mig forbid diff why
+  local co="" fetch_env=() full="[]" car n head reasons extra excl path renamed exclude mig forbid diff why
   if co="$(find_checkout "$repo" 2>/dev/null)"; then
     no_prompt_env "$co"
     local heads
@@ -786,11 +912,16 @@ $(jq -r '(.exclusions.paths // [])[]' <<<"$settings")"
     forbid="$(jq -r '(.exclusions.migrations.forbid // [])[]' <<<"$settings")"
   fi
   adde() { extra="$(jq -c --arg p "$1" '. + [$p]' <<<"$extra")"; }
+  addx() { # a reason that is an exclusion: only the owner can merge the car
+    adde "$1"
+    excl="$(jq -c --arg p "$1" '. + [$p]' <<<"$excl")"
+  }
   while IFS= read -r car; do
     [ -n "$car" ] || continue
     n="$(jq -r .number <<<"$car")"
     head="$(jq -r .head <<<"$car")"
     extra="[]"
+    excl="[]"
     # Paths, with renames matched on the old name too.
     renamed=""
     if jq -e 'any(.files[]; .change == "RENAMED")' >/dev/null <<<"$car"; then
@@ -798,7 +929,7 @@ $(jq -r '(.exclusions.paths // [])[]' <<<"$settings")"
     fi
     while IFS= read -r path; do
       [ -n "$path" ] || continue
-      if path_matches "$path" "$exclude"; then adde "touches $path"; fi
+      if path_matches "$path" "$exclude"; then addx "touches $path"; fi
     done < <(
       jq -r '.files[].path' <<<"$car"
       printf '%s\n' "$renamed"
@@ -810,18 +941,18 @@ $(jq -r '(.exclusions.paths // [])[]' <<<"$settings")"
         [ -n "$path" ] || continue
         path_matches "$path" "$mig" || continue
         if [ "$ch" != ADDED ]; then
-          adde "changes an existing migration $path"
+          addx "changes an existing migration $path"
         else
           mfiles="$mfiles$path"$'\n'
         fi
       done < <(jq -r '.files[] | "\(.path)\t\(.change)"' <<<"$car")
       while IFS= read -r path; do
-        [ -n "$path" ] && path_matches "$path" "$mig" && adde "migration $path was renamed"
+        [ -n "$path" ] && path_matches "$path" "$mig" && addx "migration $path was renamed"
       done <<<"$renamed"
       if [ -n "$mfiles" ] && [ -n "$forbid" ]; then
         if diff="$(gh_pr_diff "$repo" "$n")"; then
           why="$(migration_problems "$diff" "$mfiles" "$forbid")"
-          while IFS= read -r path; do [ -z "$path" ] || adde "$path"; done <<<"$why"
+          while IFS= read -r path; do [ -z "$path" ] || addx "$path"; done <<<"$why"
         else
           adde "couldn't read the diff to check migrations"
         fi
@@ -839,7 +970,8 @@ $(jq -r '(.exclusions.paths // [])[]' <<<"$settings")"
     fi
     reasons="$(jq -c --argjson e "$extra" '.reasons + $e' <<<"$car")"
     full="$(jq -c --argjson c "$car" --argjson r "$reasons" --argjson rv "$review" \
-      '. + [$c | del(.bodies) | . + {review: $rv, reasons: $r, ready: ($r | length == 0)}]' <<<"$full")"
+      --argjson x "$excl" \
+      '. + [$c | del(.bodies) | . + {review: $rv, reasons: $r, exclusions: (.exclusions + $x), ready: ($r | length == 0)}]' <<<"$full")"
   done < <(jq -c '.[]' <<<"$base_cars")
 
   GATE_JSON="$(jq -n --arg repo "$repo" --arg def "$def" --argjson problems "$problems" \
@@ -847,7 +979,7 @@ $(jq -r '(.exclusions.paths // [])[]' <<<"$settings")"
     {repo: $repo, default_branch: $def, ok: ($problems | length == 0), problems: $problems,
      settings_errors: ($errs | split("\n") | map(select(. != ""))), stopped: $stopped,
      window: $window,
-     cars: [$cars[] | del(.files, .head_branch, .item_number, .number)],
+     cars: [$cars[] | del(.files, .head_branch, .item_number, .number, .exclusions)],
      ready: ($cars | map(select(.ready)) | length)}')"
   GATE_CARS="$full"
   GATE_HARD="$(jq -c '[.[] | select(startswith("window ") | not)]' <<<"$problems")"
