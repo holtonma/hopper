@@ -1,0 +1,61 @@
+package proc
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+)
+
+const long = time.Minute
+
+func TestRun(t *testing.T) {
+	var stderr strings.Builder
+	// The arguments reach the program as they are: no shell of ours reads them.
+	out, err := Run(t.Context(), Cmd{
+		Name: "sh", Args: []string{"-c", `cat; printf '%s|' "$@"; echo problem >&2`, "_", "a b", "$HOME", "`id`"},
+		Stdin: strings.NewReader("in:"), Stderr: &stderr, Timeout: long,
+	})
+	if err != nil || string(out) != "in:a b|$HOME|`id`|" || stderr.String() != "problem\n" {
+		t.Errorf("got %q, %v and %q on stderr", out, err, &stderr)
+	}
+}
+
+func TestAFailureKeepsTheOutput(t *testing.T) {
+	out, err := Run(t.Context(), Cmd{Name: "sh", Args: []string{"-c", "echo half; exit 3"}, Timeout: long})
+	if err == nil || string(out) != "half\n" || errors.Is(err, ErrTimeout) {
+		t.Errorf("got %q, %v", out, err)
+	}
+	if _, err := Run(t.Context(), Cmd{Name: "hopper-no-such-program", Timeout: long}); err == nil {
+		t.Error("a program that isn't there must be an error")
+	}
+}
+
+func TestATimeLimitIsNeeded(t *testing.T) {
+	if _, err := Run(t.Context(), Cmd{Name: "true"}); err == nil || !strings.Contains(err.Error(), "no time limit") {
+		t.Errorf("without a limit: %v", err)
+	}
+}
+
+func TestStopsAtTheLimit(t *testing.T) {
+	// The child keeps stdout open, which must not keep us waiting for it.
+	out, err := Run(t.Context(), Cmd{Name: "sh", Args: []string{"-c", "echo start; sleep 60 & wait"}, Timeout: 500 * time.Millisecond})
+	if !errors.Is(err, ErrTimeout) || !strings.Contains(err.Error(), "sh didn't finish in 500ms") || string(out) != "start\n" {
+		t.Errorf("got %q, %v", out, err)
+	}
+}
+
+func TestStopsWithItsContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := Run(ctx, Cmd{Name: "sleep", Args: []string{"60"}, Timeout: long}); !errors.Is(err, context.Canceled) {
+		t.Errorf("got %v", err)
+	}
+}
+
+func TestFind(t *testing.T) {
+	if !Find("sh") || Find("hopper-no-such-program") {
+		t.Error("sh is on PATH, and the other is not")
+	}
+}

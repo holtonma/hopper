@@ -1,0 +1,217 @@
+package settings
+
+import (
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/holtonma/hopper/cli/internal/jsontext"
+)
+
+func value(t *testing.T, text string) any {
+	t.Helper()
+	v, err := jsontext.NewDecoder([]byte(text)).Next()
+	if err != nil {
+		t.Fatalf("%s: %v", text, err)
+	}
+	return v
+}
+
+// example is the valid settings of the tests, with edits: a path such as windows.open and the JSON
+// to put there.
+func example(t *testing.T, edits ...string) string {
+	t.Helper()
+	text, err := os.ReadFile("../../../test/fixtures/train/conductor.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := value(t, string(text)).(*jsontext.Object)
+	for edit := range slices.Chunk(edits, 2) {
+		path := strings.Split(edit[0], ".")
+		at := doc
+		for _, key := range path[:len(path)-1] {
+			at = at.Get(key).(*jsontext.Object)
+		}
+		at.Set(path[len(path)-1], value(t, edit[1]))
+	}
+	return jsontext.Compact(doc)
+}
+
+func TestValid(t *testing.T) {
+	for _, edits := range [][]string{
+		nil,
+		{"version", "1.0", "lanes.count", "2e1", "lanes.reviewer", `"codex\n"`, "lanes.fallback", "[]"},
+		{"trains.every_hours", "0.25", "trains.review", "false", "trains.bump_after_failed", "5"},
+		{"trains.every_hours", "1e999"},
+		{"deploy", `{"none": true}`},
+		{
+			"deploy.command", `["gh", "-f", "sha={sha}"]`, "deploy.rollback", `["x", "{sha}{sha}"]`,
+			"deploy.on_merge", `"a.yaml"`, "deploy.timeout_minutes", "180", "deploy.verify.grace_minutes", "1",
+		},
+		{"env", `{"path_prepend": ["~/bin", "/opt/x y"], "set": {"ANDROID_HOME": "~/sdk", "_A1": "", "KEY_FILE": "a=b"}}`},
+		{"exclusions", "{}", "guard", "{}", "notify", "{}", "post_deploy", "[]", "env", "{}", "windows.blackouts", "[]"},
+	} {
+		if s, problems := Parse(example(t, edits...)); s == nil || problems != nil {
+			t.Errorf("%q: %q", edits, problems)
+		}
+	}
+	if s, problems := Parse("\xef\xbb\xbf" + example(t) + "\n\n"); s == nil {
+		t.Errorf("with a byte order mark: %q", problems)
+	}
+}
+
+// Every rule, with all it says. scripts/same-output compared far more inputs with the shell version.
+func TestProblems(t *testing.T) {
+	const command = `deploy.command must be a list of words like ["bin/deploy"]`
+	tests := []struct {
+		path, value string
+		want        []string
+	}{
+		{"version", "2", []string{"version must be 1"}},
+		{"version", `"1"`, []string{"version must be 1"}},
+		{"b", "1", []string{`settings: unknown key "b"`}},
+		{"lanes", "{\"z\": 1, \"a\": 1}", []string{
+			`lanes: unknown key "a"`, `lanes: unknown key "z"`, `lanes: missing "count"`, `lanes: missing "reviewer"`,
+		}},
+		{"lanes", "[]", []string{"lanes must be an object"}},
+		{"lanes.count", "2.5", []string{"lanes.count must be a whole number from 1 to 20"}},
+		{"lanes.count", "21", []string{"lanes.count must be a whole number from 1 to 20"}},
+		{"lanes.reviewer", `"Codex!"`, []string{"lanes.reviewer must be a reviewer name (a-z, 0-9, -)"}},
+		{"lanes.reviewer", `"codex\nagy"`, []string{"lanes.reviewer must be a reviewer name (a-z, 0-9, -)"}},
+		{"lanes.fallback", `["agy", 1]`, []string{"lanes.fallback must be a list of reviewer names"}},
+		{"trains", `{"cars_per_train": 0, "per_day": 51, "every_hours": 0, "review": 1, "bump_after_failed": 6}`, []string{
+			"trains.cars_per_train must be a whole number from 1 to 20", "trains.review must be true or false",
+			"trains.bump_after_failed must be a whole number from 1 to 5", "trains.per_day must be a whole number from 1 to 50",
+			"trains.every_hours must be a number above 0",
+		}},
+		{"windows.timezone", `""`, []string{"windows.timezone must be a time zone name"}},
+		{"windows.timezone", `"Mars/Olympus"`, []string{"windows.timezone is not a time zone this machine knows: Mars/Olympus"}},
+		{"windows.open", "[]", []string{"windows.open must be a non-empty list"}},
+		{"windows.open", `[5, {"days": [["mon"]], "from": "20:00", "to": "08:00"}, {"days": ["mon"], "from": "8", "to": "09:00"}]`, []string{
+			"windows.open[0] must be an object",
+			"windows.open[1].days must be a non-empty list of mon, tue, wed, thu, fri, sat, sun",
+			"windows.open[1]: from must be before to (split an overnight window in two)",
+			"windows.open[2]: from and to must be HH:MM",
+		}},
+		{"windows.open", `[{}]`, []string{
+			`windows.open[0]: missing "days"`, `windows.open[0]: missing "from"`, `windows.open[0]: missing "to"`,
+		}},
+		{"windows.blackouts", "{}", []string{"windows.blackouts must be a list"}},
+		{"windows.blackouts", `[{"from": "April 8", "to": "May"}, {"from": "2027-04-08T07:00", "to": "2027-04-08T07:00"}, {"to": 1}]`, []string{
+			"windows.blackouts[0]: from and to must be YYYY-MM-DDTHH:MM", "windows.blackouts[1]: from must be before to",
+			`windows.blackouts[2]: missing "from"`,
+		}},
+		{"tests", `[["make", ""]]`, []string{`tests must be a non-empty list of commands, each a list of words like ["make", "check"]`}},
+		{"ci", `{"required": [], "timeout_minutes": 241}`, []string{
+			"ci.required must be a non-empty list of check names", "ci.timeout_minutes must be a whole number from 1 to 240",
+		}},
+		{"deploy", `{"none": true, "timeout_minutes": 5}`, []string{
+			"deploy.none can't be combined with deploy.timeout_minutes; remove deploy.timeout_minutes (or deploy.none, when the repo has somewhere to deploy)",
+		}},
+		{"deploy", `{"none": 1}`, []string{
+			`deploy: missing "command"`, `deploy: missing "verify"`, "deploy.none must be true; leave it out for a repo that deploys",
+		}},
+		{"deploy.command", `"bin/deploy"`, []string{command}},
+		{"deploy.command", "[]", []string{command}},
+		{"deploy.command", `["-f", "{sha}"]`, []string{"deploy.command needs words before its {sha}"}},
+		{"deploy.command", `["x", "{ref}"]`, []string{"deploy.command: the only placeholder is {sha}"}},
+		{"deploy.rollback", `[""]`, []string{"deploy.rollback must be a list of words, with {sha} for the commit to go back to"}},
+		{"deploy.on_merge", `"../x.sh"`, []string{"deploy.on_merge must be a workflow file name like deploy.yml"}},
+		{"deploy.verify", `{"version_url": "http://x", "health_url": "https://a\u00a0b", "pages": [1], "grace_minutes": 0}`, []string{
+			"deploy.verify.version_url must be an https:// URL", "deploy.verify.health_url must be an https:// URL",
+			"deploy.verify.pages must be a list of https:// URLs", "deploy.verify.grace_minutes must be a whole number from 1 to 180",
+		}},
+		{"post_deploy", `[["git", ""]]`, []string{"post_deploy must be a list of commands, each a list of words"}},
+		{"env", `{"path_prepend": ["bin"], "set": []}`, []string{
+			"env.path_prepend must be a list of folders, each starting with / or ~/, without a :", "env.set must be an object of names and values",
+		}},
+		{"env", `{"set": {"lower": "hunter2", "A\n": "x", "PATH": "x", "DEPLOY_TOKEN": "hunter2", "GH_HOST": "x", "B": "hunter2\n"}}`, []string{
+			`env.set: "lower" must be a name like ANDROID_HOME (A-Z, 0-9, _)`, `env.set: "A\n" must be a name like ANDROID_HOME (A-Z, 0-9, _)`,
+			"env.set: PATH can't be set; use env.path_prepend",
+			"env.set: DEPLOY_TOKEN looks like a secret, and this file is committed; keep it out",
+			"env.set: GH_HOST is reserved", `env.set: the value of "B" must be one line of text`,
+		}},
+		{"exclusions", `{"paths": "x", "labels": [1], "markers": [""], "dependabot_major": 1, "migrations": {"paths": 1, "forbid": 1}}`, []string{
+			"exclusions.paths must be a list of path patterns", "exclusions.labels must be a list of label names",
+			"exclusions.markers must be a list of words", "exclusions.dependabot_major must be true or false",
+			"exclusions.migrations.paths must be a list of path patterns", "exclusions.migrations.forbid must be a list of words",
+		}},
+		{"guard.block", `[""]`, []string{"guard.block must be a list of command texts"}},
+		{"notify", `{"push": "yes", "x": 1}`, []string{`notify: unknown key "x"`, "notify.push must be true or false"}},
+	}
+	for _, tt := range tests {
+		s, problems := Parse(example(t, tt.path, tt.value))
+		if s != nil || !slices.Equal(problems, tt.want) {
+			t.Errorf("%s = %s:\n%q, want\n%q", tt.path, tt.value, problems, tt.want)
+		}
+	}
+}
+
+func TestNotSettings(t *testing.T) {
+	for text, want := range map[string]string{
+		"": "the settings are not valid JSON", "{nope": "the settings are not valid JSON", "null": "the settings are not valid JSON",
+		"false": "the settings are not valid JSON", "{} {}": "the settings are not valid JSON", "{} x": "the settings are not valid JSON",
+		"[1]": "the settings must be a JSON object", "true": "the settings must be a JSON object",
+	} {
+		if s, problems := Parse(text); s != nil || !slices.Equal(problems, []string{want}) {
+			t.Errorf("%q: %q", text, problems)
+		}
+	}
+	if _, problems := Parse("{}"); len(problems) != 8 {
+		t.Errorf("nothing at all: %q", problems)
+	}
+	if _, problems := Parse(example(t, "windows", "5")); !slices.Equal(problems, []string{"windows must be an object"}) {
+		t.Errorf("windows of another type: %q", problems)
+	}
+}
+
+func parsed(t *testing.T, edits ...string) *Settings {
+	t.Helper()
+	s, problems := Parse(example(t, edits...))
+	if s == nil {
+		t.Fatalf("%q: %q", edits, problems)
+	}
+	return s
+}
+
+func TestLanes(t *testing.T) {
+	if l := parsed(t).Lanes(); l.Count != "5" || l.Reviewer != "codex" || !slices.Equal(l.Fallback, []string{"agy"}) {
+		t.Errorf("got %+v", l)
+	}
+	if s := parsed(t, "why", "[1.50]"); jsontext.Compact(s.JSON().Get("why")) != "[1.50]" {
+		t.Error("the settings stay as they were written")
+	}
+}
+
+func TestWindow(t *testing.T) {
+	const wholeWednesday = `[{"days": ["wed"], "from": "00:00", "to": "24:00"}]`
+	const sundayNight = `[{"days": ["sun"], "from": "01:30", "to": "03:00"}]`
+	tests := []struct {
+		at    int64
+		edits []string
+		want  string
+	}{
+		{1799247600, nil, "open"},
+		{1799240399, nil, "closed: outside the deploy windows (wed 07:59 America/New_York)"},
+		{1799240400, nil, "open"},
+		{1799283600, nil, "closed: outside the deploy windows (wed 20:00 America/New_York)"},
+		{1799506800, nil, "closed: outside the deploy windows (sat 10:00 America/New_York)"},
+		{1807279200, nil, "closed: blackout (Masters) until 2027-04-11T20:00 America/New_York"},
+		{1807488000, nil, "closed: outside the deploy windows (sun 20:00 America/New_York)"},
+		{1799297999, []string{"windows.open", wholeWednesday}, "open"},
+		// 01:59 EST is followed by 03:00 EDT.
+		{1805007599, []string{"windows.open", sundayNight}, "open"},
+		{1805007600, []string{"windows.open", sundayNight}, "closed: outside the deploy windows (sun 03:00 America/New_York)"},
+		{1799247600, []string{"windows.blackouts", `[{"from": "2027-01-06T10:00", "to": "2027-01-06T10:01"}]`}, "closed: blackout until 2027-01-06T10:01 America/New_York"},
+		{1799247600, []string{"windows.blackouts", `[{"from": "2027-01-06T10:00", "to": "2027-01-06T10:01", "why": false}]`}, "closed: blackout until 2027-01-06T10:01 America/New_York"},
+		{1799247600, []string{"windows.blackouts", `[{"from": "2027-01-06T10:00", "to": "2027-01-06T10:01", "why": [1]}]`}, "closed: blackout ([1]) until 2027-01-06T10:01 America/New_York"},
+		{1799247660, []string{"windows.blackouts", `[{"from": "2027-01-06T10:00", "to": "2027-01-06T10:01"}]`}, "open"},
+	}
+	for _, tt := range tests {
+		if got := parsed(t, tt.edits...).Window(time.Unix(tt.at, 0)).String(); got != tt.want {
+			t.Errorf("at %d with %q: %s, want %s", tt.at, tt.edits, got, tt.want)
+		}
+	}
+}

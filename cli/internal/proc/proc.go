@@ -1,0 +1,61 @@
+// Package proc starts other programs. It is the only package that may: always with an argument
+// list, never a shell's text, and always with a time limit.
+package proc
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os/exec"
+	"time"
+)
+
+// Cmd is a program to run.
+type Cmd struct {
+	Name string
+	Args []string
+	// Stdin is what the program reads; nothing when nil.
+	Stdin io.Reader
+	// Stderr gets what the program says on stderr; nobody does when nil.
+	Stderr io.Writer
+	// Timeout is how long it may take. It must be set.
+	Timeout time.Duration
+}
+
+// ErrTimeout says that a program was stopped because it took too long.
+var ErrTimeout = errors.New("the program took too long")
+
+// grace is how long a program's own children may keep its output open after it ended.
+const grace = 2 * time.Second
+
+// Find says whether a program is on PATH.
+func Find(name string) bool {
+	_, err := exec.LookPath(name)
+	return err == nil
+}
+
+// Run runs a program to its end and returns what it wrote to stdout, also when it fails.
+func Run(ctx context.Context, c Cmd) ([]byte, error) {
+	if c.Timeout <= 0 {
+		return nil, fmt.Errorf("%s was given no time limit", c.Name)
+	}
+	ctx, cancel := context.WithTimeoutCause(ctx, c.Timeout, ErrTimeout)
+	defer cancel()
+	var stdout bytes.Buffer
+	cmd := exec.CommandContext(ctx, c.Name, c.Args...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = c.Stdin, &stdout, c.Stderr
+	cmd.WaitDelay = grace
+	err := cmd.Run()
+	if err != nil && ctx.Err() != nil {
+		if cause := context.Cause(ctx); !errors.Is(cause, ErrTimeout) {
+			return stdout.Bytes(), cause
+		}
+		return stdout.Bytes(), fmt.Errorf("%s didn't finish in %s: %w", c.Name, c.Timeout, ErrTimeout)
+	}
+	if err != nil {
+		return stdout.Bytes(), fmt.Errorf("%s: %w", c.Name, err)
+	}
+	return stdout.Bytes(), nil
+}

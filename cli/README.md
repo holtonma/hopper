@@ -16,7 +16,14 @@ over to it.
 | `internal/clock` | the time and waiting, replaceable in tests |
 | `internal/lock` | the lock between processes, the same as `lock_take` in `lib/hopper/common.sh` |
 | `internal/jsontext` | reading and printing JSON exactly as jq does |
+| `internal/proc` | starting other programs: the only package that may, with an argument list and a time limit |
+| `internal/gh` | every call to GitHub: the only package that runs `gh` |
+| `internal/refs` | `12`, `#12` and `owner/repo#12` |
+| `internal/config` | reading `~/.config/hopper/config` |
+| `internal/board` | the project: its fields, its items and their order |
+| `internal/settings` | a repo's `.hopper/conductor.json`: the rules for it, and the deploy window |
 | `internal/events` | the events log: `hopper events`, and `Append` for everything that writes to it |
+| `internal/train` | `hopper train validate`, `window` and `settings` |
 
 There are three layers, and a package imports only from the ones below its own: `command`, then one
 package per command group (such as `events`), then the shared ones. Command groups don't import each other, except
@@ -25,12 +32,21 @@ What the next steps are expected to add, each in its own package:
 
 | Step | Packages |
 |---|---|
-| #93 | `internal/gh` (the only one that starts `gh`), `internal/board` (the project's items), `internal/settings` |
 | #94 | `internal/guard` |
 | #95, #96 | `internal/queue`: the reading, then the writing commands |
 | #97 | `internal/lane` |
 | #98 | `internal/wake` |
-| #99, #100 | `internal/train` |
+| #99, #100 | the rest of `internal/train` |
+
+## Reading GitHub
+
+- Add a call to `internal/gh` in a file for your step (`gh/lanes.go`), as a method of `Client`. Send the
+  same arguments as `lib/hopper/gh.sh` did: the tests compare them.
+- Values are arguments of their own (`-f name=value`), never part of a query.
+- `board.Load` reads the whole project from GitHub each time and keeps nothing. Load it once per
+  command, pass it on, and load it again after a write that the next step depends on.
+- A list that GitHub didn't give whole is an error, never a shorter list: check the count or the next
+  page's cursor, as `RunsSince` and `board.Load` do, and test it with a page that is cut off.
 
 ## Moving a command
 
@@ -44,15 +60,20 @@ What the next steps are expected to add, each in its own package:
    request.
 5. The bats tests that run the command from outside must pass unchanged.
 
+A moved subcommand is named with its command, as `train validate` is.
+
 Shell code that still needs a moved part gets a command of its own in the table that `go_command`
-doesn't name, like `events-append`.
+doesn't name, like `events-append` and `train-settings-errors`. Not for `train status`, the status line
+and the map: they must never wait for a build, so the shell's `window_state` stays until #99 and #100
+have moved what uses it, and `test/unit/train_window.bats` compares it with the Go one.
 
 ## Rules
 
 - The command line, JSON, exit codes, the events log, state files and locks don't change.
 - The events log is never the basis for a decision. `rules_test.go` fails when a package other than
   `internal/events` names it, or when that package offers others a way to read it.
-- Nothing here starts a process yet. The first package that needs to is the only one that may.
+- Only `internal/proc` starts a process. Others give it the program's name, written out, and only
+  `internal/gh` runs `gh`. `rules_test.go` checks both.
 - Code that waits takes a context and a `clock.Clock`.
 - Tests run at least 90% of each package's statements; `make test-map` checks that and the rest
   (see [map/README.md](../map/README.md#checks)).

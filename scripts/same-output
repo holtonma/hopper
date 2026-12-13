@@ -8,7 +8,7 @@
 # The old version is the commit where this branch left origin/main, unless --old names another;
 # the new one is this checkout. CASES are files such as test/same-output/events.sh (default: all).
 #
-# A case file says COMMAND=<the command it is about>, and has functions called case_*. Each runs
+# A case file says COMMAND=<the command it is about, such as events or "train window">, and has functions called case_*. Each runs
 # once with the old version and once with the new one, in the same empty folders, with the boards
 # and the mock gh of test/helpers.bash. In a case:
 #
@@ -108,7 +108,7 @@ done
 moved() { # COMMAND
   [ -f "$old/lib/hopper/go.sh" ] || return 1
   # shellcheck disable=SC2016 # for the inner shell to expand
-  /bin/bash -c '. "$1" && go_command "$2"' _ "$old/lib/hopper/go.sh" "$1"
+  /bin/bash -c '. "$1" && read -ra words <<<"$2" && go_command "${words[@]}"' _ "$old/lib/hopper/go.sh" "$1"
 }
 
 # ---- Running and comparing ---------------------------------------------------------------
