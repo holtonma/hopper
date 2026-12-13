@@ -1,6 +1,7 @@
 package door
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -118,7 +119,8 @@ func TestLinkAndCookie(t *testing.T) {
 }
 
 func TestLinks(t *testing.T) {
-	d, err := Open(tokenFile(t, token, 0o600))
+	file := tokenFile(t, token, 0o600)
+	d, err := Open(file)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,5 +132,25 @@ func TestLinks(t *testing.T) {
 	unnamed, err := d.Links(t.Context(), "", 7811)
 	if err != nil || len(unnamed) != 1 || !strings.HasSuffix(unnamed[0], ":7811/?t="+token) {
 		t.Errorf("links without a name = %q, %v", unnamed, err)
+	}
+	// A cancelled context finds no address, as on a machine without a network.
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	alone, err := d.Links(cancelled, "", 7811)
+	if err != nil || len(alone) != 1 || alone[0] != "http://localhost:7811/?t="+token {
+		t.Errorf("links without a name or a network = %q, %v", alone, err)
+	}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if links, err := d.Links(t.Context(), "den.local", 7811); err == nil || links != nil {
+		t.Errorf("links without a token file = %q, %v", links, err)
+	}
+}
+
+// It asks for the route to this machine itself, which needs no network.
+func TestLocalAddress(t *testing.T) {
+	if got := localAddress(t.Context(), "127.0.0.1:9"); got != "127.0.0.1" {
+		t.Errorf("address = %q, want 127.0.0.1", got)
 	}
 }

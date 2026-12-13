@@ -23,6 +23,9 @@ import (
 	"time"
 )
 
+// elsewhere is an address reserved for documentation, outside every local network.
+const elsewhere = "192.0.2.1:9"
+
 const (
 	cookieName  = "hopper_map"
 	cookieLabel = "hopper map cookie v1"
@@ -126,7 +129,7 @@ func (d *Door) Links(ctx context.Context, name string, port int) ([]string, erro
 	if name != "" {
 		hosts = append(hosts, name)
 	}
-	if address := localAddress(ctx); address != "" {
+	if address := localAddress(ctx, elsewhere); address != "" {
 		hosts = append(hosts, address)
 	}
 	if len(hosts) == 0 {
@@ -143,11 +146,10 @@ func (d *Door) Links(ctx context.Context, name string, port int) ([]string, erro
 	return links, nil
 }
 
-// localAddress is this machine's address on the network its traffic leaves by, or "" when it is
-// on none. "Connecting" UDP only picks a route: nothing is sent to the address, which is one
-// reserved for documentation.
-func localAddress(ctx context.Context) string {
-	conn, err := (&net.Dialer{}).DialContext(ctx, "udp4", "192.0.2.1:9")
+// localAddress is this machine's address on the network that its traffic to an address leaves by,
+// or "" when there is none. "Connecting" UDP only picks a route: nothing is sent.
+func localAddress(ctx context.Context, to string) string {
+	conn, err := (&net.Dialer{}).DialContext(ctx, "udp4", to)
 	if err != nil {
 		return ""
 	}
