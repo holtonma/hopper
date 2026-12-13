@@ -393,6 +393,37 @@ $REAL"
   assert_equal "$(paused_at)" '2026-12-30 09:00'
 }
 
+@test "run: two dated banners taking turns get one continue each" {
+  local a="You've hit your Fable limit · resets Dec 10 at 3pm" b="You've hit your weekly limit · resets Dec 11 at 9am" text t=0
+  register
+  for text in "$a" "$b" "$a" "$b"; do
+    screen block:lane-1 "$text"
+    wake_twice $((T1400 + t))
+    wake_at $((T1400 + t + 300))
+    t=$((t + 900))
+  done
+  assert_equal "$(sends)" 2
+}
+
+@test "run: after a continue, an unknown limit is said and the banner just handled isn't" {
+  register
+  screen block:lane-1 "$REAL"
+  wake_twice "$T1400"
+  wake_at $((T1400 + 3720))
+  screen block:lane-1 "$REAL
+❯ continue
+⏺ On it."
+  wake_at $((T1400 + 4020))
+  assert_output ''
+  screen block:lane-1 "$REAL"
+  wake_twice $((T1400 + 4800))
+  wake_at $((T1400 + 4800 + 86400))
+  assert_equal "$(sends)" 2
+  screen block:lane-1 "You've hit your Fable limit · resets in 4 hours"
+  wake_at $((T1400 + 4800 + 86700))
+  assert_output --partial "left alone: You've hit your Fable limit · resets in 4 hours"
+}
+
 # A pause as hopper wrote it before it kept the banner's text.
 old_pause() { # RESET GUESSED SENT
   jq -n --argjson r "$1" --argjson g "$2" --argjson s "$3" --argjson t "$T1400" '

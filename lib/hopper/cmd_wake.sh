@@ -319,8 +319,12 @@ cmd_wake_run() {
       near="$(jq -r .near <<<"$scr")"
       sum=""
       [ -z "$near" ] || sum="$(wake_sum "$near")"
-      if [ -n "$sum" ] && [ "$sum" != "$(jq -r '.near // empty' <<<"$st")" ] && [ "$sent" != true ]; then
-        say "$block ($role): limit words on screen, but not a limit banner over an empty, idle prompt; left alone: $(event_text "$near")"
+      if [ -n "$sum" ] && [ "$sum" != "$(jq -r '.near // empty' <<<"$st")" ]; then
+        # Not the banner that "continue" was just sent for, still in view above it.
+        old="$(jq -r 'if .paused.sent then .paused.line // "" else "" end' <<<"$st")"
+        if [ -z "$old" ] || [ "${near%"$old"}" = "$near" ]; then
+          say "$block ($role): limit words on screen, but not a limit banner over an empty, idle prompt; left alone: $(event_text "$near")"
+        fi
       fi
       old="$st"
       st="$(jq -c --arg n "$sum" '.paused = null | del(.screen, .screen_at, .near)
@@ -338,7 +342,7 @@ cmd_wake_run() {
     dated=false
     ! wake_dated "$line" || dated=true
     # A date never means another day, so one "continue" is all it gets.
-    if [ "$dated" = true ] && [ "$line" = "$(jq -r '.sent_dated // empty' <<<"$st")" ]; then continue; fi
+    if [ "$dated" = true ] && jq -e --arg l "$line" '.sent_dated // [] | index([$l])' >/dev/null <<<"$st"; then continue; fi
     # A pause belongs to its banner: another text is a new limit, sent or not.
     paused="$(jq -c '.paused' <<<"$st")"
     old="$(jq -r '.paused.line // empty' <<<"$st")"
@@ -390,7 +394,7 @@ cmd_wake_run() {
       printf "hopper: typed continue in %s but couldn't press Enter; press it there.\n" "$block" >&2
     else
       jq --argjson t "$now_s" --arg l "$line" --argjson d "$dated" '.paused.sent = true | .paused.sent_at = $t
-        | del(.screen, .screen_at) | if $d then .sent_dated = $l else . end' <<<"$st" | publish "$f"
+        | del(.screen, .screen_at) | if $d then .sent_dated = ((.sent_dated // []) + [$l])[-50:] else . end' <<<"$st" | publish "$f"
       events_append resumed "$repo" "" "$role $block resumed after its usage limit"
       say "$block ($role): sent continue"
     fi
