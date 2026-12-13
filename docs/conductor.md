@@ -761,7 +761,10 @@ These are the contract with rex-pair lanes (holtonma/rex-pair#42):
 Train state lives in the trains folder (`runs/<id>/state.json`, `train.log`, `report.md`),
 so sessions read it through these commands. The events log is
 `${XDG_STATE_HOME:-~/.local/state}/hopper/events.jsonl`: anyone may append to it, so it
-only ever causes a notification.
+only ever causes a notification. `hopper events`, and the part of other commands that writes to the
+log, are a Go program that hopper builds on first use and after an update, which takes some seconds.
+Without Go, `hopper events` says what to install, and other commands do their work and say on stderr
+that the event wasn't recorded, so nobody is notified.
 
 ### Example: a repo that deploys on merge
 

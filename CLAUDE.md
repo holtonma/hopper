@@ -1,6 +1,6 @@
 # hopper: guidelines for working in this repo
 
-Hopper is a CLI (`bin/hopper`, bash + gh + jq) and a Claude Code skill (`skill/hopper`)
+Hopper is a CLI (`bin/hopper`, bash + gh + jq, moving to Go one command at a time) and a Claude Code skill (`skill/hopper`)
 that keep a queue of GitHub issues on one GitHub Project. This repo is **public**: every
 pushed commit is published.
 
@@ -20,7 +20,11 @@ pushed commit is published.
   questions about it with jq (`pj`). Ordering and filtering live there, not in GitHub's
   filter syntax.
 - `lib/hopper/cmd_*.sh`: one file per command group.
-- `map/`: the Go module for `hopper map`, standard library only. `make test-map` checks it.
+- `cli/`: the Go module for the commands that have moved from shell (#56). `lib/hopper/go.sh` names
+  them, builds the program into `.build/` and hands over to it. `cli/README.md` has the package
+  layout and how to move a command. The help text stays in `bin/hopper`.
+- `lib/hopper/events.sh`: how shell commands write to the events log, through the Go program.
+- `map/`: the Go module for `hopper map`, standard library only. `make test-map` checks both modules.
   Its rules are under "Go" below.
 
 ## Code rules
@@ -36,9 +40,15 @@ pushed commit is published.
 - Messages are one plain sentence that says what to do next.
 - No personal paths, hostnames or secrets in any file. `make lint` checks this.
 
-## Go (`map/`)
+## Go (`map/` and `cli/`)
 
-- Standard library only, unless the owner agrees. A test fails if `go.mod` gains anything.
+- Standard library only, unless the owner agrees. A test fails if a `go.mod` gains anything.
+- At least 90% of a package's statements are run by its tests, aiming for 90 to 95%. Only `package
+  main` is exempt, so it stays thin. `scripts/go-checks` fails below that.
+- The events log is a record: nothing decides from it. Only `cli/internal/events` opens it
+  (`cli/rules_test.go`), besides the shell statusline and the map's display.
+- In `cli/`, output, exit codes, state files and locks stay as the shell version had them.
+  `scripts/same-output` compares the two before the shell version is deleted, in the same PR.
 - One package runs outside commands. It takes an argument list, never a shell string, and
   always a context with a timeout.
 - The map is read-only. The only commands it may run are `hopper map --json` and
