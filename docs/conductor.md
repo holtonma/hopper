@@ -432,11 +432,13 @@ abandoned and the next one goes without the bumped cars:
 - With one car on the train, every finding is that car's, also when it names no car.
 - With several, a finding is the car's that it names. When it names two or more, only the one that
   should change goes back: the one the finding says, else the last of them in merge order.
-- A finding that names no car is the car's that touched a file it names. When two or more did, the
-  last of those goes back, and the reason says why; the others may go on the next train.
+- Only when a finding names no car do its files decide: it is the car's that touched a file it names.
+  When two or more did, the last of those goes back, and the reason says why; the others may go on
+  the next train.
 
-On a train with several cars, the conductor also stops departures when a finding is about the
-default branch itself, or points at no car's files.
+On a train with several cars, the conductor stops departures only when a finding is about the
+default branch itself, or when it names no car and no car touched a file it names (or it names no
+file). Any other finding that names a car goes back to a car, even when it names no file.
 
 For the status line, add to `~/.claude/settings.json`:
 

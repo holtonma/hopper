@@ -126,6 +126,10 @@ enable_app() {
   docs="$(tr -s ' \n' ' ' <"$REPO_ROOT/docs/conductor.md")"
   [[ "$docs" != *'stops departures if it names none'* ]] || false
   [[ "$docs" == *'With one car on the train, every finding is that car'* ]] || false
+  # Files decide only for a finding that names no car, so a named car's finding never stops the repo.
+  [[ "$docs" != *"or points at no car's files"* ]] || false
+  [[ "$docs" == *'Only when a finding names no car do its files decide'* ]] || false
+  [[ "$docs" == *'stops departures only when a finding is about the default branch itself, or when it names no car and no car touched a file it names'* ]] || false
   # The headings the skill reads are the ones the train's plan has.
   plan="$(sed -n '/^train_plan()/,/^}/p' "$REPO_ROOT/lib/hopper/cmd_depart.sh")"
   [[ "$plan" == *'"## Cars"'*'"## Files each car touches"'* ]] || false
