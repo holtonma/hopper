@@ -1448,21 +1448,28 @@ conflicts_alone() { # DIR DEFAULT HEAD BRANCH LOG
   return "$rc"
 }
 
-# Sets TRAIN_N to the first number above every train of DAY that this machine or GitHub knows:
-# the records here, the release branches on origin, and the release PRs, whose branches may be
-# gone. Fails when origin or GitHub doesn't answer.
-TRAIN_N=""
-free_train_number() { # owner/repo DIR DAY LOG
-  local here refs prs since name n
+# The release branches that PRs were opened from lately, one per line: at least every one of today.
+lately_release_branches() { # owner/repo
+  local since
   # A day starts less than 26 hours ago in any time zone.
   since="$(jq -nr --argjson t "$(($(now) - 172800))" '$t | todate')" || return 1
+  gh_release_branches "$1" "$since"
+}
+
+# Sets TRAIN_N to the first number above every train of DAY that this machine or GitHub knows:
+# the records here, the release branches on origin, and the release PRs, whose branches may be
+# gone. Fails when origin or GitHub doesn't answer. A number has at most 6 digits; a longer one
+# isn't a train's.
+TRAIN_N=""
+free_train_number() { # owner/repo DIR DAY LOG
+  local here refs prs name n
   here="$(train_ids "$1")" || return 1
   refs="$(git_origin "$2" ls-remote origin "refs/heads/release/$3-*" 2>>"$4")" || return 1
-  prs="$(gh_release_branches "$1" "$since" 2>>"$4")" || return 1
+  prs="$(lately_release_branches "$1" 2>>"$4")" || return 1
   TRAIN_N=0
   while IFS= read -r name; do
     n="${name##*-}"
-    [[ "$n" =~ ^[1-9][0-9]{0,8}$ ]] || continue
+    [[ "$n" =~ ^[1-9][0-9]{0,5}$ ]] || continue
     case "$name" in
       "${3//-/}-$n" | "release/$3-$n" | *[[:space:]]"refs/heads/release/$3-$n") ;;
       *) continue ;;
@@ -1471,6 +1478,8 @@ free_train_number() { # owner/repo DIR DAY LOG
   done <<<"$here
 $refs
 $prs"
+  [ "$TRAIN_N" -lt 999999 ] ||
+    die "$1 has no train numbers left for $3: the highest is 999999, and a train has it. Run hopper train assemble $1 again tomorrow."
   TRAIN_N=$((TRAIN_N + 1))
 }
 
@@ -1493,7 +1502,7 @@ renumber_train() {
   train_git "$wt" switch -q --discard-changes -C "$branch" "$base" >>"$log" 2>&1 ||
     die "couldn't start $branch from ${base:0:7} in $wt; see $log."
   while IFS= read -r car; do
-    merge_car "$wt" "$(jq -r .head <<<"$car")" "$(car_message "$id" "$car")" "$log" ||
+    merge_car "$wt" "$(jq -r .head <<<"$car")" "$(car_message "$id" "$car" "$mark")" "$log" ||
       die "couldn't merge $(jq -r .pr <<<"$car") again for train $id; see $log."
   done < <(jq -c '.[]' <<<"$merged")
   [ "$(git -C "$wt" rev-parse "HEAD^{tree}")" = "$tested" ] ||
@@ -1503,8 +1512,11 @@ renumber_train() {
   was="${was:+$was, }$old"
 }
 
-# The message of a car's merge commit.
-car_message() { printf 'Train %s: %s' "$1" "$(jq -r '"\(.pr) \(.title)"' <<<"$2")"; } # ID CAR-JSON
+# The message of a car's merge commit. MARK is random, so that no other machine can build the same
+# commits from the same cars: a release branch on origin with our head is always ours.
+car_message() { # ID CAR-JSON MARK
+  printf 'Train %s: %s\n\nAssembly: %s' "$1" "$(jq -r '"\(.pr) \(.title)"' <<<"$2")" "$3"
+}
 
 cmd_train_assemble() {
   local repo="" skip=""
@@ -1558,7 +1570,9 @@ cmd_train_assemble() {
   release_folder "$repo" "$co" >/dev/null || exit
 
   # The train's ID and records.
-  local tz day id branch d log
+  local tz day id branch d log mark
+  mark="$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+  [ "${#mark}" -eq 16 ] || die "couldn't read random bytes from /dev/urandom; run hopper train assemble $repo again."
   tz="$(jq -r .windows.timezone <<<"$s")"
   day="$(local_day "$(now)" "$tz")"
   free_train_number "$repo" "$wt" "$day" /dev/null ||
@@ -1603,7 +1617,7 @@ cmd_train_assemble() {
       [ -n "$car" ] || continue
       [ "$(jq length <<<"$merged")" -lt "$limit" ] || break
       head="$(jq -r .head <<<"$car")"
-      if merge_car "$wt" "$head" "$(car_message "$id" "$car")" "$log"; then
+      if merge_car "$wt" "$head" "$(car_message "$id" "$car" "$mark")" "$log"; then
         merged="$(jq -c --argjson c "$car" '. + [$c]' <<<"$merged")"
         continue
       fi
@@ -1664,7 +1678,7 @@ $tail
   [ "$left_out" = "[]" ] || jq -r '.[] | "left out: \(.pr) \(.reason)"' <<<"$left_out" >&2
 
   # Push the release branch and open its PR.
-  local rhead base manifest url pr plan="" review_id="" was="" tries=0 theirs
+  local rhead base manifest url pr plan="" review_id="" was="" tries=0 theirs used
   rhead="$(git -C "$wt" rev-parse HEAD)"
   base="$(git -C "$wt" rev-parse "origin/$def")"
   # The empty lease makes the push create the branch or fail: without it, git would move another
@@ -1679,6 +1693,12 @@ $tail
     tries=$((tries + 1))
     renumber_train
   done
+  # Another train may have had this number and be gone again, branch and all, since it was picked.
+  # Its PR still shows, and ours isn't open yet.
+  used="$(lately_release_branches "$repo" 2>>"$log")" ||
+    die "pushed $branch, but GitHub didn't say whether another train had used the number $id, so no PR was opened. Check your network and access, then run hopper train assemble $repo again; you can delete the branch."
+  ! grep -Fxq -- "$branch" <<<"$used" ||
+    die "another train already used the number $id, so no PR was opened. Run hopper train assemble $repo again; you can delete the new branch $branch."
   manifest="$(train_manifest "$repo" "$id" "$def" "$base" "$merged" "$bumped" "$left_out" "$was")"
   url="$(gh_pr_create "$repo" "$def" "$branch" "Train $id" "$manifest")" ||
     die "pushed $branch, but couldn't open its PR; open it by hand or run hopper train abandon $repo $id."

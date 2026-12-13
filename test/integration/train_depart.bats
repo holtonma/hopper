@@ -163,7 +163,10 @@ jq -n --argjson n "$n" --arg h "$head" --arg m "$merged" --arg ci "$ci" '
 EOF
   # The PRs that $HOME/release-prs lists (none without it), newest first, 2 on a page.
   cat >"$MOCK_GH_DIR/HopperReleasePrs.sh" <<'EOF'
-[ ! -f "$HOME/release-prs-fail" ] || exit 1
+if [ -f "$HOME/release-prs-fail" ]; then # a failed request may still answer in part
+  echo '{"data": {"repository": {"pullRequests": {"pageInfo": {"hasNextPage": false}, "nodes": []}}}, "errors": [{"message": "x"}]}'
+  exit 1
+fi
 after=0
 for a in "$@"; do case "$a" in after=*) after="${a#after=}" ;; esac; done
 [ -f "$HOME/release-prs" ] || echo '[]' >"$HOME/release-prs"
@@ -444,6 +447,65 @@ train $id: hopper stopped working on it"
   depart
   assert_success
   assert_equal "$(state | jq -r .status)" shipped
+}
+
+@test "assemble: a number that another train used, and whose branch is gone, opens no PR (#113)" {
+  cars_ab
+  # Both pushes get there. GitHub then doesn't answer (-1), or lists another train's PR (-2).
+  on_release_push 'case "$b" in
+    *-1) touch "$HOME/release-prs-fail" ;;
+    *-2) printf "[{\"headRefName\": \"%s\"}]" "$b" >"$HOME/release-prs" ;;
+  esac'
+  local day
+  day="$(today)"
+  assemble
+  assert_failure 1
+  [[ "$stderr" == *"GitHub didn't say whether another train had used the number ${day//-/}-1"* ]] || false
+  rm "$HOME/release-prs-fail"
+  assemble
+  assert_failure 1
+  [[ "$stderr" == *"another train already used the number ${day//-/}-2"*"hopper train assemble o/app again"* ]] || false
+  refute grep -qx 'arg=create' "$MOCK_GH_LOG"
+  assert_equal "$(find "$STATE/o/app/runs" -name state.json)" ''
+  assemble
+  assert_success
+  assert_equal "$(jq -r .train <<<"$output")" "${day//-/}-3"
+}
+
+@test "assemble: the same cars at the same second never make the same commit twice (#113)" {
+  cars_ab
+  export GIT_AUTHOR_DATE='2026-12-13T12:00:00Z' GIT_COMMITTER_DATE='2026-12-13T12:00:00Z'
+  local id branch head
+  assemble
+  assert_success
+  id="$(jq -r .train <<<"$output")"
+  branch="$(state | jq -r .release.branch)"
+  head="$(state | jq -r .release.head)"
+  # Another machine: no records of this train, and the number is free.
+  "$HOPPER" train abandon o/app "$id"
+  rm -r "${STATE:?}/o/app/runs/$id"
+  git -C "$HOME/origin.git" branch -D "$branch"
+  assemble
+  assert_success
+  assert_equal "$(state | jq -r .release.branch)" "$branch"
+  assert_equal "$(git -C "$HOME/origin.git" show -s --format=%cI "$branch" "$head" | sort -u | wc -l | tr -d ' ')" 1
+  refute [ "$(state | jq -r .release.head)" = "$head" ]
+}
+
+@test "assemble: a train number has at most 6 digits, and none comes after 999999 (#113)" {
+  cars_ab
+  local day
+  day="$(today)"
+  jq -n --arg d "$day" '[{headRefName: "release/\($d)-999999"}]' >"$HOME/release-prs"
+  assemble
+  assert_failure 1
+  [[ "$stderr" == *"the highest is 999999"* ]] || false
+  [ ! -d "$STATE/o/app/runs" ] || [ -z "$(ls "$STATE/o/app/runs")" ] || false
+  assert_equal "$(git -C "$HOME/origin.git" branch --list 'release/*')" ''
+  jq -n --arg d "$day" '[{headRefName: "release/\($d)-1000000"}, {headRefName: "release/\($d)-5"}]' >"$HOME/release-prs"
+  assemble
+  assert_success
+  assert_equal "$(jq -r .train <<<"$output")" "${day//-/}-6"
 }
 
 @test "assemble: a push refused for another reason takes no second number (#113)" {

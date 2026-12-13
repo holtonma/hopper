@@ -586,7 +586,9 @@ Then it goes through the ready cars in `train check`'s order (`--skip N,N` left 
    train of that day in this machine's records and on GitHub (release branches, and release PRs in
    any state), so assemble needs GitHub's answer before it starts. The push only ever creates the
    branch. When another train has taken the name by then, this one gets the next number, without
-   running the tests again, and its PR says which number it had;
+   running the tests again, and its PR says which number it had. After the push it looks at the
+   release PRs once more. If another train used the number and its branch is already gone, assemble
+   stops without opening a PR; run it again. Numbers go up to 999999;
 4. with `trains.review`, writes the train's plan for rex-pair:
    `~/.claude/plans/train-<owner>-<repo>-<id>.md`, with review ID
    `train-<owner>-<repo>-<id>`. The plan round reviews the cars together (overlaps,

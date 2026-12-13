@@ -454,8 +454,9 @@ gh_release_branches() { # owner/repo SINCE (like 2026-12-13T00:00:00Z)
   while :; do
     more=()
     [ -z "$after" ] || more=(-f after="$after")
-    page="$(gql "$Q_RELEASE_PRS" -f owner="${1%%/*}" -f name="${1#*/}" ${more[@]+"${more[@]}"} |
-      jq -ce '.data.repository.pullRequests | select(.nodes)')" || return 1
+    # Not piped into jq: that would hide a failed request whose answer still has some of the PRs.
+    page="$(gql "$Q_RELEASE_PRS" -f owner="${1%%/*}" -f name="${1#*/}" ${more[@]+"${more[@]}"})" || return 1
+    page="$(jq -ce 'select(.errors == null) | .data.repository.pullRequests | select(.nodes)' <<<"$page")" || return 1
     jq -r '.nodes[] | select(.isCrossRepository | not) | .headRefName | select(startswith("release/"))' <<<"$page" || return 1
     case "$(jq -r --arg since "$2" 'if any(.nodes[]; .createdAt < $since) then false else .pageInfo.hasNextPage end' <<<"$page")" in
       false) return 0 ;;
