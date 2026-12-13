@@ -86,9 +86,9 @@ JS
   page <<'JS'
 const assert = require('node:assert');
 const words = (takeable, a, b, c, d) => todoWords({ takeable, held: { 'needs-owner': a, 'owner-task': b, 'store-release': c, wontfix: d } });
-assert.equal(words(0, 23, 9, 1, 0), '0 ready for a lane; 23 need your answer; 9 are your tasks; 1 waits for the store release');
-assert.equal(words(4, 1, 1, 2, 3), "4 ready for a lane; 1 needs your answer; 1 is your task; 2 wait for the store release; 3 won't be done");
-assert.equal(words(2, 0, 0, 0, 0), '2 ready for a lane');
+assert.deepEqual(words(0, 23, 9, 1, 0), ['0 ready for a lane', '23 waiting for your answer', '9 your own tasks', '1 waiting for the store release']);
+assert.deepEqual(words(4, 1, 1, 2, 3), ['4 ready for a lane', '1 waiting for your answer', '1 your own task', '2 waiting for the store release', "3 won't be done"]);
+assert.deepEqual(words(2, 0, 0, 0, 0), ['2 ready for a lane']);
 JS
 }
 
@@ -195,14 +195,14 @@ const words = (car, more, known = true) => carWords({ repo: 'O/App', train: null
 const page = { pr: 379, title: 'A page for pool runners', item: 'o/app#349' };
 const bump = { pr: 145, title: 'Bump puma from 7.2.4 to 8.1.4', item: 'o/app#145' };
 assert.deepEqual(words(page), { title: page.title, detail: 'PR #379 for issue #349 · ready, waiting for the next train' });
-assert.deepEqual(words({ ...bump, reasons: ['major version bump', 'draft'] }), { title: bump.title, detail: 'PR #145 · parked: major version bump; draft' });
+assert.deepEqual(words({ ...bump, reasons: ['major version bump', 'draft'] }), { title: bump.title, detail: 'PR #145 · parked: major version bump; Still a draft' });
 const on = (more, known) => words(page, { train: { ...train, ...more } }, known).detail;
 assert.equal(on({}), 'PR #379 for issue #349 · on train 20261213-3, at CI');
 assert.equal(on({ working: false }), 'PR #379 for issue #349 · on train 20261213-3, at CI, waiting');
 assert.equal(on({ working: false }, false), 'PR #379 for issue #349 · on train 20261213-3, at CI');
 assert.equal(on({ phase: 'revert' }), 'PR #379 for issue #349 · on train 20261213-3: revert');
 assert.equal(words(page, { train: { ...train, phase: 'assembled', working: false }, platform: { parked: [{ pr: 379, reasons: ['draft'] }] } }).detail,
-  'PR #379 for issue #349 · on train 20261213-3, at Platform, waiting · no longer ready: draft');
+  'PR #379 for issue #349 · on train 20261213-3, at Platform, waiting · no longer ready: Still a draft');
 const assembling = { id: '20261213-4', since: null, testing: [379] };
 assert.equal(words(page, { assembling }).detail, 'PR #379 for issue #349 · ready, being tested for train 20261213-4');
 assert.equal(words(page, { assembling }, false).detail, 'PR #379 for issue #349 · ready, waiting for the next train');
@@ -274,6 +274,201 @@ JS
     run grep -E "^svg \\.$tone \{ fill: var\(--$tone\)" "$REPO_ROOT/map/internal/page/map.css"
     [ "$status" -eq 0 ] || fail "map.css has no svg .$tone rule with a fill."
   done
+}
+
+@test "map page: how active a repo is, for each group" {
+  page <<'JS'
+const assert = require('node:assert');
+const of = ({ hopper, todo, parked = [], ready = 0, ...more } = {}) => activityOf({
+  repo: 'o/a', signal: 'go', train: null, assembling: null, last_train: null,
+  platform: { checked_at: '2026-12-12T10:00:00Z', ready: Array.isArray(ready) ? ready : Array.from({ length: ready }, (x, i) => ({ pr: 50 + i })), parked },
+  hopper: { queued: 0, in_progress: 0, in_review: 0, needs_you: 0, todo: { takeable: 0, held: { 'needs-owner': 0, 'owner-task': 0, 'store-release': 0, wontfix: 0, ...todo } }, ...hopper }, ...more,
+});
+const group = (repo) => of(repo).group;
+for (const phase of ['assembled', 'deploy']) assert.equal(group({ train: { id: 't', phase, cars: [] } }), 1);
+assert.equal(group({ assembling: { id: 't', since: null, testing: [] } }), 1);
+assert.equal(group({ hopper: { in_progress: 1 } }), 2);
+assert.equal(group({ hopper: { in_review: 1 } }), 2);
+assert.equal(group({ ready: 1 }), 2);
+assert.equal(group({ hopper: { in_review: 1 }, parked: [{ pr: 1, reasons: ['draft'] }] }), 2);
+const counts = (repo) => { const { ready, active } = of(repo); return [ready, active]; };
+assert.deepEqual(counts({ hopper: { in_progress: 2, in_review: 3 }, ready: 2 }), [2, 5]);
+assert.deepEqual(counts({ ready: 1 }), [1, 0]);
+for (const repo of [{ hopper: { queued: 1 } }, { hopper: { needs_you: 1 } }, { todo: { 'needs-owner': 1 } }, { todo: { 'owner-task': 1 } },
+  { parked: [{ pr: 1, reasons: ['draft'] }] }, { last_train: { id: 't', status: 'revert-failed' } }]) assert.equal(group(repo), 3, JSON.stringify(repo));
+assert.equal(group(), 4);
+// Cars that left with the last train, since the last check.
+const shipped = { last_train: { id: 't', status: 'shipped', when: '2026-12-12T11:00:00Z', cars: [1, 50] } };
+assert.equal(group({ ...shipped, ready: 1, parked: [{ pr: 1, reasons: ['draft'] }] }), 4);
+assert.equal(group({ ...shipped, ready: 2 }), 2);
+assert.deepEqual(counts({ ...shipped, ready: 2 }), [1, 0]);
+assert.equal(group({ todo: { 'store-release': 2, wontfix: 1 } }), 4);
+assert.equal(group({ hopper: { todo: { takeable: 9 } } }), 4);
+assert.equal(group({ last_train: { id: 't', status: 'shipped', when: null, cars: [] } }), 4);
+assert.equal(group({ signal: 'stop' }), 4);
+assert.equal(group({ signal: 'stop', hopper: { queued: 1 } }), 3);
+JS
+}
+
+@test "map page: ready cars rank a repo before its board items do, whatever issues they close" {
+  page <<'JS'
+const assert = require('node:assert');
+const of = (repo, items, hopper) => activityOf({
+  repo, signal: 'go', train: null, assembling: null, last_train: null,
+  platform: { checked_at: null, ready: items.map((item, i) => ({ pr: 7 + i, item })), parked: [] },
+  hopper: { queued: 0, in_progress: 0, in_review: 0, needs_you: 0, todo: {}, ...hopper },
+});
+const newest = new Map([['o/a', 9]]);
+const order = (...list) => rank(list, newest).map((x) => x.repo);
+// A ready car for an issue in another repo counts for the repo whose PR it is.
+const busy = of('o/a', [], { in_review: 2 });
+assert.deepEqual(order(busy, of('o/z', ['o/else#3'], { in_review: 1 })), ['o/z', 'o/a']);
+assert.equal(of('o/z', ['o/else#3']).group, 2);
+// Two ready cars that close the same issue are two cars, next to an item in review that has none.
+const fewer = of('o/a', ['o/a#1'], { in_progress: 4, in_review: 5 });
+const same = of('o/b', ['o/b#1', 'o/b#2'], { in_review: 1 });
+for (const items of [['o/z#1', 'o/z#1'], ['O/Z#1', 'o/z#1'], ['o/z#1', 'o/z#2'], ['o/else#1', 'o/z#1'], [null, null]]) {
+  assert.deepEqual(order(fewer, same, of('o/z', items, { in_review: 2 })), ['o/z', 'o/b', 'o/a'], String(items));
+}
+JS
+}
+
+@test "map page: the busiest repo is first, ties go by name or by the newest event" {
+  page <<'JS'
+const assert = require('node:assert');
+const a = (repo, group, ready = 0, active = 0) => ({ repo, group, ready, active });
+const order = (list, newest = []) => rank(list, new Map(newest)).map((x) => x.repo);
+assert.deepEqual(order([a('o/a', 4), a('o/b', 3), a('o/c', 2, 1), a('o/d', 1)], [['o/a', 9]]), ['o/d', 'o/c', 'o/b', 'o/a']);
+// Work moving: ready cars, then active items, then the name. Events don't matter.
+assert.deepEqual(order([a('o/a', 2, 1, 9), a('o/b', 2, 2, 0)], [['o/a', 9]]), ['o/b', 'o/a']);
+assert.deepEqual(order([a('o/a', 2, 1, 1), a('o/b', 2, 1, 5)], [['o/a', 9]]), ['o/b', 'o/a']);
+assert.deepEqual(order([a('o/c', 2, 1, 2), a('O/B', 2, 1, 2), a('o/a', 2, 1, 2)], [['o/c', 9], ['o/b', 5]]), ['o/a', 'O/B', 'o/c']);
+// The other groups: the newest event, then the name. Counts don't matter.
+for (const group of [1, 3, 4]) {
+  assert.deepEqual(order([a('o/a', group), a('O/B', group), a('o/c', group)], [['o/b', 9], ['o/c', 5]]), ['O/B', 'o/c', 'o/a']);
+}
+assert.deepEqual(order([a('o/a', 1, 1, 1), a('o/b', 1, 7, 7)], [['o/a', 9]]), ['o/a', 'o/b']);
+assert.deepEqual(order([a('o/c', 3), a('O/b', 3), a('o/a', 3)]), ['o/a', 'O/b', 'o/c']);
+
+const event = (kind, repo, time) => ({ kind, repo, time });
+const first = newestEvents(new Map(), [event('ready', 'O/A', '2026-12-12T10:00:00Z'), event('paused', null, '2026-12-12T11:00:00Z'), event('shipped', 'o/b', 'soon')]);
+assert.deepEqual([...first], [['o/a', Date.parse('2026-12-12T10:00:00Z')]]);
+const later = newestEvents(first, [event('stop', 'o/a', '2026-12-12T12:00:00Z'), event('stop', 'o/a', '2026-12-12T09:00:00Z')]);
+assert.equal(later.get('o/a'), Date.parse('2026-12-12T12:00:00Z'));
+assert.equal(first.get('o/a'), Date.parse('2026-12-12T10:00:00Z'));
+JS
+}
+
+@test "map page: the order changes only when a repo changes group, and never while a line is held" {
+  page <<'JS'
+const assert = require('node:assert');
+const none = new Map();
+const repos = (groups) => Object.entries(groups).map(([repo, g]) => ({ repo, group: Math.floor(g), ready: 0, active: Math.round((g % 1) * 10) }));
+const names = ({ lines, quiet }) => `${lines.join('')}|${quiet.join('')}`;
+const start = arrange(null, repos({ a: 4, b: 2.1, c: 2.3, d: 3 }), none, false);
+assert.equal(names(start), 'cbd|a');
+const step = (before, groups, held = false, newest = none) => arrange(before, repos(groups), newest, held);
+// Counts and events inside a group move nothing.
+assert.equal(names(step(start, { a: 4, b: 2.9, c: 2.3, d: 3 }, false, new Map([['b', 9]]))), 'cbd|a');
+assert.equal(names(step(start, { a: 1, b: 2.9, c: 2.3, d: 3 })), 'abcd|');
+// Held: nothing moves, and letting go does what was due.
+const held = step(start, { a: 1, b: 2.9, c: 4, d: 3 }, true);
+assert.equal(names(held), 'cbd|a');
+assert.equal(names(step(held, { a: 1, b: 2.9, c: 4, d: 3 })), 'abd|c');
+// There and back while held leaves nothing due.
+assert.equal(names(step(held, { a: 4, b: 2.9, c: 2.3, d: 3 })), 'cbd|a');
+// A page that opens held still sorts.
+assert.equal(names(step(null, { a: 4, b: 1 }, true)), 'b|a');
+// Repos that come and go.
+assert.equal(names(step(start, { a: 4, b: 2.9, d: 3 })), 'bd|a');
+const added = step(start, { a: 4, b: 2.1, c: 2.3, d: 3, e: 1 }, true);
+assert.equal(names(added), 'cbd|ae');
+assert.equal(names(step(added, { a: 4, b: 2.1, c: 2.3, d: 3, e: 1 }, true)), 'cbd|ae');
+assert.equal(names(step(added, { a: 4, b: 2.1, c: 2.3, d: 3, e: 1 })), 'ecbd|a');
+const gone = step(start, { a: 4, b: 2.1, d: 3 }, true);
+assert.equal(names(step(gone, { a: 4, b: 2.1, c: 2.3, d: 3 })), 'cbd|a');
+// The page empties the groups when the first events come after the first snapshot.
+start.groups.clear();
+assert.equal(names(step(start, { a: 4, b: 3, d: 3, c: 3 }, false, new Map([['d', 9]]))), 'dbc|a');
+assert.equal(names(step(null, { b: 4, a: 4 })), '|ab');
+assert.equal(names(step(null, {})), '|');
+JS
+}
+
+@test "map page: the first six lines have colours of their own, and keep them" {
+  page <<'JS'
+const assert = require('node:assert');
+const abc = [...'abcdefghijkl'];
+const own = (lines, given) => {
+  const top = lines.slice(0, COLOURS).map((n) => given.get(n));
+  assert.equal(new Set(top).size, top.length, JSON.stringify([...given]));
+  for (const n of lines) assert(Number.isInteger(given.get(n)) && given.get(n) >= 0 && given.get(n) < COLOURS);
+};
+for (let n = 0; n <= 12; n++) own(abc.slice(0, n), giveColours(abc.slice(0, n), new Map()));
+const before = giveColours(abc.slice(0, 8), new Map());
+assert.deepEqual(giveColours(abc.slice(0, 8), before), before);
+const turned = giveColours([...'fedcba'], before);
+for (const n of 'abcdef') assert.equal(turned.get(n), before.get(n));
+const up = [...'gabcdefh'];
+own(up, giveColours(up, before)); // g comes up from past the sixth
+own([...'bcdefgh'], giveColours([...'bcdefgh'], before)); // a left
+// A quiet repo has no colour to keep, and gets one with its line.
+const two = (a) => [{ repo: 'a', group: a, ready: 0, active: 0 }, { repo: 'b', group: 3, ready: 0, active: 0 }];
+const quiet = arrange(null, two(4), new Map(), false);
+assert.deepEqual([quiet.colours.has('a'), quiet.colours.get('b')], [false, 0]);
+const line = arrange(quiet, two(1), new Map(), false);
+assert.deepEqual([line.colours.get('a'), line.colours.get('b')], [1, 0]);
+JS
+  run grep -cE '^\.line[0-5] \{ --line: #[0-9a-f]{6}; \}$' "$REPO_ROOT/map/internal/page/map.css"
+  [ "$output" = 6 ]
+}
+
+@test "map page: a click holds a line, and a second one lets go" {
+  page <<'JS'
+const assert = require('node:assert');
+const own = { selected: 'a', held: false }; // the page's own pick
+assert.deepEqual(clicked(own, 'a'), { selected: 'a', held: true });
+assert.deepEqual(clicked({ selected: 'a', held: true }, 'a'), { selected: 'a', held: false });
+assert.deepEqual(clicked({ selected: 'a', held: true }, 'b'), { selected: 'b', held: true });
+assert.deepEqual(clicked(own, 'b'), { selected: 'b', held: true });
+JS
+}
+
+@test "map page: why a car is parked, in plain words" {
+  page <<'JS'
+const assert = require('node:assert');
+const words = {
+  'CI: image failure': 'CI failed: image',
+  'CI: go (macos-latest) is failure': 'CI failed: go (macos-latest)',
+  'CI: test is failure/success': 'CI failed: test',
+  'CI: test is cancelled/pending': 'CI was cancelled: test',
+  'CI: test startup_failure': 'CI failed: test',
+  'CI: test error': 'CI failed: test',
+  'CI: test timed_out': 'CI timed out: test',
+  'CI: test action_required': 'CI needs your action: test',
+  'CI: test is pending/success': 'CI is still running: test',
+  'CI: test is skipped': 'CI was skipped: test',
+  'CI: test is neutral': 'CI gave no result: test',
+  'CI: test is stale': 'CI is out of date: test',
+  'CI: test is strange': 'CI: test is strange',
+  'CI: build and test has not run': "CI hasn't run: build and test",
+  'hopper item is Needs you, not In review': 'Its item is Needs you, not In review',
+  'touches .github/workflows/ci.yml': 'Touches .github/workflows/ci.yml, which trains never carry',
+  'label do-not-merge': 'Has the label do-not-merge',
+  'marker DO NOT MERGE': 'Its text says DO NOT MERGE',
+  'review: no rex-pair review found for hopper-app-37': 'Review: no rex-pair review found for hopper-app-37',
+  'closes several hopper issues': 'Closes several hopper issues',
+  draft: 'Still a draft',
+  'from a fork': 'Comes from a fork',
+  'conflicts with the default branch': 'Conflicts with the default branch',
+  'Dependabot major version bump (or a title hopper cannot read)': "A major Dependabot bump, or a title hopper can't read",
+  'GitHub is still checking whether it merges': 'GitHub is still checking whether it merges',
+  'db/001.sql adds a DROP': 'db/001.sql adds a DROP',
+};
+for (const [reason, plain] of Object.entries(words)) assert.equal(plainReason(reason), plain);
+assert.deepEqual(plainReasons(['draft', 'CI: test failure', 'CI: test is failure/success']), ['Still a draft', 'CI failed: test']);
+assert.deepEqual(plainReasons([]), []);
+JS
 }
 
 # The events as train assemble and depart write them; test/integration/train_depart.bats has the
@@ -854,8 +1049,8 @@ const platform = { checked_at: null, ready: [car(301), ...Array.from({ length: 9
 const it = snap('ci', { platform });
 it.repos[0].train.cars = many;
 await reply('/snapshot.json', it);
-const lines = ids.card.all((el) => el.tag === 'li').map((el) => el.textContent);
-assert.deepEqual(lines, [...many.slice(0, 11).map((c) => `#${c.pr} ${c.title}`), '#312 Car 312 · no longer ready: no longer', ...platform.ready.slice(1).map((c) => `#${c.pr} ${c.title}`), '#340 Car 340 · draft']);
+const lines = ids.card.all((el) => el.tag === 'li').map((el) => el.textContent).filter((words) => words.startsWith('#'));
+assert.deepEqual(lines, [...many.slice(0, 11).map((c) => `#${c.pr} ${c.title}`), '#312 Car 312 · no longer ready: no longer', ...platform.ready.slice(1).map((c) => `#${c.pr} ${c.title}`), '#340 Car 340 · Still a draft']);
 assert.match(ids.trains.textContent, /train 20261212-1 \+4CI · 6 min, waiting/);
 assert.equal(carOn(301).length, 1);
 assert.equal(carOn(312).length, 0); // behind the +4, and not on the siding
@@ -865,7 +1060,7 @@ it.repos[0].enabled = false;
 it.repos[0].signal = 'off';
 it.repos[0].platform = { checked_at: null, ready: [], parked: [] };
 show(it.repos);
-assert.deepEqual(ids.card.all((el) => el.tag === 'li').map((el) => el.textContent), many.map((c) => `#${c.pr} ${c.title}`));
+assert.deepEqual(ids.card.all((el) => el.tag === 'li').map((el) => el.textContent).filter((words) => words.startsWith('#')), many.map((c) => `#${c.pr} ${c.title}`));
 assert.match(ids.card.textContent, /Trains off.*Train 20261212-1: CI/);
 assert.doesNotMatch(ids.card.textContent, /at the platform/);
 JS
@@ -930,7 +1125,7 @@ assert.match(carOn(303)[0].attrs['aria-label'], /ready, waiting for the next tra
 
 // The one under test can be behind the +N: the card says which it is.
 const ready = Array.from({ length: 7 }, (x, i) => car(301 + i));
-const lines = () => ids.card.all((el) => el.tag === 'li').map((el) => el.textContent);
+const lines = () => ids.card.all((el) => el.tag === 'li').map((el) => el.textContent).filter((words) => words.startsWith('#'));
 show(snap(null, { platform: { ...platform, ready }, assembling: { ...assembling, testing: [307] } }).repos);
 assert.equal(carOn(307).length, 0);
 assert.deepEqual(lines().slice(5), ['#306 Car 306', '#307 Car 307 · being tested for train 20261212-2']);
@@ -1054,4 +1249,247 @@ assert.equal(onMap('loco').length, 0);
 JS
   run grep -E '^@media \(prefers-reduced-motion: reduce\).*\.flow, \.pulse.*animation: none' "$REPO_ROOT/map/internal/page/map.css"
   assert_success
+}
+
+# Several repos, for the order of the lines.
+REPOS="
+const repoOf = (name, more) => ({ ...snap(null).repos[0], repo: 'o/' + name, ...more });
+const work = (n) => ({ hopper: { ...snap(null).repos[0].hopper, in_progress: n } });
+const queued = { hopper: { ...snap(null).repos[0].hopper, queued: 1 } };
+const all = (...list) => ({ ...snap(null), repos: list });
+const names = (list) => list.map((r) => r.repo.slice(2)).join('');
+const order = () => names(lined) + '|' + names(repos.slice(lined.length));
+const tab = (name) => ids.tabs.all((el) => el.attrs['data-key'] === 'o/' + name)[0];
+const trainOf = (phase, more) => ({ train: { ...snap(phase).repos[0].train, ...more } });
+const past = (status, cars = [301]) => ({ last_train: { id: '20261212-1', status, when: new Date(time).toISOString(), merge_only: false, cars } });
+const six = (last) => [...'abcde'].map((n, i) => repoOf(n, work(9 - i))).concat(last);
+"
+several() { # the test's JavaScript on stdin
+  {
+    printf '%s' "$REPOS"
+    cat
+  } | browser
+}
+
+@test "map page: the busiest lines come first, quiet repos are only buttons, and counts move nothing (#71)" {
+  several <<'JS'
+await reply('/snapshot.json', all(repoOf('a'), repoOf('b', work(1)), repoOf('c', { signal: 'stop' }), repoOf('d', work(3))));
+assert.equal(order(), 'db|ac');
+assert.equal(onMap('repo').length, 2);
+assert.equal(selected, 'o/d');
+const [quiet] = ids.tabs.all((el) => el.attrs.id === 'quiet');
+assert.equal(quiet.textContent, 'Quiet (2)ac · stopped');
+assert.equal(tab('a').attrs.class, 'noline');
+show(all(repoOf('a'), repoOf('b', work(8)), repoOf('c'), repoOf('d', work(3))).repos);
+assert.equal(order(), 'db|ac');
+show(all(repoOf('a', { assembling: { id: '20261212-2', since: null, testing: [] } }), repoOf('b', work(8)), repoOf('c'), repoOf('d', work(3))).repos);
+assert.equal(order(), 'abd|c');
+JS
+}
+
+@test "map page: a clicked line holds the order, and Escape closes the tooltip before it lets go (#71)" {
+  several <<'JS'
+const platform = { checked_at: null, ready: [car(302)], parked: [] };
+await reply('/snapshot.json', all(repoOf('a', queued), repoOf('app', { platform })));
+assert.equal(order(), 'appa|');
+onMap('repo')[0].say('click', { target: { closest: () => ({}) } }); // a car's link
+assert.equal(held, false);
+onMap('repo')[1].say('click', { target: { closest: () => null } });
+assert.deepEqual([selected, held], ['o/a', true]);
+assert.match(ids.held.textContent, /held while you read a\b/);
+const next = all(repoOf('a', queued), repoOf('app', { platform }), repoOf('b', trainOf('ci')));
+next.repos[0].train = trainOf('ci').train; // both have a train now, and b was never seen
+show(next.repos);
+assert.equal(order(), 'appa|b');
+assert.equal(onMap('loco').length, 1); // b has no line yet
+root.say('pointerover', { target: carOn(302)[0] });
+page.say('keydown', { key: 'Escape' });
+assert.deepEqual([tipWords(), held, order()], [null, true, 'appa|b']);
+page.say('keydown', { key: 'Escape' });
+assert.deepEqual([held, order(), ids.held.textContent], [false, 'abapp|', '']);
+assert.equal(onMap('loco').length, 2);
+page.say('keydown', { key: 'Escape' }); // nothing to let go of
+assert.equal(held, false);
+// A held repo that goes away holds nothing.
+tab('b').say('click');
+assert.equal(held, true);
+show(all(repoOf('a', queued)).repos);
+assert.deepEqual([selected, held], ['o/a', false]);
+JS
+}
+
+@test "map page: the first events sort the lines once more, also while a line is held (#71)" {
+  several <<'JS'
+const first = { end: 5, events: [written(600, { kind: 'claimed', repo: 'O/B', ref: null, text: '' })], reset: false };
+await reply('/snapshot.json', all(repoOf('a', queued), repoOf('b', queued)));
+assert.equal(order(), 'ab|');
+tab('a').say('click');
+await reply('/events.json', first);
+assert.equal(order(), 'ab|');
+tab('a').say('click');
+assert.equal(order(), 'ba|');
+// Later events inside a group move nothing, and a log that starts again forgets the times.
+takeEvents([written(0, { kind: 'claimed', repo: 'o/a', ref: null, text: '' })], { first: false, reset: false });
+assert.equal(order(), 'ba|');
+takeEvents([], { first: false, reset: true });
+assert.equal(newest.size, 0);
+JS
+}
+
+@test "map page: a shipped train reaches the terminus before its line goes or moves (#71)" {
+  several <<'JS'
+motion.matches = false;
+const out = (...more) => all(repoOf('a', Object.assign({}, ...more)), repoOf('b', queued));
+await reply('/snapshot.json', out(trainOf('verify')));
+draws(0);
+assert.equal(order(), 'ab|');
+show(out(past('shipped')).repos);
+assert.deepEqual([order(), onMap('loco').length], ['ab|', 1]);
+draws(10);
+draws(700);
+draw();
+assert.deepEqual([order(), onMap('loco').length], ['ab|', 1]);
+draws(10);
+draws(2000);
+assert.deepEqual([order(), onMap('loco').length, trains.size], ['b|a', 0, 0]);
+
+// The data turns stale on the way: the train can't slide, so the line doesn't wait for it.
+show(out(trainOf('verify', { id: '20261212-1' })).repos);
+assert.equal(order(), 'ab|');
+draws(0);
+show(out(past('shipped')).repos);
+draws(10);
+draws(300);
+assert.equal(order(), 'ab|');
+last.snap.stale = true;
+checkKnown();
+assert.deepEqual([order(), onMap('loco').length, trains.size], ['b|a', 0, 0]);
+JS
+}
+
+@test "map page: a train goes along when its line changes row, and only slides between stations (#71)" {
+  several <<'JS'
+motion.matches = false;
+const f = (more) => all(...six(repoOf('f', more)));
+await reply('/snapshot.json', all(...six(repoOf('f', queued))));
+assert.equal(order(), 'abcdef|');
+tab('f').say('click');
+show(f(trainOf('ci')).repos);
+const name = 'o/f 20261212-1';
+const at = () => trains.get(name).at;
+const station = (which) => lineOf('o/f').stations.find((x) => x.name === which).distance;
+const near = (x, y) => assert(Math.abs(x - y) < 1e-6, `${x} ${y}`);
+near(at(), station('CI'));
+const before = at();
+tab('f').say('click');
+assert.equal(order(), 'fabcde|');
+assert(Math.abs(at() - before) > 1);
+near(at(), station('CI'));
+assert.equal(at(), trains.get(name).goal);
+
+// At rest at the terminus, then on another row, where the last digit can differ, and then shipped.
+tab('f').say('click');
+show(all(...[...'abcde'].map((n) => repoOf(n, trainOf('ci', { id: `t-${n}` }))), repoOf('f', trainOf('finish'))).repos);
+draws(0);
+draws(2000);
+near(at(), station('Terminus'));
+newest = new Map([...'abcde'].map((n) => [`o/${n}`, 9]));
+ranked.groups.clear();
+tab('f').say('click');
+assert.equal(order(), 'abcdef|');
+near(at(), station('Terminus'));
+const train = trains.get(name);
+train.at += 1e-9;
+train.goal += 1e-9;
+assert.notEqual(train.at, station('Terminus'));
+show(all(...[...'abcde'].map((n) => repoOf(n, trainOf('ci', { id: `t-${n}` }))), repoOf('f', past('shipped'))).repos);
+assert.equal(order(), 'abcde|f');
+assert(!trains.has(name));
+JS
+}
+
+@test "map page: a train at the platform keeps its words high when its line moved by a hair (#71)" {
+  several <<'JS'
+await reply('/snapshot.json', all(repoOf('a', trainOf('gate'))));
+const train = trains.get('o/a 20261212-1');
+const high = train.words[0].attrs.y;
+train.at += 1e-9; // the last digit, after a move to another row
+train.goal += 1e-9;
+draw();
+assert(Math.abs(train.words[0].attrs.y - high) < 1, `${high} ${train.words[0].attrs.y}`);
+JS
+}
+
+@test "map page: cars board from the platform of the line where it is now (#71)" {
+  several <<'JS'
+motion.matches = false;
+const platform = { checked_at: new Date(start - 60000).toISOString(), ready: [car(301), car(302)], parked: [] };
+const more = { ...platform, ready: [car(401), car(402), car(403)] }; // the others have more ready cars
+await reply('/snapshot.json', all(...six(repoOf('app', { platform })).map((r) => (r.repo === 'o/app' ? r : { ...r, platform: more }))));
+assert.equal(order(), 'abcdeapp|');
+const old = spots.get('o/app').get(302);
+takeEvents([written(0, assembled)], { first: false, reset: false });
+assert.equal(order(), 'appabcde|');
+const spot = berths(lineOf('o/app'), platform.ready).get(302);
+assert.notDeepEqual(spot, old);
+const place = () => carOn(302)[0].attrs.transform;
+assert(place().startsWith(`translate(${spot.x} ${spot.y})`), place());
+// And again when the line moves on the way.
+draws(10);
+draws(300);
+const train = trains.get('o/app 20261212-1');
+const { part } = train.boarding;
+newest = new Map([['o/a', time * 2]]);
+show(repos.map((r) => (r.repo === 'o/a' ? { ...r, ...trainOf('ci', { id: 't-a' }) } : r)));
+assert.equal(order().slice(0, 4), 'aapp');
+assert.equal(train.boarding.part, part);
+assert.deepEqual(train.boarding.from[1], berths(lineOf('o/app'), platform.ready).get(302));
+JS
+}
+
+@test "map page: a bump arc follows its line, and goes when the line does (#71)" {
+  several <<'JS'
+const bump = written(0, { kind: 'bumped', repo: 'o/b', ref: 'o/b#5', text: '#5 bumped: tests failed' });
+await reply('/snapshot.json', all(repoOf('a', work(2)), repoOf('b', work(1))));
+await reply('/events.json', { end: 5, events: [], reset: false });
+assert.equal(order(), 'ab|');
+takeEvents([bump], { first: false, reset: false });
+const { el, path } = arcs.get('o/b');
+const fits = () => path.attrs.d.startsWith(`M${lineOf('o/b').stations[1].x} ${lineOf('o/b').y - 10}Q`);
+assert(fits());
+const before = path.attrs.d;
+show(all(repoOf('a', work(2)), repoOf('b', trainOf('ci'))).repos);
+assert.equal(order(), 'ba|');
+assert.equal(onMap('bump')[0], el);
+assert.notEqual(path.attrs.d, before);
+assert(fits());
+show(all(repoOf('a', work(2)), repoOf('b')).repos);
+assert.deepEqual([order(), onMap('bump').length, arcs.size], ['a|b', 0, 0]);
+// A quiet repo has no line to draw one on.
+takeEvents([bump], { first: false, reset: false });
+assert.equal(onMap('bump').length, 0);
+JS
+}
+
+@test "map page: the card folds a parked car's other reasons, and the cars after the fifth (#71)" {
+  several <<'JS'
+const parked = Array.from({ length: 6 }, (x, i) => ({ ...car(341 + i), reasons: ['draft'] }));
+parked[0].reasons = ['draft', 'from a fork', 'marker WIP'];
+parked[1].title = null;
+const it = all(repoOf('app', { platform: { checked_at: null, ready: [], parked } }));
+await reply('/snapshot.json', it);
+const folds = () => ids.card.all((el) => el.tag === 'details');
+assert.match(ids.card.textContent, /6 parked cars/);
+assert.equal(folds().length, 2);
+const [reasons, rest] = folds();
+assert.equal(reasons.children[0].textContent, ' Car 341 · Still a draft +2 more');
+assert.deepEqual(reasons.all((el) => el.tag === 'li').map((el) => el.textContent), ['Comes from a fork', 'Its text says WIP']);
+assert.equal(rest.textContent, '1 more parked car#346 Car 346 · Still a draft');
+assert.match(ids.card.textContent, /#342 Still a draft#343 Car 343/);
+// What the reader opened stays open.
+Object.assign(reasons, { isConnected: true, open: true });
+reasons.say('toggle');
+draw();
+assert.deepEqual(folds().map((el) => el.attrs.open), ['', undefined]);
+JS
 }
