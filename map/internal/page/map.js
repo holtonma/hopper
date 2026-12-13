@@ -9,7 +9,6 @@ const SLIDE_MS = 1500;
 const BUMP_MS = 6000;
 const EVENTS_SHOWN = 8;
 const CARS_DRAWN = 8;
-const READY_DRAWN = 6;
 const PARKED_DRAWN = 4;
 const COLOURS = 6;
 const $ = (id) => document.getElementById(id);
@@ -23,9 +22,13 @@ let plan = layout(0);
 let selected = null; // a repo's name
 let events = []; // newest first
 const bumped = new Map(); // why an item was last bumped, by its ref in lower case
-const seenCars = new Map(); // by repo, the cars of each train this page saw, by train id
 const arcs = new Map(); // the bump arc of each repo that has one now
 const trains = new Map(); // where each train is drawn, by repo and train id
+let spots = new Map(); // where each repo's ready cars were drawn
+let known = false; // livenessKnown, when the map was last drawn
+let timed = []; // texts that change as time passes: {el, say}
+const cars = new Map(); // every car on the map, by its data-key: {el, words}
+let tip = null; // the data-key of the car whose tooltip is open
 
 // ---- Elements. Text from the board or the events log only ever becomes textContent. ----
 
@@ -64,22 +67,111 @@ function redraw(el, ...children) {
 const number = (ref) => `#${String(ref).split('#').pop()}`;
 const colour = (repo) => `line${repos.indexOf(repo) % COLOURS}`;
 const find = (name) => repos.find((r) => sameRepo(r.repo, name));
-const waiting = (repo) => waitingCars(repo, seenCars.get(repo.repo) || new Map());
+// Nothing slides when the user wants no motion, or when nobody knows what hopper works on now.
+const still = () => reduced.matches || !known;
 function short(name) {
   const base = String(name).split('/').pop();
   return repos.filter((r) => sameRepo(r.repo.split('/').pop(), base)).length > 1 ? name : base;
 }
 
+// Text that changes as time passes. `say` gives it.
+function ticking(el, say) {
+  el.textContent = say(Date.now());
+  timed.push({ el, say });
+  return el;
+}
+
+// ---- The tooltip, with a car's words: over it at once, for the pointer and the keyboard. ----
+
+// A car on the map: a link to its PR that has its words as its name, too.
+function drawCar(repo, car, shape) {
+  const words = carWords(repo, car, known);
+  const key = `car ${repo.repo} ${car.pr}`;
+  const el = link(s, car.url === null ? pullURL(repo.repo, car.pr) : car.url, shape);
+  if (!el.getAttribute('href')) build(el, { role: 'img', tabindex: 0 }, []);
+  build(el, { 'data-key': key, 'aria-label': [words.title, words.detail].filter(Boolean).join(', ') }, []);
+  cars.set(key, { el, words });
+  return el;
+}
+
+function openTip(key) {
+  tip = key;
+  const { title, detail } = cars.get(key).words;
+  $('tip').replaceChildren(...[title && h('strong', {}, title), h('span', {}, detail)].filter(Boolean));
+  $('tip').hidden = false;
+  placeTip();
+}
+
+function placeTip() {
+  if (tip === null) return;
+  const { left, top } = tipPlace(cars.get(tip).el.getBoundingClientRect(), $('tip').getBoundingClientRect(),
+    { width: document.documentElement.clientWidth, height: document.documentElement.clientHeight });
+  $('tip').style.left = `${left}px`;
+  $('tip').style.top = `${top}px`;
+}
+
+function closeTip() {
+  tip = null;
+  $('tip').hidden = true;
+}
+
+// The car that this element is part of, or null.
+function carAt(target) {
+  const el = target && target.closest ? target.closest('[data-key]') : null;
+  const key = el && el.getAttribute('data-key');
+  return key && cars.has(key) && cars.get(key).el === el ? key : null;
+}
+
+let restoring = false; // the page moves the focus, not the user
+svg.addEventListener('pointerover', (event) => {
+  const key = carAt(event.target);
+  if (key !== null && key !== tip) openTip(key);
+});
+const pointerLeft = (event) => {
+  const to = event.relatedTarget;
+  if (tip !== null && carAt(to) !== tip && !$('tip').contains(to)) closeTip();
+};
+svg.addEventListener('pointerout', pointerLeft);
+$('tip').addEventListener('pointerleave', pointerLeft);
+svg.addEventListener('focusin', (event) => {
+  const key = carAt(event.target);
+  if (key !== null && !restoring && event.target.matches(':focus-visible')) openTip(key);
+});
+svg.addEventListener('focusout', () => {
+  if (!restoring) closeTip();
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') closeTip();
+});
+document.addEventListener('scroll', placeTip, { capture: true, passive: true });
+addEventListener('resize', placeTip);
+
 // ---- The map ----
 
+// Draw the lines and then the trains, and keep the focus and the tooltip on their car: it can go
+// from the one to the other.
+function drawBoard() {
+  const focused = carAt(document.activeElement);
+  const before = spots;
+  restoring = true;
+  cars.clear();
+  drawMap();
+  drawTrains(before);
+  if (focused !== null && cars.has(focused)) cars.get(focused).el.focus({ preventScroll: true });
+  restoring = false;
+  if (tip !== null && cars.has(tip)) openTip(tip);
+  else closeTip();
+}
+
 function drawMap() {
+  spots = new Map();
   svg.setAttribute('viewBox', `0 0 ${plan.width} ${plan.height}`);
   const zones = plan.zones.map((z) => [
     s('rect', { class: z.name === 'GitHub' ? 'zone' : 'zone mac', x: z.x, y: z.y, width: z.w, height: z.h, rx: 90 }),
     label(z.x + 60, z.y + 19, z.name, 'muted'), label(z.x + z.w - 60, z.y + 19, z.name, 'muted end'),
   ]);
   const { x, y, w, h: high } = plan.desk;
-  redraw($('board'), ...zones.flat(),
+  $('board').replaceChildren(...zones.flat(),
     label(10, 24, 'Production', 'muted'), label(plan.width - 10, 24, 'Production', 'muted end'),
     ...repos.map((repo, i) => drawLine(repo, plan.lines[i])),
     s('rect', { class: 'desk', x, y, width: w, height: high, rx: 14 }),
@@ -108,26 +200,34 @@ function drawLine(repo, line) {
   if (repo.lanes.length > 0) el.append(label(at, y + 30, `lane on ${repo.lanes.map((l) => number(l.ref)).join(', ')}`, 'middle small'));
 
   // The siding, with the cars no train can take.
-  const { parked } = repo.platform;
+  const parked = parkedCars(repo);
   if (parked.length > 0) {
     const from = at + right * 30;
     const end = at + right * 92;
     el.append(s('path', { class: 'siding', d: `M${from} ${y}L${from + right * 14} ${y + 36}H${end}M${end} ${y + 28}V${y + 44}` }));
-    parked.slice(0, PARKED_DRAWN).forEach((car, i) => el.append(box(car, `${car.reasons.join('; ')}`, 'parked', end - right * (9 + 13 * i), y + 36)));
+    parked.slice(0, PARKED_DRAWN).forEach((car, i) => el.append(box(repo, car, 'parked', end - right * (9 + 13 * i), y + 36)));
     if (parked.length > PARKED_DRAWN) el.append(label(end + right * 5, y + 40, `+${parked.length - PARKED_DRAWN}`, right > 0 ? 'small' : 'small end'));
   }
   // Ready cars wait beside the line.
-  const ready = waiting(repo);
-  ready.slice(0, READY_DRAWN).forEach((car, i) => el.append(box(car, 'ready', 'ready', platform.x - right * 13 * i, y - 17)));
+  const ready = waitingCars(repo);
+  const places = berths(line, ready);
+  spots.set(repo.repo, places);
+  ready.slice(0, READY_DRAWN).forEach((car) => el.append(box(repo, car, 'ready', places.get(car.pr).x, places.get(car.pr).y)));
   if (ready.length > READY_DRAWN) el.append(label(platform.x + right * 9, y - 13, `+${ready.length - READY_DRAWN}`, right > 0 ? 'small' : 'small end'));
+
+  // A train being put together: its tests take a while, and its cars still wait.
+  if (repo.assembling && known) {
+    el.append(pulse(platform.x, y), ticking(label(platform.x, y - 42, '', 'middle small'), (now) => assemblingWords(repo.assembling, now)));
+  }
 
   drawTerminus(el, repo, line);
   return el;
 }
 
-function box(car, words, classes, x, y) {
-  return link(s, car.url, s('rect', { class: `car ${classes}`, x: x - 5, y: y - 6, width: 10, height: 12, rx: 2 },
-    s('title', {}, `#${car.pr}: ${words}`)));
+const pulse = (x, y) => s('circle', { class: 'pulse', cx: x, cy: y, r: 11 });
+
+function box(repo, car, classes, x, y) {
+  return drawCar(repo, car, s('rect', { class: `car ${classes}`, x: x - 5, y: y - 6, width: 10, height: 12, rx: 2 }));
 }
 
 function drawTerminus(el, repo, { stations, right, y }) {
@@ -149,57 +249,109 @@ function drawTerminus(el, repo, { stations, right, y }) {
   el.append(line);
 }
 
-// ---- Trains: they slide when their station changes, and a redraw doesn't reset them. ----
+// ---- Trains: they slide when their station changes, and a redraw doesn't reset them. Their cars
+// slide from the platform onto the track, and a train that shipped runs on to the terminus. ----
 
-function drawTrains() {
-  const seen = new Set();
-  const groups = repos.flatMap((repo, i) => {
-    if (!repo.train) return [];
-    const line = plan.lines[i];
-    const { station } = stationOf(repo.train.phase);
-    const goal = line.stations.find((x) => x.name === station).distance;
-    const key = `${repo.repo} ${repo.train.id}`;
-    seen.add(key);
-    const train = trains.get(key) || { at: goal, goal };
-    if (goal !== train.goal) Object.assign(train, { from: train.at, goal, start: performance.now() });
-    trains.set(key, train);
+const nameOf = (repo) => `${repo.repo} ${repo.train.id}`;
 
-    const cars = repo.train.cars;
-    const parts = [s('path', { class: 'loco', d: 'M-11 -9H3L11 0L3 9H-11Z' }),
-      ...cars.slice(0, CARS_DRAWN).map((pr) => link(s, pullURL(repo.repo, pr),
-        s('rect', { class: 'car', x: -6, y: -9, width: 12, height: 18, rx: 2 }, s('title', {}, `#${pr}`))))];
-    const words = label(0, 0, `train ${repo.train.id}${cars.length > CARS_DRAWN ? ` +${cars.length - CARS_DRAWN}` : ''}`, 'middle small');
-    Object.assign(train, { line, parts, words });
-    place(train);
-    return [s('g', { class: colour(repo) }, ...parts, words)];
-  });
-  for (const key of trains.keys()) if (!seen.has(key)) trains.delete(key);
-  redraw($('trains'), ...groups);
+function drawTrains(before) {
+  const out = repos.filter((repo) => repo.train);
+  const names = new Set(out.map(nameOf));
+  for (const [name, train] of trains) {
+    if (names.has(name)) continue;
+    const now = find(train.repo.repo);
+    const past = now && now.last_train;
+    const end = past && past.id === train.repo.train.id && past.status === 'shipped' && plan.lines[repos.indexOf(now)].stations.at(-1).distance;
+    if (end && train.at !== end && !still()) {
+      out.push({ ...now, train: { ...train.repo.train, phase: 'finish', since: null, working: true } });
+      train.leaving = true;
+    } else trains.delete(name);
+  }
+  $('trains').replaceChildren(...out.map((repo) => drawTrain(repo, before.get(repo.repo))));
   requestAnimationFrame(slide);
 }
 
-function place({ line, parts, words, at }) {
+function drawTrain(repo, waited) {
+  const line = plan.lines[repos.indexOf(find(repo.repo))];
+  const { phase, working, id } = repo.train;
+  const { from, to } = stretch(line, phase);
+  const goal = to.distance;
+  const name = nameOf(repo);
+  let train = trains.get(name);
+  if (!train) {
+    train = { at: goal, goal, boarding: null };
+    // A train this page saw being put together.
+    const spot = (car) => (waited && waited.get(car.pr)) || null;
+    if (to.name === 'Platform' && !still() && repo.train.cars.some(spot)) train.boarding = { start: performance.now(), from: repo.train.cars.map(spot), part: 0 };
+    trains.set(name, train);
+  }
+  if (goal !== train.goal) Object.assign(train, { from: train.at, goal, start: performance.now() });
+
+  const parts = [s('path', { class: 'loco', d: 'M-11 -9H3L11 0L3 9H-11Z' }),
+    ...repo.train.cars.slice(0, CARS_DRAWN).map((car) => drawCar(repo, car, s('rect', { class: 'car', x: -6, y: -9, width: 12, height: 18, rx: 2 })))];
+  const more = repo.train.cars.length - CARS_DRAWN;
+  const words = [label(0, 0, `train ${id}${more > 0 ? ` +${more}` : ''}`, 'middle small'),
+    ticking(label(0, 0, '', 'middle small'), (now) => trainWords(repo.train, now, known))];
+  const moves = known && working && !train.leaving;
+  const el = s('g', { class: colour(find(repo.repo)) },
+    moves ? [s('path', { class: 'flow', d: `M${from.x} ${line.y}H${to.x}` }), pulse(to.x, line.y)] : [], ...parts, ...words);
+  Object.assign(train, { repo, line, parts, words, el });
+  place(train);
+  return el;
+}
+
+const ease = (t) => t * t * (3 - 2 * t);
+
+function place({ line, parts, words, at, boarding }) {
   parts.forEach((part, i) => {
     const p = pointAt(line, at - (i === 0 ? 0 : 5 + 14 * i));
-    part.setAttribute('transform', `translate(${p.x} ${p.y}) rotate(${p.angle})`);
+    const spot = boarding && i > 0 ? boarding.from[i - 1] : null;
+    const x = spot ? spot.x + (p.x - spot.x) * boarding.part : p.x;
+    const y = spot ? spot.y + (p.y - spot.y) * boarding.part : p.y;
+    part.setAttribute('transform', `translate(${x} ${y}) rotate(${p.angle})`);
   });
   const head = pointAt(line, at);
-  words.setAttribute('x', head.x);
-  words.setAttribute('y', head.y - 30);
+  const high = at <= line.stations[1].distance ? 56 : 42; // over the hopper's words, beside the platform
+  words.forEach((el, i) => {
+    el.setAttribute('x', Math.max(75, Math.min(plan.width - 75, head.x)));
+    el.setAttribute('y', head.y - high + 12 * i);
+  });
 }
 
 let frame = 0;
 function slide(now) {
   let moving = false;
-  for (const train of trains.values()) {
-    if (train.at === train.goal) continue;
-    const t = reduced.matches ? 1 : Math.min(1, Math.max(0, (now - train.start) / SLIDE_MS));
-    train.at = t === 1 ? train.goal : train.from + (train.goal - train.from) * t * t * (3 - 2 * t);
+  const progress = (start) => (still() ? 1 : Math.min(1, Math.max(0, (now - start) / SLIDE_MS)));
+  for (const [name, train] of trains) {
+    if (train.at === train.goal && !train.boarding) continue;
+    if (train.boarding) {
+      const t = progress(train.boarding.start);
+      train.boarding.part = ease(t);
+      if (t === 1) train.boarding = null;
+      else moving = true;
+    }
+    if (train.at !== train.goal) {
+      const t = progress(train.start);
+      train.at = t === 1 ? train.goal : train.from + (train.goal - train.from) * ease(t);
+      if (t < 1) moving = true;
+    }
     place(train);
-    moving ||= t < 1;
+    if (train.leaving && train.at === train.goal) arrive(name, train);
   }
+  placeTip();
   cancelAnimationFrame(frame);
   if (moving) frame = requestAnimationFrame(slide);
+}
+
+// A shipped train has reached the terminus, and is gone.
+function arrive(name, { el, repo }) {
+  trains.delete(name);
+  el.remove();
+  for (const { pr } of repo.train.cars) {
+    const key = `car ${repo.repo} ${pr}`;
+    if (cars.has(key) && el.contains(cars.get(key).el)) cars.delete(key);
+  }
+  if (tip !== null && !cars.has(tip)) closeTip();
 }
 
 // One arc for all the cars of a repo that were bumped together, also when their events came one
@@ -241,9 +393,14 @@ function drawCard() {
   const repo = find(selected);
   if (!repo) return redraw($('card'));
   const p = (words, classes) => h('p', { class: classes || '' }, words);
-  const { hopper, platform, train, window: open, budget, destination: to } = repo;
+  const { hopper, train, assembling, window: open, budget, destination: to } = repo;
   const signals = { off: ['Trains off', 'off'], stop: ['Departures are stopped', 'stop'] };
-  const place = train ? (stationOf(train.phase).words === train.phase ? `Train ${train.id}: ${train.phase}` : `Train ${train.id} at ${stationOf(train.phase).words}`) : 'No train out';
+  const ready = waitingCars(repo);
+  const parked = parkedCars(repo);
+  const place = train ? ticking(p(''), (now) => `Train ${train.id}: ${trainWords(train, now, known)}`)
+    : assembling && known ? ticking(p(''), (now) => `No train out, ${assemblingWords(assembling, now)}`) : p('No train out');
+  const list = (all, why) => h('ul', {}, all.map((car) => h('li', {}, link(h, car.url === null ? pullURL(repo.repo, car.pr) : car.url, `#${car.pr}`),
+    car.title ? ` ${car.title}` : '', why && why(car) ? h('span', { class: 'muted' }, ` ${car.title ? '· ' : ''}${why(car)}`) : null)));
   const past = repo.last_train ? lastTrainWords(repo.last_train, Date.now()) : null;
   return redraw($('card'),
     h('div', {}, h('h3', {}, 'In the hopper'), p(hopper.queued, 'big'),
@@ -257,11 +414,13 @@ function drawCard() {
     h('div', {}, h('h3', {}, 'Parked, needs you'), p(hopper.needs_you, hopper.needs_you > 0 ? 'big stop' : 'big'), p(todoWords(hopper.todo))),
     h('div', {}, h('h3', {}, 'On the line'),
       signals[repo.signal] ? p(...signals[repo.signal]) : null,
+      // Turning trains off doesn't end the one that is out.
+      train || repo.enabled ? place : null, train ? list(train.cars, (car) => changedWords(repo.platform, car)) : null,
       repo.enabled ? [
-        p(place), p(`${waiting(repo).length} car${waiting(repo).length === 1 ? '' : 's'} at the platform`),
+        p(`${ready.length} car${ready.length === 1 ? '' : 's'} at the platform`), list(ready, (car) => testedWords(repo, car, known)),
         open ? p(open.open ? 'Window open' : `Window closed${open.reason ? `: ${open.reason}` : ''}`, open.open ? 'go' : 'wait') : null,
         budget ? p(`${budget.today} of ${budget.per_day} trains today`) : null,
-        h('ul', {}, platform.parked.map((car) => h('li', {}, link(h, car.url, `#${car.pr}`), ` ${car.reasons.join('; ')}`))),
+        ...(parked.length > 0 ? [p('Parked'), list(parked, (car) => car.reasons.join('; '))] : []),
       ] : null),
     h('div', {}, h('h3', {}, 'Destination'), to ? [h('p', {}, h('strong', {}, to.host || 'live site')), p(to.commit ? to.commit.slice(0, 7) : 'commit unknown', 'mono')] : repo.merge_only ? [h('p', {}, h('strong', {}, 'GitHub only')), p('Trains end when they merge', 'muted')] : p('Not known', 'muted'),
       past ? p(past.text, past.tone) : null));
@@ -272,7 +431,7 @@ function drawNumbers() {
   const need = sum((r) => r.hopper.needs_you);
   const cell = ([name, n, classes]) => h('div', {}, h('dt', {}, name), h('dd', { class: classes || '' }, n));
   $('numbers').replaceChildren(...[
-    ['rolling', sum((r) => (r.train ? 1 : 0))], ['cars ready', sum((r) => waiting(r).length)],
+    ['rolling', sum((r) => (r.train ? 1 : 0))], ['cars ready', sum((r) => waitingCars(r).length)],
     ['need you', need, need > 0 ? 'stop' : ''], ['merged today', sum((r) => (r.budget ? r.budget.today : 0))],
   ].map(cell));
 }
@@ -284,10 +443,13 @@ function drawDepartures() {
   const out = [];
   const done = [];
   for (const repo of repos.filter((r) => r.enabled)) {
-    const ready = waiting(repo).length;
+    const ready = waitingCars(repo).length;
+    const { assembling } = repo;
     if (repo.train) {
       const stopped = repo.signal === 'stop' || repo.train.phase === 'revert';
       out.push(row(repo, repo.train.release_pr ? link(h, pullURL(repo.repo, repo.train.release_pr), repo.train.id) : repo.train.id, repo.train.cars.length, stopped ? 'stop' : 'go', stationOf(repo.train.phase).words, 'now'));
+    } else if (assembling && known) {
+      out.push(row(repo, assembling.id, assembling.testing.length || ready, 'go', 'assembling', 'now'));
     } else if (ready > 0) {
       const [tone, words] = { go: ['go', 'ready'], stop: ['stop', 'stopped'] }[repo.signal] || ['wait', 'waiting'];
       out.push(row(repo, 'next', ready, tone, words, ''));
@@ -312,8 +474,9 @@ function drawEvents(fresh) {
 // ---- Reading ----
 
 function draw() {
-  drawMap();
-  drawTrains();
+  timed = [];
+  known = isKnown();
+  drawBoard();
   drawTabs();
   drawCard();
   drawNumbers();
@@ -328,13 +491,10 @@ async function getJSON(url) {
 }
 
 const onPage = pageRepos();
+const isKnown = () => livenessKnown({ last, problem: snapshots.state().problem }, Date.now());
 
 function show(list) {
   repos = [...list].sort((a, b) => b.enabled - a.enabled);
-  for (const { repo, train } of repos.filter((r) => r.train)) {
-    if (!seenCars.has(repo)) seenCars.set(repo, new Map());
-    seenCars.get(repo).set(train.id, train.cars);
-  }
   plan = layout(repos.length);
   if (!find(selected)) selected = repos.length > 0 ? repos[0].repo : null;
   draw();
@@ -343,8 +503,9 @@ function show(list) {
 async function readSnapshot() {
   onPage.asked();
   const snap = await getJSON('/snapshot.json');
+  if (snap.v !== FORMAT) throw new Error('The map was updated since you opened this page. Reload it.');
   last = { snap, at: Date.now() };
-  const list = onPage.got(snap.repos, new Date().toDateString()); // the day, since times from other days show theirs
+  const list = onPage.got(snap, new Date().toDateString()); // the day, since times from other days show theirs
   if (!list) return;
   show(list);
   drawEvents([]);
@@ -381,8 +542,22 @@ function showFreshness() {
   $('light').classList.toggle('amber', why !== '');
 }
 
+// Draw again when that changed: after each answer, and when the last one gets old.
+function checkKnown() {
+  if (last && isKnown() !== known) draw();
+}
+
+// Once a second.
+function showTime() {
+  checkKnown();
+  for (const { el, say } of timed) {
+    const words = say(Date.now());
+    if (el.textContent !== words) el.textContent = words;
+  }
+}
+
 const timing = { now: Date.now, later: (act, ms) => setTimeout(act, ms) };
-const snapshots = refresher({ ...timing, read: readSnapshot });
+const snapshots = refresher({ ...timing, read: readSnapshot, after: checkKnown });
 const log = followLog({ ...timing, getJSON, connect: (url) => new EventSource(url), onEvents: takeEvents, onBack: snapshots.soon });
 
 function visible() {
@@ -397,4 +572,5 @@ setInterval(() => {
   snapshots.tick();
   log.tick();
   showFreshness();
+  showTime();
 }, 1000);

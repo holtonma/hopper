@@ -54,7 +54,7 @@ pick() { jq -c "$1" <<<"$output"; }
   before="$(find "$XDG_STATE_HOME" -type f -exec cksum {} \; | sort)"
   map
   assert_success
-  assert_equal "$(pick 'del(.generated_at, .repos) + {n: (.repos | length)}')" '{"v":1,"n":1}'
+  assert_equal "$(pick 'del(.generated_at, .repos) + {n: (.repos | length)}')" '{"v":2,"n":1}'
   [[ "$(jq -r .generated_at <<<"$output")" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$ ]] || false
   assert_equal "$(jq -S '.repos[0]' <<<"$output")" "$(jq -nS '{
     repo: "o/app", enabled: true, signal: "go", window: {open: true, reason: null},
@@ -63,15 +63,135 @@ pick() { jq -c "$1" <<<"$output"; }
       todo: {takeable: 1, held: {"needs-owner": 0, "owner-task": 0, "store-release": 0, wontfix: 0}},
       next: [{ref: "o/app#1", title: "One", why: "queue", url: "https://github.com/o/app/issues/1"}]},
     lanes: [],
-    platform: {checked_at: (1796000000 | todate), ready: [{pr: 10, item: "o/app#3", url: "u10"}],
-      parked: [{pr: 11, reasons: ["touches nginx/x"], url: "u11"}]},
-    train: {id: "20261211-2", phase: "ci", cars: [10, 12], release_pr: 90},
-    last_train: {id: "20261211-1", status: "shipped", when: "2026-12-11T10:09:00Z", merge_only: false},
+    platform: {checked_at: (1796000000 | todate), ready: [{pr: 10, title: "t", item: "o/app#3", url: "u10"}],
+      parked: [{pr: 11, title: "t", item: null, reasons: ["touches nginx/x"], url: "u11"}]},
+    train: {id: "20261211-2", phase: "ci", since: null, working: false, release_pr: 90,
+      cars: [{pr: 10, title: null, item: null, url: null}, {pr: 12, title: null, item: null, url: null}]},
+    assembling: null,
+    last_train: {id: "20261211-1", status: "shipped", when: "2026-12-11T10:09:00Z", merge_only: false, cars: []},
     merge_only: false,
     destination: {host: "app.example.com", version_url: "https://app.example.com/version", commit: null}}')"
   assert_equal "$(grep -c '^--- call' "$MOCK_GH_LOG")" 1
   assert_equal "$(count_op HopperProject)" 1
   assert_equal "$(find "$XDG_STATE_HOME" -type f -exec cksum {} \; | sort)" "$before"
+}
+
+# A busy record, as assemble and depart keep it, of a process that lives: this one, or PID.
+busy() { # REPO TRAIN assemble|depart SINCE [TESTING-JSON] [PID] [STARTED]
+  local pid="${6:-$$}"
+  jq -nc --arg id "$2" --arg doing "$3" --arg since "$4" --argjson testing "${5:-[]}" --argjson pid "$pid" \
+    --arg s "${7:-$(LC_ALL=C TZ=UTC ps -o lstart= -p "$pid" | tr -s ' ')}" \
+    '{train: $id, doing: $doing, since: $since, testing: $testing, pid: $pid, started: $s}' >"$STATE/$1/busy.$pid.json"
+}
+
+@test "titles: every ready, parked and travelling car has its own, or null (#111)" {
+  with_project '[{"id": "I3", "ref": "O/App#3", "status": "In review"}]'
+  enable o/app '[
+    {"pr": "o/app#10", "item": "o/app#3", "url": "u10", "title": "a <b> &amp; b", "ready": true, "reasons": []},
+    {"pr": "o/app#11", "item": "o/app#4", "url": "u11", "title": "", "ready": true, "reasons": []},
+    {"pr": "o/app#12", "item": "o/app#12", "url": "u12", "title": "Bump x", "ready": false, "reasons": ["draft"]},
+    {"pr": "o/app#13", "item": null, "url": "u13", "title": 7, "ready": false, "reasons": ["draft"]}]'
+  train o/app 20261211-2 '{"status": "open", "phase": "ci", "release": {"pr": 90}, "cars": [
+    {"number": 20, "title": "A page", "item": "o/app#3", "url": "u20"}, {"number": 21}]}'
+  map
+  assert_success
+  assert_equal "$(pick '.repos[0].platform | [.ready[], .parked[] | [.pr, .title, .item]]')" \
+    '[[10,"a <b> &amp; b","O/App#3"],[11,null,"o/app#4"],[12,"Bump x","o/app#12"],[13,null,null]]'
+  assert_equal "$(pick '.repos[0].train.cars')" \
+    '[{"pr":20,"title":"A page","item":"O/App#3","url":"u20"},{"pr":21,"title":null,"item":null,"url":null}]'
+}
+
+@test "train: since when it is at its stop, also one it came back to (#111)" {
+  enable o/app
+  since() { # JQ-EDIT of an open train's state
+    train o/app 20261211-2 "$(jq -nc '{status: "open", created: "C", release: {pr: 90}, cars: []}' | jq -c "$1")"
+    map
+    pick '.repos[0].train.since'
+  }
+  assert_equal "$(since '.phase = "assembled"')" '"C"'
+  assert_equal "$(since '.phase = "ci" | .stops = {gate: "G", ci: "I"}')" '"I"'
+  assert_equal "$(since '.phase = "ci" | .stops = {ci: "I"} | .phase_at = "P"')" '"P"'
+  assert_equal "$(since '.phase = "ci"')" null
+}
+
+@test "working: only while a live depart process has the train (#111)" {
+  enable o/app
+  train o/app 20261211-2 '{"status": "open", "phase": "ci", "release": {"pr": 90}, "cars": []}'
+  working() { map && pick '.repos[0] | [.train.working, .assembling]'; }
+  assert_equal "$(working)" '[false,null]'
+  busy o/app 20261211-2 depart 2026-12-11T10:00:00Z
+  assert_equal "$(working)" '[true,null]'
+  busy o/app 20261211-1 depart 2026-12-11T10:00:00Z # another train's
+  assert_equal "$(working)" '[false,null]'
+  busy o/app 20261211-2 assemble 2026-12-11T10:00:00Z
+  assert_equal "$(working)" '[false,null]'
+  busy o/app 20261211-2 depart 2026-12-11T10:00:00Z '[]' "$$" 'Thu Jan 1 00:00:00 1970' # the pid is another process's now
+  assert_equal "$(working)" '[false,null]'
+  printf '{"pid"' >"$STATE/o/app/busy.$$.json"
+  assert_equal "$(working)" '[false,null]'
+  rm "$STATE/o/app/busy.$$.json"
+  busy o/app 20261211-2 depart 2026-12-11T10:00:00Z '[]' 999999999 x
+  assert_equal "$(working)" '[false,null]'
+  # Two at once: each counts for its own train.
+  sleep 30 3>&- &
+  local other=$!
+  busy o/app 20261211-2 depart 2026-12-11T10:00:00Z '[]' "$other"
+  busy o/app 20261211-1 depart 2026-12-11T09:00:00Z
+  assert_equal "$(working)" '[true,null]'
+  kill "$other"
+}
+
+@test "assembling: the train being put together and the cars under test, writing nothing (#111)" {
+  enable o/app
+  busy o/app 20261211-3 assemble 2026-12-11T10:00:00Z '[10,12]'
+  local before
+  before="$(find "$XDG_STATE_HOME" -type f -exec cksum {} \; | sort)"
+  map
+  assert_success
+  assert_equal "$(pick '.repos[0] | [.train, .assembling]')" \
+    '[null,{"id":"20261211-3","since":"2026-12-11T10:00:00Z","testing":[10,12]}]'
+  assert_equal "$(find "$XDG_STATE_HOME" -type f -exec cksum {} \; | sort)" "$before"
+  # Once the train is open, it is there itself.
+  train o/app 20261211-3 '{"status": "open", "phase": "assembled", "release": {"pr": 90}, "cars": []}'
+  map
+  assert_equal "$(pick '.repos[0] | [.train.id, .assembling]')" '["20261211-3",null]'
+  rm -r "$STATE/o/app/runs" "$STATE/o/app/enabled"
+  map --repo o/app
+  assert_equal "$(pick '.repos[0].assembling')" null
+}
+
+@test "assembling: a live process's record with anything wrong in it doesn't count (#111)" {
+  enable o/app
+  local edit f="$STATE/o/app/busy.$$.json"
+  for edit in 'del(.testing)' '.testing = 7' '.testing = ["10"]' '.testing = {"a": 1}' 'del(.train)' '.train = 3' '.train = "x"' \
+    'del(.since)' '.since = "soon"' '.since = 5' '.doing = "paint"'; do
+    busy o/app 20261211-3 assemble 2026-12-11T10:00:00Z '[10]'
+    map
+    assert_equal "$(pick '.repos[0].assembling.testing')" '[10]'
+    jq -c "$edit" "$f" >"$f.x" && mv "$f.x" "$f"
+    map
+    assert_success
+    [ "$(pick '.repos[0].assembling')" = null ] || fail "$edit: $output"
+  done
+}
+
+@test "last_train: its cars; and generated_at is from before the train state was read (#111)" {
+  enable o/app
+  train o/app 20261211-1 '{"status": "shipped", "shipped_at": "2026-12-11T10:09:00Z", "cars": [{"number": 10}, {"number": 12}]}'
+  map
+  assert_equal "$(pick '.repos[0].last_train.cars')" '[10,12]'
+  # Reading the train state takes 2 seconds here.
+  mkdir -p "$HOME/bin"
+  cat >"$HOME/bin/find" <<EOF
+#!/bin/bash
+[ -e "$HOME/read" ] || { sleep 2; date -u +%Y-%m-%dT%H:%M:%SZ >"$HOME/read"; }
+exec $(command -v find) "\$@"
+EOF
+  chmod +x "$HOME/bin/find"
+  PATH="$HOME/bin:$PATH"
+  map
+  assert_success
+  [[ "$(jq -r .generated_at <<<"$output")" < "$(cat "$HOME/read")" ]] || fail "generated_at is too late"
 }
 
 @test "a stopped repo, and stop --all" {
@@ -117,7 +237,7 @@ pick() { jq -c "$1" <<<"$output"; }
   enable o/bare
   map
   assert_equal "$(pick '[.repos[] | [.repo, .enabled]]')" '[["O/App",true],["o/bare",true],["o/zed",false]]'
-  assert_equal "$(pick '.repos[0].platform.ready')" '[{"pr":10,"url":"u","item":"O/App#1"}]'
+  assert_equal "$(pick '.repos[0].platform.ready')" '[{"pr":10,"title":null,"item":"O/App#1","url":"u"}]'
   map --repo o/APP
   assert_equal "$(pick '[.repos[] | [.repo, .hopper.in_review]]')" '[["O/App",1]]'
 }
@@ -297,7 +417,7 @@ lane_record() {                                                          # owner
   map
   assert_success
   assert_equal "$(pick '.repos[0] | [.destination.host, .last_train]')" \
-    '[null,{"id":"20261211-1","status":"revert-failed","when":"2026-12-11T10:00:00Z","merge_only":false}]'
+    '[null,{"id":"20261211-1","status":"revert-failed","when":"2026-12-11T10:00:00Z","merge_only":false,"cars":[]}]'
 }
 
 @test "a damaged train state fails, naming the repo, with nothing on stdout" {
@@ -402,7 +522,7 @@ age_board() { # SECS
   map --board-max-age 60
   assert_success
   [[ "$stderr" == *"couldn't save the board"* ]] || false
-  assert_equal "$(pick .v)" 1
+  assert_equal "$(pick .v)" 2
 }
 
 @test "without --board-max-age the saved board is neither used nor written, nor named (#39)" {
