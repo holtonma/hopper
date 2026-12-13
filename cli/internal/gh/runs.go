@@ -65,6 +65,12 @@ func (c *Client) runs(ctx context.Context, repo string, filters ...string) ([]Wo
 		if page.Total == nil || page.Runs == nil {
 			return nil, errors.New("GitHub's list of workflow runs is incomplete")
 		}
+		for _, r := range page.Runs {
+			// A missing id reads as 0. Such a run can't be told from another, so it can't be counted.
+			if r.ID <= 0 {
+				return nil, errors.New("GitHub's list of workflow runs has a run without an id")
+			}
+		}
 		total = max(total, *page.Total)
 		runs = append(runs, page.Runs...)
 	}

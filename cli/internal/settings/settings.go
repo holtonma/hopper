@@ -37,7 +37,9 @@ func Parse(text string) (*Settings, []string) {
 	var zone *time.Location
 	if name, ok := timezone(doc); ok {
 		var err error
-		if zone, err = clock.Zone(name); err != nil {
+		if zone, err = clock.Zone(name); errors.Is(err, clock.ErrLeapSeconds) {
+			problems = append(problems, "windows.timezone must be a time zone without leap seconds, such as UTC: "+name)
+		} else if err != nil {
 			problems = append(problems, "windows.timezone is not a time zone this machine knows: "+name)
 		}
 	}

@@ -99,6 +99,18 @@ case_enable() {
   hopper_run train enable o/web
 }
 
+case_enable_nul_byte() {
+  github .
+  printf '%s\n\0' "$(jq -c . "$EXAMPLE")" >"$MOCK_GH_DIR/api-rest.raw"
+  hopper_run train enable o/app
+  local why="a NUL byte is never in JSON; bash dropped it, with a warning of its own"
+  differs_like stdout 'enabled o/app*' '' "$why"
+  differs_like stderr '*ignored null byte in input*' \
+    "hopper: o/app's .hopper/conductor.json on main isn't valid: the settings are not valid JSON" "$why"
+  differs code 0 1 "$why"
+  rm -rf "${XDG_STATE_HOME:?}" # the old version enabled the repo, and the files are compared too
+}
+
 case_check() {
   fixed_time
   write_config owner=o project=1

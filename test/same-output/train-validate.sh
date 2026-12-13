@@ -298,6 +298,18 @@ case_not_a_zone() {
   differs code 0 1 "a line end is no zone"
 }
 
+case_leap_seconds() {
+  if [ ! -f /usr/share/zoneinfo/right/UTC ]; then
+    hopper_run train validate "$EXAMPLE"
+    return
+  fi
+  edited '.windows.timezone = "right/UTC"'
+  hopper_run train validate c.json
+  local why="Go and the date command tell different times in a zone with leap seconds, so it is refused"
+  differs stdout ok 'windows.timezone must be a time zone without leap seconds, such as UTC: right/UTC' "$why"
+  differs code 0 1 "$why"
+}
+
 case_unreadable() {
   edited .
   chmod 000 c.json

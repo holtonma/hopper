@@ -17,7 +17,7 @@
   rules; without it the settings count as broken and no train departs. `train status`, the status line and
   `hopper map --json` work without it. Output and exit codes stay the same, but settings with two JSON
   values, a NUL byte or a number that isn't JSON (`NaN`, `.5`, `03`), with a list inside a window's `days`, or with a time zone file that isn't a
-  zone are now refused.
+  zone or that counts leap seconds (`right/UTC`) are now refused.
 - A car that a repo's exclusions keep off every train is parked for the owner, instead of staying
   In review unnoticed (#32): `hopper train assemble` sets its item to Needs you once, with a `Train
   exclusion:` comment and a `parked` event, when no work is left for its lane. `train next` says

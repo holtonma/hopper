@@ -67,6 +67,62 @@ release folder: $git/app-train"
   assert_equal "$(cat "$STATE/o/app/block")" 'bin/deploy'
 }
 
+@test "enable and check: a NUL byte in the settings is refused, inside them or after them (#93)" {
+  write_config owner=o project=1
+  with_project '[]'
+  answer HopperCars '{"data":{"repository":{"defaultBranchRef":{"name":"main"},"pullRequests":{"nodes":[]}}}}'
+  local settings where
+  settings="$(jq -c . "$EXAMPLE")"
+  for where in inside after; do
+    # Without the NUL byte, each of these is valid.
+    if [ "$where" = inside ]; then
+      printf '{\0%s\n' "${settings#?}" >"$MOCK_GH_DIR/api-rest.raw"
+    else
+      printf '%s\n\0\0' "$settings" >"$MOCK_GH_DIR/api-rest.raw"
+    fi
+    rm -rf "$STATE/o/app"
+    run "$HOPPER" train validate "$MOCK_GH_DIR/api-rest.raw"
+    assert_failure 1
+    assert_output 'the settings are not valid JSON'
+    run "$HOPPER" train enable o/app
+    assert_failure 1
+    assert_output "hopper: o/app's .hopper/conductor.json on main isn't valid: the settings are not valid JSON"
+    [ ! -e "$STATE/o/app" ]
+    mkdir -p "$STATE/o/app"
+    echo main >"$STATE/o/app/enabled"
+    echo 'old block' >"$STATE/o/app/block"
+    run "$HOPPER" train check o/app --json
+    assert_failure 1
+    assert_equal "$(jq -c '[.ok, .settings_errors, .window.open]' <<<"$output")" '[false,["the settings are not valid JSON"],false]'
+    assert_equal "$(cat "$STATE/o/app/block")" 'old block'
+  done
+  printf '%s\n' "$settings" >"$MOCK_GH_DIR/api-rest.raw"
+  run "$HOPPER" train enable o/app
+  assert_success
+}
+
+@test "enable: what gh says beside the settings isn't taken for a part of them, and no temp file stays (#93)" {
+  answer api-rest "$(cat "$EXAMPLE")"
+  echo 'a new version of gh is out' >"$MOCK_GH_DIR/api-rest.err"
+  mkdir "$BATS_TEST_TMPDIR/tmp"
+  TMPDIR="$BATS_TEST_TMPDIR/tmp" run "$HOPPER" train enable o/app
+  assert_success
+  assert_equal "$(find "$BATS_TEST_TMPDIR/tmp" -name 'hopper-settings.*')" ''
+  # Without a place for the file, the settings count as unread.
+  TMPDIR="$BATS_TEST_TMPDIR/none" run "$HOPPER" train enable o/web
+  assert_failure 1
+  assert_output --partial "couldn't read .hopper/conductor.json from o/web"
+}
+
+@test "enable: a time zone with leap seconds is refused (#93)" {
+  [ -f /usr/share/zoneinfo/right/UTC ] || skip 'this machine has no such zones'
+  answer api-rest "$(jq '.windows.timezone = "right/UTC"' "$EXAMPLE")"
+  run "$HOPPER" train enable o/app
+  assert_failure 1
+  assert_output --partial "isn't valid: windows.timezone must be a time zone without leap seconds, such as UTC: right/UTC"
+  [ ! -e "$STATE/o/app" ]
+}
+
 @test "enable: missing, unreadable or invalid settings change nothing" {
   answer_exit api-rest 1 'gh: Not Found (HTTP 404)'
   run "$HOPPER" train enable o/app

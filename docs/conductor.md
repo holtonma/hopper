@@ -82,7 +82,7 @@ broken, so no train departs. `train status`, the status line and the map don't n
 | `trains.cars_per_train` | 1 to 20 |
 | `trains.every_hours` | a number above 0 |
 | `trains.per_day` | 1 to 50 |
-| `windows.timezone` | a zone this machine knows, like `America/New_York` |
+| `windows.timezone` | a zone this machine knows, like `America/New_York`; not one with leap seconds (`right/...`) |
 | `windows.open` | when trains may depart: days `mon` to `sun`, `from` before `to`, both `HH:MM` (`to` may be `24:00`). An overnight window is two entries. |
 | `windows.blackouts` | no departures from `from` to `to`, local `YYYY-MM-DDTHH:MM` |
 | `tests`, `post_deploy` | commands as lists of words; never run through a shell |

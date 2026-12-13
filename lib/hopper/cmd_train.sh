@@ -67,14 +67,15 @@ cmd_train() {
 
 # ---- settings --------------------------------------------------------------------------
 
-# Every problem with the settings JSON in $1, one per line; nothing when valid. The rules are in
+# Every problem with the settings in FILE, one per line; nothing when valid. A file, because a shell
+# variable drops NUL bytes, and the settings would pass without them. The rules are in
 # cli/internal/settings, once, so this gate and `hopper train validate` can't disagree. Nothing
 # means valid, so when the program can't run, that is a problem too. So is a text that jq can't read,
 # because block_strings, the window and the gate still read the settings with jq.
-settings_errors() { # JSON
+settings_errors() { # FILE
   local CLI="" errs
-  if cli_ready && errs="$("$CLI" train-settings-errors <<<"$1")"; then
-    [ -n "$errs" ] || jq -e . >/dev/null 2>&1 <<<"$1" || errs="the settings are not valid JSON"
+  if cli_ready && errs="$("$CLI" train-settings-errors <"$1")"; then
+    [ -n "$errs" ] || jq -e . >/dev/null 2>&1 <"$1" || errs="the settings are not valid JSON"
     [ -z "$errs" ] || printf '%s\n' "$errs"
   else
     printf "the settings couldn't be checked\n"
@@ -113,21 +114,25 @@ window_json() { # STATE
 
 # ---- registry and kill switch ----------------------------------------------------------
 
-# The committed settings of REPO at BRANCH into SETTINGS_TEXT; SETTINGS_FETCH is ok,
-# missing or failed.
+# Read the committed settings of REPO at BRANCH, and check them. SETTINGS_FETCH is ok, missing or
+# failed. When ok, SETTINGS_ERRORS has their problems, and SETTINGS_TEXT the settings if there are none.
 SETTINGS_TEXT=""
+SETTINGS_ERRORS=""
 SETTINGS_FETCH=""
 fetch_settings() { # owner/repo BRANCH
-  local out
+  local raw said
   SETTINGS_TEXT=""
-  if out="$(gh_settings_file "$1" "$2" 2>&1)"; then
-    SETTINGS_TEXT="$out"
+  SETTINGS_ERRORS=""
+  SETTINGS_FETCH=failed
+  raw="$(mktemp "${TMPDIR:-/tmp}/hopper-settings.XXXXXX")" || return 0
+  if said="$(gh_settings_file "$1" "$2" 2>&1 >"$raw")"; then
     SETTINGS_FETCH=ok
-  elif printf '%s' "$out" | grep -q 'HTTP 404'; then
+    SETTINGS_ERRORS="$(settings_errors "$raw")"
+    [ -n "$SETTINGS_ERRORS" ] || SETTINGS_TEXT="$(cat "$raw")"
+  elif grep -q 'HTTP 404' <<<"$said"; then
     SETTINGS_FETCH=missing
-  else
-    SETTINGS_FETCH=failed
   fi
+  rm -f "$raw"
 }
 
 # Write REPO's block strings: deploy.command joined by spaces, then every guard.block.
@@ -186,7 +191,7 @@ cmd_train_switch() { # enable|disable|stop|start ARGS...
         missing) die "$repo has no $SETTINGS_PATH on $def. Commit one first; see docs/conductor.md." ;;
         failed) die "couldn't read $SETTINGS_PATH from $repo. Check your network and gh auth status." ;;
       esac
-      errs="$(settings_errors "$SETTINGS_TEXT")"
+      errs="$SETTINGS_ERRORS"
       [ -z "$errs" ] || die "$repo's $SETTINGS_PATH on $def isn't valid: $(printf '%s' "$errs" | paste -sd ';' -)"
       # block first: the guard must never see an enabled repo without its block list.
       write_block "$repo" "$SETTINGS_TEXT"
@@ -507,7 +512,7 @@ train_gate() { # owner/repo
   case "$SETTINGS_FETCH" in
     missing) errs="no $SETTINGS_PATH on $def" ;;
     failed) errs="couldn't read $SETTINGS_PATH from GitHub" ;;
-    ok) errs="$(settings_errors "$SETTINGS_TEXT")" ;;
+    ok) errs="$SETTINGS_ERRORS" ;;
   esac
   [ -z "$errs" ] || addp "settings: $(printf '%s' "$errs" | paste -sd ';' -)"
 
