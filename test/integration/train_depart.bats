@@ -1595,6 +1595,99 @@ EOF
   grep -q 'o/app#303 conflicts with the default branch in a.txt' "$MOCK_GH_LOG"
 }
 
+# main has a changelog; log-x and log-y each add an entry at the same spot, and log-z changes a.txt too.
+changelogs() {
+  local w="$HOME/seed" b
+  git -C "$w" switch -q main
+  printf '# Log\n\n- old\n' >"$w/CHANGELOG.md"
+  git -C "$w" add -A
+  git -C "$w" commit -q -m log
+  git -C "$w" push -q "$HOME/origin.git" main
+  for b in log-x log-y log-z; do
+    git -C "$w" switch -q -c "$b" main
+    [ "$b" != log-z ] || printf 'a from log-z\n' >"$w/a.txt"
+    printf '# Log\n\n- %s\n- old\n' "$b" >"$w/CHANGELOG.md"
+    git -C "$w" commit -q -am "$b"
+    git -C "$w" push -q "$HOME/origin.git" "$b"
+  done
+  HEAD_log_x="$(git -C "$w" rev-parse log-x)"
+  HEAD_log_y="$(git -C "$w" rev-parse log-y)"
+  HEAD_log_z="$(git -C "$w" rev-parse log-z)"
+  SETTINGS="$(jq -c '.trains.merge_rules = {"CHANGELOG.md": "union"} | .trains.review = true' <<<"$SETTINGS")"
+  settings '.'
+}
+
+@test "assemble: two cars that add to the changelog ride one train, merged by rule (#66)" {
+  changelogs
+  car 301 1 log-x "$HEAD_log_x" CHANGELOG.md
+  car 302 2 log-y "$HEAD_log_y" CHANGELOG.md
+  # A clean merge runs no pre-commit hook, so a merge by rule doesn't either.
+  mkdir -p "$HOME/hooks"
+  printf '#!/bin/bash\nexit 1\n' >"$HOME/hooks/pre-commit"
+  chmod +x "$HOME/hooks/pre-commit"
+  git config --global core.hooksPath "$HOME/hooks"
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, .bumped, .left_out, .merged_by_rule]' <<<"$output")" \
+    '[["o/app#301","o/app#302"],[],[],[{"pr":"o/app#302","files":[{"path":"CHANGELOG.md","rule":"union"}]}]]'
+  [[ "$stderr" == *"merged by rule: o/app#302 in CHANGELOG.md (union)"* ]] || false
+  local wt="$HOME/git/app-train" id plan
+  id="$(jq -r .train <<<"$output")"
+  plan="$(jq -r .plan <<<"$output")"
+  assert_equal "$(cat "$wt/CHANGELOG.md")" $'# Log\n\n- log-x\n- log-y\n- old'
+  assert_equal "$(git -C "$wt" status --porcelain)" ''
+  assert_equal "$(git -C "$wt" rev-parse HEAD^2)" "$HEAD_log_y"
+  git -C "$wt" log -1 --format=%B | grep -qx 'Merged by rule: CHANGELOG.md (union)'
+  grep -qx -- '- o/app#302: `CHANGELOG.md` (union)' "$MOCK_GH_LOG"
+  grep -qx '## Merged by rule' "$plan"
+  grep -qx -- '- o/app#302: CHANGELOG.md (union)' "$plan"
+  local log
+  log="$(find "$STATE/o/app" -path "*/$id/train.log")"
+  grep -qx 'merged by rule in o/app#302: CHANGELOG.md (union)' "$log"
+  assert_equal "$(jq -c '[.cars[].merged_by_rule]' "${log%/*}/state.json")" \
+    '[[],[{"path":"CHANGELOG.md","rule":"union"}]]'
+}
+
+@test "assemble: a car GitHub says conflicts isn't sent back when the rules solve it, and it departs (#66)" {
+  git -C "$HOME/seed" merge-tree --write-tree main main >/dev/null 2>&1 || skip "git before 2.38"
+  changelogs
+  car 301 1 log-x "$HEAD_log_x" CHANGELOG.md
+  edit_car 301 '.mergeable = "CONFLICTING"'
+  main_gets CHANGELOG.md $'# Log\n\n- main\n- old'
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, .bumped, .conflicts]' <<<"$output")" '[["o/app#301"],[],[]]'
+  assert_equal "$(writes HopperSetOption)" ''
+  BASE="$(jq -r .base <<<"$output")"
+  review "$(jq -r .review_id <<<"$output")" "$(git -C "$HOME/git/app-train" rev-parse HEAD)"
+  depart
+  assert_success
+  assert_equal "$(git -C "$HOME/origin.git" show main:CHANGELOG.md)" $'# Log\n\n- main\n- log-x\n- old'
+}
+
+@test "assemble: a conflict outside the rules still bumps the car, and leaves the folder clean (#66)" {
+  changelogs
+  car 303 3 log-z "$HEAD_log_z" CHANGELOG.md
+  car 302 2 car-b "$HEAD_car_b" b.txt
+  main_gets CHANGELOG.md $'# Log\n\n- main\n- old'
+  main_gets a.txt 'a from main'
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, (.bumped | map(.pr)), .merged_by_rule]' <<<"$output")" '[["o/app#302"],["o/app#303"],[]]'
+  grep -q 'o/app#303 conflicts with the default branch in CHANGELOG.md, a.txt' "$MOCK_GH_LOG"
+  assert_equal "$(git -C "$HOME/git/app-train" status --porcelain)" ''
+}
+
+@test "assemble: a car whose conflict with main the rules solve, but not the one with a car, is left out (#66)" {
+  changelogs
+  car 301 1 car-a "$HEAD_car_a" a.txt
+  car 303 3 log-z "$HEAD_log_z" CHANGELOG.md
+  main_gets CHANGELOG.md $'# Log\n\n- main\n- old'
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, .bumped, (.left_out | map(.pr))]' <<<"$output")" '[["o/app#301"],[],["o/app#303"]]'
+}
+
 @test "assemble: after failing tests the rest is proven, then the train is filled (#29)" {
   cars_ab
   car 304 4 car-d "$HEAD_car_d" d.txt

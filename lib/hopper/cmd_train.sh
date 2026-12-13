@@ -91,6 +91,7 @@ settings_errors_json() {
     def check($cond; $msg): if $cond then [] else [$msg] end;
     def days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
     def plain: type == "string" and all(explode[]; . >= 32 and . != 127);
+    def repo_path: plain and all(split("/")[]; . != "" and . != "." and . != "..") and . != "";
     # What is wrong with a name in env.set, or nothing. Never shows the value.
     def env_name_problem:
       if (plain and test("^[A-Z_][A-Z0-9_]*$")) | not then "\(tojson) must be a name like ANDROID_HOME (A-Z, 0-9, _)"
@@ -122,7 +123,7 @@ settings_errors_json() {
                   "lanes.fallback must be a list of reviewer names") else [] end)
             else [] end) else [] end)
       + (if has("trains") then (.trains as $t
-          | ($t | obj("trains"; ["cars_per_train", "every_hours", "per_day", "review", "bump_after_failed"];
+          | ($t | obj("trains"; ["cars_per_train", "every_hours", "per_day", "review", "bump_after_failed", "merge_rules"];
               ["cars_per_train", "every_hours", "per_day"]))
           + if ($t | type) == "object" then
               (if $t | has("cars_per_train") then $t.cars_per_train | int_in("trains.cars_per_train"; 1; 20) else [] end)
@@ -131,6 +132,14 @@ settings_errors_json() {
               + (if $t | has("per_day") then $t.per_day | int_in("trains.per_day"; 1; 50) else [] end)
               + (if $t | has("every_hours") then check(($t.every_hours | type) == "number" and $t.every_hours > 0;
                   "trains.every_hours must be a number above 0") else [] end)
+              + (if $t | has("merge_rules") then
+                  if ($t.merge_rules | type) != "object" then ["trains.merge_rules must be an object of paths and rules, like {\"CHANGELOG.md\": \"union\"}"]
+                  else [$t.merge_rules | to_entries[]
+                      | (select(.key | repo_path | not) | "trains.merge_rules: \(.key | tojson) must be the path of one file in the repo, like docs/CHANGELOG.md"),
+                        (select(.value != "union" and .value != "rails-schema") | "trains.merge_rules: the rule of \(.key | tojson) must be union or rails-schema")]
+                    + check($t.merge_rules == {} or $t.review != false;
+                        "trains.merge_rules needs trains.review: only the train'"'"'s review reads what the rules merged")
+                  end else [] end)
             else [] end) else [] end)
       + (if has("windows") then (.windows as $w
           | ($w | obj("windows"; ["timezone", "open", "blackouts"]; ["timezone", "open"]))
@@ -905,7 +914,9 @@ train_gate() { # owner/repo
   exclude="$BUILTIN_EXCLUSIONS"
   mig=""
   forbid=""
+  local rules="{}" conflict="conflicts with the default branch"
   if [ "$settings" != null ]; then
+    rules="$(jq -c '.trains.merge_rules // {}' <<<"$settings")"
     exclude="$exclude
 $(jq -r '(.exclusions.paths // [])[]' <<<"$settings")"
     mig="$(jq -r '(.exclusions.migrations.paths // [])[]' <<<"$settings")"
@@ -967,6 +978,12 @@ $(jq -r '(.exclusions.paths // [])[]' <<<"$settings")"
         ok\ *) review="\"${why#ok }\"" ;;
         *) adde "review: $why" ;;
       esac
+    fi
+    # GitHub doesn't know the repo's merge rules: try them.
+    if [ "$rules" != "{}" ] && [ -n "$co" ] &&
+      jq -e --arg c "$conflict" '.reasons | index($c) != null' >/dev/null <<<"$car" &&
+      rules_solve "$co" "refs/remotes/origin/$def" "$head" "$rules"; then
+      car="$(jq -c --arg c "$conflict" '.reasons -= [$c]' <<<"$car")"
     fi
     reasons="$(jq -c --argjson e "$extra" '.reasons + $e' <<<"$car")"
     full="$(jq -c --argjson c "$car" --argjson r "$reasons" --argjson rv "$review" \

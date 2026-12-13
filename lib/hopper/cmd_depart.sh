@@ -1427,23 +1427,31 @@ checks_unproven() { # owner/repo ID COMMIT
 
 # ---- assemble -----------------------------------------------------------------------------
 
-# Merge HEAD into DIR's current branch. On a conflict, undo it, set CONFLICT_PATHS, fail.
+# Merge HEAD into DIR's current branch. On a conflict, finish it by the repo's merge RULES and say
+# so in MERGED_BY_RULE, or else undo it, set CONFLICT_PATHS, fail.
 CONFLICT_PATHS=""
-merge_car() { # DIR HEAD MESSAGE LOG
+merge_car() { # DIR HEAD MESSAGE LOG RULES
+  local opts=()
   CONFLICT_PATHS=""
-  train_git "$1" merge -q --no-ff --no-edit -m "$3" "$2" >>"$4" 2>&1 && return 0
+  MERGED_BY_RULE="[]"
+  [ "$5" = "{}" ] || opts=(-c rerere.enabled=false) # no remembered resolution beside the rules
+  train_git "$1" ${opts[@]+"${opts[@]}"} merge -q --no-ff --no-edit -m "$3" "$2" >>"$4" 2>&1 && return 0
   CONFLICT_PATHS="$(git -C "$1" diff --name-only --diff-filter=U 2>/dev/null | paste -sd, - | sed 's/,/, /g')"
+  if finish_by_rule "$1" "$5" "$3" "$4"; then
+    CONFLICT_PATHS=""
+    return 0
+  fi
   train_git "$1" merge --abort >/dev/null 2>&1 || train_git "$1" reset -q --hard >/dev/null 2>&1
   return 1
 }
 
 # 0 when HEAD conflicts with the default branch on its own (CONFLICT_PATHS says where), tried
 # away from BRANCH, which is checked out again afterwards.
-conflicts_alone() { # DIR DEFAULT HEAD BRANCH LOG
+conflicts_alone() { # DIR DEFAULT HEAD BRANCH LOG RULES
   local rc=1
   train_git "$1" switch -q --discard-changes --detach "origin/$2" >>"$5" 2>&1 ||
     die "couldn't check out origin/$2 in $1; see $5."
-  merge_car "$1" "$3" "Trial merge" "$5" || rc=0
+  merge_car "$1" "$3" "Trial merge" "$5" "$6" || rc=0
   train_git "$1" switch -q --discard-changes "$4" >>"$5" 2>&1 || die "couldn't go back to $4 in $1; see $5."
   return "$rc"
 }
@@ -1482,7 +1490,8 @@ cmd_train_assemble() {
   [ -z "$why" ] || die "$why"
   notify="$(jq -r '.notify.push != false' <<<"$s")"
   per="$(jq -r .trains.cars_per_train <<<"$s")"
-  local back
+  local back rules
+  rules="$(jq -c '.trains.merge_rules // {}' <<<"$s")"
   back="$(bump_send_back "$repo" "$s")"
   jq -r '(.ci_failed | select(length > 0) | "sent back to their lanes (CI failed): \(join(", "))"),
     (.conflicts | select(length > 0) | "sent back to their lanes (conflict with the default branch): \(join(", "))")' <<<"$back" >&2
@@ -1545,8 +1554,10 @@ cmd_train_assemble() {
       [ -n "$car" ] || continue
       [ "$(jq length <<<"$merged")" -lt "$limit" ] || break
       head="$(jq -r .head <<<"$car")"
-      if merge_car "$wt" "$head" "Train $id: $(jq -r '"\(.pr) \(.title)"' <<<"$car")" "$log"; then
-        merged="$(jq -c --argjson c "$car" '. + [$c]' <<<"$merged")"
+      if merge_car "$wt" "$head" "Train $id: $(jq -r '"\(.pr) \(.title)"' <<<"$car")" "$log" "$rules"; then
+        [ "$MERGED_BY_RULE" = "[]" ] ||
+          printf 'merged by rule in %s: %s\n' "$(jq -r .pr <<<"$car")" "$(jq -r 'map("\(.path) (\(.rule))") | join(", ")' <<<"$MERGED_BY_RULE")" >>"$log"
+        merged="$(jq -c --argjson c "$car" --argjson m "$MERGED_BY_RULE" '. + [$c + {merged_by_rule: $m}]' <<<"$merged")"
         continue
       fi
       if [ "$merged" != "[]" ]; then
@@ -1554,7 +1565,7 @@ cmd_train_assemble() {
           ($p | split(", ")) as $ps
           | [.[] | select(any(.files[]?; .path as $f | $ps | index($f))) | .pr] | join(", ")' <<<"$merged")"
         reason="conflicts with ${with:-the cars before it}${CONFLICT_PATHS:+ in $CONFLICT_PATHS}; it waits for a later train"
-        if ! conflicts_alone "$wt" "$def" "$head" "$branch" "$log"; then
+        if ! conflicts_alone "$wt" "$def" "$head" "$branch" "$log" "$rules"; then
           printf 'left out %s: %s\n' "$(jq -r .pr <<<"$car")" "$reason" >>"$log"
           left_out="$(jq -c --argjson c "$car" --arg r "$reason" '. + [$c + {reason: $r}]' <<<"$left_out")"
           continue
@@ -1603,6 +1614,8 @@ $tail
     limit=$((n_merged - 1))
     [ "$limit" -gt 0 ] || limit="$per"
   done
+  jq -r '.[] | select(.merged_by_rule != [])
+    | "merged by rule: \(.pr) in \(.merged_by_rule | map("\(.path) (\(.rule))") | join(", "))"' <<<"$merged" >&2
   [ "$left_out" = "[]" ] || jq -r '.[] | "left out: \(.pr) \(.reason)"' <<<"$left_out" >&2
 
   # Push the release branch and open its PR.
@@ -1633,7 +1646,7 @@ $tail
      default_branch: $def, base: $base, release: {branch: $branch, pr: $pr, url: $url, head: $head},
      worktree: $wt, review_id: (if $rid == "" then null else $rid end),
      plan: (if $plan == "" then null else $plan end),
-     cars: [$cars[] | {pr, number, url, title, head, head_branch, kind, item, files}],
+     cars: [$cars[] | {pr, number, url, title, head, head_branch, kind, item, files, merged_by_rule}],
      bumped: [$bumped[] | {pr, item, reason}], left_out: [$left[] | {pr, reason}], settings: $s}' | publish "$d/state.json" ||
     die "couldn't write $d/state.json."
   events_append assembled "$repo" "$repo#$pr" "train $id: $(jq -r 'map(.pr) | join(", ")' <<<"$merged")" "$id" "$notify"
@@ -1643,6 +1656,7 @@ $tail
     {train: $id, release_pr: $pr, url: $url, worktree: $wt, base: $base,
      review_id: (if $rid == "" then null else $rid end), plan: (if $plan == "" then null else $plan end),
      cars: [$cars[].pr], bumped: [$bumped[] | {pr, reason}],
+     merged_by_rule: [$cars[] | select(.merged_by_rule != []) | {pr, files: .merged_by_rule}],
      left_out: [$left[] | {pr, reason}], ci_failed: $back.ci_failed, conflicts: $back.conflicts,
      parked: $parked}'
 }
@@ -1657,6 +1671,9 @@ train_manifest() { # owner/repo ID DEFAULT BASE CARS BUMPED LEFT-OUT
     "",
     (if ($bumped | length) > 0 then "Bumped: \($bumped | map(.pr) | join(", "))", "" else empty end),
     (if ($left | length) > 0 then "Left for a later train:", ($left[] | "- \(.pr) \(.reason)"), "" else empty end),
+    ([$cars[] | select((.merged_by_rule // []) != [])]
+     | if length > 0 then "Conflicts merged by the repo'"'"'s rules (`trains.merge_rules`):",
+         (.[] | "- \(.pr): \(.merged_by_rule | map("`\(.path)` (\(.rule))") | join(", "))"), "" else empty end),
     "Built and departed by `hopper train depart`. Each car keeps its own PR; GitHub marks them merged when this merges."'
 }
 
@@ -1683,6 +1700,13 @@ train_plan() { # owner/repo ID DEFAULT BASE CARS MANIFEST
     "",
     ($cars[] | "- \(.pr): \([.files[]?.path] | join(", "))"),
     "",
+    ([$cars[] | select((.merged_by_rule // []) != [])]
+     | if length > 0 then "## Merged by rule", "",
+         "These files conflicted, and hopper merged them by the repo'"'"'s rules: `union` keeps the lines",
+         "both sides added, `rails-schema` takes the higher schema version. No car'"'"'s own audit saw the",
+         "result, so read these files as they are on the release branch: is anything lost, doubled or",
+         "out of place?", "",
+         (.[] | "- \(.pr): \(.merged_by_rule | map("\(.path) (\(.rule))") | join(", "))"), "" else empty end),
     "## Overlaps",
     "",
     ([$cars[] as $a | $cars[] as $b | select($a.pr < $b.pr)

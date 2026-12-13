@@ -209,6 +209,49 @@ ${c} += [{__typename: "StatusContext", context: "deploy-preview", state: "ERROR"
 CASES
 }
 
+@test "check: a conflict that the repo's merge rules solve doesn't hold a car back (#66)" {
+  local w="$HOME/seed" rules='.trains.merge_rules = {"CHANGELOG.md": "union"}' open
+  git -C "$w" merge-tree --write-tree main main >/dev/null 2>&1 || skip "git before 2.38"
+  open='.windows.open = [{"days": ["mon","tue","wed","thu","fri","sat","sun"], "from": "00:00", "to": "24:00"}]'
+  with_project '[{"id": "I215", "ref": "o/app#215", "status": "In review"}]'
+  adds() { # BRANCH FILE TEXT: a commit on it, pushed
+    git -C "$w" switch -q "$1"
+    printf '%s\n' "$3" >>"$w/$2"
+    git -C "$w" add -A
+    git -C "$w" commit -q -m "$1"
+    git -C "$w" push -q -f "$HOME/origin.git" "$1"
+  }
+  conflicted() { # check PR 300 at fix-215's head
+    local h
+    h="$(git -C "$w" rev-parse fix-215)"
+    review hopper-app-215 SHIP SHIP "$h"
+    CARS='[]'
+    car 300 "$h" fix-215 "$(closes 215) | .mergeable = \"CONFLICTING\""
+    check
+  }
+  adds main CHANGELOG.md '# Log'
+  adds main a.txt a
+  git -C "$w" switch -q -C fix-215 main
+  adds fix-215 CHANGELOG.md '- car'
+  # GitHub and the checkout disagree: main has no entry yet.
+  settings "$open | $rules"
+  conflicted
+  assert_equal "$(reasons o/app#300)" 'conflicts with the default branch'
+  adds main CHANGELOG.md '- main'
+  conflicted
+  assert_success
+  assert_equal "$(jq -c '[.ready, .cars[0].reasons]' <<<"$output")" '[1,[]]'
+  settings "$open"
+  conflicted
+  assert_equal "$(reasons o/app#300)" 'conflicts with the default branch'
+  # A conflict in another file too.
+  settings "$open | $rules"
+  adds main a.txt main
+  adds fix-215 a.txt car
+  conflicted
+  assert_equal "$(reasons o/app#300)" 'conflicts with the default branch'
+}
+
 @test "check: exclusions park a car" {
   with_project '[{"id": "I215", "ref": "o/app#215", "status": "In review"}]'
   review hopper-app-215 SHIP SHIP "$HEAD215"

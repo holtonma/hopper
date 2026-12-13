@@ -100,6 +100,33 @@ default branch, never from a working tree, so a car can't change the rules it is
 | `ci.timeout_minutes` | optional, 1 to 240 (default 60): the wait for a release PR's required checks |
 | `trains.review` | optional (default true): review each train with rex-pair before it departs |
 | `trains.bump_after_failed` | optional, 1 to 5 (default 2): failed trains (train CI) before a car is bumped |
+| `trains.merge_rules` | optional: files whose simple conflicts hopper merges itself, see [Merge rules](#merge-rules) |
+
+### Merge rules
+
+Most conflicts between good cars need no judgment, like two entries added at the same spot of a
+changelog. List such files, by their exact path, with a rule for each:
+
+```json
+"trains": {"merge_rules": {"CHANGELOG.md": "union", "db/schema.rb": "rails-schema"}}
+```
+
+| Rule | What it merges | What it leaves to the lane |
+|---|---|---|
+| `union` | both sides added lines at the same spot: both are kept, those already in the train first | a conflict where a side changed or removed a line |
+| `rails-schema` | both sides changed the version in `define(version: ...)`: the higher one is kept | a conflict anywhere else in the file |
+
+- A car is merged by rule only when the rules solve **every** conflict it has. Otherwise it goes back
+  to its lane or waits, as without rules. So does a car that adds, deletes or renames the file, or
+  changes its mode, where the other side changed it.
+- GitHub doesn't know the rules and says such a car conflicts. `train check` tries the merge in the
+  local checkout, without touching its files, and calls the car ready when the rules solve it. This
+  needs git 2.38 or newer; with an older one, the car is sent back.
+- The `tests` run on the result. No car's own audit saw the merged lines, so the train's review must:
+  `merge_rules` with `trains.review: false` is an error. The release PR, the train's plan and the
+  merge commit name the files.
+- Update hopper on the machine that runs the trains before adding this key: an older hopper says it
+  is unknown, and nothing departs.
 
 ### Merge-only trains
 
@@ -550,8 +577,8 @@ First it sends back to their lanes the cars no train can take (In review, not dr
 
 - their CI failed: a failed, errored, cancelled or timed-out check. Bumped with `Train bump:
   ci-<date>`, naming the checks;
-- GitHub says they conflict with the default branch. Bumped with `Train bump:
-  conflict-<date>`.
+- GitHub says they conflict with the default branch, and the repo's [merge rules](#merge-rules)
+  don't solve it. Bumped with `Train bump: conflict-<date>`.
 
 `train next` says `assemble` when there is such a car, even with nothing ready. Pending
 checks, and cars GitHub is still checking for conflicts, are left alone.
@@ -575,7 +602,8 @@ Then it goes through the ready cars in `train check`'s order (`--skip N,N` left 
 [release folder](#the-release-folder) (`<checkout>-train`), until the train has
 `cars_per_train` cars or none are left:
 
-1. merges each car onto the default branch with its own merge commit. A car that conflicts
+1. merges each car onto the default branch with its own merge commit. Conflicts that the
+   [merge rules](#merge-rules) solve are merged (`merged_by_rule` in the output). A car that conflicts
    with the default branch is **bumped** (below). One that conflicts only with a car already
    in this train is **left out** (`left_out` in the output): it stays In review, since
    merging the default branch in couldn't help yet. Once this train has shipped, it rides

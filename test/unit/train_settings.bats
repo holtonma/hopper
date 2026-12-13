@@ -196,6 +196,26 @@ CASES
   assert_line 'trains.bump_after_failed must be a whole number from 1 to 5'
 }
 
+@test "validate: merge rules are exact paths with a known rule, and need the train's review (#66)" {
+  run "$HOPPER" train validate "$(variant '.trains.merge_rules = {"CHANGELOG.md": "union", "db/schema.rb": "rails-schema"}')"
+  assert_success
+  run "$HOPPER" train validate "$(variant '.trains.merge_rules = {} | .trains.review = false')"
+  assert_success
+  run "$HOPPER" train validate "$(variant '.trains.merge_rules = {"/x": "union", "a/../b": "union", "": "union",
+    "a//b": "union", "a\nb": "union", "ok.md": "ours", "n.md": 1} | .trains.review = false')"
+  assert_failure 1
+  local p
+  for p in /x a/../b '' a//b 'a\nb'; do
+    assert_line "trains.merge_rules: \"$p\" must be the path of one file in the repo, like docs/CHANGELOG.md"
+  done
+  assert_line 'trains.merge_rules: the rule of "ok.md" must be union or rails-schema'
+  assert_line 'trains.merge_rules: the rule of "n.md" must be union or rails-schema'
+  assert_line "trains.merge_rules needs trains.review: only the train's review reads what the rules merged"
+  run "$HOPPER" train validate "$(variant '.trains.merge_rules = ["CHANGELOG.md"] | .trains.review = false')"
+  assert_failure 1
+  assert_output 'trains.merge_rules must be an object of paths and rules, like {"CHANGELOG.md": "union"}'
+}
+
 @test "validate: {sha} is the only placeholder, and needs words before it" {
   run "$HOPPER" train validate "$(variant '.deploy.command = ["{sha}"] | .deploy.rollback = ["-f", "{sha}"]')"
   assert_failure 1
