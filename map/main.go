@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/holtonma/hopper/map/internal/follow"
 	"github.com/holtonma/hopper/map/internal/hopper"
 	"github.com/holtonma/hopper/map/internal/page"
 	"github.com/holtonma/hopper/map/internal/server"
@@ -49,6 +50,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("hopper-map", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	command := flags.String("hopper", "", "the full path of the hopper command")
+	events := flags.String("events", "", "hopper's events log, which may not exist yet")
 	port := flags.Int("port", 7811, "the port to serve on, 0 for any")
 	showVersion := flags.Bool("version", false, "print the version")
 	if err := flags.Parse(args); err != nil {
@@ -58,8 +60,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		_, err := fmt.Fprintf(out, "hopper-map %s\n", versionNumber)
 		return err
 	}
-	if flags.NArg() > 0 || !filepath.IsAbs(*command) {
-		return errors.New("it needs --hopper with a full path, and nothing after the options; start it with hopper map")
+	if flags.NArg() > 0 || !filepath.IsAbs(*command) || *events == "" {
+		return errors.New("it needs --hopper with a full path, --events with a file, and nothing after the options; start it with hopper map")
 	}
 
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", fmt.Sprintf("127.0.0.1:%d", *port))
@@ -76,8 +78,10 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 
 	client := hopper.New(*command)
 	cache := snapshot.New(ctx, wallClock, client.Snapshot, version.New(wallClock).Commits)
+	log := follow.New(*events, cache.Changed)
+	go log.Run(ctx)
 	srv := &http.Server{
-		Handler:           server.New(address.Port, page.Files, cache, client),
+		Handler:           server.New(address.Port, page.Files, cache, client, log),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       time.Minute,
 		BaseContext:       func(net.Listener) context.Context { return ctx },

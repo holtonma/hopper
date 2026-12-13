@@ -20,9 +20,11 @@ const (
 	maxOutput  = 8 << 20
 	maxMessage = 4 << 10
 	// BoardMaxAge is how old, in seconds, the board in a snapshot may be. The snapshot is
-	// refreshed every few seconds, and reading the board costs GitHub API budget that the
+	// refreshed at every event, and reading the board costs GitHub API budget that the
 	// lanes and conductors share.
-	BoardMaxAge = 60
+	// It is a little under the minute between two polls of an open page: at 60, every other poll
+	// would come a second too early and show the board of two minutes ago.
+	BoardMaxAge = 55
 )
 
 // command is one allowed way to run hopper.

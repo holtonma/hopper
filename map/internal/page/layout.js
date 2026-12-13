@@ -8,7 +8,10 @@ const DESK = { w: 200, h: 72 };
 const BEND = 40;
 const FIRST = 140; // from the centre to the Hopper station; the Terminus is at LAST
 const LAST = 575;
-const OLD_SECONDS = 30; // a snapshot older than this turns the light amber
+// A snapshot older than this turns the light amber: a minute between polls, then an answer that can
+// take FETCH_LIMIT_MS (map.js) at most.
+const OLD_SECONDS = 200;
+const RECENT_MS = 90000; // older events, read after a pause, move nothing on the map
 
 const STATIONS = [
   { name: 'Hopper', at: 0 }, { name: 'Platform', at: 0.26 }, { name: 'Review', at: 0.4 }, { name: 'CI', at: 0.51 },
@@ -122,6 +125,35 @@ const shownEvents = (events) => events.filter((e) => !QUIET.includes(e.kind));
 // Events name a repo in lower case, the snapshot as the board does.
 const sameRepo = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
 
+const isRecent = (event, now) => now - Date.parse(event.time) <= RECENT_MS; // false without a time
+
+// The repos after an event of a train: the map moves before the next snapshot comes. An event that
+// doesn't fit the train on the line changes nothing, and gives the same array back.
+// lib/hopper/cmd_depart.sh writes these events.
+function applyEvent(repos, event) {
+  const id = event.train;
+  const at = repos.findIndex((r) => sameRepo(r.repo, event.repo));
+  if (at < 0 || !id) return repos;
+  const { train, last_train: past } = repos[at];
+  const text = String(event.text);
+  let next;
+  if (event.kind === 'assembled') { // "train 20261212-7: o/app#12, o/app#14"
+    const cars = [...text.matchAll(/#(\d+)/g)].map(([, n]) => Number(n));
+    const release = /#(\d+)$/.exec(event.ref);
+    if (train || cars.length === 0 || !release || (past && past.id === id)) return repos;
+    next = { id, phase: 'assembled', cars, release_pr: Number(release[1]) };
+  } else {
+    if (!train || train.id !== id) return repos;
+    const stop = /^train \S+ at (\S+)$/.exec(text);
+    const phases = { stop: stop && stop[1], merging: 'merge', shipped: 'finish' };
+    const phase = Object.hasOwn(phases, event.kind) ? phases[event.kind] : null;
+    if (event.kind === 'abandoned') next = null;
+    else if (phase && phase !== train.phase) next = { ...train, phase };
+    else return repos;
+  }
+  return repos.with(at, { ...repos[at], train: next });
+}
+
 // The first line of an event's text, at most 200 characters: a bump can carry a whole test log.
 function brief(text) {
   const line = String(text || '').trim().split(/[\r\n]/)[0];
@@ -145,14 +177,15 @@ function ago(seconds) {
 }
 
 // How old the data is, and why it can't be trusted, if so: then the light is amber. `last` is
-// {snap, at}, or null before the first snapshot; times are in milliseconds.
-function freshness({ last, opened, problem }, now) {
+// {snap, at}, or null before the first snapshot; `stream` is {live, down}; times are in milliseconds.
+function freshness({ last, opened, problem, stream }, now) {
+  const down = stream.down ? 'The live stream is down, so the map is updated once a minute.' : '';
   const late = `No new snapshot for more than ${OLD_SECONDS} seconds.`;
-  if (!last) return { text: 'Loading…', why: problem || (now - opened > OLD_SECONDS * 1000 ? late : '') };
+  if (!last) return { text: 'Loading…', why: problem || down || (now - opened > OLD_SECONDS * 1000 ? late : '') };
   const { snap, at } = last;
   const age = snap.age_seconds + (now - at) / 1000;
   const read = snap.board ? Date.parse(snap.board.read_at) : NaN;
-  const text = `Updated ${ago(age)}${Number.isNaN(read) ? '' : `, board read ${ago((now - read) / 1000)}`}`;
+  const text = `${stream.live ? 'Live. ' : ''}Updated ${ago(age)}${Number.isNaN(read) ? '' : `, board read ${ago((now - read) / 1000)}`}`;
   const failed = snap.error || (snap.stale ? 'The last refresh failed.' : '') || (snap.board && snap.board.error);
-  return { text, why: problem || failed || (age > OLD_SECONDS ? late : '') };
+  return { text, why: problem || down || failed || (age > OLD_SECONDS ? late : '') };
 }
