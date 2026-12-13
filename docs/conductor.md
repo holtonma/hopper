@@ -649,7 +649,8 @@ release folder it will use.
    second failure reverts the train as usual. A workflow that deploys, a failed deploy and a failed
    verification are never re-run. It helps only a deploy that keeps waiting while CI is red, and does
    nothing for a deploy workflow that `workflow_run` starts (CI that finishes): a re-run could then
-   deploy the train again after its rollback. `gh` needs permission to re-run workflows;
+   deploy the train again after its rollback. Keep `deploy.timeout_minutes` longer than the deploy
+   workflow's own wait for CI, so that depart doesn't give up first. `gh` needs permission to re-run workflows;
 6. **verify**: `version_url` shows the merge commit, or a newer commit of the default branch
    that contains it, within `grace_minutes`; `health_url` and every page answer 2xx;
    A [merge-only train](#merge-only-trains) has one stop, **checks**, instead of these two;

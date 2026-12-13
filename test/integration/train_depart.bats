@@ -4197,6 +4197,22 @@ EOF
   assert_equal "$(reruns)" 0
 }
 
+@test "ci re-run: not when depart is about to give up (#110)" {
+  ci_waits '.deploy.timeout_minutes = 10'
+  ci_run 10 in_progress "" 1
+  # The run finishes only for the look at the timeout.
+  cat >"$HOME/on-poll" <<'EOF'
+[ -f "$HOME/first-poll" ] || exit 0
+[ $(($(cat "$HOME/slept") - $(cat "$HOME/first-poll"))) -lt 600 ] || ci_run 10 completed failure 1
+EOF
+  assemble
+  depart
+  assert_failure 1
+  [[ "$(state | jq -r .failure)" == *"didn't finish within 10 minutes" ]] || fail "$(state | jq -r .failure)"
+  assert_equal "$(jq -r .status "$HOME/ciruns/10")" completed
+  assert_equal "$(reruns)" 0
+}
+
 @test "ci re-run: not while there is no deploy run yet (#110)" {
   ci_waits
   echo "echo '[]'" >"$MOCK_GH_DIR/run-list.sh"

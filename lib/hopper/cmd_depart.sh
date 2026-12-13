@@ -928,8 +928,8 @@ watch_workflow() { # as wait_workflow
         ;;
       running)
         # Not when CI that finishes can start the deploy (workflow_run): a re-run could then deploy
-        # the train again after its rollback.
-        if [ -n "${5:-}" ] && jq -e 'all(.[]; .event != "workflow_run")' <<<"$runs" >/dev/null; then
+        # the train again after its rollback. Nor on the last look, right before that rollback.
+        if [ -n "${5:-}" ] && [ "$WAITED" -lt $(($4 * 60)) ] && jq -e 'all(.[]; .event != "workflow_run")' <<<"$runs" >/dev/null; then
           (rerun_failed_ci "$1" "$5" "$3" rerun) || true
         fi
         ;;
