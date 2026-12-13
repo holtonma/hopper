@@ -9,6 +9,7 @@ const DESK = { w: 200, h: 72 };
 const BEND = 40;
 const FIRST = 140; // from the centre to the Hopper station; the Terminus is at LAST
 const LAST = 575;
+const COLOURS = 6; // .line0 to .line5 in map.css
 // A snapshot older than this turns the light amber: a minute between polls, then an answer that can
 // take FETCH_LIMIT_MS (map.js) at most.
 const OLD_SECONDS = 200;
@@ -107,17 +108,58 @@ function tipPlace(anchor, size, view) {
   };
 }
 
+// What the Todo items wait for, a line each. Items with the status Needs you aren't among them.
 function todoWords(todo) {
   const held = todo.held || {};
   const say = (n, one, many) => (n > 0 ? [`${n} ${n === 1 ? one : many}`] : []);
   return [
     `${todo.takeable} ready for a lane`,
-    ...say(held['needs-owner'], 'needs your answer', 'need your answer'),
-    ...say(held['owner-task'], 'is your task', 'are your tasks'),
-    ...say(held['store-release'], 'waits for the store release', 'wait for the store release'),
+    ...say(held['needs-owner'], 'waiting for your answer', 'waiting for your answer'),
+    ...say(held['owner-task'], 'your own task', 'your own tasks'),
+    ...say(held['store-release'], 'waiting for the store release', 'waiting for the store release'),
     ...say(held.wontfix, "won't be done", "won't be done"),
-  ].join('; ');
+  ];
 }
+
+// A check's results in plain words, the ones that matter most first.
+const CI_WORDS = [
+  ['failure', 'CI failed'], ['error', 'CI failed'], ['startup_failure', 'CI failed'], ['timed_out', 'CI timed out'],
+  ['cancelled', 'CI was cancelled'], ['action_required', 'CI needs your action'], ['pending', 'CI is still running'],
+  ['expected', 'CI is still running'], ['stale', 'CI is out of date'], ['skipped', 'CI was skipped'], ['neutral', 'CI gave no result'],
+];
+const REASONS = [
+  [/^CI: (.+) has not run$/, (name) => `CI hasn't run: ${name}`],
+  // Several checks of one name have their results joined: "is failure/success".
+  [/^CI: (.+) is ([a-z_/]+)$/, ciWords],
+  [/^CI: (.+) ([a-z_]+)$/, ciWords],
+  [/^hopper item is (.+), not In review$/, (status) => `Its item is ${status}, not In review`],
+  [/^touches (.+)$/, (path) => `Touches ${path}, which trains never carry`],
+  [/^label (.+)$/, (name) => `Has the label ${name}`],
+  [/^marker (.+)$/, (words) => `Its text says ${words}`],
+  [/^review: (.+)$/, (why) => `Review: ${why}`],
+  [/^closes several hopper issues$/, () => 'Closes several hopper issues'],
+  [/^draft$/, () => 'Still a draft'],
+  [/^from a fork$/, () => 'Comes from a fork'],
+  [/^conflicts with the default branch$/, () => 'Conflicts with the default branch'],
+  [/^Dependabot major version bump/, () => "A major Dependabot bump, or a title hopper can't read"],
+];
+
+function ciWords(name, results) {
+  const found = CI_WORDS.find(([result]) => results.split('/').includes(result));
+  return found ? `${found[1]}: ${name}` : null;
+}
+
+// Why train check parked a car (the reasons train_gate in lib/hopper/cmd_train.sh writes), in
+// plain words. A reason this page doesn't know is shown as it is.
+function plainReason(reason) {
+  for (const [pattern, words] of REASONS) {
+    const match = pattern.exec(reason);
+    const said = match && words(...match.slice(1));
+    if (said) return said;
+  }
+  return reason;
+}
+const plainReasons = (reasons) => [...new Set(reasons.map(plainReason))];
 
 // #12 for an item of this repo, else the whole ref.
 function shortRef(ref, repo) {
@@ -148,7 +190,7 @@ const assemblingWords = ({ id, since }, now) => [`assembling ${id}`, minutes(sin
 // Why a car of the open train wouldn't be ready any more, by the last check; else nothing.
 function changedWords(platform, car) {
   const parked = platform.parked.find(({ pr }) => pr === car.pr);
-  return parked ? `no longer ready: ${parked.reasons.join('; ')}` : '';
+  return parked ? `no longer ready: ${plainReasons(parked.reasons).join('; ')}` : '';
 }
 
 // That a ready car's tests run now, with the train it is tried on; else nothing.
@@ -165,7 +207,7 @@ function carWords(line, car, known) {
     const why = changedWords(platform, car);
     state = `${place}${known && !train.working ? ', waiting' : ''}${why && ` · ${why}`}`;
   } else if (car.reasons) {
-    state = `parked: ${car.reasons.join('; ')}`;
+    state = `parked: ${plainReasons(car.reasons).join('; ')}`;
   }
   return { title: car.title, detail: `PR #${car.pr}${issue} · ${state}` };
 }
@@ -255,6 +297,86 @@ function waitingCars(repo) {
 function parkedCars(repo) {
   const gone = leftPlatform(repo);
   return repo.platform.parked.filter((car) => !gone.has(car.pr));
+}
+
+// ---- Which repos come first. docs/map.md describes the rule. ----
+
+// How active a repo is. Group 1 has a train out or being put together, 2 has work moving, 3 has
+// something queued or waiting for the owner, 4 is quiet. The items of ready cars are In review, so
+// they aren't counted twice. Stopped departures don't matter here.
+function activityOf(it) {
+  const { repo, train, assembling, hopper, last_train: past } = it;
+  const moving = hopper.in_progress + Math.max(hopper.in_review, waitingCars(it).length);
+  const held = hopper.todo.held || {};
+  const waits = hopper.queued > 0 || hopper.needs_you > 0 || held['needs-owner'] > 0 || held['owner-task'] > 0
+    || parkedCars(it).length > 0 || (past !== null && past.status === 'revert-failed');
+  return { repo, moving, group: train || assembling ? 1 : moving > 0 ? 2 : waits ? 3 : 4 };
+}
+
+// The busiest first: by group, in group 2 by how much is moving, then the newest event, then the
+// name. `newest` has the time of each repo's newest event, by its name in lower case.
+function rank(activities, newest) {
+  const name = ({ repo }) => repo.toLowerCase();
+  const time = (a) => newest.get(name(a)) || 0;
+  return [...activities].sort((a, b) => a.group - b.group || (a.group === 2 ? b.moving - a.moving : 0)
+    || time(b) - time(a) || (name(a) < name(b) ? -1 : 1));
+}
+
+// `before` with these events' times added. Every kind counts, also those the list leaves out.
+function newestEvents(before, events) {
+  const newest = new Map(before);
+  for (const { repo, time } of events) {
+    const at = Date.parse(time);
+    if (!repo || Number.isNaN(at)) continue;
+    const key = String(repo).toLowerCase();
+    newest.set(key, Math.max(at, newest.get(key) || 0));
+  }
+  return newest;
+}
+
+// The repos with a line and the quiet ones, in order, and the lines' colours. `groups` has each
+// repo's group at the last sort: only when one differs now is a new sort due, so the page doesn't
+// jump around. While `held` (the reader holds a line, or a shipped train still runs to its terminus)
+// nothing moves, and the sort stays due.
+function arrange(before, activities, newest, held) {
+  const names = activities.map((a) => a.repo);
+  const due = !before || activities.some((a) => a.group !== before.groups.get(a.repo));
+  let lines;
+  let quiet;
+  let groups;
+  if (due && !(before && held)) {
+    const order = rank(activities, newest);
+    lines = order.filter((a) => a.group < 4).map((a) => a.repo);
+    quiet = order.filter((a) => a.group === 4).map((a) => a.repo);
+    groups = new Map(activities.map((a) => [a.repo, a.group]));
+  } else {
+    lines = before.lines.filter((n) => names.includes(n));
+    quiet = before.quiet.filter((n) => names.includes(n));
+    quiet.push(...names.filter((n) => !lines.includes(n) && !quiet.includes(n))); // new ones, where they move no line
+    groups = new Map([...before.groups].filter(([n]) => names.includes(n)));
+  }
+  return { lines, quiet, groups, colours: giveColours(lines, before ? before.colours : new Map()) };
+}
+
+// A colour number for each line; quiet repos have none. The first lines all differ, and a line
+// keeps the colour it had when it can.
+function giveColours(lines, before) {
+  const given = new Map();
+  const free = new Set(Array.from({ length: COLOURS }, (_, i) => i));
+  const top = lines.slice(0, COLOURS);
+  for (const name of top) if (free.delete(before.get(name))) given.set(name, before.get(name));
+  for (const name of top.filter((n) => !given.has(n))) {
+    const [next] = free;
+    free.delete(next);
+    given.set(name, next);
+  }
+  lines.slice(COLOURS).forEach((name, i) => given.set(name, before.has(name) ? before.get(name) : i % COLOURS));
+  return given;
+}
+
+// A click on a line or its button: it holds the order, or lets go when it already did.
+function clicked({ selected, held }, name) {
+  return { selected: name, held: !(held && selected === name) };
 }
 
 function ago(seconds) {
