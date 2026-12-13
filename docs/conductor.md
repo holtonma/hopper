@@ -394,22 +394,36 @@ limit, `hopper wake` resumes it after the reset, so a night of trains doesn't st
 first limit. It needs Rex: each session runs in a Rex pane.
 
 - `hopper wake register --role lane|conductor|desk` (the conductor and desk skills run it)
-  records the pane (`REX_BLOCK`, or `--block`).
+  records the pane (`REX_BLOCK`, or `--block`). It refuses a block Rex can't find or read.
 - `hopper wake install` writes a launchd agent
   (`~/Library/LaunchAgents/com.github.holtonma.hopper.wake.plist`) that runs `hopper wake
   run` every 5 minutes, with `PATH` set to hopper's, jq's and rex's folders. Elsewhere it
   prints a cron line. `--dry-run` prints the plist; `uninstall` removes it.
-- Each `wake run` reads the last 15 lines of each pane (`rex capture`). Text matching the
-  limit pattern (default `usage limit|limit reached|resets? (at )?<digit>`; set
-  `wake_pattern=` in the config to change it) is a pause: it records a `paused` event once,
-  with the reset time read from `resets 3pm`, `resets at 3:30pm (America/New_York)` or
-  `resets 15:00`. An unreadable time is tried 30 minutes after it was seen.
-- Two minutes after the reset, if the pane still shows the limit, it sends `continue` and
-  Enter, once per limit, and records `resumed`. A pane that's gone is unregistered.
+- Typing into a working session is worse than missing a limit, so `wake run` counts a pane as
+  stopped only when all of this holds:
+  - Claude Code's limit banner is the last message above the input box (within 5 lines of it; a
+    hint such as `/upgrade ...` and a `Worked for 3m` line may follow), and it is the whole line:
+    `You've hit your 5-hour limit · resets 3pm (America/New_York)`, or `Usage limit reached`
+    alone. Limit words in a sentence or in quotes don't count;
+  - the input box is there and empty: no draft, no menu;
+  - nothing says that Claude is working or will go on by itself: not the footer, and not the
+    program status Rex reports;
+  - two runs, at least a minute apart, saw the same screen above the input box.
+
+  So a limit is noted about 5 minutes after it appears. Limit words that don't pass are written
+  to the log once ("left alone"): look there when a stopped session wasn't resumed.
+- A pause is a `paused` event, once, with the reset time read from `resets 3pm`, `resets at
+  3:30pm (America/New_York)`, `resets 15:00` or `resets Nov 20 at 11pm`. An unreadable time is
+  tried 30 minutes after it was seen. `wake_pattern=` in the config replaces the words a banner
+  starts with (an extended regular expression); the other rules still hold.
+- Two minutes after the reset, if the pane still shows the same banner, it sends `continue` and
+  Enter, once per limit, and records `resumed`. Another banner is a new limit with its own reset.
+- A pane Rex says doesn't exist is unregistered. After any other Rex error it stays registered.
 - The session then carries on from hopper's state: the conductor starts again at
   `hopper train next`, and an interrupted depart resumes where it stopped.
 
-`hopper wake list` shows the registered panes.
+`hopper wake list` shows the registered panes, and `hopper wake log [-n N]` the last lines of the
+log (20 by default), so a session never has to read it by its path.
 
 ### `hopper train next`
 
