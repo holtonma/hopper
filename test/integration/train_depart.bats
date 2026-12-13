@@ -161,6 +161,16 @@ jq -n --argjson n "$n" --arg h "$head" --arg m "$merged" --arg ci "$ci" '
       if $ci == "PENDING" then {__typename: "CheckRun", name: "test", status: "IN_PROGRESS", conclusion: null}
       else {__typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: $ci} end]}}}}]}}}}}'
 EOF
+  # The PRs that $HOME/release-prs lists (none without it), newest first, 2 on a page.
+  cat >"$MOCK_GH_DIR/HopperReleasePrs.sh" <<'EOF'
+[ ! -f "$HOME/release-prs-fail" ] || exit 1
+after=0
+for a in "$@"; do case "$a" in after=*) after="${a#after=}" ;; esac; done
+[ -f "$HOME/release-prs" ] || echo '[]' >"$HOME/release-prs"
+jq --argjson a "$after" '{data: {repository: {pullRequests: {
+  pageInfo: {hasNextPage: (length > $a + 2), endCursor: ($a + 2 | tostring)},
+  nodes: (.[$a:$a + 2] | map({createdAt: (now | todate), isCrossRepository: false} + .))}}}}' "$HOME/release-prs"
+EOF
   cat >"$MOCK_GH_DIR/HopperBranchHead.sh" <<'EOF'
 jq -n --arg h "$(git -C "$HOME/origin.git" rev-parse main)" '{data: {repository: {ref: {target: {oid: $h}}}}}'
 EOF
@@ -330,6 +340,138 @@ depart() { run --separate-stderr "$HOPPER" train depart o/app; }
   grep -qx "arg=Train $id" "$MOCK_GH_LOG"
   assert_equal "$(kinds)" assembled
   [ -d "$HOME/git/app-train" ] || false
+}
+
+# Today, as the trains count it.
+today() { TZ=America/New_York date +%Y-%m-%d; }
+
+# A git that runs SCRIPT instead of a push of a release branch. The script has the branch in $b and
+# the real git in $real, and the push's own arguments.
+on_release_push() { # SCRIPT
+  local real
+  real="$(command -v git)"
+  cat >"$HOME/bin/git" <<EOF
+#!/bin/bash
+real="$real" b="\${!#}"
+case " \$* " in *" push "*" release/"*)
+  $1
+  ;;
+esac
+exec "$real" "\$@"
+EOF
+  chmod +x "$HOME/bin/git"
+}
+
+@test "assemble: the number is above every release branch and release PR of the day on GitHub (#113)" {
+  cars_ab
+  local day
+  day="$(today)"
+  git -C "$HOME/origin.git" branch "release/$day-1" main
+  git -C "$HOME/origin.git" branch "release/$day-2" main
+  jq -n --arg d "$day" '[{headRefName: "release/\($d)-3"}]' >"$HOME/release-prs"
+  assemble
+  assert_success
+  assert_equal "$(jq -r .train <<<"$output")" "${day//-/}-4"
+  assert_equal "$(state | jq -r .release.branch)" "release/$day-4"
+  assert_equal "$(git -C "$HOME/origin.git" rev-parse "release/$day-1" "release/$day-2" | sort -u)" "$BASE"
+}
+
+@test "assemble: every page of PRs counts, and only real numbers of this day and repo (#113)" {
+  cars_ab
+  local day
+  day="$(today)"
+  jq -n --arg d "$day" '[{headRefName: "release/\($d)-70", isCrossRepository: true},
+    {headRefName: "release/2020-01-01-71"}, {headRefName: "release/\($d)-x"}, {headRefName: "release/\($d)-08"},
+    {headRefName: "release/\($d)-10"}, {headRefName: "release/\($d)-9"},
+    {headRefName: "release/\($d)-72", createdAt: "2020-01-01T00:00:00Z"},
+    {headRefName: "other"}, {headRefName: "release/\($d)-73"}]' >"$HOME/release-prs"
+  assemble
+  assert_success
+  # -72's page is read, but nothing after a page that reaches back so far.
+  assert_equal "$(train_id)" "${day//-/}-73"
+  "$HOPPER" train abandon o/app "$(train_id)"
+  mkdir "$STATE/o/app/runs/${day//-/}-80"
+  assemble
+  assert_success
+  assert_equal "$(jq -r .train <<<"$output")" "${day//-/}-81"
+}
+
+@test "assemble: without GitHub's answer about the day's trains, nothing starts (#113)" {
+  cars_ab
+  touch "$HOME/release-prs-fail"
+  assemble
+  assert_failure 1
+  [[ "$stderr" == *"couldn't see on GitHub which trains o/app had today"* ]] || false
+  rm "$HOME/release-prs-fail"
+  local real
+  real="$(command -v git)"
+  printf '#!/bin/bash\ncase " $* " in *" ls-remote "*) exit 128 ;; esac\nexec "%s" "$@"\n' "$real" >"$HOME/bin/git"
+  chmod +x "$HOME/bin/git"
+  assemble
+  assert_failure 1
+  [[ "$stderr" == *"couldn't see on GitHub which trains o/app had today"* ]] || false
+  [ ! -d "$STATE/o/app/runs" ] || [ -z "$(ls "$STATE/o/app/runs")" ] || false
+  assert_equal "$("$real" -C "$HOME/origin.git" branch --list 'release/*')" ''
+  refute grep -qx 'arg=create' "$MOCK_GH_LOG"
+}
+
+@test "assemble: a number taken just before the push: the next one is used, and the tests run once (#113)" {
+  cars_ab
+  settings '.tests = [["sh", "-c", "echo run >>\"$HOME/tested\""]]'
+  # The other train's branch is at main, which ours contains: a plain push would move it.
+  on_release_push '[ -f "$HOME/taken" ] || { echo "$b" >"$HOME/taken"; "$real" -C "$HOME/origin.git" branch "$b" main; }'
+  assemble
+  assert_success
+  local day id first
+  id="$(jq -r .train <<<"$output")"
+  first="$(cat "$HOME/taken")"
+  day="${first#release/}"
+  day="${day%-1}"
+  assert_equal "$id" "${day//-/}-2"
+  [[ "$stderr" == *"another train took the number ${day//-/}-1; this one is now $id"* ]] || false
+  assert_equal "$(cat "$HOME/tested")" run
+  assert_equal "$(git -C "$HOME/origin.git" rev-parse "$first")" "$BASE"
+  assert_equal "$(ls "$STATE/o/app/runs")" "$id"
+  assert_equal "$(state | jq -r '[.id, .release.branch, .release.head] | join(" ")')" \
+    "$id release/$day-2 $(git -C "$HOME/origin.git" rev-parse "release/$day-2")"
+  assert_equal "$(git -C "$HOME/origin.git" log --first-parent --format=%s "$BASE..release/$day-2")" \
+    "Train $id: o/app#302 PR 302
+Train $id: o/app#301 PR 301"
+  grep -qx "arg=Train $id" "$MOCK_GH_LOG"
+  grep -q "^Built as ${day//-/}-1, until another train took that number" "$MOCK_GH_LOG"
+  assert_equal "$(events | jq -r 'select(.kind == "busy" or .kind == "idle") | .text' | tail -n 2)" "train $id: assembling
+train $id: hopper stopped working on it"
+  depart
+  assert_success
+  assert_equal "$(state | jq -r .status)" shipped
+}
+
+@test "assemble: a push refused for another reason takes no second number (#113)" {
+  cars_ab
+  printf '#!/bin/bash\nexit 1\n' >"$HOME/origin.git/hooks/pre-receive"
+  chmod +x "$HOME/origin.git/hooks/pre-receive"
+  assemble
+  assert_failure 1
+  [[ "$stderr" == *"couldn't push release/"*"-1 to o/app"* ]] || false
+  assert_equal "$(ls "$STATE/o/app/runs")" "$(today | tr -d -)-1"
+}
+
+@test "assemble: a push that got there, but whose answer was lost, keeps its number (#113)" {
+  cars_ab
+  on_release_push '"$real" "$@"; exit 128'
+  assemble
+  assert_success
+  [[ "$(jq -r .train <<<"$output")" == *-1 ]] || false
+  assert_equal "$(state | jq -r .release.head)" "$(git -C "$HOME/origin.git" rev-parse "$(state | jq -r .release.branch)")"
+}
+
+@test "assemble: it stops when other trains take number after number (#113)" {
+  cars_ab
+  on_release_push '"$real" -C "$HOME/origin.git" branch "$b" main'
+  assemble
+  assert_failure 1
+  [[ "$stderr" == *"other trains took 6 numbers in a row"* ]] || false
+  refute grep -qx 'arg=create' "$MOCK_GH_LOG"
 }
 
 @test "assemble: a car that conflicts with the default branch is bumped back to its lane; the rest go" {
