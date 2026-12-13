@@ -108,3 +108,13 @@ enable_app() {
   # shellcheck disable=SC2016 # Markdown backticks, not expansions
   [[ "$telling" == *'`Train exclusion:`'* ]] || false
 }
+
+@test "skills: the desk starts from the brief, saves its cursor after the pushes, and writes notes (#154)" {
+  local skill="$REPO_ROOT/plugin/skills/desk/SKILL.md" start loop
+  start="$(sed -n '/^## Start/,/^## The loop/p' "$skill")"
+  loop="$(sed -n '/^## The loop/,/^## When the owner/p' "$skill")"
+  [[ "$start" == *'hopper desk brief'*'hopper desk cursor <CURSOR>'* ]] || false
+  [[ "$loop" == *'handle each event, save the cursor'*'hopper desk cursor <CURSOR>'* ]] || false
+  grep -q 'hopper desk note "TEXT"' "$skill"
+  grep -q 'hopper desk note --done N' "$skill"
+}

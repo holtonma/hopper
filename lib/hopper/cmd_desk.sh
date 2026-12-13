@@ -1,0 +1,536 @@
+# shellcheck shell=bash disable=SC2016 # jq programs are single-quoted on purpose
+# Sourced by bin/hopper. hopper desk: what the owner's desk needs to start from nothing, after a
+# /clear or a restart. `desk brief` puts together where everything stands, on every configured
+# machine, and changes nothing. `desk note` and `desk cursor` keep what only the desk knows: its
+# notes, and how far in the events log it got. See "The owner's desk" in docs/conductor.md.
+
+DESK_RECENT=3        # trains listed under recent
+DESK_NOTE_MAX=500    # characters in a note
+DESK_WAIT_DEFAULT=30 # seconds for another machine's answer
+# What another machine runs. Its login shell may not be a POSIX one, and a shell that ssh starts
+# often has a short PATH.
+DESK_REMOTE='sh -c '\''PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/local/go/bin:$PATH" exec hopper desk machine --json'\'
+
+desk_dir() { printf '%s/hopper/desk' "${XDG_STATE_HOME:-$HOME/.local/state}"; }
+
+cmd_desk() {
+  local sub="${1:-}"
+  [ $# -eq 0 ] || shift
+  command -v jq >/dev/null 2>&1 || die "jq is needed (brew install jq, or apt install jq)."
+  case "$sub" in
+    brief) cmd_desk_brief "$@" ;;
+    note) cmd_desk_note "$@" ;;
+    cursor) cmd_desk_cursor "$@" ;;
+    machine) # for desk brief on another machine; not in --help
+      [ "$*" = --json ] || usage_error "usage: hopper desk machine --json"
+      desk_machine_json || die "couldn't put together the state of this machine; check $(trains_dir) and $(lanes_dir)."
+      ;;
+    '' | --help | -h) cmd_help desk ;;
+    *) usage_error "unknown desk command: $sub (see hopper desk --help)" ;;
+  esac
+}
+
+# ---- notes -----------------------------------------------------------------------------
+# notes.json: {next, notes: [{n, at, text}]}. A number is never used again, so dropping one late
+# can't drop another note.
+
+desk_notes_file() { printf '%s/notes.json' "$(desk_dir)"; }
+
+# The notes file as JSON, an empty one when there is none yet, or 1 when it is damaged.
+desk_notes_read() {
+  local f
+  f="$(desk_notes_file)"
+  if [ ! -e "$f" ]; then
+    printf '{"next":1,"notes":[]}\n'
+    return 0
+  fi
+  jq -ce 'select(type == "object" and (.next | type) == "number" and (.notes | type) == "array"
+    and all(.notes[]; type == "object" and (.n | type) == "number" and (.at | type) == "string"
+                      and (.text | type) == "string"))' "$f" 2>/dev/null
+}
+
+cmd_desk_note() {
+  local done_n="" text="" have=false
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --done)
+        [ $# -ge 2 ] || usage_error "--done needs the number of a note."
+        [[ "$2" =~ ^[1-9][0-9]{0,8}$ ]] || usage_error "--done takes the number of a note: $2"
+        done_n="$2"
+        shift 2
+        ;;
+      --)
+        shift
+        [ $# -eq 1 ] && [ "$have" = false ] || usage_error "desk note takes one text; put it in quotes."
+        text="$1"
+        have=true
+        shift
+        ;;
+      -*) usage_error "unknown option for desk note: $1 (put -- before a text that starts with -)" ;;
+      *)
+        [ "$have" = false ] || usage_error "desk note takes one text; put it in quotes."
+        text="$1"
+        have=true
+        shift
+        ;;
+    esac
+  done
+  if [ -n "$done_n" ]; then
+    [ "$have" = false ] || usage_error "--done goes without a text."
+  else
+    [ "$have" = true ] || usage_error 'usage: hopper desk note "TEXT" | --done N'
+    text="$(jq -rn --arg t "$text" '$t | gsub("\\p{Cc}+"; " ") | sub("^ +"; "") | sub(" +$"; "")')"
+    [ -n "$text" ] || usage_error "the note is empty."
+    jq -en --arg t "$text" --argjson max "$DESK_NOTE_MAX" '$t | length <= $max' >/dev/null ||
+      usage_error "a note has at most $DESK_NOTE_MAX characters; make it shorter."
+  fi
+
+  local f notes new n
+  f="$(desk_notes_file)"
+  mkdir -p "$(desk_dir)" || die "can't create $(desk_dir)"
+  DESK_LOCK="$(desk_dir)/.lock"
+  trap 'lock_drop "$DESK_LOCK"' EXIT
+  trap 'lock_drop "$DESK_LOCK"; exit 130' INT
+  trap 'lock_drop "$DESK_LOCK"; exit 143' TERM
+  lock_take "$DESK_LOCK" 50 || die "couldn't lock the notes in $(desk_dir); try again."
+  notes="$(desk_notes_read)" || die "the notes in $f are damaged; fix the file or move it away."
+  if [ -n "$done_n" ]; then
+    jq -e --argjson n "$done_n" 'any(.notes[]; .n == $n)' >/dev/null <<<"$notes" ||
+      nothing "there is no open note $done_n; hopper desk brief lists them."
+    new="$(jq -c --argjson n "$done_n" '.notes |= map(select(.n != $n))' <<<"$notes")"
+  else
+    n="$(jq -r .next <<<"$notes")"
+    new="$(jq -c --arg t "$text" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+      .notes += [{n: .next, at: $at, text: $t}] | .next += 1' <<<"$notes")"
+  fi
+  { [ -n "$new" ] && publish "$f" <<<"$new"; } || die "can't write $f"
+  if [ -n "$done_n" ]; then say "dropped note $done_n"; else say "note $n: $text"; fi
+}
+
+# ---- the cursor ------------------------------------------------------------------------
+
+desk_cursor_file() { printf '%s/cursor' "$(desk_dir)"; }
+
+desk_is_cursor() { [[ "$1" =~ ^(0|[1-9][0-9]{0,17})$ ]]; } # N
+
+# The saved cursor. 1: none is saved. 2: the file is damaged.
+desk_cursor_read() {
+  local f n
+  f="$(desk_cursor_file)"
+  [ -e "$f" ] || return 1
+  n="$(cat "$f" 2>/dev/null)" || return 2
+  desk_is_cursor "$n" || return 2
+  printf '%s' "$n"
+}
+
+# The end of the events log, from the only code that opens it.
+desk_log_end() {
+  local CLI="" end
+  cli_ready && end="$("$CLI" events --end </dev/null)" && desk_is_cursor "$end" || return 1
+  printf '%s' "$end"
+}
+
+cmd_desk_cursor() {
+  local n rc=0 end
+  [ $# -le 1 ] || usage_error "usage: hopper desk cursor [N]"
+  if [ $# -eq 0 ]; then
+    n="$(desk_cursor_read)" || rc=$?
+    case "$rc" in
+      0) say "$n" ;;
+      1) nothing "no cursor is saved yet; hopper desk brief says where to go on from." ;;
+      *) die "the cursor in $(desk_cursor_file) is damaged; save one with hopper desk cursor N." ;;
+    esac
+    return 0
+  fi
+  desk_is_cursor "$1" || usage_error "desk cursor takes the end that hopper events printed, a number: $1"
+  end="$(desk_log_end)" || die "can't read the end of the events log (see above), so the cursor wasn't saved."
+  [ "$1" -le "$end" ] || die "the events log ends at $end, so a cursor of $1 would hide events; save $end or less."
+  mkdir -p "$(desk_dir)" || die "can't create $(desk_dir)"
+  publish "$(desk_cursor_file)" <<<"$1" || die "can't write $(desk_cursor_file)"
+  say "saved: go on from event $1"
+}
+
+# {saved, end, from}, and error when the log's end can't be read.
+desk_cursor_json() {
+  local saved end err=""
+  saved="$(desk_cursor_read)" || saved=null
+  end="$(desk_log_end 2>/dev/null)" || {
+    end=null
+    err="can't read the events log; run hopper events --end on that machine to see why."
+  }
+  jq -cn --argjson saved "$saved" --argjson end "$end" --arg err "$err" '
+    {saved: $saved, end: $end,
+     from: (if $end == null then $saved elif $saved == null or $saved > $end then $end else $saved end)}
+    + (if $err == "" then {} else {error: $err} end)'
+}
+
+# ---- this machine ----------------------------------------------------------------------
+
+# One enabled repo: its status, and its last trains that aren't open, newest first. Or {repo, error}.
+desk_train_json() { # owner/repo
+  local st id one recent="[]"
+  if ! st="$(repo_status_json "$1" 2>/dev/null)" || [ -z "$st" ]; then
+    jq -cn --arg r "$1" '{repo: $r, error: "its train state on this machine can'\''t be read."}'
+    return 0
+  fi
+  for id in $(train_ids "$1"); do
+    one="$(state_read "$1" "$id" | jq -ce --arg id "$id" 'select(type == "object" and .status != "open")
+      | {id: $id, status, when: (.shipped_at // .merged_at // .updated), cars: [(.cars // [])[].number],
+         merge_only: (.settings.deploy.none? == true)}' 2>/dev/null)" || continue
+    recent="$(jq -c --argjson x "$one" --argjson n "$DESK_RECENT" '[$x] + . | .[:$n]' <<<"$recent")"
+  done
+  jq -c --argjson recent "$recent" '. + {recent: $recent}' <<<"$st"
+}
+
+# The claim records of every repo as a JSON list, with the pane that has the item. A record of
+# an older hopper has no block, but its lane's name can be one.
+desk_lane_records() {
+  local f
+  for f in "$(lanes_dir)"/*/*/*.json; do
+    [ -f "$f" ] || continue
+    jq -c 'select(type == "object" and (.claimed_at | type) == "string" and (.lane | type == "string" or . == null))
+      | select((.ref | type) == "string" and (.ref | test("^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+#[1-9][0-9]*$")))
+      | {repo: (.ref | split("#")[0]), lane, ref, claimed_at,
+         block: (if (.block? | type) == "string" then .block
+                 elif (.lane // "" | startswith("block:")) then .lane else null end)}' "$f" 2>/dev/null || true
+  done | jq -sc 'sort_by(.claimed_at)'
+}
+
+desk_pane_state() { # BLOCK
+  local s scr
+  if ! wake_capture "$1"; then
+    if wake_not_found "$1"; then printf gone; else printf unknown; fi
+    return 0
+  fi
+  s="$(wake_program_state "$1")"
+  case "$s" in
+    working) printf working ;;
+    idle | "done" | error | failed) printf idle ;;
+    ?*) printf waiting ;;
+    *) # no report: what the screen shows
+      scr="$(wake_read_screen <<<"$WAKE_SCREEN" 2>/dev/null)" || scr=""
+      s="$(jq -r 'if .auto then "working" elif .prompt then "idle" else "unknown" end' <<<"$scr" 2>/dev/null)" || s=""
+      printf '%s' "${s:-unknown}"
+      ;;
+  esac
+}
+
+# {BLOCK: STATE} for the blocks on stdin, or null without rex.
+desk_panes_json() {
+  local b out="{}"
+  command -v rex >/dev/null 2>&1 || {
+    printf 'null\n'
+    return 0
+  }
+  while IFS= read -r b; do
+    [ -n "$b" ] || continue
+    out="$(jq -c --arg b "$b" --arg s "$(desk_pane_state "$b" </dev/null)" '.[$b] = $s' <<<"$out")"
+  done
+  printf '%s\n' "$out"
+}
+
+# rex-pair's newest reviews, each with the repo its checkout is of. 1: there is no rex-pair, or
+# it has no answer.
+desk_reviews() {
+  local out d origins="{}"
+  command -v rex-pair >/dev/null 2>&1 || return 1
+  out="$(rex-pair status --json --limit 50 </dev/null 2>/dev/null |
+    jq -ce 'select(type == "array") | map(select(type == "object" and (.run | type) == "string" and (.item | type) == "object"))' \
+      2>/dev/null)" || return 1
+  while IFS= read -r d; do
+    [ -n "$d" ] || continue
+    origins="$(jq -c --arg d "$d" \
+      --arg r "$(lower "$(origin_repo "$(git -C "$d" config --get remote.origin.url 2>/dev/null)")")" \
+      '.[$d] = $r' <<<"$origins")"
+  done <<<"$(jq -r '[.[].repo | strings] | unique[]' <<<"$out")"
+  jq -c --argjson o "$origins" 'map(.origin = ($o[.repo | strings] // ""))' <<<"$out"
+}
+
+# The newest of REVIEWS that is one of the IDs on stdin (and of REPO, when given), or null.
+desk_review() { # REVIEWS [owner/repo]
+  jq -Rsc --argjson all "$1" --arg repo "$(lower "${2:-}")" '
+    (split("\n") | map(select(. != ""))) as $ids
+    | [$all[] | select(.run as $r | $ids | index([$r]) != null) | select($repo == "" or .origin == $repo)]
+    | sort_by(.item.started_at // "") | last
+    | if . == null then null
+      else {run, kind: .item.kind, n: .item.n, outcome: .item.outcome, verdict: .item.verdict,
+            reviewer: (.item.reviewer // .reviewer)} end'
+}
+
+# The state of this machine, from its own files, rex and rex-pair: never from GitHub.
+desk_machine_json() {
+  local cursor notes trains="[]" reg records reviews=null panes r i n k ref one
+  # Before everything else: an event from now on is read again later, not lost.
+  cursor="$(desk_cursor_json)"
+  if notes="$(desk_notes_read)"; then
+    notes="$(jq -c '{notes: [.notes[] | {n, at, text}]}' <<<"$notes")"
+  else
+    notes="$(jq -cn --arg f "$(desk_notes_file)" '{notes: [], notes_error: "the notes in \($f) are damaged; fix the file or move it away."}')"
+  fi
+  while IFS= read -r r; do
+    [ -n "$r" ] || continue
+    trains="$(jq -c --argjson x "$(desk_train_json "$r")" '. + [$x]' <<<"$trains")"
+  done <<<"$(enabled_repos)"
+  reg="$(cmd_wake_list --json | jq -c 'map(select(type == "object" and (.block | type) == "string"))
+    | map({block, role, repo: ((.repo | strings) // null), registered: ((.registered | strings) // ""),
+           paused_until: (if .paused.sent? == true then null else ((.paused.reset_local? | strings) // null) end)})')" || return 1
+  records="$(desk_lane_records)"
+  panes="$(jq -rn --argjson reg "$reg" --argjson rec "$records" '
+    [$rec[].block // empty, ($reg[] | select(.role == "lane" or .role == "conductor") | .block)] | unique[]' | desk_panes_json)"
+  if reviews="$(desk_reviews)"; then
+    n="$(jq length <<<"$records")"
+    for ((i = 0; i < n; i++)); do
+      ref="$(jq -r --argjson i "$i" '.[$i].ref' <<<"$records")"
+      one="$(for ((k = 1; k <= 20; k++)); do review_id "${ref%#*}" "${ref##*#}" "$k"; done | desk_review "$reviews" "${ref%#*}")"
+      records="$(jq -c --argjson i "$i" --argjson x "$one" '.[$i].review = $x' <<<"$records")"
+    done
+    n="$(jq length <<<"$trains")"
+    for ((i = 0; i < n; i++)); do
+      r="$(jq -r --argjson i "$i" '.[$i].repo' <<<"$trains")"
+      ref="$(jq -r --argjson i "$i" '.[$i].open_train.id // empty' <<<"$trains")"
+      one=null
+      [ -z "$ref" ] || one="$(state_read "$r" "$ref" | jq -r '.review_id // empty' | desk_review "$reviews")"
+      trains="$(jq -c --argjson i "$i" --argjson x "$one" '.[$i].review = $x' <<<"$trains")"
+    done
+  else
+    reviews=null
+  fi
+  jq -cn --argjson cursor "$cursor" --argjson notes "$notes" --argjson trains "$trains" --argjson reg "$reg" \
+    --argjson rec "$records" --argjson panes "$panes" --argjson pair "$([ "$reviews" = null ] && echo false || echo true)" '
+    def pane($b): if $panes == null then {}
+      else {pane: (if $b == null then null
+                   else {block: $b, state: $panes[$b], paused_until: ([$reg[] | select(.block == $b)][0].paused_until)} end)} end;
+    def review($r): if $pair then {review: $r} else {} end;
+    ($reg | map(select(.role == "lane"))) as $lanes
+    | {v: 1, cursor: $cursor} + $notes + {
+        trains: ($trains | map(del(.review))),
+        lanes: ([$rec[] | .block as $b
+                 | {repo, lane, ref, claimed_at, registered: ($b != null and any($lanes[]; .block == $b))}
+                   + pane($b) + review(.review)]
+                + [$lanes[] | .block as $b | select(any($rec[]; .block == $b) | not)
+                   | {repo, lane: null, ref: null, claimed_at: null, registered: true} + pane($b) + review(null)]),
+        conductors: [$trains[] | .repo as $r
+          | ([$reg[] | select(.role == "conductor" and ((.repo // "") | ascii_downcase) == $r)]
+             | sort_by([($panes == null or $panes[.block] != "gone"), .registered]) | last) as $c
+          | {repo: $r, registered: ($c != null), train: (.open_train.id // null), phase: (.open_train.phase // null)}
+            + pane($c.block) + review(.review)]
+      }'
+}
+
+# ---- every machine ---------------------------------------------------------------------
+
+# The machine= lines of the config, one per line; dies on one that can't be an ssh destination.
+desk_machines() {
+  local f line m
+  f="$(config_file)"
+  [ -f "$f" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in machine=*) m="${line#machine=}" ;; *) continue ;; esac
+    case "$m" in
+      '' | -* | @* | *[!A-Za-z0-9._@-]*) die "machine= in $f takes an ssh host, like mini or me@mini: $m" ;;
+    esac
+    printf '%s\n' "$m"
+  done <"$f" | awk '!seen[$0]++'
+  return "${PIPESTATUS[0]}"
+}
+
+# Every field that the brief uses, in every element: what another machine answers is data.
+DESK_CHECK_JQ='
+  def s: type == "string";
+  def sn: . == null or type == "string";
+  def n: type == "number";
+  def nn: . == null or type == "number";
+  def b: type == "boolean";
+  def o(f): type == "object" and f;
+  def on(f): . == null or o(f);
+  def list(f): type == "array" and all(.[]; f);
+  def review: on((.run | s) and (.kind | sn) and (.n | nn) and (.outcome | sn) and (.verdict | sn) and (.reviewer | sn));
+  def pane: on((.block | s) and (.state | IN("working", "idle", "waiting", "gone", "unknown")) and (.paused_until | sn));
+  def train: o((.id | s) and (.status | sn) and (.when | sn) and (.cars | list(n)) and (.merge_only | b));
+  def ok: o(.v == 1
+    and (.cursor | o((.saved | nn) and (.end | nn) and (.from | nn) and (.error | sn)))
+    and (.notes_error | sn)
+    and (.notes | list(o((.n | n) and (.at | s) and (.text | s))))
+    and (.trains | list(o((.repo | s) and (if has("error") then .error | s else
+          (.enabled | b) and (.stopped | on(.reason | sn)) and (.window | on((.open | b) and (.reason | sn)))
+          and (.ready | nn) and (.today | nn) and (.budget | nn)
+          and (.open_train | on((.id | s) and (.phase | sn) and (.hold | . == null or b)))
+          and (.recent | list(train)) end))))
+    and (.lanes | list(o((.repo | sn) and (.lane | sn) and (.ref | sn) and (.claimed_at | sn) and (.registered | b)
+          and (.pane | pane) and (.review | review))))
+    and (.conductors | list(o((.repo | s) and (.registered | b) and (.train | sn) and (.phase | sn)
+          and (.pane | pane) and (.review | review)))));
+'
+
+# One machine of the brief, from its answer in FILE, or with ERROR.
+desk_machine_entry() { # NAME LOCAL FILE ERROR
+  local doc="" err="$4"
+  if [ -z "$err" ]; then
+    doc="$(jq -cse "$DESK_CHECK_JQ"'select(length == 1) | .[0] | select(try ok catch false)' "$3" 2>/dev/null)" || doc=""
+    err="its answer isn't one this hopper can read; update hopper on both machines."
+  fi
+  if [ -n "$doc" ]; then
+    jq -c --arg name "$1" --argjson local "$2" '{name: $name, local: $local, error: null} + del(.v, .name, .local)' <<<"$doc"
+  else
+    jq -cn --arg name "$1" --argjson local "$2" --arg e "$err" \
+      '{name: $name, local: $local, error: $e}'
+  fi
+}
+
+# Why the ssh to HOST ended with RC, in one sentence.
+desk_ssh_error() { # HOST RC STDERR-FILE
+  local last
+  last="$(event_text "$(grep -v '^[[:space:]]*$' "$3" 2>/dev/null | tail -n 1)")"
+  case "$2" in
+    255) printf "can't be reached with ssh: %s" "${last:-no message}" ;;
+    126 | 127) printf 'hopper is not on PATH there; install it, or link it into ~/.local/bin.' ;;
+    2) printf 'its hopper has no desk command yet; update hopper there.' ;;
+    *) printf 'hopper there failed: %s' "${last:-exit $2}" ;;
+  esac
+}
+
+# The board's part of the brief: {repos, in_progress}. ENABLED-JSON lists the repos with trains
+# on some machine. Dies like load_project when the board can't be read.
+desk_board_json() { # ENABLED-JSON
+  local repos r next out="[]"
+  need_basics
+  load_project
+  repos="$(pj '
+    [.items[] | select(.archived | not) | select(isdone | not) | .repo] + $on
+    | reduce .[] as $r ({}; .[$r | ascii_downcase] //= $r) | to_entries | sort_by(.key)[].value' -r --argjson on "$1")" || exit
+  while IFS= read -r r; do
+    [ -n "$r" ] || continue
+    next="$(lane_order "$r" '[]' | jq -c --argjson n "$MAP_NEXT_MAX" '[.[:$n][] | {ref, title, why, url}]')" &&
+      [ -n "$next" ] || die "couldn't order the items of $r."
+    out="$(pj '
+      [.items[] | select(.archived | not) | select(isdone | not)
+       | select((.repo | ascii_downcase) == ($repo | ascii_downcase))] as $a
+      | $out + [{repo: $repo, next: $next,
+          needs_you: [$a[] | select(statusname == "needs you") | {ref, title, url}],
+          waiting: [$a[] | select(statusname == "waiting") | {ref, title, for: waiting_for, url}],
+          in_review: ([$a[] | select(statusname == "in review")] | length)}]
+      ' --arg repo "$r" --argjson next "$next" --argjson out "$out")" || exit
+  done <<<"$repos"
+  pj '{repos: $repos, in_progress: [.items[] | select(.archived | not) | select(statusname == "in progress")
+    | .ref | ascii_downcase]}' --argjson repos "$out"
+}
+
+DESK_TMP=""
+DESK_PIDS=()
+desk_cleanup() {
+  local p
+  for p in ${DESK_PIDS[@]+"${DESK_PIDS[@]}"}; do kill "$p" 2>/dev/null; done
+  [ -z "$DESK_TMP" ] || rm -rf "$DESK_TMP"
+}
+
+cmd_desk_brief() {
+  local json=false hosts wait at names=() i rc end err machines board
+  [ $# -eq 0 ] || { [ $# -eq 1 ] && [ "$1" = --json ]; } || usage_error "usage: hopper desk brief [--json]"
+  [ $# -eq 0 ] || json=true
+  wait="${HOPPER_DESK_WAIT:-$DESK_WAIT_DEFAULT}"
+  [[ "$wait" =~ ^[1-9][0-9]{0,3}$ ]] || usage_error "HOPPER_DESK_WAIT takes whole seconds: $wait"
+  hosts="$(desk_machines)" || exit
+  at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  trap 'desk_cleanup' EXIT
+  trap 'desk_cleanup; exit 130' INT
+  trap 'desk_cleanup; exit 143' TERM
+  DESK_TMP="$(mktemp -d "${TMPDIR:-/tmp}/hopper-desk.XXXXXX")" || die "can't make a temp folder."
+
+  while IFS= read -r i; do
+    [ -n "$i" ] || continue
+    names+=("$i")
+    ssh -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 \
+      -- "$i" "$DESK_REMOTE" </dev/null >"$DESK_TMP/${#names[@]}.out" 2>"$DESK_TMP/${#names[@]}.err" &
+    DESK_PIDS+=("$!")
+  done <<<"$hosts"
+  end=$((SECONDS + wait))
+
+  err=""
+  (desk_machine_json) >"$DESK_TMP/0.out" || err="its state can't be read; check $(trains_dir) and $(lanes_dir)."
+  machines="[$(desk_machine_entry "$(uname -n | cut -d . -f 1)" true "$DESK_TMP/0.out" "$err")]"
+  for ((i = 0; i < ${#names[@]}; i++)); do
+    rc=0
+    err=""
+    while kill -0 "${DESK_PIDS[i]}" 2>/dev/null && [ "$SECONDS" -lt "$end" ]; do sleep 0.1; done
+    if kill -0 "${DESK_PIDS[i]}" 2>/dev/null; then
+      kill "${DESK_PIDS[i]}" 2>/dev/null
+      err="it didn't answer within $wait seconds."
+    fi
+    wait "${DESK_PIDS[i]}" 2>/dev/null || rc=$?
+    [ -n "$err" ] || [ "$rc" -eq 0 ] || err="$(desk_ssh_error "${names[i]}" "$rc" "$DESK_TMP/$((i + 1)).err")"
+    machines="$(jq -c --argjson x "$(desk_machine_entry "${names[i]}" false "$DESK_TMP/$((i + 1)).out" "$err")" '. + [$x]' <<<"$machines")"
+  done
+  DESK_PIDS=()
+
+  # In a subshell, since load_project dies; without the board the rest still counts.
+  err=""
+  if board="$(desk_board_json "$(jq -c '[.[] | .trains[]?.repo]' <<<"$machines")" 2>"$DESK_TMP/board.err")" && [ -n "$board" ]; then
+    cat "$DESK_TMP/board.err" >&2
+  else
+    board=null
+    err="$(tail -n 1 "$DESK_TMP/board.err")"
+    err="${err#hopper: }"
+    [ -n "$err" ] || err="can't read the board. Check: hopper doctor"
+  fi
+  jq -n --arg t "$at" --arg err "$err" --argjson board "$board" --argjson machines "$machines" '
+    # A record can outlive its claim, so only the board says what a lane still has. A lane pane
+    # whose record is stale is still a lane.
+    def current($doing): .lanes as $l
+      | [$l[] | select(.ref == null or (.ref | ascii_downcase | IN($doing[])))] as $kept
+      | .lanes = $kept + ([$l[] | select(.ref != null and (.ref | ascii_downcase | IN($doing[]) | not) and .registered)
+            | .pane.block as $b | select($b == null or (any($kept[]; .pane.block == $b) | not))
+            | .ref = null | .claimed_at = null | if has("review") then .review = null else . end]
+          | unique_by(.pane.block // .lane));
+    {v: 1, generated_at: $t, board: (if $board == null then {error: $err} else null end),
+     machines: ($machines | if $board == null then . else map(if .error then . else current($board.in_progress) end) end),
+     repos: ($board.repos // [])}' >"$DESK_TMP/brief" || die "couldn't put the brief together."
+  if [ "$json" = true ]; then cat "$DESK_TMP/brief"; else desk_text <"$DESK_TMP/brief"; fi
+}
+
+# The brief (stdin) as text.
+desk_text() {
+  jq -r '
+    def or_none: if length == 0 then ["    none"] else . end;
+    def pane: if has("pane") | not then ""
+      elif .pane == null then ", no pane known"
+      else ", pane \(.pane.state)" + (if .pane.paused_until then " (usage limit until \(.pane.paused_until))" else "" end) end;
+    def review: if .review == null then ""
+      else .review | ", \(if .kind == "audit" then "audit" else "review round" end) \(.n // "?") "
+        + (.verdict // .outcome // "?") + (if .reviewer then " (\(.reviewer))" else "" end) end;
+    def result: if .merge_only and .status == "shipped" then "merged" else .status // "?" end;
+    def train: "    \(.repo): " + (if .error then .error else
+        (if .stopped then "STOPPED (\(.stopped.reason // "no reason given"))" else "running" end)
+        + (if .window then ", window \(if .window.open then "open" else "closed" end)" else "" end)
+        + (if .ready != null then ", \(.ready) ready" else "" end)
+        + (if .open_train then ", train \(.open_train.id) at \(.open_train.phase // "?")"
+            + (if .open_train.hold then ": don'\''t merge by hand now" else "" end) else ", no open train" end)
+        + (if .today != null then ", \(.today)/\(.budget) today" else "" end)
+        + (if (.recent | length) > 0 then "\n      last: "
+            + ([.recent[] | "\(.id) \(result)\(if .when then " \(.when)" else "" end)"] | join(", ")) else "" end) end);
+    def lane: "    \(.lane // .pane.block // "a lane")\(if .repo then " (\(.repo))" else "" end): \(.ref // "no item")\(review)\(pane)";
+    def conductor: "    \(.repo): " + (if .registered then "" else "no conductor registered, " end)
+      + (if .train then "train \(.train) at \(.phase // "?")" else "no open train" end) + review
+      + (if .registered then pane else "" end);
+    def items($head; f): if length == 0 then empty else "  \($head)", (.[] | "    \(f)") end;
+    walk(if type == "string" then gsub("\\p{Cc}"; " ") else . end)
+    | (.machines[]
+       | "\(.name)\(if .local then " (this machine)" else "" end)" + (if .error then ": \(.error)" else "" end),
+         (select(.error == null)
+          | "  Trains", ([.trains[] | train] | or_none[]),
+            "  Lanes", ([.lanes[] | lane] | or_none[]),
+            "  Conductors", ([.conductors[] | conductor] | or_none[]),
+            (if .notes_error then "  Notes", "    \(.notes_error)"
+             else .notes | items("Notes"; "\(.n). \(.text) (\(.at))") end),
+            (if .cursor.error then "  Events: \(.cursor.error)"
+             elif .local then empty else "  Events: at \(.cursor.from) of \(.cursor.end)" end)),
+         ""),
+      (if .board then "The board: \(.board.error)", "" else empty end),
+      (.repos[]
+       | "\(.repo): \(.needs_you | length) need you, \(.waiting | length) waiting, \(.in_review) in review",
+         (.needs_you | items("Needs you"; "\(.ref)  \(.title)  \(.url)")),
+         (.next | items("Next"; "\(.ref)  \(.title)  (\(.why))")),
+         (.waiting | items("Waiting"; "\(.ref)  \(.title)  (for \(.for | join(", ")))")),
+         ""),
+      (.machines[0] | if .error or .cursor.from == null then "Where to go on in the events log isn'\''t known."
+        else "Go on from event \(.cursor.from)." end)'
+}

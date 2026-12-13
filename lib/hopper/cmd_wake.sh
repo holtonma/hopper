@@ -63,13 +63,17 @@ wake_not_found() { # BLOCK
   return 1
 }
 
-# True when the program in BLOCK says it is working or waiting for an answer. Records with an
-# id belong to other programs (rex-pair). With no report, the two-run rule decides alone.
+# The state that the program in BLOCK reports (working, idle, waiting, ...), or nothing. Records
+# with an id belong to other programs (rex-pair).
+wake_program_state() { # BLOCK
+  rex block call -s "$1" -b "$1" program_status '{}' 2>/dev/null |
+    jq -r '[.records[]? | select(has("id") | not)][0].state // empty' 2>/dev/null || true
+}
+
+# True when the program in BLOCK says it is working or waiting for an answer. With no report, the
+# two-run rule decides alone.
 wake_busy() { # BLOCK
-  local s
-  s="$(rex block call -s "$1" -b "$1" program_status '{}' 2>/dev/null |
-    jq -r '[.records[]? | select(has("id") | not)][0].state // empty' 2>/dev/null)" || s=""
-  case "$s" in '' | idle | "done" | error | failed) return 1 ;; esac
+  case "$(wake_program_state "$1")" in '' | idle | "done" | error | failed) return 1 ;; esac
   return 0
 }
 

@@ -137,13 +137,14 @@ which agrees with Hopper. "Item reopened" sets a Status of its own (often Todo) 
 reopen, which can overwrite the Status Hopper just set. Turn it off, or point it at the value you
 want, in the project's Workflows settings.
 
-The only local file is `~/.config/hopper/config`:
+The only file you may want to edit is `~/.config/hopper/config`:
 
 ```ini
 owner=your-login               # written by hopper init
 project=3                      # written by hopper init
 root=~/git                     # where to look for local checkouts (repeatable)
 checkout.owner/repo=~/work/x   # an exact path for one repo
+machine=mini                   # another machine for hopper desk brief, as ssh knows it (repeatable)
 ```
 
 `hopper where` looks one level deep in each root for a folder whose `origin` is the repo.

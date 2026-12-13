@@ -4,6 +4,12 @@
 
 ### Added
 
+- The desk can be cleared or restarted at any time (#154). `hopper desk brief` says where everything
+  stands: trains, lanes, conductors and their panes, reviews, what waits on you and what is next. It also
+  asks the other machines named with `machine=SSH-HOST` in the config; one that can't be reached is one
+  line. `hopper desk note` keeps what only the desk knows, and `hopper desk cursor` how far in the events
+  log it is. `/desk` starts from them, so `/clear` and then `/desk` is a full refresh. Lanes' claim
+  records gain `block`, the Rex pane that has the item.
 - The move from shell to Go starts (#92, part of #56): `hopper events` and the writing of the
   events log are now in a Go program in `cli/`. hopper builds it on first use and again after an
   update, into the checkout's own `.build/`, so an update is still a `git pull`. **Go is now needed
