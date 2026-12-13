@@ -292,7 +292,9 @@ train_review_id() { # owner/repo ID
 
 # ---- a train's environment ------------------------------------------------------------------
 # The settings' `env`: what the repo's commands and git hooks need. Only the commands that run in
-# the release folder get it, never hopper's own process. With no settings read, it is empty.
+# the release folder get it, never hopper's own process. With no settings read, it is only
+# HOPPER_SLOT, which says who runs them: a repo can give its train and each lane their own test
+# database or port.
 
 TRAIN_PATH=""
 TRAIN_SET=()
@@ -316,6 +318,7 @@ in_train_env() ( # CMD...
   # PATH first: a setting may be called TRAIN_PATH too.
   [ -z "$TRAIN_PATH" ] || export PATH="$TRAIN_PATH$PATH"
   [ "${#TRAIN_SET[@]}" -eq 0 ] || export "${TRAIN_SET[@]}"
+  export HOPPER_SLOT=train # last: also over a lane's, when assemble runs in its pane
   "$@"
 )
 

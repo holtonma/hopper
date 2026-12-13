@@ -4,6 +4,9 @@
 
 ### Added
 
+- Trains run the repo's commands and git hooks with `HOPPER_SLOT=train` (#58), so a repo can give
+  its train and each of its lanes their own test database or port. `docs/conductor.md` has
+  examples, under "Tests that run at the same time".
 - A car that a repo's exclusions keep off every train is parked for the owner, instead of staying
   In review unnoticed (#32): `hopper train assemble` sets its item to Needs you once, with a `Train
   exclusion:` comment and a `parked` event, when no work is left for its lane. `train next` says
