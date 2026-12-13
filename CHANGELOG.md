@@ -8,6 +8,9 @@
   private link (#40). `hopper map --link` prints the link again, and `hopper map --new-token` replaces it
   and shuts out every device that used the old one. It is plain HTTP, for a network you trust. Without
   `--lan`, the map is on this machine only, as before.
+- Trains run the repo's commands and git hooks with `HOPPER_SLOT=train` (#58), so a repo can give
+  its train and each of its lanes their own test database or port. `docs/conductor.md` has
+  examples, under "Tests that run at the same time".
 - The move from shell to Go starts (#92, part of #56): `hopper events` and the writing of the
   events log are now in a Go program in `cli/`. hopper builds it on first use and again after an
   update, into the checkout's own `.build/`, so an update is still a `git pull`. **Go is now needed
@@ -126,7 +129,9 @@
   the live stream is down.
 - `hopper map [--port N] [--no-open]` (#39): builds and starts a small read-only server on this
   machine and opens it in the browser: a transit map with a line per repo, its hopper, cars, train
-  and live commit, with departures and the newest events (#67). It needs Go, and `hopper
+  and live commit, with departures and the newest events (#67). The busiest repos come first and
+  the quiet ones fold into one row; the order holds still while a line you clicked is selected
+  (#71). It needs Go, and `hopper
   doctor` says whether it can run. `hopper map --json --board-max-age SECS` asks GitHub for the
   board at most once every SECS, also while GitHub fails.
 - Lane selection (#21): `hopper lane next OWNER/REPO [--claim]` picks a lane's next item
