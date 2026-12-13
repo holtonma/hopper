@@ -9,13 +9,14 @@ PRUNE_GONE_DAYS=7 # how long an entry whose folder is gone waits: the folder may
 
 prune_log() { printf '%s/hopper/prune.log' "${XDG_STATE_HOME:-$HOME/.local/state}"; }
 
-PRUNE_TMP=""      # a temp folder, removed on exit
-PRUNE_ITEMS=""    # the result: one JSON object per line
-PRUNE_FROM=""     # the approved list (JSON), or empty
-PRUNE_CWDS=""     # the folders that processes and registered panes are in, one per line
-PRUNE_CWDS_WHY="" # why that list can't be trusted, or empty
-PRUNE_BOARD=""    # "", ok or bad
-REASONS=()        # why the worktree being looked at stays
+PRUNE_TMP=""       # a temp folder, removed on exit
+PRUNE_ITEMS=""     # the result: one JSON object per line
+PRUNE_FROM=""      # the approved list (JSON), or empty
+PRUNE_CWDS=""      # the folders that processes and registered panes are in, one per line
+PRUNE_CWDS_WHY=""  # why that list can't be trusted, or empty
+PRUNE_BOARD=""     # "", ok or bad
+PRUNE_FAILED=false # a worktree couldn't be put in the result
+REASONS=()         # why the worktree being looked at stays
 
 keep() { REASONS+=("$1"); }
 pgit() { git --no-optional-locks -C "$@"; } # DIR GIT-ARGS...
@@ -94,10 +95,11 @@ cmd_worktree_prune() {
 
   if [ "$mode" = report ]; then
     prune_report
+    [ "$PRUNE_FAILED" = false ] || exit 1
     return
   fi
   if [ "$json" = true ]; then jq . <<<"$PRUNE_ITEMS"; else prune_text "$yes"; fi
-  ! jq -e 'any(.[]; .error != null)' >/dev/null <<<"$PRUNE_ITEMS" || exit 1
+  if [ "$PRUNE_FAILED" = true ] || jq -e 'any(.[]; .error != null)' >/dev/null <<<"$PRUNE_ITEMS"; then exit 1; fi
   jq -e 'any(.[]; .main | not)' >/dev/null <<<"$PRUNE_ITEMS" || nothing "no worktrees besides the main checkout."
   [ "$yes" = false ] || jq -e 'any(.[]; .removed)' >/dev/null <<<"$PRUNE_ITEMS" || nothing "there was nothing to remove."
 }
@@ -271,7 +273,7 @@ prune_local() { # I
     return 0
   fi
   if [ "$(pgit "$p" rev-parse -q --verify HEAD 2>/dev/null)" != "$head" ] ||
-    [ "$(pgit "$p" symbolic-ref -q --short HEAD 2>/dev/null)" != "$b" ]; then
+    [ "$(pgit "$p" symbolic-ref -q HEAD 2>/dev/null)" != "${b:+refs/heads/$b}" ]; then
     keep "its branch or commit just changed"
     return 0
   fi
@@ -375,11 +377,11 @@ prune_merged() { # I
   keep "it has commits that are in no merged or closed PR"
 }
 
-# Sets ignored (a JSON list of {path, size}) and ignored_sum: the ignored files that git worktree
+# Writes ignored.json (a list of {path, size}; it can be long) and sets ignored_sum: the ignored files that git worktree
 # remove would delete with the folder, without what a package manager or Python puts back.
 prune_ignored() { # PATH
   local f entries=() out
-  ignored='[]'
+  printf '[]' >"$PRUNE_TMP/ignored.json"
   ignored_sum=""
   pgit "$1" ls-files -o -i --exclude-standard --directory -z >"$PRUNE_TMP/ignored" 2>/dev/null || return 1
   while IFS= read -r -d '' f; do
@@ -390,7 +392,7 @@ prune_ignored() { # PATH
   done <"$PRUNE_TMP/ignored"
   [ "${#entries[@]}" -gt 0 ] || return 0
   out="$(cd "$1" && printf '%s\0' "${entries[@]}" | xargs -0 du -sk 2>/dev/null)" || return 1
-  ignored="$(jq -Rnc '[inputs | capture("^(?<k>[0-9]+)\\s+(\\./)?(?<path>.*)$") | {path, size: (.k | tonumber * 1024)}]' <<<"$out")" || return 1
+  jq -Rnc '[inputs | capture("^(?<k>[0-9]+)\\s+(\\./)?(?<path>.*)$") | {path, size: (.k | tonumber * 1024)}]' <<<"$out" >"$PRUNE_TMP/ignored.json" || return 1
   # Every file's name, size and time: a new file in a listed tmp/ is a change too.
   ignored_sum="$(set -o pipefail && cd "$1" && printf '%s\0' "${entries[@]}" | LC_ALL=C xargs -0 sh -c '
     find "$@" \( -name node_modules -o -name .venv -o -name __pycache__ -o -path "*/vendor/bundle" \) -prune \
@@ -399,8 +401,10 @@ prune_ignored() { # PATH
 
 # Look at worktree I, and remove it if it can go and YES is true.
 prune_one() { # I
-  local p="${paths[$1]}" b="${branches[$1]}" head="${heads[$1]}" size=null ignored='[]' ignored_sum=""
+  local p="${paths[$1]}" b="${branches[$1]}" head="${heads[$1]}" size=null ignored_sum="" issue
   local in_default=false why="" sum err="" removed=false deleted=false note=""
+  issue="$(prune_issue "$b")" # git branch -d forgets it
+  printf '[]' >"$PRUNE_TMP/ignored.json"
   prune_local "$1"
   [ "${#REASONS[@]}" -gt 0 ] || prune_merged "$1"
   if [ "${#REASONS[@]}" -eq 0 ]; then
@@ -419,6 +423,7 @@ prune_one() { # I
       prune_in_use
       prune_local "$1"
       { prune_ignored "$p" && [ "$ignored_sum" = "$sum" ]; } || keep "its ignored files just changed"
+      prune_line "$repo" "$p" "$b" "$head" "$(prune_extra)" >/dev/null || keep "can't describe it"
     fi
     if [ "${#REASONS[@]}" -eq 0 ]; then
       if err="$(git -C "$main" worktree remove "$p" 2>&1)"; then
@@ -430,10 +435,17 @@ prune_one() { # I
       fi
     fi
   fi
-  prune_item "$repo" "$p" "$b" "$head" "$(jq -nc --argjson size "$size" --argjson ignored "$ignored" \
-    --arg sum "$ignored_sum" --arg why "$why" --argjson removed "$removed" --argjson deleted "$deleted" \
-    --arg note "$note" --arg err "$err" '{size: $size, ignored: $ignored, ignored_sum: $sum, why: $why,
-      removed: $removed, branch_deleted: $deleted, note: $note, error: (if $err == "" then null else $err end)}')"
+  prune_item "$repo" "$p" "$b" "$head" "$(prune_extra)"
+}
+
+# What prune_one found out, from its variables.
+prune_extra() {
+  jq -nc --argjson size "$size" --arg issue "$issue" --arg sum "$ignored_sum" --arg why "$why" \
+    --argjson removed "$removed" --argjson deleted "$deleted" --arg note "$note" --arg err "$err" \
+    --slurpfile ignored "$PRUNE_TMP/ignored.json" '
+    def n: if . == "" then null else . end;
+    {size: $size, issue: ($issue | n), ignored: $ignored[0], ignored_sum: $sum, why: $why,
+     removed: $removed, branch_deleted: $deleted, note: $note, error: ($err | n)}'
 }
 
 # With --from: keep what the owner didn't see in the list, or saw in another state.
@@ -559,18 +571,28 @@ prune_gone_entries() {
 
 # ---- output ----------------------------------------------------------------------------------
 
-# Add a worktree to PRUNE_ITEMS, with the reasons in REASONS. EXTRA replaces the defaults.
+# Add a worktree to PRUNE_ITEMS. One that can't be described doesn't stop the others.
 prune_item() { # REPO PATH BRANCH HEAD EXTRA-JSON
-  local reasons='[]' line
+  local line
+  if line="$(prune_line "$@")"; then
+    PRUNE_ITEMS="$PRUNE_ITEMS$line"$'\n'
+  else
+    PRUNE_FAILED=true
+    printf "hopper: couldn't describe the worktree %s; look at it by hand.\n" "$2" >&2
+  fi
+}
+
+# A worktree as JSON, with the reasons in REASONS. EXTRA replaces the defaults. It travels on
+# stdin: an argument has a size limit.
+prune_line() { # REPO PATH BRANCH HEAD EXTRA-JSON
+  local reasons='[]'
   [ "${#REASONS[@]}" -eq 0 ] || reasons="$(printf '%s\0' "${REASONS[@]}" | jq -Rsc 'split("\u0000")[:-1]')"
-  line="$(jq -nc --arg repo "$1" --arg path "$2" --arg branch "$3" --arg head "$4" --argjson extra "$5" \
+  jq -ce --arg repo "$1" --arg path "$2" --arg branch "$3" --arg head "$4" \
     --argjson reasons "$reasons" --arg main "$main" --arg issue "$(prune_issue "$3")" '
     def n: if . == "" then null else . end;
     {path: $path, repo: $repo, checkout: $main, branch: ($branch | n), head: $head, issue: ($issue | n),
      main: false, missing: false, removable: ($reasons == []), reasons: $reasons, why: "", size: null,
-     ignored: [], ignored_sum: "", removed: false, branch_deleted: false, note: "", error: null} + $extra')" ||
-    die "couldn't describe the worktree $2."
-  PRUNE_ITEMS="$PRUNE_ITEMS$line"$'\n'
+     ignored: [], ignored_sum: "", removed: false, branch_deleted: false, note: "", error: null} + .' <<<"$5"
 }
 
 PRUNE_JQ='

@@ -376,6 +376,36 @@ age_entry() { touch -t 202001010000 "$APP/.git/worktrees/$1/index"; } # ID
   [ ! -e "$APP-ign" ]
 }
 
+@test "thousands of ignored files, each listed: still listed and removed, and the others too" {
+  wt many && wt next
+  git config core.excludesFile "$HOME/excludes"
+  printf '*.o\n' >"$HOME/excludes"
+  mkdir "$APP-many/src" && printf 'c\n' >"$APP-many/src/c.txt"
+  git -C "$APP-many" add src && git -C "$APP-many" commit -q -m src && old "$APP-many"
+  git -C "$APP-many" push -q "$ORIGIN" many:main
+  (cd "$APP-many/src" && seq -f 'an-object-file-with-a-rather-long-name-%05g.o' 1 5000 | xargs touch)
+  assert_equal "$(item "$APP-many" '[.removable, (.ignored | length)]')" '[true,5000]'
+  prune --yes
+  assert_success
+  assert_output --partial "and 4995 more"
+  assert_output --partial "Removed 2 worktrees"
+  [ ! -e "$APP-many" ]
+  [ ! -e "$APP-next" ]
+}
+
+@test "--yes --json still names the issue when the branch is gone" {
+  wt iss && git config branch.iss.hopperIssue o/app#3
+  prune --yes --json
+  assert_success
+  assert_equal "$(jq -c '.[1] | [.issue, .removed, .branch_deleted]' <<<"$output")" '["o/app#3",true,true]'
+}
+
+@test "a branch with the name of a tag can go too" {
+  git tag same
+  wt same
+  assert_equal "$(item "$APP-same" '[.removable, .reasons]')" '[true,[]]'
+}
+
 @test "--json: one object per worktree" {
   wt one
   prune --json
