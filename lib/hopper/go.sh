@@ -1,0 +1,70 @@
+# shellcheck shell=bash
+# Sourced by bin/hopper and events.sh. The commands that have moved to Go (#56): which ones they
+# are, and the program that has them. It is built from cli/ on first use and again after cli/
+# changed, into this checkout's own .build/, so several checkouts never swap each other's.
+
+# The moved commands. scripts/same-output asks this too.
+go_command() { # NAME
+  case "$1" in
+    events) return 0 ;;
+  esac
+  return 1
+}
+
+# HOPPER_HOME, or the checkout this file is in when it is sourced without bin/hopper.
+cli_home() { printf '%s' "${HOPPER_HOME:-$(cd "${BASH_SOURCE[0]%/*}/../.." && pwd -P)}"; }
+
+# The program must be built: there is none, or something in cli/ is newer (a folder is, after a
+# file in it was deleted).
+cli_outdated() { # HOME
+  [ -x "$1/.build/hopper-cli" ] || return 0
+  [ -n "$(find "$1/cli" -newer "$1/.build/hopper-cli" 2>/dev/null | head -n 1)" ]
+}
+
+# The go command: the one on PATH, or else the one the last build used, because launchd, systemd
+# and cron start hopper with a short PATH.
+cli_go() { # HOME
+  local go
+  go="$(command -v go)" || go="$(cat "$1/.build/go-path" 2>/dev/null)" || return 1
+  [ -x "$go" ] || return 1
+  printf '%s' "$go"
+}
+
+# Build the program when it must be, and set CLI to its path. 1: it couldn't be; stderr says why.
+# Two at once each build their own and swap it in whole.
+cli_ready() {
+  local home go new
+  home="$(cli_home)"
+  CLI="$home/.build/hopper-cli"
+  cli_outdated "$home" || return 0
+  go="$(cli_go "$home")" || {
+    printf 'hopper: hopper needs Go for this: install it (brew install go, or https://go.dev/dl) and run the command again.\n' >&2
+    return 1
+  }
+  new="$CLI.new.$$"
+  (mkdir -p "$home/.build" && : >"$new.start") 2>/dev/null || {
+    printf "hopper: can't write in %s, where hopper builds its Go program; check its permissions.\n" "$home/.build" >&2
+    return 1
+  }
+  printf 'hopper: building its Go program. The first time, Go may also download the version it needs.\n' >&2
+  if ! "$go" build -C "$home/cli" -trimpath -buildvcs=false -o "$new" . </dev/null >&2; then
+    rm -f "$new" "$new.start"
+    printf "hopper: couldn't build hopper's Go program (see above); fix that and run the command again.\n" >&2
+    return 1
+  fi
+  # Dated from the build's start, so an edit made during it counts as newer.
+  if ! { touch -r "$new.start" "$new" && mv -f "$new" "$CLI"; }; then
+    rm -f "$new" "$new.start"
+    printf "hopper: couldn't put hopper's Go program in %s; check its permissions.\n" "$CLI" >&2
+    return 1
+  fi
+  rm -f "$new.start"
+  # Only a help for later; without it, a short PATH finds no go.
+  { printf '%s\n' "$go" >"$new.path" && mv -f "$new.path" "$home/.build/go-path"; } 2>/dev/null || true
+}
+
+# Become the Go program, for a moved command.
+cli_exec() { # COMMAND ARGS...
+  cli_ready || exit 1
+  exec "$CLI" "$@"
+}
