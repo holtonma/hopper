@@ -402,7 +402,7 @@ While it runs, conductors leave the pushes to it.
 | `claimed` | `hopper claim` and `hopper lane next --claim`, with the lane's name (not pushed) |
 | `queued` | `hopper add`, `set`, `move`, and `queue add`, `rm` and `clear`: what changed (not pushed) |
 | `started` | `hopper train start` (not pushed) |
-| `push-refused` | `train depart`, when a train's revert couldn't be pushed from its session, so it wasn't merged; once until a check passes |
+| `push-refused` | `train depart`, when a train's revert couldn't be pushed from its session, so it wasn't merged; once until a check passes, and again when an origin that couldn't be reached turns into a refusal |
 | `stopped` | `hopper train stop`, and depart when a train fails after deploying |
 | `merging` | `train depart`, just before it merges: don't merge by hand until the train ships |
 | `assembled`, `shipped`, `bumped`, `abandoned`, `reverted`, `revert-failed`, `post-deploy-failed` | `train assemble`, `train depart`, `train bump` |
@@ -514,7 +514,7 @@ can't see it there. A clone also can't break when the main checkout prunes objec
   and `.git/info/exclude`. They are copied once, when the clone is made. Credential settings and
   hooks are not copied: set them globally if the release folder needs them, or let the repo's
   `tests` install its hooks there, as husky and lefthook do. Hopper's pushes, the push check's
-  too, run the hooks that are in the release folder, and no others.
+  too, run the hooks git finds for the release folder: global ones, or those installed there.
 - **Reuse.** It must be clean. A broken one (a missing object, a damaged `.git`) is renamed to
   `<checkout>-train.broken-<time>` and made again; with a train open, hopper stops and says to
   abandon the train first.
