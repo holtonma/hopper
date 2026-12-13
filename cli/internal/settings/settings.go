@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -48,6 +49,9 @@ func Parse(text string) (*Settings, []string) {
 
 // one reads a text that is one JSON value. null and false count as none.
 func one(text string) (any, bool) {
+	if halfPair(text) {
+		return nil, false
+	}
 	// jq passes over a byte order mark, which some editors put first.
 	values := jsontext.NewDecoder([]byte(strings.TrimPrefix(text, "\xef\xbb\xbf")))
 	v, err := values.Next()
@@ -56,6 +60,36 @@ func one(text string) (any, bool) {
 	}
 	_, err = values.Next()
 	return v, errors.Is(err, io.EOF)
+}
+
+// halfPair says whether a JSON text has an escape such as \ud83d without its second half. Go reads it
+// as U+FFFD, but jq refuses it, and the shell's gate still reads the settings with jq.
+func halfPair(text string) bool {
+	for {
+		at := strings.IndexByte(text, '\\')
+		if at < 0 || len(text) < at+2 {
+			return false
+		}
+		r := escaped(text[at:])
+		text = text[at+2:]
+		if r >= 0xD800 && r < 0xDC00 {
+			if low := escaped(text[4:]); low < 0xDC00 || low > 0xDFFF {
+				return true
+			}
+		}
+	}
+}
+
+// escaped returns the number in the \uXXXX that a text starts with, or 0.
+func escaped(text string) uint64 {
+	if len(text) < 6 || text[:2] != `\u` {
+		return 0
+	}
+	n, err := strconv.ParseUint(text[2:6], 16, 16)
+	if err != nil {
+		return 0
+	}
+	return n
 }
 
 // timezone returns windows.timezone, when there is a text in it. A line end after it doesn't count.

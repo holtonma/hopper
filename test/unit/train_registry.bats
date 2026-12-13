@@ -46,6 +46,27 @@ release folder: $git/app-train"
   assert_output --partial "was built in $git/app-lane1-train, but this would build in $git/app-train"
 }
 
+@test "enable: settings that jq can't read are refused, so the block list is never empty by mistake (#93)" {
+  local why deep
+  deep="$(printf '[%.0s' {1..300})$(printf ']%.0s' {1..300})" # more than jq 1.7 reads
+  for why in '"\ud83d"' "$deep"; do
+    answer api-rest "$(jq -c '.why = 777' "$EXAMPLE" | while IFS= read -r line; do printf '%s' "${line/777/$why}"; done)"
+    ! jq . "$MOCK_GH_DIR/api-rest.out" >/dev/null 2>&1 || continue # a later jq reads deeper
+    run "$HOPPER" train enable o/app
+    assert_failure 1
+    assert_output --partial "isn't valid: the settings are not valid JSON"
+    [ ! -e "$STATE/o/app" ]
+  done
+  # And when the list can't be made all the same, the one that is there stays.
+  mkdir -p "$STATE/o/app"
+  echo 'bin/deploy' >"$STATE/o/app/block"
+  # shellcheck disable=SC2016 # for the inner shell to expand
+  run bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_train.sh"; write_block o/app nope' _ "$REPO_ROOT"
+  assert_failure 1
+  assert_output --partial "can't read the deploy commands in o/app's settings"
+  assert_equal "$(cat "$STATE/o/app/block")" 'bin/deploy'
+}
+
 @test "enable: missing, unreadable or invalid settings change nothing" {
   answer_exit api-rest 1 'gh: Not Found (HTTP 404)'
   run "$HOPPER" train enable o/app

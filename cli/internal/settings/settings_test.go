@@ -159,6 +159,20 @@ func TestNotSettings(t *testing.T) {
 			t.Errorf("%q: %q", text, problems)
 		}
 	}
+	for text, half := range map[string]bool{
+		`{"a": "\ud83d"}`: true, `{"a": "\uD83D x"}`: true, `{"a": "\ud83d\u0041"}`: true, `{"a": "\ud83d\n"}`: true, `{"\ud83d": 1}`: true,
+		`{"a": "\ud83d\ude00"}`: false, `{"a": "\\ud83d"}`: false, `{"a": "\ude00"}`: false, `{"a": "\u00e9\\\""}`: false,
+	} {
+		_, problems := Parse(text)
+		if got := slices.Equal(problems, []string{"the settings are not valid JSON"}); got != half {
+			t.Errorf("%s: %q", text, problems)
+		}
+	}
+	for _, text := range []string{`\`, `\u`, `\ud83d`, `\uzzzz`} { // not JSON, and cut short
+		if _, problems := Parse(text); len(problems) != 1 {
+			t.Errorf("%s: %q", text, problems)
+		}
+	}
 	if _, problems := Parse("{}"); len(problems) != 8 {
 		t.Errorf("nothing at all: %q", problems)
 	}

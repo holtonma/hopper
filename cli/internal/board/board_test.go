@@ -189,6 +189,7 @@ func TestAReadThatIsCutOff(t *testing.T) {
 		{"an empty pageInfo", []string{answer("{}", "[]")}, try},
 		{"more, but no cursor", []string{answer(`{"hasNextPage":true,"endCursor":null}`, "[]")}, try},
 		{"more, with the same cursor", []string{more, more}, try},
+		{"more, with cursors in a circle", []string{more, strings.Replace(more, `"c1"`, `"c2"`, 1), more}, "not where"},
 	}
 	for _, tt := range tests {
 		if b, _, err := load(t, tt.pages...); err == nil || !strings.Contains(err.Error(), tt.want) {

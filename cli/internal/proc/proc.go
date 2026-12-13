@@ -36,7 +36,9 @@ func Find(name string) bool {
 	return err == nil
 }
 
-// Run runs a program to its end and returns what it wrote to stdout, also when it fails.
+// Run runs a program to its end and returns what it wrote to stdout, also when it fails. Its exit
+// code decides: a child that it leaves behind, and that keeps stdout open, doesn't make it a failure,
+// but what that child writes after a short grace is lost.
 func Run(ctx context.Context, c Cmd) ([]byte, error) {
 	if c.Timeout <= 0 {
 		return nil, fmt.Errorf("%s was given no time limit", c.Name)
@@ -48,6 +50,9 @@ func Run(ctx context.Context, c Cmd) ([]byte, error) {
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = c.Stdin, &stdout, c.Stderr
 	cmd.WaitDelay = grace
 	err := cmd.Run()
+	if errors.Is(err, exec.ErrWaitDelay) { // only when the program itself succeeded
+		return stdout.Bytes(), nil
+	}
 	if err != nil && ctx.Err() != nil {
 		if cause := context.Cause(ctx); !errors.Is(cause, ErrTimeout) {
 			return stdout.Bytes(), cause

@@ -139,6 +139,7 @@ type repository struct{ NameWithOwner string }
 func Load(ctx context.Context, env run.Env, client *gh.Client, project config.Project) (*Board, error) {
 	b := &Board{Fields: []Field{}, Items: []Item{}}
 	position, cursor := 0, ""
+	used := map[string]bool{"": true} // a cursor that comes back would have us read for ever
 	for {
 		text, err := client.ProjectPage(ctx, project.Owner, project.Number, cursor)
 		if err != nil {
@@ -176,9 +177,10 @@ func Load(ctx context.Context, env run.Env, client *gh.Client, project config.Pr
 			break
 		}
 		next := read.Items.PageInfo.EndCursor
-		if next == "" || next == cursor {
+		if used[next] {
 			return nil, incomplete(project, "GitHub says there are more items, but not where")
 		}
+		used[next] = true
 		cursor = next
 	}
 	for _, item := range b.Items {

@@ -69,10 +69,12 @@ cmd_train() {
 
 # Every problem with the settings JSON in $1, one per line; nothing when valid. The rules are in
 # cli/internal/settings, once, so this gate and `hopper train validate` can't disagree. Nothing
-# means valid, so when the program can't run, that is a problem too.
+# means valid, so when the program can't run, that is a problem too. So is a text that jq can't read,
+# because block_strings, the window and the gate still read the settings with jq.
 settings_errors() { # JSON
   local CLI="" errs
   if cli_ready && errs="$("$CLI" train-settings-errors <<<"$1")"; then
+    [ -n "$errs" ] || jq -e . >/dev/null 2>&1 <<<"$1" || errs="the settings are not valid JSON"
     [ -z "$errs" ] || printf '%s\n' "$errs"
   else
     printf "the settings couldn't be checked\n"
@@ -130,10 +132,12 @@ fetch_settings() { # owner/repo BRANCH
 
 # Write REPO's block strings: deploy.command joined by spaces, then every guard.block.
 write_block() { # owner/repo SETTINGS-JSON
-  local d
+  local d strings
   d="$(repo_dir "$1")"
+  # On its own line: in a pipe, a failure here would publish an empty list.
+  strings="$(block_strings "$2")" || die "can't read the deploy commands in $1's settings; check them with hopper train validate."
   mkdir -p "$d" || die "can't create $d"
-  block_strings "$2" | publish "$d/block" || die "can't write $d/block"
+  printf '%s' "${strings:+$strings$'\n'}" | publish "$d/block" || die "can't write $d/block"
 }
 
 cmd_train_switch() { # enable|disable|stop|start ARGS...

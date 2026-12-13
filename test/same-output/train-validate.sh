@@ -234,6 +234,38 @@ case_not_a_number() {
   differs code 0 1 "NaN isn't JSON"
 }
 
+case_numbers_that_are_not_json() {
+  local n why="JSON has no such number; jq takes it"
+  edited '.trains.every_hours = 777'
+  mv c.json all.json
+  for n in .5 03 3. +3 Infinity; do
+    sed "s/777/$n/" all.json >c.json
+    hopper_run train validate c.json
+    differs stdout ok 'the settings are not valid JSON' "$why"
+    differs code 0 1 "$why"
+  done
+}
+
+case_half_a_surrogate_pair() {
+  local half
+  for half in '\ud83d' '\uD83D x' '\ud83d\u0041' '\ude00' '\ud83d\ude00' '\\ud83d'; do
+    jq --arg half "$half" '.why = "HALF"' "$EXAMPLE" | while IFS= read -r line; do
+      printf '%s\n' "${line/HALF/$half}"
+    done >c.json
+    hopper_run train validate c.json
+  done
+}
+
+case_control_characters() {
+  local c
+  for c in '\t' '\n' '\001' '\177'; do
+    bytes "{\"why\": \"a${c}b\"}"
+    hopper_run train validate c.json
+  done
+  bytes '{"version": 2}\f'
+  hopper_run train validate c.json
+}
+
 case_nul_byte() {
   local why="a NUL byte is never in JSON; bash dropped it, with a warning of its own"
   bytes '{"version":\00002}'

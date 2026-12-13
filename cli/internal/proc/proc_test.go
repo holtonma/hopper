@@ -3,7 +3,9 @@ package proc
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -43,6 +45,20 @@ func TestStopsAtTheLimit(t *testing.T) {
 	out, err := Run(t.Context(), Cmd{Name: "sh", Args: []string{"-c", "echo start; sleep 60 & wait"}, Timeout: 500 * time.Millisecond})
 	if !errors.Is(err, ErrTimeout) || !strings.Contains(err.Error(), "sh didn't finish in 500ms") || string(out) != "start\n" {
 		t.Errorf("got %q, %v", out, err)
+	}
+}
+
+func TestAChildLeftBehind(t *testing.T) {
+	for script, ok := range map[string]bool{"sleep 60 & echo $!": true, "sleep 60 & echo $!; exit 3": false} {
+		out, err := Run(t.Context(), Cmd{Name: "sh", Args: []string{"-c", script}, Timeout: long})
+		pid, notANumber := strconv.Atoi(strings.TrimSpace(string(out)))
+		if (err == nil) != ok || notANumber != nil {
+			t.Errorf("%s: got %q, %v", script, out, err)
+			continue
+		}
+		if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+			t.Errorf("the child must still be there: %v", err)
+		}
 	}
 }
 
