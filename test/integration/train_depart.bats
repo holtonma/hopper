@@ -3359,6 +3359,11 @@ cut_off() { # WHEN
   merge_only
   cars_ab
   assemble
+  cut_again "$1"
+}
+
+# The same for a train that is already out.
+cut_again() { # WHEN
   # state_edit publishes the state with mv.
   cat >"$HOME/bin/mv" <<'SH'
 #!/bin/bash
@@ -3396,6 +3401,141 @@ car_a_merge() {
   assert_failure 1
   assert_reverted
   [ ! -f "$HOME/prs/901" ] || false
+}
+
+# A commit on main after the train. push_back takes main back to the train's merge again.
+newer_commit() {
+  git -C "$HOME/merger" fetch -q origin
+  git -C "$HOME/merger" checkout -q -B main origin/main
+  git -C "$HOME/merger" commit -q --allow-empty -m 'Newer'
+  git -C "$HOME/merger" push -q origin main
+  git -C "$HOME/merger" rev-parse HEAD
+}
+push_back() { git -C "$HOME/origin.git" update-ref refs/heads/main "$(merge_sha)"; }
+
+@test "merge-only: green checks of a newer commit that a force-push took away don't count (#86)" {
+  local what
+  # What the merge's own checks say when they are looked at again.
+  for what in CANCELLED FAILURE SUCCESS; do
+    [ ! -d "$HOME/checks" ] || fresh
+    gone CANCELLED
+    newer_commit >"$HOME/newer"
+    checks "$(cat "$HOME/newer")" SUCCESS
+    echo "$what" >"$HOME/what"
+    cat >"$HOME/checks/hook" <<'EOF2'
+# While the newer commit is asked about: third, after the merge in both departs.
+[ "$(grep -c . "$HOME/checks/asked")" = 2 ] || exit 0
+git -C "$HOME/origin.git" update-ref refs/heads/main "$(cat "$HOME/prs/900.merged")"
+cp "$HOME/what" "$HOME/checks/default"
+EOF2
+    restart
+    depart
+    assert_output --partial "isn't on main any more, so its checks don't count"
+    case "$what" in
+      CANCELLED) assert_unproven ;;
+      FAILURE) assert_failure 1 && assert_reverted ;;
+      SUCCESS)
+        assert_success
+        assert_equal "$(state | jq -r .checked)" "$(merge_sha)"
+        ;;
+    esac
+  done
+}
+
+@test "merge-only: red checks that were run again while a newer commit was looked at (#86)" {
+  local what
+  for what in SUCCESS FAILURE; do
+    [ ! -d "$HOME/checks" ] || fresh
+    merge_only
+    cars_ab
+    assemble
+    checks default FAILURE
+    echo "$what" >"$HOME/what"
+    {
+      declare -f newer_commit
+      cat <<'EOF2'
+# The newer commit comes while the merge is asked about; the rerun, while the newer one is.
+case "$(grep -c . "$HOME/checks/asked" 2>/dev/null)" in
+  0 | '') echo CANCELLED >"$HOME/checks/$(newer_commit)" ;;
+  1) cp "$HOME/what" "$HOME/checks/default" ;;
+esac
+EOF2
+    } >"$HOME/checks/hook"
+    depart
+    if [ "$what" = SUCCESS ]; then
+      assert_success
+      assert_equal "$(state | jq -c '[.status, .checked]')" "[\"shipped\",\"$(merge_sha)\"]"
+    else
+      assert_failure 1
+      assert_equal "$(state | jq -r .status)" reverted
+    fi
+  done
+}
+
+@test "merge-only: a saved green whose commit a force-push took away is dropped on resume (#86)" {
+  local what when
+  for what in CANCELLED FAILURE SUCCESS; do
+    when='.verified == true'
+    [ "$what" != FAILURE ] || when='.items_shipped == true'
+    [ ! -d "$HOME/checks" ] || fresh
+    gone CANCELLED
+    checks "$(newer_commit)" SUCCESS
+    restart
+    cut_again "$when"
+    push_back
+    checks default "$what"
+    depart
+    case "$what" in
+      CANCELLED) assert_unproven ;;
+      FAILURE)
+        assert_failure 1
+        assert_equal "$(state | jq -r .status)" reverted
+        assert_equal "$(grep -c '^arg=Train revert: ' "$MOCK_GH_LOG")" 2
+        ;;
+      SUCCESS)
+        assert_success
+        assert_equal "$(state | jq -r .checked)" "$(merge_sha)"
+        ;;
+    esac
+  done
+}
+
+@test "merge-only: reverted by hand while the revert PR's CI runs, that PR isn't merged (#86)" {
+  merge_only
+  checks default FAILURE
+  echo 'bash "$HOME/hand"' >"$HOME/ci/901.hook"
+  { declare -f hand_revert && echo '[ -f "$HOME/done" ] || { touch "$HOME/done"; hand_revert "$(cat "$HOME/prs/900.merged")"; }'; } >"$HOME/hand"
+  cars_ab
+  assemble
+  depart
+  assert_failure 1
+  [[ "$stderr" == *"; reverted in "* ]] || false
+  assert_reverted
+  [ ! -f "$HOME/prs/901.merged" ] || false
+  assert_equal "$(state | jq -r .revert_merge)" "$(git -C "$HOME/origin.git" rev-parse main)"
+}
+
+@test "merge-only: a merged revert that is gone again isn't taken for one (#86)" {
+  local how
+  for how in hand push; do
+    [ ! -d "$HOME/checks" ] || fresh
+    gone FAILURE
+    assert_reverted
+    # Main holds the train again.
+    if [ "$how" = hand ]; then hand_revert "$(cat "$HOME/prs/901.merged")"; else push_back; fi
+    run --separate-stderr "$HOPPER" train depart o/app --train "$(train_id)" --revert
+    assert_failure 1
+    refute_output --partial 'already merged'
+    assert_equal "$(state | jq -c '[.status, .revert_merge]')" '["revert-failed",null]'
+    [[ "$stderr" == *"holds the train again"* ]] || false
+    # By hand it is recorded.
+    hand_revert "$(merge_sha)" "Out again
+
+This reverts commit $(merge_sha)."
+    run --separate-stderr "$HOPPER" train depart o/app --train "$(train_id)"
+    assert_success
+    assert_equal "$(state | jq -r .status)" reverted
+  done
 }
 
 @test "merge-only: a car reverted by hand after the cut-off goes back once, also when it was marked Done (#86)" {

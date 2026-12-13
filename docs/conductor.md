@@ -133,7 +133,8 @@ and the rest ships. Hopper knows a revert by the text that git and GitHub's Reve
 (`This reverts commit …`, `Reverts owner/repo#N`), so keep it in the commit message. A
 default branch that was force-pushed back to before the train counts as a revert too.
 Depart looks for reverts again when it goes on with a train that was cut off after its checks were
-green.
+green. A newer commit's checks count only while that commit is on the default branch: when a
+force-push takes it away, the merge commit's own checks are looked at again.
 
 The required checks must run on pushes to the default branch, not only on pull requests.
 `hopper train check` reads the branch's latest commits and refuses when one never does, because the
