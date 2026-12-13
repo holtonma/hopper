@@ -198,7 +198,7 @@ The tests never call GitHub. A mock `gh` answers each request and records it, so
 check exactly what would be sent. The two GitHub API behaviors Hopper relies on were
 verified against a live project: adding Status options keeps existing values, and item
 position follows the board's manual order. See [CLAUDE.md](CLAUDE.md) for code rules
-and [CHANGELOG.md](CHANGELOG.md) for changes.
+and [CHANGELOG.md](CHANGELOG.md) for changes; those not released yet are in [changes/](changes/).
 
 ## License
 
