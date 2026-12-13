@@ -451,6 +451,20 @@ gh_workflow_runs() { # owner/repo WORKFLOW SHA
   "$GH" run list -R "$1" --workflow "$2" --commit "$3" --json databaseId,status,conclusion
 }
 
+# One workflow run, as {id, status, conclusion, run_attempt, path, html_url}.
+gh_run() { # owner/repo RUN-ID
+  "$GH" api "repos/$1/actions/runs/$2" | jq -ce 'select(.id) | {id, status, conclusion, run_attempt, path, html_url}'
+}
+
+# Re-run a finished run's failed jobs, and the jobs that need them.
+gh_run_rerun() { "$GH" run rerun "$2" --failed -R "$1"; } # owner/repo RUN-ID
+
+# The names of the jobs that failed in a run's last attempt, as a JSON list.
+gh_run_failed_jobs() { # owner/repo RUN-ID
+  "$GH" run view "$2" -R "$1" --json jobs |
+    jq -ce '[.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | .name]'
+}
+
 # The workflow runs that could have changed production: those on BRANCH created at or after
 # SINCE (epoch), and those of COMMIT ("" for none). A JSON list, every page, or a failure when
 # GitHub didn't give the whole list: a missing run could be a deploy that is still going.

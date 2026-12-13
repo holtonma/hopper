@@ -808,15 +808,15 @@ probe_live() { # URL SHA DEFAULT DIR
 }
 
 # Is production off SHA? 0 when it answers and shows neither SHA nor a newer commit that contains
-# it; 1 when it shows one; 2 when that can't be known after 4 tries: no answer, or no fetch to
+# it; 1 when it shows one; 2 when that can't be known after TRIES (4): no answer, or no fetch to
 # look the answer up in.
-off_commit() { # URL SHA DEFAULT DIR
-  local i
-  for i in 1 2 3 4; do
+off_commit() { # URL SHA DEFAULT DIR [TRIES]
+  local i tries="${5:-4}"
+  for ((i = 1; i <= tries; i++)); do
     LIVE_SEEN=""
-    ! probe_live "$@" || return 1
+    ! probe_live "$1" "$2" "$3" "$4" || return 1
     [ -z "$VERSION_BODY" ] || [ "$LIVE_SEEN" != "$VERSION_BODY" ] || return 0
-    [ "$i" -eq 4 ] || sleep $((POLL_SECONDS * i))
+    [ "$i" -eq "$tries" ] || sleep $((POLL_SECONDS * i))
   done
   return 2
 }
@@ -830,6 +830,13 @@ wait_live() { # URL SHA TIMEOUT-MINUTES DEFAULT DIR
     version_tick
   done
 }
+
+# What a failed deploy leaves behind for deploy_retry: DEPLOY_OVER is true when it certainly failed and
+# nothing is deploying any more, FAILED_RUN is the on-merge run that failed, and SETTLE_LAST is the
+# newest workflow run settle_deploy saw.
+DEPLOY_OVER=false
+FAILED_RUN=""
+SETTLE_LAST=0
 
 # Wait for the on-merge deploy workflow's run of SHA to succeed.
 wait_workflow() { # owner/repo WORKFLOW SHA TIMEOUT-MINUTES
@@ -846,6 +853,11 @@ wait_workflow() { # owner/repo WORKFLOW SHA TIMEOUT-MINUTES
       success) return 0 ;;
       failed:*)
         WHY_FAILED="the $2 run ${st#failed: }"
+        case "${st#failed: }" in failure | timed_out)
+          DEPLOY_OVER=true
+          FAILED_RUN="$(jq -r '.[0].databaseId // empty' <<<"$runs")"
+          ;;
+        esac
         return 1
         ;;
       none) # 5 minutes for it to appear, from the first answer that had none
@@ -935,6 +947,8 @@ settle_deploy() { # owner/repo SETTINGS SHA COMMIT SINCE DEFAULT MODE COMMAND-JS
           elif any($all[]; .status != "completed") then "running \($proven)"
           elif $proven then "quiet true"
           else "missing false" end' <<<"$runs" 2>>"$DLOG")" && [ -n "$st" ] || st=unread
+      SETTLE_LAST="$(jq -r --argjson last "$SETTLE_LAST" '[$last, .[].id] | max' <<<"$runs" 2>>"$DLOG")" &&
+        [ -n "$SETTLE_LAST" ] || SETTLE_LAST=0
       case "$st" in running* | quiet* | missing*)
         proven="${st#* }"
         st="${st%% *}"
@@ -944,12 +958,14 @@ settle_deploy() { # owner/repo SETTINGS SHA COMMIT SINCE DEFAULT MODE COMMAND-JS
     case "$st" in
       failed:*)
         WHY_FAILED="the $wf run ended as ${st#failed: }"
+        case "${st#failed: }" in failure | timed_out) DEPLOY_OVER=true ;; esac
         return 1
         ;;
       quiet)
         ! settled "$@" || return 0
         if [ $((WAITED - mark)) -ge $((grace * 60)) ]; then
           WHY_FAILED="${why:-$url did not show ${sha:0:7} within $grace minutes of the deploy finishing}"
+          DEPLOY_OVER=true
           return 1
         fi
         ;;
@@ -1067,17 +1083,118 @@ before_redeploy() { # owner/repo ID SETTINGS SHA DIR DEFAULT
   ! off_commit "$url" "$4" "$6" "$5" || SETTLE_STALE=false
 }
 
+# Wait for the re-run of a failed workflow run. The list of runs can still show the old failure for
+# a while, so only a second attempt counts. A refused re-run and one whose answer got lost look
+# alike at first: either has 5 minutes to start.
+wait_rerun() { # owner/repo RUN WORKFLOW TIMEOUT-MINUTES
+  local none_since="" r st
+  wait_start
+  while :; do
+    r="$(gh_run "$1" "$2" 2>>"$DLOG")" || r=""
+    st="$(jq -r 'if (.run_attempt // 1) < 2 then "none"
+      elif .status != "completed" then "running"
+      else "ended: \(.conclusion)" end' <<<"$r" 2>/dev/null)" && [ -n "$st" ] || st=unread
+    case "$st" in
+      "ended: success") return 0 ;;
+      ended:*)
+        WHY_FAILED="the $3 run ${st#ended: }"
+        return 1
+        ;;
+      none)
+        [ -n "$none_since" ] || none_since="$WAITED"
+        if [ $((WAITED - none_since)) -ge 300 ]; then
+          WHY_FAILED="the $3 run failed and couldn't be re-run"
+          return 1
+        fi
+        ;;
+    esac
+    if [ "$WAITED" -ge $(($4 * 60)) ]; then
+      WHY_FAILED="the re-run of the $3 run didn't finish within $4 minutes"
+      return 1
+    fi
+    if [ "$st" = unread ]; then wait_tick unread; else wait_tick; fi
+  done
+}
+
+# Note how the train's deploy retry ended, for the report.
+retry_ended() { # owner/repo ID success|failure
+  state_edit "$1" "$2" '.deploy_retry.result = $r' --arg r "$3"
+  [ "$3" = success ] || WHY_FAILED="$WHY_FAILED, after one more try"
+}
+
+# Wait for the re-run that the train's state has, and note how it ended.
+finish_rerun() { # owner/repo ID SETTINGS
+  if wait_rerun "$1" "$(state_read "$1" "$2" | jq -r .deploy_retry.run)" \
+    "$(jq -r .deploy.on_merge <<<"$3")" "$(jq -r '.deploy.timeout_minutes // 30' <<<"$3")"; then
+    retry_ended "$1" "$2" success
+  else
+    retry_ended "$1" "$2" failure
+    return 1
+  fi
+}
+
+# A deploy of SHA failed. Try it once more when that is safe: it is over, the train had no retry yet,
+# and production still shows the commit from before the train. 0 when the second try worked, 1 when it
+# failed too, 2 when there was none. Not for a redeploy, nor when the train is being reverted.
+deploy_retry() { # owner/repo ID SETTINGS SHA DIR DEFAULT
+  local st before run="$FAILED_RUN" r=null jobs=null since what
+  [ "$DEPLOY_OVER" = true ] && [ "$REDEPLOY" != true ] || return 2
+  st="$(state_read "$1" "$2")"
+  [ "$(jq -r '.reverting == true or has("deploy_retry")' <<<"$st")" = false ] || return 2
+  before="$(jq -r '.before // empty' <<<"$st")"
+  [ -n "$before" ] || return 2
+  what="running the deploy command"
+  if [ "$(jq -r '.deploy | has("on_merge")' <<<"$3")" = true ]; then
+    [ -n "$run" ] && r="$(gh_run "$1" "$run" 2>>"$DLOG")" || return 2
+    # One that was re-run already, by hand or by hopper, isn't re-run again.
+    [ "$(jq -r '"\(.status) \(.run_attempt // 1)"' <<<"$r")" = "completed 1" ] || return 2
+    jobs="$(gh_run_failed_jobs "$1" "$run" 2>>"$DLOG")" && [ -n "$jobs" ] || jobs=null
+    what="re-running the failed jobs$(jq -r 'if . == null or . == [] then "" else " (\(join(", ")))" end' <<<"$jobs")"
+  fi
+  # Looked at last, right before the retry.
+  off_commit "$(jq -r .deploy.verify.version_url <<<"$3")" "$4" "$6" "$5" 1 || return 2
+  case "$VERSION_BODY" in *"$before"* | *"${before:0:7}"*) ;; *) return 2 ;; esac
+  # Noted first, so that an interrupted depart never tries a third time.
+  state_edit "$1" "$2" '.deploy_retry = {sha: $sha, why: $why, at: $t, run: $r.id, url: $r.html_url, jobs: $jobs, result: null}' \
+    --arg sha "$4" --arg why "$WHY_FAILED" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson r "$r" --argjson jobs "$jobs"
+  say "deploying ${4:0:7} failed ($WHY_FAILED), and production still shows ${before:0:7}; $what once more"
+  printf 'hopper: deploying %s failed (%s); %s once more\n' "$4" "$WHY_FAILED" "$what" >>"$DLOG"
+  if [ "$r" != null ]; then
+    gh_run_rerun "$1" "$run" >>"$DLOG" 2>&1 ||
+      printf "hopper: GitHub didn't confirm the re-run of run %s; looking whether it started\n" "$run" >>"$DLOG"
+    finish_rerun "$1" "$2" "$3"
+    return
+  fi
+  SETTLE_AFTER="$SETTLE_LAST" # the first try's run proves nothing about this one
+  since="$(now)"
+  if deploy_sha "$1" "$3" "$4" "$5" "$DLOG" ||
+    settle_deploy "$1" "$3" "$4" "$4" "$since" "$6" deploy "$(jq -c .deploy.command <<<"$3")" "$5"; then
+    retry_ended "$1" "$2" success
+  else
+    retry_ended "$1" "$2" failure
+    return 1
+  fi
+}
+
+# Is a re-run of SHA's on-merge run going on that an interrupted depart started?
+rerun_pending() { # owner/repo ID SHA
+  [ "$REDEPLOY" != true ] && state_read "$1" "$2" | jq -e --arg sha "$3" '.reverting != true
+    and (.deploy_retry // {} | .sha == $sha and .run != null and .result == null)' >/dev/null
+}
+
 # Deploy SHA. When that fails but the default branch has moved on and still contains SHA, the
 # deploy was most likely superseded by the newer push's: deploy (or wait for) the newer head
 # instead. Tries again only while the branch keeps moving. A failed deploy.command is believed
-# only after settle_deploy has looked. Sets DEPLOYED_SHA.
+# only after settle_deploy has looked. A deploy that failed with the branch unmoved may get one more
+# try (deploy_retry). Sets DEPLOYED_SHA.
 DEPLOYED_SHA=""
 deploy_current() { # owner/repo ID SETTINGS SHA DIR DEFAULT
-  local s="$3" target="$4" head since cmd commit ok
+  local s="$3" target="$4" head since cmd commit ok rc
   cmd="$(jq -c .deploy.command <<<"$s")"
   while :; do
     state_edit "$1" "$2" '.deploying = $h' --arg h "$target"
     SETTLE_NEED="" SETTLE_AFTER=0 SETTLE_STALE=false
+    DEPLOY_OVER=false FAILED_RUN="" SETTLE_LAST=0
     if [ "$REDEPLOY" = true ]; then
       before_redeploy "$1" "$2" "$s" "$target" "$5" "$6"
       if [ -n "$(command_workflow "$1" "$cmd" "$6")" ]; then
@@ -1091,7 +1208,9 @@ deploy_current() { # owner/repo ID SETTINGS SHA DIR DEFAULT
     fi
     since="$(now)"
     ok=false
-    if deploy_sha "$1" "$s" "$target" "$5" "$DLOG"; then
+    if rerun_pending "$1" "$2" "$target"; then
+      ! finish_rerun "$1" "$2" "$s" || ok=true
+    elif deploy_sha "$1" "$s" "$target" "$5" "$DLOG"; then
       ok=true
       # A redeploy has no on-merge run to wait for, and its command may only start one.
       if [ "$REDEPLOY" = true ]; then
@@ -1111,7 +1230,16 @@ deploy_current() { # owner/repo ID SETTINGS SHA DIR DEFAULT
       DEPLOYED_SHA="$target"
       return 0
     fi
-    head="$(newer_head "$1" "$6" "$target" "$5")" || return 1
+    if ! head="$(newer_head "$1" "$6" "$target" "$5")"; then
+      rc=0
+      deploy_retry "$1" "$2" "$s" "$target" "$5" "$6" || rc=$?
+      if [ "$rc" -eq 0 ]; then
+        DEPLOYED_SHA="$target"
+        return 0
+      fi
+      # The branch may have moved during the second try.
+      [ "$rc" -eq 1 ] && head="$(newer_head "$1" "$6" "$target" "$5")" || return 1
+    fi
     say "deploying ${target:0:7} failed ($WHY_FAILED), but $6 has moved on to ${head:0:7}; deploying that"
     target="$head"
   done
@@ -1990,6 +2118,12 @@ depart_merge() { # owner/repo ID
   say "merged train $id into $(jq -r .default_branch <<<"$st") as ${m:0:7}"
 }
 
+# SHA is deployed. So a second try of it whose end an interrupted depart missed has worked.
+deploy_done() { # owner/repo ID SHA
+  state_edit "$1" "$2" '.deployed = true
+    | if .deploy_retry.sha == $sha and .deploy_retry.result == null then .deploy_retry.result = "success" else . end' --arg sha "$3"
+}
+
 depart_deploy_verify() { # owner/repo ID
   local repo="$1" id="$2" st s m def wt target deployed head
   st="$(state_read "$repo" "$id")"
@@ -2004,7 +2138,7 @@ depart_deploy_verify() { # owner/repo ID
   if [ "$deployed" != true ] && [ "$REDEPLOY" != true ] && [ "$(jq -r .phase <<<"$st")" = deploy ] &&
     wait_live "$(jq -r .deploy.verify.version_url <<<"$s")" "$target" 0 "$def" "$wt"; then
     deployed=true # an interrupted deploy that finished
-    state_edit "$repo" "$id" '.deployed = true'
+    deploy_done "$repo" "$id" "$target"
   fi
   while :; do
     if [ "$deployed" != true ]; then
@@ -2012,7 +2146,7 @@ depart_deploy_verify() { # owner/repo ID
       deploy_current "$repo" "$id" "$s" "$target" "$wt" "$def" ||
         depart_revert "$repo" "$id" "deploy failed: $WHY_FAILED"
       target="$DEPLOYED_SHA"
-      state_edit "$repo" "$id" '.deployed = true'
+      deploy_done "$repo" "$id" "$target"
     fi
     state_phase "$repo" "$id" verify
     ! verify_sha "$s" "$target" "$def" "$wt" || break # the commit deployed, not the merge
@@ -2552,6 +2686,13 @@ write_report() { # owner/repo ID
         "- put it back: `hopper train start \(.repo)`, then `hopper train depart \(.repo) --train \(.id) --redeploy`"
        else empty end),
       (if (.stops // {} | length) > 0 then "", "## Stops", "", stop_lines else empty end),
+      (.before as $before | .deploy_retry // empty | "", "## Deploy retry", "",
+        "- Deploying \(.sha[:7]) failed (\(.why)), and production still showed \($before[:7]), from before the train.",
+        (if .run then "- Failed jobs: \(if (.jobs // []) == [] then "not known" else .jobs | join(", ") end) (\(.url)/attempts/1)" else empty end),
+        "- " + (if .run then "The failed jobs were re-run once" else "The deploy command was run once more" end)
+          + (if .result == "success" then " and that worked."
+             elif .result == "failure" then ", and the deploy failed again."
+             else "; how that ended isn\u0027t known." end)),
       "", "## Cars", "",
       (.cars[] | "- \(.pr) (item \(.item)): \(.title)"),
       (if (.bumped | length) > 0 then "", "## Bumped", "", (.bumped[] | "- \(.pr): \(.reason | split("\n")[0])") else empty end)' <<<"$st"
