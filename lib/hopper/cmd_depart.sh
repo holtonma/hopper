@@ -893,6 +893,14 @@ ci_starts_deploy() { # owner/repo ID
   return 1
 }
 
+# May CI be asked to re-run for this workflow and commit? One request, whichever run it was for. One
+# whose answer is still unknown (pending) counts; only those that GitHub refused, up to 3 in all, may
+# be followed by another.
+may_rerun() { # owner/repo ID SHA WORKFLOW
+  state_read "$1" "$2" | jq -e --arg sha "$3" --arg wf "$4" '[(.ci_reruns // [])[] | select(.sha == $sha and .workflow == $wf)]
+    | all(.[]; (.started or .pending) | not) and (map(.refused) | add // 0) < 3' >/dev/null
+}
+
 # While a deploy waits for SHA's CI: re-run the failed jobs of a required run that failed, once for
 # each workflow and commit, and keep it in the train's state for the report. Never a run of a
 # workflow that deploys. MODE look only notes what became of earlier re-runs. Call it in a subshell
@@ -913,11 +921,7 @@ rerun_failed_ci() { # owner/repo ID SHA rerun|look
     [ -n "$wf" ] || continue
     ! jq -e --arg wf "$wf" '.settings.deploy | [.on_merge, (.command // [])[], (.rollback // [])[]]
       | any(.[]; . != null and (split("/") | last) == $wf)' <<<"$st" >/dev/null || continue
-    # One request for the workflow and commit, whichever run it was for. One whose answer is still
-    # unknown (pending) counts; only those that GitHub refused may be followed by another.
-    st="$(state_read "$repo" "$id")"
-    jq -e --arg sha "$sha" --arg wf "$wf" '[(.ci_reruns // [])[] | select(.sha == $sha and .workflow == $wf)]
-      | all(.[]; (.started or .pending) | not) and (map(.refused) | add // 0) < 3' <<<"$st" >/dev/null || continue
+    may_rerun "$repo" "$id" "$sha" "$wf" || continue
     checks="$(jq -c --argjson run "$run" "$JQ_BRANCH_CHECKS$JQ_RED_OF_RUN" <<<"$cx")" || continue
     ! ci_starts_deploy "$repo" "$id" || return 0
     # A request that is cut off stays pending for good, so leave it time.
@@ -926,6 +930,10 @@ rerun_failed_ci() { # owner/repo ID SHA rerun|look
     # It stays, unless GitHub refused.
     claim="$(runs_dir "$repo")/$id/rerun.$sha.$wf"
     (set -C && : >"$claim") 2>>"$DLOG" || continue
+    if ! may_rerun "$repo" "$id" "$sha" "$wf"; then # the other one was refused meanwhile
+      rm -f "$claim"
+      continue
+    fi
     # Noted first: without a record, no re-run.
     (state_edit "$repo" "$id" '(.ci_reruns // []) as $all
       | ([$all[] | select(.sha == $e.sha and .workflow == $e.workflow and .run == $e.run) | .refused] | add // 0) as $refused

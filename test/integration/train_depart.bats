@@ -4411,6 +4411,25 @@ EOF
   assert_equal "$(state | jq -r .status)" shipped
 }
 
+@test "ci re-run: two departs of one train get 3 refusals between them, not 4 (#110)" {
+  ci_waits
+  echo 'HTTP/2.0 403 Forbidden' >"$HOME/rerun-status"
+  echo '[ "$(wc -l <"$HOME/reruns")" -lt 3 ] || ci_is SUCCESS' >"$HOME/on-rerun"
+  assemble
+  # After two refusals, a second depart gets the third while the first is between its checks and
+  # its request.
+  cat >"$HOME/api-hook" <<EOF
+case "\$*" in *contents/.github/workflows/*) ;; *) exit 0 ;; esac
+[ "\$(cat "\$HOME/reruns" 2>/dev/null | wc -l)" -eq 2 ] && [ ! -f "\$HOME/second" ] || exit 0
+touch "\$HOME/second"
+"$HOPPER" train depart o/app >"\$HOME/second" 2>&1
+EOF
+  depart
+  assert_equal "$(reruns)" 3
+  assert_equal "$(state | jq -c '[.ci_reruns[] | [.refused, .pending]]')" '[[3,false]]'
+  [ -z "$(find "$STATE" -name 'rerun.*')" ] || false
+}
+
 @test "ci re-run: a file that can't be read once is read again at the next poll (#110)" {
   ci_waits
   echo unread >"$HOME/wf/default-branch"
