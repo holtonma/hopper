@@ -100,7 +100,9 @@ new events (below), then run `train next` again.
     <CURSOR> --wait 600 --repo OWNER/REPO --kind stopped --json` in the background), check
     production once more with `hopper train depart OWNER/REPO --train <train>`, report what it
     says, and stop. Never add `--revert` or `--redeploy` unless the owner asks for it.
-- **`stopped`**: tell the owner the reason (`reason`) and stop.
+- **`stopped`**: tell the owner the reason (`reason`) and stop. When it says the train's revert
+  couldn't be pushed, the repo itself isn't stopped: the owner fixes what depart printed, then
+  opens a new conductor or runs `hopper train depart` again.
 - **`done`**: nothing is ready and no lane has work for this repo. Say so and stop.
 
 Count trains that departed (exit 0 from depart). Stop after N when `--trains N` was given.
@@ -114,14 +116,15 @@ The owner's desk session (`/desk`) owns push notifications. You push only when n
 running, and only your repo's own outcomes:
 
 1. `hopper events --since <CURSOR> --repo OWNER/REPO --kind
-   merging,shipped,bumped,abandoned,reverted,revert-failed,stopped --json`. Set CURSOR to its
+   merging,shipped,bumped,abandoned,reverted,revert-failed,push-refused,stopped --json`. Set CURSOR to its
    `end` every time, also when it exits 3 (nothing matched: it still prints `end`), so the
    next `--wait` doesn't wake again on an event already seen.
 2. If `hopper events --desk-alive` exits 0, a desk is running: push nothing.
 3. Otherwise, for each event whose `notify` is not false, send a PushNotification: the
    repo, the ref, the event's text, and what the owner should do, if anything (for
    `merging`: don't merge by hand until the train ships; for
-   `reverted`, `revert-failed` and `stopped`: look, then `hopper train start`).
+   `reverted`, `revert-failed` and `stopped`: look, then `hopper train start`; for
+   `push-refused`: what its text says, never `train start`).
 
 Keep your own messages short: one line per train (assembled, reviewed, departed, shipped or
 not), with the release PR.

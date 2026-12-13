@@ -84,6 +84,16 @@ settings_errors_json() {
       if isint and . >= $lo and . <= $hi then [] else ["\($where) must be a whole number from \($lo) to \($hi)"] end;
     def check($cond; $msg): if $cond then [] else [$msg] end;
     def days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+    def plain: type == "string" and all(explode[]; . >= 32 and . != 127);
+    # What is wrong with a name in env.set, or nothing. Never shows the value.
+    def env_name_problem:
+      if (plain and test("^[A-Z_][A-Z0-9_]*$")) | not then "\(tojson) must be a name like ANDROID_HOME (A-Z, 0-9, _)"
+      elif . == "PATH" then "PATH can'"'"'t be set; use env.path_prepend"
+      elif test("(^|_)(KEY|TOKEN)$|SECRET|PASSWORD|PASSWD|CREDENTIAL")
+        then "\(.) looks like a secret, and this file is committed; keep it out"
+      elif test("^(HOPPER_|GH_|GIT_|XDG_|BASH|LD_|DYLD_)|^(HOME|ENV|SHELLOPTS|IFS|UID|EUID|PPID)$")
+        then "\(.) is reserved"
+      else empty end;
     # Placeholders in a command: only {sha}, with words before it.
     def placeholders($where):
       (if any(.[]; test("[{}]") and (gsub("\\{sha\\}"; "") | test("[{}]")))
@@ -94,7 +104,7 @@ settings_errors_json() {
     if type != "object" then ["the settings must be a JSON object"]
     else
       obj("settings"; ["version", "lanes", "trains", "windows", "tests", "ci", "deploy",
-        "post_deploy", "exclusions", "guard", "notify", "why"];
+        "post_deploy", "env", "exclusions", "guard", "notify", "why"];
         ["version", "lanes", "trains", "windows", "tests", "ci", "deploy", "exclusions"])
       + (if has("version") then check(.version == 1; "version must be 1") else [] end)
       + (if has("lanes") then (.lanes as $l
@@ -182,6 +192,18 @@ settings_errors_json() {
             else [] end) else [] end)
       + (if has("post_deploy") then check((.post_deploy | type) == "array" and all(.post_deploy[]; argv);
           "post_deploy must be a list of commands, each a list of words") else [] end)
+      + (if has("env") then (.env as $e
+          | ($e | obj("env"; ["path_prepend", "set"]; []))
+          + if ($e | type) == "object" then
+              (if $e | has("path_prepend") then check(($e.path_prepend | type) == "array"
+                  and all($e.path_prepend[]; plain and test("^(/|~/)") and (contains(":") | not));
+                  "env.path_prepend must be a list of folders, each starting with / or ~/, without a :") else [] end)
+              + (if $e | has("set") then
+                  if ($e.set | type) != "object" then ["env.set must be an object of names and values"]
+                  else [$e.set | to_entries[] | (.key | env_name_problem | "env.set: \(.)"),
+                    (select(.value | plain | not) | "env.set: the value of \(.key | tojson) must be one line of text")] end
+                else [] end)
+            else [] end) else [] end)
       + (if has("exclusions") then (.exclusions as $x
           | ($x | obj("exclusions"; ["paths", "labels", "markers", "migrations", "dependabot_major"]; []))
           + if ($x | type) == "object" then
