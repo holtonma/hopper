@@ -394,7 +394,7 @@ cmd_wake_run() {
       printf "hopper: typed continue in %s but couldn't press Enter; press it there.\n" "$block" >&2
     else
       jq --argjson t "$now_s" --arg l "$line" --argjson d "$dated" '.paused.sent = true | .paused.sent_at = $t
-        | del(.screen, .screen_at) | if $d then .sent_dated = ((.sent_dated // []) + [$l])[-50:] else . end' <<<"$st" | publish "$f"
+        | del(.screen, .screen_at) | if $d then .sent_dated = (.sent_dated // []) + [$l] else . end' <<<"$st" | publish "$f"
       events_append resumed "$repo" "" "$role $block resumed after its usage limit"
       say "$block ($role): sent continue"
     fi

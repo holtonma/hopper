@@ -405,6 +405,20 @@ $REAL"
   assert_equal "$(sends)" 2
 }
 
+@test "run: the dated banners sent for are all remembered" {
+  local f="$XDG_STATE_HOME/hopper/wake/block_lane-1.json" old="You've hit your Fable limit · resets Dec 10 at 3pm"
+  register
+  jq --arg l "$old" '.sent_dated = [$l] + [range(200) | "banner \(.)"]' "$f" >"$HOME/st" && mv "$HOME/st" "$f"
+  screen block:lane-1 "You've hit your weekly limit · resets Dec 11 at 9am"
+  wake_twice "$T1400"
+  wake_at $((T1400 + 300))
+  assert_equal "$(sends)" 1
+  screen block:lane-1 "$old"
+  wake_twice $((T1400 + 900))
+  wake_at $((T1400 + 1200))
+  assert_equal "$(sends)" 1
+}
+
 @test "run: after a continue, an unknown limit is said and the banner just handled isn't" {
   register
   screen block:lane-1 "$REAL"
