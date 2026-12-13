@@ -77,21 +77,66 @@ func TestStandardLibraryOnly(t *testing.T) {
 	}
 }
 
-// No command needs another program yet. The first that does brings the one package that may start
-// one, always with an argument list and a context with a timeout, and is allowed here.
-func TestNothingStartsAProcess(t *testing.T) {
+// Only internal/proc starts other programs: it takes an argument list, never a shell string, and
+// insists on a time limit. Elsewhere the program's name must be written out, so it is easy to see
+// what hopper runs, and gh is for internal/gh alone.
+func TestWhoStartsAProcess(t *testing.T) {
+	const starter, github = "internal/proc/", "internal/gh/"
+	started, asked := false, false
 	sources(t, func(name string, file *ast.File) {
 		for _, spec := range file.Imports {
-			if path, _ := strconv.Unquote(spec.Path.Value); path == "os/exec" || path == "plugin" || path == "C" {
-				t.Errorf("%s imports %s; nothing here may start a process", name, path)
+			path, _ := strconv.Unquote(spec.Path.Value)
+			if path == "os/exec" && strings.HasPrefix(name, starter) {
+				started = true
+			} else if path == "os/exec" || path == "plugin" || path == "C" {
+				t.Errorf("%s imports %s; only %s may start a process", name, path, starter)
+			}
+			if path == module+"internal/proc" && spec.Name != nil {
+				t.Errorf("%s renames internal/proc; import it as proc, so this test sees its use", name)
 			}
 		}
 		for _, used := range selectors(file) {
 			if used == "os.StartProcess" || used == "syscall.Exec" || used == "syscall.ForkExec" || used == "syscall.StartProcess" {
-				t.Errorf("%s uses %s; nothing here may start a process", name, used)
+				t.Errorf("%s uses %s; only %s may start a process, with os/exec", name, used, starter)
 			}
 		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.BasicLit:
+				if n.Value == `"HOPPER_GH"` {
+					asked = true
+					if !strings.HasPrefix(name, github) {
+						t.Errorf("%s names HOPPER_GH; only %s runs gh", name, github)
+					}
+				}
+			case *ast.CompositeLit:
+				if sel, ok := n.Type.(*ast.SelectorExpr); ok && sel.Sel.Name == "Cmd" && !strings.HasPrefix(name, github) {
+					if program := programName(n); program == "" || program == "gh" {
+						t.Errorf("%s runs %q; write the program's name out in proc.Cmd{Name: ...}, and leave gh to %s", name, program, github)
+					}
+				}
+			}
+			return true
+		})
 	})
+	if !started || !asked {
+		t.Errorf("no file imports os/exec or names HOPPER_GH, so this test checks nothing; update it")
+	}
+}
+
+// programName is the Name of a proc.Cmd, or "" when it isn't written out.
+func programName(cmd *ast.CompositeLit) string {
+	for _, element := range cmd.Elts {
+		if pair, ok := element.(*ast.KeyValueExpr); ok {
+			if key, ok := pair.Key.(*ast.Ident); ok && key.Name == "Name" {
+				if text, ok := pair.Value.(*ast.BasicLit); ok {
+					name, _ := strconv.Unquote(text.Value)
+					return name
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // The events log is a record, never the basis for a decision (#56): only internal/events may open
