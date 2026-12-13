@@ -231,6 +231,18 @@ CASES
 CASES
 }
 
+@test "check: an excluded car is only listed: no writes, and the same JSON as before (#32)" {
+  with_project '[{"id": "I215", "ref": "o/app#215", "status": "In review"}]'
+  review hopper-app-215 SHIP SHIP "$HEAD215"
+  car 300 "$HEAD215" fix-215 "$(closes 215 'CONFIRM_PRODUCTION') | .files.nodes = [{path: \"app/auth/session.rb\", changeType: \"MODIFIED\"}]"
+  : >"$MOCK_GH_LOG"
+  check
+  assert_failure 3
+  assert_equal "$(jq -c '.cars[0] | [.reasons, has("exclusions")]' <<<"$output")" \
+    '[["marker CONFIRM_PRODUCTION","touches app/auth/session.rb"],false]'
+  run ! grep -qE '^arg=(query=HopperSet.*|comment)$' "$MOCK_GH_LOG"
+}
+
 @test "check: a rename out of an excluded folder is caught by its old name" {
   with_project '[{"id": "I215", "ref": "o/app#215", "status": "In review"}]'
   review hopper-app-215 SHIP SHIP "$HEAD215"

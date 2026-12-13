@@ -4,6 +4,10 @@
 
 ### Added
 
+- A car that a repo's exclusions keep off every train is parked for the owner, instead of staying
+  In review unnoticed (#32): `hopper train assemble` sets its item to Needs you once, with a `Train
+  exclusion:` comment and a `parked` event, when no work is left for its lane. `train next` says
+  `assemble` for it, and assemble's JSON gains `parked`. With no desk running, the conductor pushes it.
 - `hopper map` says what each car is, and shows what is moving (#111):
   - A car's tooltip opens at once, by pointer or keyboard, with the PR's title, its numbers and its state
     in words. The selected repo's card lists its travelling, ready and parked cars with their titles.
@@ -150,6 +154,8 @@
 
 ### Fixed
 
+- `hopper status REF needs-you --comment` wrote no `parked` event when the comment couldn't be posted,
+  so the desk never told the owner about an item that had already left the queue (#32).
 - On Ubuntu 26.04, two lanes claiming at once could take the same item, and two event writers
   could write at once: its `mkdir` can report success to both, so hopper's locks no longer rely
   on that. With three or more lanes, clearing a dead lane's lock could let two in. A writer

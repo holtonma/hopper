@@ -216,8 +216,8 @@ A **Duet prep** is a comment whose first line is exactly `Duet prep:` or `Duet p
 in it, else the `ready-for-claude` or `needs-owner` label. `planned_at` is the SHA on its
 `Planned at:` line. A prep only orders and informs; an item without one is still taken.
 
-Comments whose first line starts `Duet prep`, `Lane park:`, `Train bump:` or `Train
-revert:`, and hopper's own `Implemented in`, `Shipped`, `Merged in <sha>.` and `No longer waiting:` notes, are
+Comments whose first line starts `Duet prep`, `Lane park:`, `Train bump:`, `Train
+revert:` or `Train exclusion:`, and hopper's own `Implemented in`, `Shipped`, `Merged in <sha>.` and `No longer waiting:` notes, are
 machine comments and never owner answers. An owner answer is a comment starting `Owner answer:`, or, when there
 is a prep, any other comment after it. Comments are compared by their order, not their
 times, and the newest 100 are read.
@@ -274,6 +274,9 @@ itself or the one board issue it closes. A car is **ready** when all of these ho
   - migrations: changing an existing migration, or adding one whose added lines contain a
     `forbid` word;
   - a major Dependabot bump, or a Dependabot title hopper can't read.
+
+  No train ever takes such a car: the owner reviews and merges it, or closes it. `check` only
+  lists it; `train assemble` [parks it](#hopper-train-assemble) for the owner.
 
 The **gate** is ok when the repo is enabled, its settings are valid, neither kill switch is
 set, and the deploy window is open. Exit codes: 0 ok with at least one car ready, 1 refused
@@ -442,7 +445,7 @@ While it runs, conductors leave the pushes to it.
 
 | Event | Written by |
 |---|---|
-| `parked` | `hopper status REF needs-you` (the comment's first 200 characters) |
+| `parked` | `hopper status REF needs-you` (the comment's first 200 characters), also when its comment couldn't be posted; `train assemble`, for a car the exclusions keep off every train (the text starts `Train exclusion:`) |
 | `in-review` | `hopper done` (lane speed in the status line; not pushed) |
 | `claimed` | `hopper claim` and `hopper lane next --claim`, with the lane's name (not pushed) |
 | `queued` | `hopper add`, `set`, `move`, and `queue add`, `rm` and `clear`: what changed (not pushed) |
@@ -522,7 +525,8 @@ One action, decided in this order:
 4. with no open train: **wait** while the window is closed or the budget is spent;
    **assemble** when `cars_per_train` cars are ready, or at least one is and `every_hours`
    has passed since the last train (or none left today), or a car must go back to its lane
-   (below); **done** when nothing is ready and
+   or be parked for the owner (below; a car that is ready then leaves with that train, before the
+   timer); **done** when nothing is ready and
    no item of the repo is Todo, Waiting, In progress or In review; else **wait** (30 minutes when
    nothing is ready yet). While a car In review only waits for its CI, or for GitHub to
    work out whether it merges, the wait is at most 3 minutes, since no event says when that
@@ -551,6 +555,21 @@ First it sends back to their lanes the cars no train can take (In review, not dr
 
 `train next` says `assemble` when there is such a car, even with nothing ready. Pending
 checks, and cars GitHub is still checking for conflicts, are left alone.
+
+Next it parks for the owner the items In review that only the [exclusions](#when-a-car-is-ready)
+keep off every train: Needs you, with a comment that starts `Train exclusion:`, gives the reasons
+and says to merge or close the PR, and a `parked` event. It happens once, since the item isn't In
+review afterwards.
+
+- A car with something left for its lane (failed or running CI, a conflict, a draft, no review of
+  its head) isn't parked until that is done. Being from a fork or having over 100 files doesn't
+  hold it up. A fork's review can only be checked when the main checkout has its head commit.
+- An item with several open PRs is parked once, when all of them are excluded.
+- `train next` says `assemble` for such an item too. When its status can't be set (say, the board has
+  no Needs you option), assemble says so, and `next` asks again after 30 minutes.
+
+`ci_failed`, `conflicts` and `parked` in the output list the PRs. With no ready car there is no
+output, only the lines on stderr.
 
 Then it goes through the ready cars in `train check`'s order (`--skip N,N` left out), in a
 [release folder](#the-release-folder) (`<checkout>-train`), until the train has
@@ -708,8 +727,11 @@ These are the contract with rex-pair lanes (holtonma/rex-pair#42):
 - **Reverted**: a comment whose first line is `Train revert: <train id>`. An issue car goes
   back to Todo, reopened if the merge closed it; its PR is merged and reverted, so the lane makes a new branch and a new PR.
   A PR car (Dependabot) is set Done, and Dependabot or the owner makes a new PR.
-- **Machine comments**: `Lane park:`, `Train bump:` and `Train revert:` are written by lanes
-  and the conductor, never by the owner. `Owner answer:` is the owner's, recorded by the
+- **Excluded** (assemble): a comment whose first line starts `Train exclusion:`; the item is Needs
+  you. Nothing comes back to a lane unless the owner makes the item Todo, and then it is parked again
+  once it is In review, as long as the PR is excluded.
+- **Machine comments**: `Lane park:`, `Train bump:`, `Train revert:` and `Train exclusion:` are
+  written by lanes and the conductor, never by the owner. `Owner answer:` is the owner's, recorded by the
   desk.
 
 ### Other commands
