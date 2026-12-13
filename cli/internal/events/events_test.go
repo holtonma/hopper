@@ -225,6 +225,7 @@ func TestDamage(t *testing.T) {
 		{"the same beside damage", "{\"k\":\n1}\njunk\n", "", ``},
 		{"a line still being written", "{\"k\":1}\n{\"k\":2}", "", `{"k":1}`},
 		{"a repo that isn't text", "{\"repo\":5}\n{\"repo\":\"o/a\"}\n", "--repo o/a", `{"repo":"o/a"}`},
+		{"and others on its line", "{\"repo\":5}{\"repo\":\"o/a\"} junk\n", "--repo o/a", `{"repo":"o/a"}`},
 		{"a kind that isn't text", "{\"kind\":5}\n{\"kind\":[\"a\"]}\n{\"kind\":\"a\"}\n", "--kind a", `{"kind":"a"}`},
 		{"the last of a repeated key counts", "{\"kind\":\"a\",\"kind\":\"b\"}\n", "--kind b", `{"kind":"b"}`},
 		{"and the first doesn't", "{\"kind\":\"a\",\"kind\":\"b\"}\n", "--kind a", ``},
@@ -317,8 +318,27 @@ func TestDesk(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.mkdir(b.path("desk.alive"))
+	b.run([]string{"--as", "desk"}, 3, "", "")
 	alive(1)
-	b.run([]string{"--as", "desk"}, 3, "", "hopper: couldn't mark the desk as running.\n")
+
+	// A mark that can't be written in is still refreshed.
+	if err := os.Remove(b.path("desk.alive")); err != nil {
+		t.Fatal(err)
+	}
+	b.emptyFile(b.path("desk.alive"))
+	if err := os.Chmod(b.path("desk.alive"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	b.slept += 3 * deskFresh
+	b.run([]string{"--as", "desk"}, 3, "", "")
+	alive(0)
+
+	spoiled := newBox(t)
+	spoiled.mkdir(spoiled.path("events.jsonl"))
+	if err := os.Symlink("missing/file", spoiled.path("desk.alive")); err != nil {
+		t.Fatal(err)
+	}
+	spoiled.run([]string{"--as", "desk"}, 3, "", "hopper: couldn't mark the desk as running.\n")
 	if deskAlive(b.homeless()) || markDesk(b.homeless()) == nil {
 		t.Error("without HOME there is no desk")
 	}

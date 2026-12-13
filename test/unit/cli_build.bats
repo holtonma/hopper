@@ -27,6 +27,7 @@ printf 'go %s\n' "$*" >>"$LOG"
 [ ! -e "$LOG.broken" ] || { echo 'main.go:1: broken' >&2; exit 1; }
 echo 'go says something'
 [ ! -e "$LOG.slow" ] || sleep 1
+[ -z "${LOCK:-}" ] || [ ! -e "$LOCK" ] || echo 'built under the lock' >>"$LOG"
 [ ! -e "$LOG.edit" ] || { sleep 1.1; touch "$EDIT"; sleep 1.1; }
 while [ "$1" != -o ]; do shift; done
 printf '#!/bin/bash\nprintf "built: %%s\\n" "$*"\n' >"$2"
@@ -147,6 +148,25 @@ without_go() { # COMMAND...
   assert_success
   assert_output 'stopped o/app: why'
   [[ "$stderr" == *"hopper needs Go for this"*"hopper: couldn't record the stopped event." ]] || false
+}
+
+@test "a lane builds the program before it takes the lanes' lock, and claims without it too (#92)" {
+  write_config owner=o project=1
+  use_mock_gh
+  with_project '[{"id": "I1", "ref": "o/app#1", "status": "Todo"}]'
+  answer HopperLaneItems '{"data":{"nodes":[]}}'
+  export LOCK="$XDG_STATE_HOME/hopper/lanes/o/app.lock"
+  run --separate-stderr "$COPY/bin/hopper" lane next o/app --claim --json
+  assert_success
+  assert_equal "$(builds)" 1
+  run grep 'under the lock' "$LOG"
+  assert_failure 1
+  rm -r "$BUILD"
+  without_go "$COPY/bin/hopper" lane next o/app --claim --json
+  assert_success
+  assert_equal "$(jq -c '[.ref, .claimed]' <<<"$output")" '["o/app#1",true]'
+  [[ "$stderr" == *"couldn't record the claimed event"* ]] || false
+  [ ! -e "$LOCK" ]
 }
 
 @test "shell commands hand their events to the Go program (#92)" {

@@ -73,12 +73,13 @@ func (f filter) events(text []byte) []*jsontext.Object {
 	return found
 }
 
-func (f filter) decode(text []byte) ([]*jsontext.Object, error) {
-	var found []*jsontext.Object
+// decode returns the matching events up to the first damage. An event that can't be compared is
+// passed by, and is an error at the end, as in jq.
+func (f filter) decode(text []byte) (found []*jsontext.Object, bad error) {
 	for values := jsontext.NewDecoder(text); ; {
 		value, err := values.Next()
 		if errors.Is(err, io.EOF) {
-			return found, nil
+			return found, bad
 		}
 		if err != nil {
 			return found, err
@@ -89,7 +90,7 @@ func (f filter) decode(text []byte) ([]*jsontext.Object, error) {
 		}
 		keep, err := f.matches(event)
 		if err != nil {
-			return found, err
+			bad = err
 		}
 		if keep {
 			found = append(found, event)

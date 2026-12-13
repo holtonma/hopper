@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -208,10 +209,15 @@ func (o options) list(ctx context.Context, env run.Env, path string) (int, error
 	}
 }
 
-// markDesk notes that a desk session is listening now.
+// markDesk notes that a desk session is listening now. Like touch, it needs no right to write in a
+// file that is there.
 func markDesk(env run.Env) error {
 	path, err := deskFile(env)
 	if err != nil {
+		return err
+	}
+	now := env.Clock.Now()
+	if err := os.Chtimes(path, now, now); !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
@@ -221,7 +227,6 @@ func markDesk(env run.Env) error {
 	if err != nil {
 		return err
 	}
-	now := env.Clock.Now()
 	return errors.Join(file.Close(), os.Chtimes(path, now, now))
 }
 

@@ -90,7 +90,8 @@ case_damaged() {
   good_log
   log 'not json' '' '[1,2]' '"text"' 'null' '{"kind":"a"} junk' 'junk {"kind":"b"}' '{"kind":"c"}{"kind":"d"}' \
     '{"kind":"open' '{"kind":"e","repo":5}' '{"kind":"f","text":{"b":[1,null,true]},"time":7,"repo":["x"],"ref":{}}' \
-    '{"kind":"g",}' '{"kind" "h"}' "{'kind':'i'}" '   {  "kind" : "j" , "x" : [ ] , "y" : { } }  '
+    '{"kind":"g",}' '{"kind" "h"}' "{'kind':'i'}" '   {  "kind" : "j" , "x" : [ ] , "y" : { } }  ' \
+    '{"kind":"k","repo":5}{"kind":"l","repo":"o/app"}' '{"kind":"m","repo":[]}{"kind":"n","repo":"o/app"} junk'
   hopper_run events --end
   hopper_run events
   hopper_run events --json
@@ -228,6 +229,14 @@ case_desk() {
   hopper_run events --desk-alive
   rm "$XDG_STATE_HOME/hopper/desk.alive"
   mkdir "$XDG_STATE_HOME/hopper/desk.alive"
+  hopper_run events --desk-alive
+  hopper_run events --as desk
+  hopper_run events --desk-alive
+  rmdir "$XDG_STATE_HOME/hopper/desk.alive"
+  : >"$XDG_STATE_HOME/hopper/desk.alive"
+  touch -t 202001010000 "$XDG_STATE_HOME/hopper/desk.alive"
+  chmod 444 "$XDG_STATE_HOME/hopper/desk.alive"
+  hopper_run events --as desk
   hopper_run events --desk-alive
 }
 
