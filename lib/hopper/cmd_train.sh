@@ -173,7 +173,7 @@ settings_errors_json() {
               + (if $c | has("timeout_minutes") then $c.timeout_minutes | int_in("ci.timeout_minutes"; 1; 240) else [] end)
             else [] end) else [] end)
       + (if has("deploy") then (.deploy as $d
-          | ["command", "verify", "on_merge", "rollback", "timeout_minutes"] as $real
+          | ["command", "verify", "on_merge", "rerun_failed_ci", "rollback", "timeout_minutes"] as $real
           | (($d | type) == "object" and $d.none == true) as $none
           | ($d | obj("deploy"; $real + ["none"]; if $none then [] else ["command", "verify"] end))
           + (if $none then [$real[] as $k | select($d | has($k))
@@ -191,6 +191,11 @@ settings_errors_json() {
                 else [] end)
               + (if $d | has("on_merge") then check(($d.on_merge | type) == "string" and ($d.on_merge | test("^[A-Za-z0-9._-]+\\.ya?ml$"));
                   "deploy.on_merge must be a workflow file name like deploy.yml") else [] end)
+              + (if $d | has("rerun_failed_ci") then
+                  if ($d.rerun_failed_ci | type) != "boolean" then ["deploy.rerun_failed_ci must be true or false"]
+                  else check($none or ($d.rerun_failed_ci | not) or ($d | has("on_merge"));
+                    "deploy.rerun_failed_ci needs deploy.on_merge: CI is re-run only while that workflow waits for it") end
+                else [] end)
               + (if $d | has("timeout_minutes") then $d.timeout_minutes | int_in("deploy.timeout_minutes"; 1; 180) else [] end)
               + (if $d | has("verify") then ($d.verify as $v
                   | ($v | obj("deploy.verify"; ["version_url", "health_url", "pages", "grace_minutes"]; ["version_url", "health_url"]))
@@ -645,6 +650,7 @@ review_verdict() { # owner/repo N HEAD DEFAULT CHECKOUT
 #   green; running; red: it ran, and failed;
 #   notrun: it says nothing about the code. GitHub reports a job that got no runner, or hit a
 #   spending limit, as a failure with no steps.
+# With them, run (the workflow run, 0 for none) and actions (is it a GitHub Actions job).
 JQ_BRANCH_CHECKS='
   def branch_checks:
     [.[]? | if .__typename == "CheckRun" then
@@ -658,7 +664,7 @@ JQ_BRANCH_CHECKS='
     | group_by([.name, .workflow])
     | map((map(.run) | max) as $newest | .[] | select(.run == $newest)
         | . as $c
-        | {name, result, status, state: (
+        | {name, result, status, run, actions, state: (
             if .status != "COMPLETED" or .result == "PENDING" or .result == "EXPECTED" then "running"
             elif .result == "SUCCESS" then "green"
             elif (["FAILURE", "TIMED_OUT", "ERROR"] | index($c.result)) and ((.actions and .steps == 0) | not) then "red"

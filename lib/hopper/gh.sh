@@ -446,10 +446,18 @@ gh_pr_close() { # owner/repo NUMBER COMMENT
   "$GH" pr close "$2" -R "$1" --comment "$3" >/dev/null
 }
 
-# The runs of WORKFLOW for commit SHA, as JSON [{databaseId, status, conclusion}].
+# The runs of WORKFLOW for commit SHA, as JSON [{databaseId, status, conclusion, event}].
 gh_workflow_runs() { # owner/repo WORKFLOW SHA
-  "$GH" run list -R "$1" --workflow "$2" --commit "$3" --json databaseId,status,conclusion
+  "$GH" run list -R "$1" --workflow "$2" --commit "$3" --json databaseId,status,conclusion,event
 }
+
+# One workflow run, as {id, status, conclusion, run_attempt, path, html_url}.
+gh_run() { # owner/repo RUN-ID
+  "$GH" api "repos/$1/actions/runs/$2" | jq -ce 'select(.id) | {id, status, conclusion, run_attempt, path, html_url}'
+}
+
+# Re-run a finished run's failed jobs, and the jobs that need them.
+gh_run_rerun() { "$GH" run rerun "$2" --failed -R "$1"; } # owner/repo RUN-ID
 
 # The workflow runs that could have changed production: those on BRANCH created at or after
 # SINCE (epoch), and those of COMMIT ("" for none). A JSON list, every page, or a failure when
