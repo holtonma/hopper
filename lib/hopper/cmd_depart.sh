@@ -94,7 +94,12 @@ busy_end() {
 train_busy_json() { # owner/repo
   local f
   for f in "$(repo_dir "$1")"/busy.*.json; do
-    [ ! -f "$f" ] || ! busy_alive "$f" || jq -c '{train, doing, since, testing}' "$f" 2>/dev/null
+    [ ! -f "$f" ] || ! busy_alive "$f" || jq -c '
+      select((.train | type) == "string" and (.train | test("^[0-9]{8}-[0-9]+$")))
+      | select(.doing == "assemble" or .doing == "depart")
+      | select((.since | type) == "string" and (.since | fromdateiso8601? // null) != null)
+      | select((.testing | type) == "array" and all(.testing[]; type == "number"))
+      | {train, doing, since, testing}' "$f" 2>/dev/null
   done | jq -cs 'sort_by(.since)'
 }
 

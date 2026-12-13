@@ -119,24 +119,24 @@ busy() { # REPO TRAIN assemble|depart SINCE [TESTING-JSON] [PID] [STARTED]
   train o/app 20261211-2 '{"status": "open", "phase": "ci", "release": {"pr": 90}, "cars": []}'
   working() { map && pick '.repos[0] | [.train.working, .assembling]'; }
   assert_equal "$(working)" '[false,null]'
-  busy o/app 20261211-2 depart T
+  busy o/app 20261211-2 depart 2026-12-11T10:00:00Z
   assert_equal "$(working)" '[true,null]'
-  busy o/app 20261211-1 depart T # another train's
+  busy o/app 20261211-1 depart 2026-12-11T10:00:00Z # another train's
   assert_equal "$(working)" '[false,null]'
-  busy o/app 20261211-2 assemble T
+  busy o/app 20261211-2 assemble 2026-12-11T10:00:00Z
   assert_equal "$(working)" '[false,null]'
-  busy o/app 20261211-2 depart T '[]' "$$" 'Thu Jan 1 00:00:00 1970' # the pid is another process's now
+  busy o/app 20261211-2 depart 2026-12-11T10:00:00Z '[]' "$$" 'Thu Jan 1 00:00:00 1970' # the pid is another process's now
   assert_equal "$(working)" '[false,null]'
   printf '{"pid"' >"$STATE/o/app/busy.$$.json"
   assert_equal "$(working)" '[false,null]'
   rm "$STATE/o/app/busy.$$.json"
-  busy o/app 20261211-2 depart T '[]' 999999999 x
+  busy o/app 20261211-2 depart 2026-12-11T10:00:00Z '[]' 999999999 x
   assert_equal "$(working)" '[false,null]'
   # Two at once: each counts for its own train.
   sleep 30 3>&- &
   local other=$!
-  busy o/app 20261211-2 depart T '[]' "$other"
-  busy o/app 20261211-1 depart S
+  busy o/app 20261211-2 depart 2026-12-11T10:00:00Z '[]' "$other"
+  busy o/app 20261211-1 depart 2026-12-11T09:00:00Z
   assert_equal "$(working)" '[true,null]'
   kill "$other"
 }
@@ -158,6 +158,21 @@ busy() { # REPO TRAIN assemble|depart SINCE [TESTING-JSON] [PID] [STARTED]
   rm -r "$STATE/o/app/runs" "$STATE/o/app/enabled"
   map --repo o/app
   assert_equal "$(pick '.repos[0].assembling')" null
+}
+
+@test "assembling: a live process's record with anything wrong in it doesn't count (#111)" {
+  enable o/app
+  local edit f="$STATE/o/app/busy.$$.json"
+  for edit in 'del(.testing)' '.testing = 7' '.testing = ["10"]' '.testing = {"a": 1}' 'del(.train)' '.train = 3' '.train = "x"' \
+    'del(.since)' '.since = "soon"' '.since = 5' '.doing = "paint"'; do
+    busy o/app 20261211-3 assemble 2026-12-11T10:00:00Z '[10]'
+    map
+    assert_equal "$(pick '.repos[0].assembling.testing')" '[10]'
+    jq -c "$edit" "$f" >"$f.x" && mv "$f.x" "$f"
+    map
+    assert_success
+    [ "$(pick '.repos[0].assembling')" = null ] || fail "$edit: $output"
+  done
 }
 
 @test "last_train: its cars; and generated_at is from before the train state was read (#111)" {

@@ -67,7 +67,8 @@ function redraw(el, ...children) {
 const number = (ref) => `#${String(ref).split('#').pop()}`;
 const colour = (repo) => `line${repos.indexOf(repo) % COLOURS}`;
 const find = (name) => repos.find((r) => sameRepo(r.repo, name));
-const reasonsOf = (car) => car.reasons.join('; ');
+// Nothing slides when the user wants no motion, or when nobody knows what hopper works on now.
+const still = () => reduced.matches || !known;
 function short(name) {
   const base = String(name).split('/').pop();
   return repos.filter((r) => sameRepo(r.repo.split('/').pop(), base)).length > 1 ? name : base;
@@ -261,7 +262,7 @@ function drawTrains(before) {
     const now = find(train.repo.repo);
     const past = now && now.last_train;
     const end = past && past.id === train.repo.train.id && past.status === 'shipped' && plan.lines[repos.indexOf(now)].stations.at(-1).distance;
-    if (end && train.at !== end && !reduced.matches) {
+    if (end && train.at !== end && !still()) {
       out.push({ ...now, train: { ...train.repo.train, phase: 'finish', since: null, working: true } });
       train.leaving = true;
     } else trains.delete(name);
@@ -281,7 +282,7 @@ function drawTrain(repo, waited) {
     train = { at: goal, goal, boarding: null };
     // A train this page saw being put together.
     const spot = (car) => (waited && waited.get(car.pr)) || null;
-    if (to.name === 'Platform' && !reduced.matches && repo.train.cars.some(spot)) train.boarding = { start: performance.now(), from: repo.train.cars.map(spot), part: 0 };
+    if (to.name === 'Platform' && !still() && repo.train.cars.some(spot)) train.boarding = { start: performance.now(), from: repo.train.cars.map(spot), part: 0 };
     trains.set(name, train);
   }
   if (goal !== train.goal) Object.assign(train, { from: train.at, goal, start: performance.now() });
@@ -320,7 +321,7 @@ function place({ line, parts, words, at, boarding }) {
 let frame = 0;
 function slide(now) {
   let moving = false;
-  const progress = (start) => (reduced.matches ? 1 : Math.min(1, Math.max(0, (now - start) / SLIDE_MS)));
+  const progress = (start) => (still() ? 1 : Math.min(1, Math.max(0, (now - start) / SLIDE_MS)));
   for (const [name, train] of trains) {
     if (train.at === train.goal && !train.boarding) continue;
     if (train.boarding) {
@@ -398,8 +399,8 @@ function drawCard() {
   const parked = parkedCars(repo);
   const place = train ? ticking(p(''), (now) => `Train ${train.id}: ${trainWords(train, now, known)}`)
     : assembling && known ? ticking(p(''), (now) => `No train out, ${assemblingWords(assembling, now)}`) : p('No train out');
-  const list = (all) => h('ul', {}, all.map((car) => h('li', {}, link(h, car.url === null ? pullURL(repo.repo, car.pr) : car.url, `#${car.pr}`),
-    car.title ? ` ${car.title}` : '', car.reasons ? h('span', { class: 'muted' }, ` ${car.title ? '· ' : ''}${reasonsOf(car)}`) : null)));
+  const list = (all, why) => h('ul', {}, all.map((car) => h('li', {}, link(h, car.url === null ? pullURL(repo.repo, car.pr) : car.url, `#${car.pr}`),
+    car.title ? ` ${car.title}` : '', why && why(car) ? h('span', { class: 'muted' }, ` ${car.title ? '· ' : ''}${why(car)}`) : null)));
   const past = repo.last_train ? lastTrainWords(repo.last_train, Date.now()) : null;
   return redraw($('card'),
     h('div', {}, h('h3', {}, 'In the hopper'), p(hopper.queued, 'big'),
@@ -413,12 +414,13 @@ function drawCard() {
     h('div', {}, h('h3', {}, 'Parked, needs you'), p(hopper.needs_you, hopper.needs_you > 0 ? 'big stop' : 'big'), p(todoWords(hopper.todo))),
     h('div', {}, h('h3', {}, 'On the line'),
       signals[repo.signal] ? p(...signals[repo.signal]) : null,
+      // Turning trains off doesn't end the one that is out.
+      train || repo.enabled ? place : null, train ? list(train.cars, (car) => changedWords(repo.platform, car)) : null,
       repo.enabled ? [
-        place, train ? list(train.cars) : null,
         p(`${ready.length} car${ready.length === 1 ? '' : 's'} at the platform`), list(ready),
         open ? p(open.open ? 'Window open' : `Window closed${open.reason ? `: ${open.reason}` : ''}`, open.open ? 'go' : 'wait') : null,
         budget ? p(`${budget.today} of ${budget.per_day} trains today`) : null,
-        ...(parked.length > 0 ? [p('Parked'), list(parked)] : []),
+        ...(parked.length > 0 ? [p('Parked'), list(parked, (car) => car.reasons.join('; '))] : []),
       ] : null),
     h('div', {}, h('h3', {}, 'Destination'), to ? [h('p', {}, h('strong', {}, to.host || 'live site')), p(to.commit ? to.commit.slice(0, 7) : 'commit unknown', 'mono')] : repo.merge_only ? [h('p', {}, h('strong', {}, 'GitHub only')), p('Trains end when they merge', 'muted')] : p('Not known', 'muted'),
       past ? p(past.text, past.tone) : null));

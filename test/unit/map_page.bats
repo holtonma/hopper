@@ -855,10 +855,19 @@ const it = snap('ci', { platform });
 it.repos[0].train.cars = many;
 await reply('/snapshot.json', it);
 const lines = ids.card.all((el) => el.tag === 'li').map((el) => el.textContent);
-assert.deepEqual(lines, [...many.map((c) => `#${c.pr} ${c.title}`), ...platform.ready.slice(1).map((c) => `#${c.pr} ${c.title}`), '#340 Car 340 · draft']);
+assert.deepEqual(lines, [...many.slice(0, 11).map((c) => `#${c.pr} ${c.title}`), '#312 Car 312 · no longer ready: no longer', ...platform.ready.slice(1).map((c) => `#${c.pr} ${c.title}`), '#340 Car 340 · draft']);
 assert.match(ids.trains.textContent, /train 20261212-1 \+4CI · 6 min, waiting/);
 assert.equal(carOn(301).length, 1);
 assert.equal(carOn(312).length, 0); // behind the +4, and not on the siding
+
+// Trains were turned off, with this one still out: it is listed, and the platform isn't.
+it.repos[0].enabled = false;
+it.repos[0].signal = 'off';
+it.repos[0].platform = { checked_at: null, ready: [], parked: [] };
+show(it.repos);
+assert.deepEqual(ids.card.all((el) => el.tag === 'li').map((el) => el.textContent), many.map((c) => `#${c.pr} ${c.title}`));
+assert.match(ids.card.textContent, /Trains off.*Train 20261212-1: CI/);
+assert.doesNotMatch(ids.card.textContent, /at the platform/);
 JS
 }
 
@@ -982,6 +991,41 @@ assert.equal(trains.size, 0);
 assert.equal(tipWords(), null);
 draw();
 assert.equal(onMap('loco').length, 0);
+JS
+}
+
+@test "map page: nothing slides while nobody knows what is worked on (#111)" {
+  browser <<'JS'
+motion.matches = false;
+const platform = { checked_at: new Date(start - 60000).toISOString(), ready: [car(302)], parked: [] };
+const place = () => carOn(301)[0].attrs.transform;
+const event = (what) => takeEvents([written(0, what)], { first: false, reset: false });
+await reply('/snapshot.json', snap('ci', { platform }));
+draws(0);
+// While it slides, the next snapshot is stale: it goes to its place at once.
+event(stop('merge'));
+draws(10);
+draws(700);
+const half = place();
+last.snap.stale = true;
+draw();
+draws(10);
+const merge = place();
+assert.notEqual(merge, half);
+draws(700);
+assert.equal(place(), merge);
+// So do a train that moves meanwhile, and one that ships.
+event(stop('deploy'));
+draws(10);
+const deploy = place();
+assert.notEqual(deploy, merge);
+draws(700);
+assert.equal(place(), deploy);
+show(snap(null, { platform, last_train: { id: '20261212-1', status: 'shipped', when: new Date(time).toISOString(), merge_only: false, cars: [301] } }).repos);
+assert.equal(onMap('loco').length, 0);
+// And a new train's cars don't slide from the platform.
+takeEvents([written(0, { ...assembled, text: 'train 20261212-2: o/app#302', train: '20261212-2' })], { first: false, reset: false });
+assert.equal(trains.get('o/app 20261212-2').boarding, null);
 JS
 }
 

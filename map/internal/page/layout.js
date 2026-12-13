@@ -145,6 +145,12 @@ function trainWords(train, now, known) {
 
 const assemblingWords = ({ id, since }, now) => [`assembling ${id}`, minutes(since, now)].filter(Boolean).join(' · ');
 
+// Why a car of the open train wouldn't be ready any more, by the last check; else nothing.
+function changedWords(platform, car) {
+  const parked = platform.parked.find(({ pr }) => pr === car.pr);
+  return parked ? `no longer ready: ${parked.reasons.join('; ')}` : '';
+}
+
 // What a car is and how it is doing, for its tooltip and its name for screen readers.
 function carWords({ repo, train, assembling, platform }, car, known) {
   const issue = car.item && !sameRepo(car.item, `${repo}#${car.pr}`) ? ` for issue ${shortRef(car.item, repo)}` : '';
@@ -152,8 +158,8 @@ function carWords({ repo, train, assembling, platform }, car, known) {
   if (train && train.cars.some(({ pr }) => pr === car.pr)) {
     const { words } = stationOf(train.phase);
     const place = words === train.phase ? `on train ${train.id}: ${words}` : `on train ${train.id}, at ${words}`;
-    const parked = platform.parked.find(({ pr }) => pr === car.pr);
-    state = `${place}${known && !train.working ? ', waiting' : ''}${parked ? ` · no longer ready: ${parked.reasons.join('; ')}` : ''}`;
+    const why = changedWords(platform, car);
+    state = `${place}${known && !train.working ? ', waiting' : ''}${why && ` · ${why}`}`;
   } else if (car.reasons) {
     state = `parked: ${car.reasons.join('; ')}`;
   } else if (known && assembling && assembling.testing.includes(car.pr)) {
