@@ -114,6 +114,24 @@ schema() { # VERSION [LINE]
   refused "$UNION"
 }
 
+@test "union: a changed divider of 40 or more = isn't taken for git's separator" {
+  local n line
+  printf 'a\n- ours\nb\n' >"$HOME/o"
+  printf 'a\n- theirs\nb\n' >"$HOME/t"
+  for n in 39 40 41 80; do
+    line="$(printf "%${n}s" '' | tr ' ' =)"
+    printf 'a\n%s\nb\n' "$line" >"$HOME/b"
+    run merge_union "$R" "$HOME/b" "$HOME/o" "$HOME/t" "$HOME/out"
+    assert_failure
+  done
+}
+
+@test "union: a file with CRLF line ends works" {
+  three CHANGELOG.md 'a\r\nb\r\n' 'a\r\n- ours\r\nb\r\n' 'a\r\n- theirs\r\nb\r\n'
+  solved "$UNION"
+  assert_equal "$(tail -n +2 <<<"$output" | tr -d '\r' | paste -sd, -)" 'a,- ours,- theirs,b'
+}
+
 @test "union: one good conflict doesn't cover for a bad one" {
   three CHANGELOG.md 'a\nb\nc\nd\ne\nf\ng\nh\n' 'a\nours\nb\nc\nd\ne\nf\nG1\nh\n' 'a\ntheirs\nb\nc\nd\ne\nf\nh\n'
   refused "$UNION"

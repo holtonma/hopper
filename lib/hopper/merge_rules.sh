@@ -4,17 +4,20 @@
 # conflicts it is sure of; with any other, the car goes back to its lane as without rules.
 
 # 0 when every conflict in a --diff3 merge on stdin (markers 40 long) only adds lines: its base
-# part is empty. The markers are compared as text, since mawk doesn't know {40}.
+# part is empty. The markers are compared as text, since mawk doesn't know {40}. The text can hold a
+# line of 40 or more "=" too: a longer one is no separator, and a second separator is refused.
 only_additions() {
   LC_ALL=C awk '
     BEGIN {
       for (i = 0; i < 40; i++) { l = l "<"; b = b "|"; s = s "="; r = r ">" }
       part = 0; n = 0; bad = 0
     }
-    part == 0 && index($0, l) == 1 { part = 1; next }
-    part == 1 && index($0, b) == 1 { part = 2; next }
-    part == 2 { if (index($0, s) == 1) part = 3; else bad = 1; next }
-    part == 3 && index($0, r) == 1 { part = 0; n++ }
+    { sub(/\r$/, "") }
+    part == 0 && index($0, l " ") == 1 { part = 1; next }
+    part == 1 && index($0, b " ") == 1 { part = 2; next }
+    part == 2 { if ($0 == s) part = 3; else bad = 1; next }
+    part == 3 && $0 == s { bad = 1 }
+    part == 3 && index($0, r " ") == 1 { part = 0; n++ }
     END { exit !(n > 0 && part == 0 && !bad) }'
 }
 
