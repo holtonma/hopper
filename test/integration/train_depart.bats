@@ -3738,3 +3738,202 @@ EOF
   assert_equal "$(cat "$rec")" "$before"
   assert_equal "$(busy_records)" "$rec"
 }
+
+# ---- cars the exclusions keep off every train (#32) ------------------------------------------
+
+# The first line of each train comment posted.
+comments() { grep -A1 '^arg=--body$' "$MOCK_GH_LOG" | grep '^arg=Train ' | sed 's/^arg=//'; }
+parked() { [ ! -f "$XDG_STATE_HOME/hopper/events.jsonl" ] || jq -r 'select(.kind == "parked") | .ref' "$XDG_STATE_HOME/hopper/events.jsonl" | paste -sd, -; }
+no_writes() { assert_equal "$(writes HopperSetOption)$(writes HopperSetNumber)$(comments)" ''; }
+
+@test "assemble: an excluded car In review is parked for the owner once, and the ready ones ride (#32)" {
+  cars_ab
+  car 303 3 car-c "$HEAD_car_c" app/auth/session.rb
+  edit_car 303 '.body = "Run with CONFIRM_PRODUCTION=1"'
+  : >"$MOCK_GH_LOG"
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, .parked, .ci_failed, .conflicts]' <<<"$output")" '[["o/app#301","o/app#302"],["o/app#303"],[],[]]'
+  [[ "$stderr" == *"parked for the owner (excluded from trains): o/app#303"* ]] || fail "$stderr"
+  assert_equal "$(writes HopperSetOption)" 'item=I3 field=F_ST option=o_need'
+  assert_equal "$(writes HopperSetNumber)" ''
+  assert_equal "$(comments)" "Train exclusion: o/app#303 needs the owner's merge"
+  # shellcheck disable=SC2016 # Markdown backticks, not expansions
+  grep -qxF -- '- `touches app/auth/session.rb`' "$MOCK_GH_LOG"
+  # shellcheck disable=SC2016
+  grep -qxF -- '- `marker CONFIRM_PRODUCTION`' "$MOCK_GH_LOG"
+  grep -qx 'Review and merge it yourself, or close it.' "$MOCK_GH_LOG"
+  assert_equal "$(parked)" 'o/app#3'
+  [[ "$(events | jq -r 'select(.kind == "parked") | .text')" == "Train exclusion: o/app#303 needs the owner's merge"* ]] || false
+}
+
+@test "assemble: an excluded car is parked even with nothing ready, and not again (#32)" {
+  car 303 3 car-c "$HEAD_car_c" .github/workflows/test.yml
+  next_action
+  [[ "$NA" == "assemble|1 item(s) excluded from trains"* ]] || fail "$NA"
+  : >"$MOCK_GH_LOG"
+  assemble
+  assert_failure 3
+  [[ "$stderr" == *"parked for the owner (excluded from trains): o/app#303"* ]] || fail "$stderr"
+  assert_equal "$(writes HopperSetOption)" 'item=I3 field=F_ST option=o_need'
+  with_project '[{"id": "I2", "ref": "o/app#2", "status": "In progress"},
+    {"id": "I3", "ref": "o/app#3", "status": "Needs you"}]'
+  : >"$MOCK_GH_LOG"
+  next_action
+  [[ "$NA" == wait* ]] || fail "$NA"
+  assemble
+  assert_failure 3
+  no_writes
+  assert_equal "$(parked)" 'o/app#3'
+}
+
+@test "assemble: every kind of exclusion is parked: label, migrations, Dependabot majors (#32)" {
+  local edit
+  while IFS= read -r edit; do
+    CARS='[]'
+    car 303 3 car-c "$HEAD_car_c" c.txt
+    edit_car 303 "$edit"
+    : >"$MOCK_GH_LOG"
+    assemble
+    assert_failure 3
+    assert_equal "$edit: $(writes HopperSetOption)" "$edit: item=I3 field=F_ST option=o_need"
+  done <<'CASES'
+.labels.nodes = [{name: "needs-owner"}]
+.files.nodes = [{path: "db/migrate/001_init.rb", changeType: "MODIFIED"}]
+.author.login = "dependabot[bot]" | .title = "Bump rails from 7.1 to 8.0"
+CASES
+  # A new migration with a forbidden word; when its diff can't be read, nobody knows yet.
+  CARS='[]'
+  car 303 3 car-c "$HEAD_car_c" c.txt
+  edit_car 303 '.files.nodes = [{path: "db/migrate/002_x.rb", changeType: "ADDED"}]'
+  echo 1 >"$MOCK_GH_DIR/pr-diff.exit"
+  : >"$MOCK_GH_LOG"
+  assemble
+  assert_failure 3
+  no_writes
+  rm "$MOCK_GH_DIR/pr-diff.exit"
+  answer pr-diff '+++ b/db/migrate/002_x.rb
++remove_column :users, :nick'
+  assemble
+  assert_failure 3
+  assert_equal "$(writes HopperSetOption)" 'item=I3 field=F_ST option=o_need'
+}
+
+@test "assemble: an excluded car with work left for its lane isn't parked yet (#32)" {
+  local edit
+  while IFS= read -r edit; do
+    CARS='[]'
+    car 303 3 car-c "$HEAD_car_c" app/auth/session.rb
+    edit_car 303 "$edit"
+    : >"$MOCK_GH_LOG"
+    assemble
+    assert_failure 3
+    assert_equal "$edit: $(writes HopperSetOption)" "$edit: item=I3 field=F_ST option=o_todo"
+    assert_equal "$(parked)" ''
+  done <<'CASES'
+.mergeable = "CONFLICTING"
+.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[0].conclusion = "FAILURE"
+CASES
+  # A draft, checks still running, and a head its audit didn't cover.
+  while IFS= read -r edit; do
+    CARS='[]'
+    car 303 3 car-c "$HEAD_car_c" app/auth/session.rb
+    edit_car 303 "$edit"
+    : >"$MOCK_GH_LOG"
+    assemble
+    assert_failure 3
+    no_writes
+  done <<'CASES'
+.isDraft = true
+.mergeable = "UNKNOWN"
+.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[0] |= (.conclusion = null | .status = "IN_PROGRESS")
+.headRefOid = "0000000000000000000000000000000000000001"
+CASES
+}
+
+@test "assemble: an excluded car from a fork or with over 100 files is parked; without an exclusion it isn't (#32)" {
+  local edit
+  while IFS= read -r edit; do
+    CARS='[]'
+    car 303 3 car-c "$HEAD_car_c" c.txt
+    edit_car 303 "$edit"
+    : >"$MOCK_GH_LOG"
+    assemble
+    assert_failure 3
+    no_writes
+    edit_car 303 '.labels.nodes = [{name: "needs-owner"}]'
+    assemble
+    assert_failure 3
+    assert_equal "$edit: $(writes HopperSetOption)" "$edit: item=I3 field=F_ST option=o_need"
+  done <<'CASES'
+.isCrossRepository = true
+.files.totalCount = 101
+CASES
+}
+
+@test "assemble: an item with two PRs is parked once, and not while one of them is ready (#32)" {
+  car 303 3 car-c "$HEAD_car_c" app/auth/session.rb
+  car 304 3 car-c "$HEAD_car_c" c.txt
+  : >"$MOCK_GH_LOG"
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, .parked]' <<<"$output")" '[["o/app#304"],[]]'
+  no_writes
+  "$HOPPER" train abandon o/app "$(train_id)"
+  edit_car 304 '.labels.nodes = [{name: "needs-owner"}]'
+  : >"$MOCK_GH_LOG"
+  assemble
+  assert_failure 3
+  assert_equal "$(writes HopperSetOption)" 'item=I3 field=F_ST option=o_need'
+  assert_equal "$(comments)" "Train exclusion: o/app#303, o/app#304 need the owner's merge"
+  # shellcheck disable=SC2016 # Markdown backticks, not expansions
+  grep -qxF -- '- o/app#304: `label needs-owner`' "$MOCK_GH_LOG"
+  grep -qx 'Review and merge them yourself, or close them.' "$MOCK_GH_LOG"
+  assert_equal "$(parked)" 'o/app#3'
+}
+
+@test "assemble: a park that can't be written is reported, and tried again after 30 minutes (#32)" {
+  local items='[{"id": "I1", "ref": "o/app#1", "status": "In review"}, {"id": "I3", "ref": "o/app#3", "status": "In review"}]'
+  fake_clock
+  with_project "$items" "$(jq -c '(.[] | select(.name == "Status") | .options) |= map(select(.name != "Needs you"))' <<<"$STD_FIELDS")"
+  car 303 3 car-c "$HEAD_car_c" app/auth/session.rb
+  : >"$MOCK_GH_LOG"
+  assemble
+  assert_failure 3
+  [[ "$stderr" == *"couldn't park o/app#3; set it to Needs you by hand."* ]] || fail "$stderr"
+  [[ "$stderr" != *"parked for the owner"* ]] || fail "$stderr"
+  no_writes
+  assert_equal "$(parked)" ''
+  next_action
+  [[ "$NA" == wait* ]] || fail "$NA"
+  # The ready cars still ride.
+  car 301 1 car-a "$HEAD_car_a" a.txt
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, .parked]' <<<"$output")" '[["o/app#301"],[]]'
+  "$HOPPER" train abandon o/app "$(train_id)"
+  CARS='[]'
+  car 303 3 car-c "$HEAD_car_c" app/auth/session.rb
+  echo 1801 >"$HOME/slept"
+  next_action
+  [[ "$NA" == assemble* ]] || fail "$NA"
+  with_project "$items"
+  assemble
+  assert_failure 3
+  assert_equal "$(parked)" 'o/app#3'
+  [ ! -e "$STATE/o/app/park-failed" ]
+}
+
+@test "assemble: a park whose comment fails still tells the owner, once (#32)" {
+  cars_ab
+  car 303 3 car-c "$HEAD_car_c" app/auth/session.rb
+  echo 1 >"$MOCK_GH_DIR/issue-comment.exit"
+  assemble
+  assert_success
+  assert_equal "$(jq -c .parked <<<"$output")" '["o/app#303"]'
+  [[ "$stderr" == *"set o/app#3 to Needs you, but couldn't post the comment."* ]] || fail "$stderr"
+  [[ "$stderr" != *"couldn't park"* ]] || fail "$stderr"
+  assert_equal "$(parked)" 'o/app#3'
+  [[ "$(events | jq -r 'select(.kind == "parked") | .text')" == "Train exclusion: o/app#303 "* ]] || false
+  [ ! -e "$STATE/o/app/park-failed" ]
+}

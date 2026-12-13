@@ -100,3 +100,11 @@ enable_app() {
   # shellcheck disable=SC2016 # Markdown backticks, not expansions
   grep -q '^| .*`stop`, `ready`.* | no |' "$REPO_ROOT/plugin/skills/desk/SKILL.md"
 }
+
+@test "skills: with no desk, the conductor pushes the cars its trains exclude, not lane parks (#32)" {
+  local telling
+  telling="$(sed -n '/^## Telling the owner/,$p' "$REPO_ROOT/plugin/skills/conductor/SKILL.md")"
+  [[ "$telling" == *'push-refused,stopped,parked --json'* ]] || false
+  # shellcheck disable=SC2016 # Markdown backticks, not expansions
+  [[ "$telling" == *'`Train exclusion:`'* ]] || false
+}

@@ -413,6 +413,58 @@ bump_send_back() { # owner/repo SETTINGS
   jq -c '{ci_failed: map(select(.ci_failures | length > 0) | .pr), conflicts: map(select(.conflict) | .pr)}' <<<"$back"
 }
 
+# Items In review whose PRs only the owner can merge: every PR has an exclusion, and nothing left
+# for a lane to do. Being from a fork or having over 100 files never changes, so those don't hold
+# a park up. From GATE_CARS; prints [{item, prs: [PR], cars: [{pr, why: [REASON]}]}].
+JQ_EXCLUDED='[[.[] | select(.item != null)] | group_by(.item)[]
+  | select(all(.[]; .exclusions != []
+      and (.reasons - .exclusions - ["from a fork", "too many files to check (over 100)"]) == []))
+  | {item: .[0].item, prs: map(.pr), cars: map({pr, why: .reasons})}]'
+
+# Park each of those items once for the owner: Needs you, a comment, and the event the desk
+# pushes. Prints the PRs parked as a JSON list. When an item's status can't be set, train next
+# waits PARK_RETRY seconds before it asks for another try.
+PARK_RETRY=1800
+park_excluded() { # owner/repo
+  local group text set parked="[]" failed=false f
+  f="$(repo_dir "$1")/park-failed"
+  while IFS= read -r group; do
+    [ -n "$group" ] || continue
+    text="$(jq -r '(.prs | length > 1) as $many
+      | "Train exclusion: \(.prs | join(", ")) \(if $many then "need" else "needs" end) the owner'"'"'s merge\n\n"
+      + "This repo'"'"'s exclusions keep \(if $many then "them" else "it" end) off every train:\n"
+      + ([.cars[] | .pr as $pr | .why[] | "- \(if $many then "\($pr): " else "" end)`\(.)`"] | join("\n"))
+      + "\n\nReview and merge \(if $many then "them yourself, or close them" else "it yourself, or close it" end)."' <<<"$group")"
+    # cmd_status exits on an error. The trap says whether the status was set by then, on the
+    # real stdout: in the trap, cmd_status's own redirect may still hold.
+    set="$(
+      STATUS_SET=false
+      exec 3>&1
+      trap 'printf "%s" "$STATUS_SET" >&3' EXIT
+      cmd_status "$(jq -r .item <<<"$group")" needs-you --comment "$text" >/dev/null
+    )"
+    if [ "$set" = true ]; then
+      parked="$(jq -c --argjson g "$group" '. + $g.prs' <<<"$parked")"
+    else
+      failed=true
+      printf "hopper: couldn't park %s; set it to Needs you by hand.\n" "$(jq -r .item <<<"$group")" >&2
+    fi
+  done < <(jq -c "$JQ_EXCLUDED | .[]" <<<"$GATE_CARS")
+  if [ "$failed" = true ]; then
+    now | publish "$f" || true
+  else
+    rm -f "$f"
+  fi
+  printf '%s\n' "$parked"
+}
+
+# Did a park of REPO fail less than PARK_RETRY seconds ago?
+park_failed_lately() { # owner/repo
+  local t
+  t="$(cat "$(repo_dir "$1")/park-failed" 2>/dev/null)" || return 1
+  [[ "$t" =~ ^[0-9]+$ ]] && [ $(($(now) - t)) -lt "$PARK_RETRY" ]
+}
+
 # After a revert: issue cars go back to Todo for a new PR; PR cars (their PR is merged and
 # reverted) are Done, and Dependabot or the owner makes a new one.
 # WHAT-HAPPENED is for a merge-only train: one or more sentences that start after "Train ID".
@@ -1433,6 +1485,9 @@ cmd_train_assemble() {
   back="$(bump_send_back "$repo" "$s")"
   jq -r '(.ci_failed | select(length > 0) | "sent back to their lanes (CI failed): \(join(", "))"),
     (.conflicts | select(length > 0) | "sent back to their lanes (conflict with the default branch): \(join(", "))")' <<<"$back" >&2
+  local parked
+  parked="$(park_excluded "$repo")"
+  [ "$parked" = "[]" ] || jq -r '"parked for the owner (excluded from trains): \(join(", "))"' <<<"$parked" >&2
   # Every ready car, in check order: the first cars_per_train that fit together make the train.
   cars="$(jq -c --arg skip "$skip" '
     ($skip | split(",") | map(select(. != "") | tonumber)) as $sk
@@ -1583,11 +1638,12 @@ $tail
   events_append assembled "$repo" "$repo#$pr" "train $id: $(jq -r 'map(.pr) | join(", ")' <<<"$merged")" "$id" "$notify"
   jq -n --arg id "$id" --argjson pr "$pr" --arg url "$url" --arg wt "$wt" --arg rid "$review_id" \
     --arg plan "$plan" --arg base "$base" --argjson cars "$merged" --argjson bumped "$bumped" \
-    --argjson left "$left_out" --argjson back "$back" '
+    --argjson left "$left_out" --argjson back "$back" --argjson parked "$parked" '
     {train: $id, release_pr: $pr, url: $url, worktree: $wt, base: $base,
      review_id: (if $rid == "" then null else $rid end), plan: (if $plan == "" then null else $plan end),
      cars: [$cars[].pr], bumped: [$bumped[] | {pr, reason}],
-     left_out: [$left[] | {pr, reason}], ci_failed: $back.ci_failed, conflicts: $back.conflicts}'
+     left_out: [$left[] | {pr, reason}], ci_failed: $back.ci_failed, conflicts: $back.conflicts,
+     parked: $parked}'
 }
 
 # The release PR's body: its cars and what each touches.
@@ -2632,8 +2688,9 @@ train_next_json() { # owner/repo
     lt="$(jq -r '.merged_at | fromdateiso8601' <<<"$last")"
   fi
   due="$(jq -rn --argjson lt "$lt" --argjson e "$every" '$lt + ($e * 3600) | floor')"
-  local back pending soon
+  local back excluded pending soon
   back="$(jq "$JQ_SEND_BACK | length" <<<"$GATE_CARS")"
+  excluded="$(jq "$JQ_EXCLUDED | length" <<<"$GATE_CARS")"
   pending="$(jq -c "$JQ_PENDING_CI" <<<"$GATE_CARS")"
   soon=$((now_s + 180))
   # Wait until UNTIL, or look again in 3 minutes while a car waits for its CI.
@@ -2649,6 +2706,8 @@ train_next_json() { # owner/repo
     decision assemble "$ready cars ready" "" "" ""
   elif [ "$back" -gt 0 ]; then
     decision assemble "$back car(s) failed CI or conflict with the default branch; assemble sends them back to their lanes" "" "" ""
+  elif [ "$excluded" -gt 0 ] && ! park_failed_lately "$repo"; then
+    decision assemble "$excluded item(s) excluded from trains; assemble parks them for the owner" "" "" ""
   elif [ "$ready" -ge 1 ] && { [ "$today" -eq 0 ] || [ "$now_s" -ge "$due" ]; }; then
     decision assemble "$ready car(s) ready and the timer is due" "" "" ""
   elif [ "$ready" -eq 0 ] && [ "$(active_items "$repo")" -eq 0 ]; then
