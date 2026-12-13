@@ -774,6 +774,18 @@ assert.deepEqual(waitingFor(), []);
 JS
 }
 
+@test "map page: a device whose link was replaced says so, though the 401 is a page and not JSON (#40)" {
+  browser <<'JS'
+globalThis.location = { port: '7899' };
+await reply('/events.json', { end: 5, events: [], reset: false });
+asked.splice(asked.findIndex((a) => a.url === '/snapshot.json'), 1)[0]
+  .done({ ok: false, status: 401, json: async () => JSON.parse('<!doctype html>') });
+await settle();
+everySecond();
+assert.match(ids.why.textContent, /this device's link no longer works; open the one that hopper map --link --port 7899 prints/);
+JS
+}
+
 @test "map page: first events that come before the first snapshot are not undone by it (#43)" {
   browser <<'JS'
 await reply('/events.json', { end: 5, events: [written(0, stop('merge'))], reset: false });

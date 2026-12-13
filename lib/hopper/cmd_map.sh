@@ -2,13 +2,14 @@
 # Sourced by bin/hopper. hopper map starts the live map: the Go server in map/, built here when
 # needed. hopper map --json is what it draws: one snapshot of every repo's hopper and trains,
 # from one board read, the local train state and the lane records. It changes nothing but, with
-# --board-max-age, its own copy of the board. The format is in docs/map.md.
+# --board-max-age, its own copy of the board. The format is in docs/map.md. hopper map --lan serves
+# the map to other devices too, to whoever has the private link (--link, --new-token).
 
 MAP_NEXT_MAX=5 # items listed in hopper.next
 MAP_PORT=7811
 
 cmd_map() {
-  local repo="" json=false age="" port="" browser=true repos r all at
+  local repo="" json=false age="" port="" browser=true mode="" repos r all at
   while [ $# -gt 0 ]; do
     case "$1" in
       --json)
@@ -37,14 +38,32 @@ cmd_map() {
         browser=false
         shift
         ;;
+      --lan | --link | --new-token)
+        [ -z "$mode" ] || [ "$mode" = "$1" ] || usage_error "$mode and $1 don't go together."
+        mode="$1"
+        shift
+        ;;
       *) usage_error "unknown option for map: $1 (see hopper map --help)" ;;
     esac
   done
   if [ "$json" = false ]; then
     [ -z "$repo$age" ] || usage_error "--repo and --board-max-age go with --json."
+    [ "$mode" != --link ] || [ "$browser" = true ] || usage_error "--no-open doesn't go with --link."
+    case "$mode" in
+      --new-token)
+        [ -z "$port" ] && [ "$browser" = true ] || usage_error "--new-token takes no other option."
+        map_new_token
+        say "The map has a new private link; the old one and every device that used it are shut out."
+        say "To print the new link: hopper map --link (with the map's --port, if it has one)."
+        return
+        ;;
+      --link) map_link "${port:-$MAP_PORT}" ;;
+      --lan) map_serve "${port:-$MAP_PORT}" false lan ;;
+    esac
     map_serve "${port:-$MAP_PORT}" "$browser"
   fi
-  [ -z "$port" ] && [ "$browser" = true ] || usage_error "--port and --no-open don't go with --json."
+  [ -z "$port$mode" ] && [ "$browser" = true ] ||
+    usage_error "--port, --no-open, --lan, --link and --new-token don't go with --json."
   MAP_BOARD=null
   if [ -n "$age" ]; then map_load_board "$age"; else load_project; fi
   repos="$(map_repos "$repo")" || die "couldn't list the repos on the board."
@@ -60,7 +79,7 @@ cmd_map() {
     {v: 2, generated_at: $t} + (if $board == null then {} else {board: $board} end) + {repos: .}' <<<"$all"
 }
 
-# The map's own folder: the built server and its copy of the board.
+# The map's own folder: the built server, its copy of the board and the token of its private link.
 map_dir() { printf '%s/hopper/map' "${XDG_STATE_HOME:-$HOME/.local/state}"; }
 
 # ---- The board, kept for a while -------------------------------------------------------
@@ -116,13 +135,22 @@ map_load_board() { # SECS
 # Something on this machine answers on PORT.
 map_port_open() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; } # PORT
 
-# Become the map's server.
-map_serve() { # PORT BROWSER
-  local url="http://127.0.0.1:$1/" opener=""
+# Become the map's server. With "lan", for other devices too, which need the private link.
+map_serve() { # PORT BROWSER [lan]
+  local url="http://127.0.0.1:$1/" opener="" lan=()
   load_project_config
-  ! map_port_open "$1" ||
+  if map_port_open "$1"; then
+    [ -z "${3:-}" ] ||
+      die "port $1 is in use. If that is the map, stop it first; if not, pick another with hopper map --lan --port N."
     die "port $1 is in use. If that is the map, open $url; if not, pick another with hopper map --port N."
+  fi
   map_build
+  if [ -n "${3:-}" ]; then
+    [ -e "$(map_token_file)" ] || map_new_token
+    lan=(--lan --token-file "$(map_token_file)" --name "$(map_host)")
+    # Output that goes to a file or another program would keep the link.
+    [ ! -t 1 ] || lan+=(--show-link)
+  fi
   if [ "$2" = true ]; then
     case "$(uname -s)" in Darwin) opener=open ;; *) opener=xdg-open ;; esac
     command -v "$opener" >/dev/null 2>&1 || opener=""
@@ -137,7 +165,39 @@ map_serve() { # PORT BROWSER
       done
     ) </dev/null >/dev/null 2>&1 &
   fi
-  exec "$(map_dir)/hopper-map" --hopper "$HOPPER_HOME/bin/hopper" --events "$(events_file)" --port "$1"
+  exec "$(map_dir)/hopper-map" --hopper "$HOPPER_HOME/bin/hopper" --events "$(events_file)" --port "$1" \
+    ${lan[@]+"${lan[@]}"}
+}
+
+# ---- The private link of --lan ---------------------------------------------------------
+# The token is made here, since the server never writes a file. The server reads it on every
+# request, so a new one counts at once. It never goes into an argument or a message.
+
+map_token_file() { printf '%s/token' "$(map_dir)"; }
+
+# Put 32 random bytes in the token file, as base64url, for this user only.
+map_new_token() {
+  local new
+  new="$(head -c 32 /dev/urandom | base64 | tr '/+' '_-' | tr -d '=\n')"
+  [[ "$new" =~ ^[A-Za-z0-9_-]{43}$ ]] || die "couldn't make a token; check that head, base64 and tr work here."
+  (umask 077 && mkdir -p "$(map_dir)" && printf '%s\n' "$new" | publish "$(map_token_file)") 2>/dev/null ||
+    die "can't write the token in $(map_dir); check that the folder is yours."
+}
+
+# This machine's name on the local network, or nothing when it can't be used in a link.
+map_host() {
+  local name=""
+  [ "$(uname -s)" != Darwin ] || name="$(scutil --get LocalHostName 2>/dev/null)"
+  [ -n "$name" ] || name="$(uname -n)"
+  name="${name%%.*}"
+  [[ ! "$name" =~ ^[A-Za-z0-9-]+$ ]] || printf '%s.local' "$name"
+}
+
+# Become the server's command that prints the links.
+map_link() { # PORT
+  [ -e "$(map_token_file)" ] || die "there is no private link yet; start the map with hopper map --lan first."
+  map_build
+  exec "$(map_dir)/hopper-map" --link --token-file "$(map_token_file)" --name "$(map_host)" --port "$1"
 }
 
 # The server must be built: there is none, it is of another checkout, or something in map/ is

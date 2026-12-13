@@ -13,7 +13,7 @@ go run . --hopper /full/path/to/a/script --events /path/to/events.jsonl --port 7
 
 ## What it serves
 
-Only on 127.0.0.1, and only GET and HEAD.
+Only GET and HEAD, and only on 127.0.0.1 unless `--lan` is given (see "On the local network").
 
 | Route | What |
 |---|---|
@@ -34,6 +34,28 @@ The stream's messages:
 `internal/follow` reads the log once a second for all streams, and keeps its newest 10,000 lines. A
 line that isn't a JSON object is left out, but keeps its number.
 
+## On the local network
+
+`hopper map --lan` listens on every network address of the machine, IPv4 and IPv6. The map stays
+read-only, and every request needs the private link or the cookie it was swapped for:
+
+- The token is 32 random bytes in the file `token` beside the built server, for this user only (mode
+  600). `hopper map` makes and replaces it; the server only reads it, on every request, and refuses
+  everyone when other users could read it. It compares in constant time, and logs no requests.
+- `/?t=TOKEN` sets a cookie (HttpOnly, SameSite=Strict, 90 days) and redirects to `/`, so the
+  token leaves the address bar. The cookie is made from the token but can't be turned back into it. Only `/`
+  takes a token.
+- Everything else without the cookie, unknown paths too, gets the same 401 page.
+- `hopper map --new-token` ends the old link and every cookie at once. An answer under way becomes a
+  401, and an open `/events` stream ends before it sends anything more.
+
+It is plain HTTP, so anyone who can watch the network's traffic can read the titles, the link and the cookie.
+Use it only on a network you trust. Where the network gives machines public IPv6 addresses and filters
+nothing, the port can be reached from outside too, though nothing answers there without the token.
+
+`--lan` and `--link` need `--token-file`; `--name` is the machine's name for the link, and `--show-link`
+prints the link at the start.
+
 ## Rules it keeps
 
 - It changes nothing. `internal/hopper` is the only package that starts a process, and it can run
@@ -43,8 +65,9 @@ line that isn't a JSON object is left out, but keeps its number.
 - When the map stops, or a command takes too long, the command's whole process group is killed, so
   no `gh` is left running.
 - The snapshot can hold titles of private issues. So a request must name this machine in its Host
-  header (or any web page could read the map through DNS rebinding), and the page may load and
-  send nothing elsewhere. Both are in `secure` in `internal/server`.
+  header (or any web page could read the map through DNS rebinding), or with `--lan` have the cookie,
+  and the page may load and send nothing elsewhere. These are `onlyHere`, `onlyInvited` and `headers` in
+  `internal/server`; `internal/door` checks the token and the cookie.
 - Anyone can append to the events log. So each line is decoded and encoded again before it is sent:
   a raw line break in it could otherwise add fields to the stream.
 - Text from the board and the events log is data: the page sets it with `textContent`. Its only
@@ -63,7 +86,7 @@ job run it too. In order, stopping at the first failure:
 
 1. `gofmt -l`: no file needs formatting.
 2. `go vet ./...`
-3. `go test -race ./...`, which includes a test that `go.mod` has no dependencies.
+3. `go test -count=1 -race ./...`, which includes a test that `go.mod` has no dependencies.
 4. `staticcheck ./...`
 5. `govulncheck ./...`: no known security hole in the code or the standard library it uses.
 

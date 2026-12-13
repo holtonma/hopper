@@ -91,7 +91,7 @@ not_ran() { # `! ran` would not fail a test
 gofmt -l .
 go vet ./...
 go $PROBE
-go test -race ./...
+go test -count=1 -race ./...
 go9.8.7 install honnef.co/go/tools/cmd/staticcheck@v0.8.2
 staticcheck ./...
 go9.8.7 install golang.org/x/vuln/cmd/govulncheck@v1.11.0
@@ -145,17 +145,17 @@ govulncheck ./..."
   broken 'go vet ./...' 1
   run make_map test-map
   assert_failure
-  not_ran 'go test -race ./...'
+  not_ran 'go test -count=1 -race ./...'
 }
 
 @test "test-map: a failing race test fails, and is not run again without -race" {
   fake_go
-  broken 'go test -race ./...' 1
+  broken 'go test -count=1 -race ./...' 1
   run make_map test-map
   assert_failure
   assert_output --partial 'go test failed'
-  ran 'go test -race ./...'
-  not_ran 'go test ./...'
+  ran 'go test -count=1 -race ./...'
+  not_ran 'go test -count=1 ./...'
   not_ran 'staticcheck ./...'
 }
 
@@ -165,19 +165,19 @@ govulncheck ./..."
   run make_map test-map
   assert_success
   assert_output --partial 'the race detector needs cgo and a C compiler; running the tests without it'
-  ran 'go test ./...'
-  not_ran 'go test -race ./...'
+  ran 'go test -count=1 ./...'
+  not_ran 'go test -count=1 -race ./...'
   : >"$GO_LOG"
   CI=true run make_map test-map
   assert_failure
   assert_output --partial 'go: -race requires cgo'
-  not_ran 'go test ./...'
+  not_ran 'go test -count=1 ./...'
 }
 
 @test "test-map: the plain tests failing without race support fails" {
   fake_go
   broken "go $PROBE" 2
-  broken 'go test ./...' 1
+  broken 'go test -count=1 ./...' 1
   run make_map test-map
   assert_failure
 }

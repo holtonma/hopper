@@ -4,6 +4,10 @@
 
 ### Added
 
+- `hopper map --lan` opens the map to your phone or another laptop on the network, read-only and behind a
+  private link (#40). `hopper map --link` prints the link again, and `hopper map --new-token` replaces it
+  and shuts out every device that used the old one. It is plain HTTP, for a network you trust. Without
+  `--lan`, the map is on this machine only, as before.
 - A car that a repo's exclusions keep off every train is parked for the owner, instead of staying
   In review unnoticed (#32): `hopper train assemble` sets its item to Needs you once, with a `Train
   exclusion:` comment and a `parked` event, when no work is left for its lane. `train next` says

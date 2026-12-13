@@ -58,8 +58,9 @@ if ! out="$(go build -race runtime/race 2>&1)"; then
   say 'the race detector needs cgo and a C compiler; running the tests without it (CI runs them with it).'
   race=()
 fi
-# ${race[@]+...}: bash 3.2 calls an empty array unbound under set -u.
-go test ${race[@]+"${race[@]}"} ./... || fail 'go test failed (above); fix the tests or the code.'
+# ${race[@]+...}: bash 3.2 calls an empty array unbound under set -u. -count=1: one test runs
+# bin/hopper, and Go's cache of results doesn't see a change outside map/.
+go test -count=1 ${race[@]+"${race[@]}"} ./... || fail 'go test failed (above); fix the tests or the code.'
 
 # Build a pinned tool with the Go that map/ uses (one built with another Go can't load the
 # code), unless it's there already, and set TOOL to its path. Returns 1 to skip the check.
