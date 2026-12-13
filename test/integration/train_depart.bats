@@ -1,6 +1,7 @@
 #!/usr/bin/env bats
 # Each test edits its own copy of SETTINGS and CARS, and the HEAD_ variables come from setup.
-# shellcheck disable=SC2030,SC2031,SC2154
+# The mock scripts are single-quoted on purpose.
+# shellcheck disable=SC2016,SC2030,SC2031,SC2154
 # hopper train assemble / depart / next and friends. A real bare origin with three car
 # branches, a checkout of it, the mock gh (with scripts that merge into the bare origin for
 # real), a fake deploy command and a fake curl serving the "site".
@@ -2901,4 +2902,716 @@ FAKE
   assert_not_merged
   assert_equal "$(kinds)" assembled,push-refused,push-refused
   assert_equal "$(says_next)" stopped
+}
+
+# ---- merge-only trains (#86) -------------------------------------------------------------
+
+# o/app has nowhere to deploy. The checks of a commit on main are what $HOME/checks/<sha> says, else
+# $HOME/checks/default, else SUCCESS: a conclusion or status, "missing", "nostart" (a job that got no
+# runner), or a whole JSON list of contexts.
+merge_only() { # [JQ-EDIT]
+  SETTINGS="$(jq -c ".deploy = {none: true} | ${1:-.}" <<<"$SETTINGS")"
+  settings '.'
+  mkdir -p "$HOME/checks"
+  cat >"$MOCK_GH_DIR/HopperCommitChecks.sh" <<'SH'
+[ ! -f "$HOME/checks/hook" ] || bash "$HOME/checks/hook"
+after=0
+for a in "$@"; do case "$a" in oid=*) oid="${a#oid=}" ;; after=*) after="${a#after=}" ;; esac; done
+echo "$oid" >>"$HOME/checks/asked"
+[ "$after" = 0 ] || [ ! -f "$HOME/checks/nopage2" ] || exit 1
+c="$(cat "$HOME/checks/$oid" 2>/dev/null || cat "$HOME/checks/default" 2>/dev/null || echo SUCCESS)"
+case "$c" in
+  unread) exit 1 ;;
+  missing) c='[]' ;;
+  nostart) c='[{"r": "FAILURE", "steps": 0}]' ;;
+  QUEUED | IN_PROGRESS) c="[{\"s\": \"$c\", \"r\": null}]" ;;
+  \[*) ;;
+  *) c="[{\"r\": \"$c\"}]" ;;
+esac
+# As GitHub does: 100 at a time.
+jq -n --arg o "$oid" --argjson c "$c" --argjson a "$after" '{data: {repository: {object: {oid: $o, statusCheckRollup: {contexts: {
+  totalCount: ($c | length), pageInfo: {hasNextPage: (($c | length) > $a + 100), endCursor: "\($a + 100)"}, nodes:
+  [$c[$a:$a + 100][] | {__typename: "CheckRun", name: (.name // "test"), status: (.s // "COMPLETED"), conclusion: .r,
+    steps: {totalCount: (if has("steps") then .steps else 5 end)},
+    checkSuite: {app: {slug: "github-actions"},
+      workflowRun: {databaseId: (.run // 1), event: (.event // "push"), workflow: {databaseId: 7}}}}]}}}}}}'
+SH
+  answer HopperBranchChecks '{"data": {"repository": {"defaultBranchRef": {"target": {"history": {
+    "pageInfo": {"hasNextPage": false, "endCursor": "c"}, "nodes": [{"oid": "a", "parents": {"nodes": []},
+    "statusCheckRollup": {"contexts": {"pageInfo": {"hasNextPage": false}, "nodes": [{"__typename": "StatusContext", "context": "test", "state": "SUCCESS"},
+      {"__typename": "StatusContext", "context": "new", "state": "SUCCESS"}]}}}]}}}}}}'
+  # Nothing may be deployed, and no site asked.
+  printf '#!/bin/bash\necho "$0" >>"$HOME/forbidden"\nexit 1\n' >"$HOME/bin/deploy"
+  cp "$HOME/bin/deploy" "$HOME/bin/curl"
+}
+
+checks() { printf '%s\n' "$2" >"$HOME/checks/$1"; } # SHA|default WHAT
+merge_sha() { cat "$HOME/prs/900.merged"; }
+restart() { "$HOPPER" train start o/app >/dev/null; }
+next_is() { assert_equal "$("$HOPPER" train next o/app --json | jq -r .action)" "$1"; }
+
+# Merge a revert of COMMIT into main by hand, with MESSAGE (default: git's own). With a fourth word
+# "pr", as GitHub's Revert button does: on a branch, merged as PR 950.
+hand_revert() { # COMMIT [MESSAGE] [pr]
+  local m="$HOME/merger" opt=()
+  git -C "$m" fetch -q origin
+  git -C "$m" checkout -q -B main origin/main
+  [ "${3:-}" != pr ] || git -C "$m" checkout -q -B back
+  git -C "$m" rev-parse -q --verify "$1^2" >/dev/null && opt=(-m 1)
+  git -C "$m" revert "${opt[@]}" --no-edit "$1" >/dev/null
+  [ -z "${2:-}" ] || git -C "$m" commit -q --amend -m "$2"
+  if [ "${3:-}" = pr ]; then
+    git -C "$m" checkout -q main
+    git -C "$m" merge -q --no-ff -m "Merge pull request #950 from o/back" back
+  fi
+  git -C "$m" push -q origin main
+}
+
+# A merge-only train of two cars that has merged, and whose checks were WHAT.
+gone() { # WHAT
+  merge_only
+  checks default "$1"
+  fake_clock
+  cars_ab
+  assemble
+  assert_success
+  depart
+}
+
+assert_reverted() {
+  assert_equal "$(state | jq -r .status)" reverted
+  assert_equal "$(git -C "$HOME/origin.git" diff "$BASE" main --stat)" ''
+  [ -f "$STATE/o/app/stop" ] || false
+  assert_equal "$(grep -c '^arg=Train revert: ' "$MOCK_GH_LOG")" 2
+  run ! grep -q '^arg=Merged in' "$MOCK_GH_LOG"
+}
+
+assert_unproven() {
+  assert_failure 1
+  assert_equal "$(state | jq -r .status)" open
+  [ -f "$STATE/o/app/stop" ] || false
+  [ ! -f "$HOME/prs/901" ] || false
+  run ! grep -q '^arg=Train \(revert\|bump\)' "$MOCK_GH_LOG"
+  assert_equal "$(git -C "$HOME/origin.git" rev-parse main)" "$(merge_sha)"
+  next_is stopped
+}
+
+@test "merge-only: merges, waits for the checks on main, and ships without deploying (#86)" {
+  merge_only '.post_deploy = [["bash", "-c", "git rev-parse HEAD >\"$HOME/posted\""]]'
+  # Another check's failure isn't a required one's.
+  checks default '[{"r": "SUCCESS"}, {"name": "pages", "r": "FAILURE"}]'
+  cars_ab
+  assemble
+  assert_success
+  depart
+  assert_success
+  local m
+  m="$(merge_sha)"
+  assert_output --partial "merged in ${m:0:7}, and its checks on main are green: o/app#301, o/app#302"
+  assert_equal "$(state | jq -c '[.status, .merge, .checked, .deployed]')" "[\"shipped\",\"$m\",\"$m\",null]"
+  assert_equal "$(cat "$HOME/posted")" "$m"
+  [ ! -f "$HOME/forbidden" ] || false
+  assert_equal "$(grep -c "^arg=Merged in $m.$" "$MOCK_GH_LOG")" 2
+  run ! grep -q '^arg=Shipped in' "$MOCK_GH_LOG"
+  grep -qx 'arg=option=o_done' "$MOCK_GH_LOG"
+  assert_equal "$(kinds)" assembled,merging,shipped
+  assert_equal "$(stops)" gate,ci,merge,checks,finish
+  run jq -r .text "$XDG_STATE_HOME/hopper/events.jsonl"
+  refute_output --regexp 'deploy|live'
+  run "$HOPPER" train report o/app
+  assert_line '- Merge-only: nothing is deployed. Shipped means merged, with green checks on main'
+  refute_output --partial 'Live commit'
+  run "$HOPPER" train status o/app
+  assert_output --partial "last $(train_id) merged"
+}
+
+@test "merge-only: red checks on main revert the train and stop departures (#86)" {
+  gone FAILURE
+  assert_failure 1
+  [[ "$stderr" == *"failed (its checks failed on main: test failure); revert PR #901 merged"* ]] || false
+  assert_reverted
+  assert_equal "$(kinds)" assembled,merging,stopped,reverted
+  [ ! -f "$HOME/forbidden" ] || false
+  grep -q 'was merged, but its checks failed on main: test failure. It is reverted in' "$MOCK_GH_LOG"
+  run jq -r .text "$XDG_STATE_HOME/hopper/events.jsonl"
+  refute_output --regexp 'deploy|live|production|rolled back'
+  next_is stopped
+}
+
+@test "merge-only: a revert PR that can't merge is revert-failed; a fixed one finishes it (#86)" {
+  mkdir -p "$HOME/ci"
+  echo FAILURE >"$HOME/ci/901"
+  gone FAILURE
+  assert_failure 1
+  [[ "$stderr" == *"could NOT be reverted (revert PR #901): main still holds it"* ]] || false
+  assert_equal "$(state | jq -r .status)" revert-failed
+  grep -q "Its revert (PR #901) isn't merged yet and needs the owner" "$MOCK_GH_LOG"
+  depart
+  assert_failure 1
+  [[ "$stderr" == *"still revert-failed: main still holds it"* ]] || false
+  run --separate-stderr "$HOPPER" train depart o/app --train "$(train_id)" --redeploy
+  assert_failure 1
+  [[ "$stderr" == *"has nothing to deploy"* ]] || false
+  echo SUCCESS >"$HOME/ci/901"
+  run --separate-stderr "$HOPPER" train depart o/app --train "$(train_id)" --revert
+  assert_failure 1
+  assert_reverted
+}
+
+@test "merge-only: a revert-failed train that was reverted by hand is recorded as reverted (#86)" {
+  mkdir -p "$HOME/ci"
+  echo FAILURE >"$HOME/ci/901"
+  gone FAILURE
+  hand_revert "$(merge_sha)"
+  depart
+  assert_success
+  assert_output --partial 'is reverted, in'
+  assert_reverted
+  # Hopper's own revert PR isn't what merged: it is closed, and the report doesn't claim it.
+  grep -q '^arg=Train .* was already reverted in ' "$MOCK_GH_LOG"
+  run "$HOPPER" train report o/app
+  assert_line "- Reverted in: $(git -C "$HOME/origin.git" rev-parse main)"
+  refute_output --partial 'Revert PR'
+}
+
+@test "merge-only: checks that never ran stop departures and revert nothing (#86)" {
+  local what
+  for what in QUEUED IN_PROGRESS missing nostart CANCELLED SKIPPED ACTION_REQUIRED STARTUP_FAILURE unread; do
+    fresh
+    gone "$what"
+    assert_unproven
+    assert_equal "$(kinds)" assembled,merging,stopped
+    assert_equal "$(state | jq -r .phase)" checks
+  done
+}
+
+# Everything from the start, for another round in one test.
+fresh() {
+  rm -rf "${BATS_TEST_TMPDIR:?}/home" "$BATS_TEST_TMPDIR/gh" "$BATS_TEST_TMPDIR/gh.log"
+  setup
+}
+
+@test "merge-only: an unproven train ships once its checks are green (#86)" {
+  gone nostart
+  [[ "$stderr" == *"test failure without starting"*"fix the runner or limit and re-run it"* ]] || false
+  assert_unproven
+  # The owner may have to merge the fix by hand.
+  assert_equal "$("$HOPPER" train status o/app --json | jq -c '.[0].open_train | [.phase, .hold]')" '["checks",false]'
+  run "$HOPPER" train report o/app
+  assert_line --partial "revert it: \`hopper train depart o/app --train $(train_id) --revert\`"
+  checks default SUCCESS
+  restart
+  next_is depart
+  depart
+  assert_success
+  assert_equal "$(state | jq -c '[.status, .unchecked]')" '["shipped",null]'
+}
+
+@test "merge-only: --revert takes an unproven train out, and no other open one (#86)" {
+  merge_only
+  cars_ab
+  assemble
+  run --separate-stderr "$HOPPER" train depart o/app --train "$(train_id)" --revert
+  assert_failure 1
+  [[ "$stderr" == *"is still open"* ]] || false
+  checks default CANCELLED
+  depart
+  assert_unproven
+  run --separate-stderr "$HOPPER" train depart o/app --train "$(train_id)" --redeploy
+  assert_failure 1
+  [[ "$stderr" == *"has nothing to deploy"* ]] || false
+  run --separate-stderr "$HOPPER" train depart o/app --train "$(train_id)" --revert
+  assert_failure 1
+  assert_reverted
+}
+
+@test "merge-only: an interrupted --revert is finished, not left as unproven (#86)" {
+  gone CANCELLED
+  assert_unproven
+  # Killed while it waits for the revert PR's CI.
+  mkdir -p "$HOME/ci"
+  echo 'kill -9 "$(cat "$HOME/pid")"' >"$HOME/ci/901.hook"
+  run bash -c 'echo $$ >"$HOME/pid"; exec "$0" train depart o/app --train "$1" --revert' "$HOPPER" "$(train_id)"
+  assert_equal "$status" 137
+  assert_equal "$(state | jq -c '[.status, .reverting, .unchecked]')" '["open",true,null]'
+  rm "$HOME/ci/901.hook"
+  next_is depart
+  depart
+  assert_failure 1
+  assert_reverted
+}
+
+@test "merge-only: cancelled checks follow a newer commit of main; a red one there proves nothing (#86)" {
+  local newer
+  gone CANCELLED
+  assert_unproven
+  newer="$(main_gets fix.txt fix)"
+  checks "$newer" FAILURE
+  depart
+  assert_failure 1
+  [[ "$stderr" == *"test failure on ${newer:0:7}, a newer commit"* ]] || false
+  assert_equal "$(state | jq -r .status)" open
+  [ ! -f "$HOME/prs/901" ] || false
+  checks "$newer" SUCCESS
+  depart
+  assert_success
+  assert_equal "$(state | jq -c '[.status, .checked]')" "[\"shipped\",\"$newer\"]"
+  run "$HOPPER" train report o/app
+  assert_line "- Checked commit: $newer (newer, and contains the merge)"
+}
+
+@test "merge-only: a train that someone reverted by hand never ships (#86)" {
+  local how m
+  for how in plain pr squash short; do
+    fresh
+    gone CANCELLED
+    assert_unproven
+    m="$(merge_sha)"
+    case "$how" in
+      plain) hand_revert "$m" ;;
+      pr) hand_revert "$m" "" pr ;;
+      squash) hand_revert "$m" "$(printf 'Revert "Train" (#950)\n\nReverts o/app#900')" ;;
+      short) hand_revert "$m" "This reverts commit ${m:0:9} (Merge PR 900, 2026-12-12)." ;;
+    esac
+    checks "$(git -C "$HOME/origin.git" rev-parse main)" SUCCESS
+    restart
+    depart
+    assert_failure 1
+    [[ "$stderr" == *"it was reverted by hand"*"; reverted in "* ]] || false
+    assert_reverted
+    [ ! -f "$HOME/prs/901" ] || false # no second, empty revert
+    run "$HOPPER" train report o/app
+    assert_line --partial '- Reverted in: '
+  done
+}
+
+@test "merge-only: reverted by hand before its green or red checks are in, it is reverted (#86)" {
+  local what
+  for what in SUCCESS FAILURE; do
+    fresh
+    merge_only
+    checks default "$what"
+    export -f hand_revert
+    # The first look at the checks finds the train already taken out.
+    cat >"$HOME/checks/hook" <<'EOF2'
+[ ! -f "$HOME/hand" ] || exit 0
+touch "$HOME/hand"
+hand_revert "$(cat "$HOME/prs/900.merged")"
+EOF2
+    cars_ab
+    assemble
+    depart
+    assert_failure 1
+    assert_reverted
+    [ ! -f "$HOME/prs/901" ] || false
+    rm -f "$HOME/hand"
+  done
+}
+
+@test "merge-only: a train that a force-push took off main never ships (#86)" {
+  gone CANCELLED
+  assert_unproven
+  git -C "$HOME/origin.git" update-ref refs/heads/main "$BASE"
+  checks default SUCCESS
+  # GitHub's API still shows the old head: that isn't an answer yet.
+  cp "$MOCK_GH_DIR/HopperBranchHead.sh" "$HOME/head.sh"
+  answer HopperBranchHead "{\"data\": {\"repository\": {\"ref\": {\"target\": {\"oid\": \"$(merge_sha)\"}}}}}"
+  rm "$MOCK_GH_DIR/HopperBranchHead.sh"
+  depart
+  assert_failure 1
+  [[ "$stderr" == *"It stays open"* ]] || false
+  cp "$HOME/head.sh" "$MOCK_GH_DIR/HopperBranchHead.sh"
+  depart
+  assert_failure 1
+  assert_reverted
+  [ ! -f "$HOME/prs/901" ] || false
+}
+
+@test "merge-only: --revert and a plain check see a revert made by hand (#86)" {
+  gone CANCELLED
+  hand_revert "$(merge_sha)"
+  run --separate-stderr "$HOPPER" train depart o/app --train "$(train_id)" --revert
+  assert_failure 1
+  assert_reverted
+  [ ! -f "$HOME/prs/901" ] || false
+}
+
+@test "merge-only: a revert that was taken back, or one of another branch, doesn't count (#86)" {
+  local m r
+  gone CANCELLED
+  hand_revert "$(merge_sha)"
+  r="$(git -C "$HOME/origin.git" rev-parse main)"
+  hand_revert "$r"
+  # A feature branch that had merged main, so it contains the train, merged and then reverted.
+  m="$HOME/merger"
+  git -C "$m" checkout -q -b feature
+  echo f >"$m/f.txt"
+  git -C "$m" add -A
+  git -C "$m" commit -q -m feature
+  git -C "$m" checkout -q main
+  git -C "$m" merge -q --no-ff -m "Merge pull request #960 from o/feature" feature
+  git -C "$m" push -q origin main
+  hand_revert "$(git -C "$m" rev-parse HEAD)"
+  checks "$(git -C "$HOME/origin.git" rev-parse main)" SUCCESS
+  depart
+  assert_success
+  assert_equal "$(state | jq -c '[.status, .reverted_cars]')" '["shipped",[]]'
+}
+
+@test "merge-only: a car reverted on its own goes back to its lane; the rest ships (#86)" {
+  local m car
+  gone CANCELLED
+  m="$(merge_sha)"
+  # The merge that brought car-a into the release branch.
+  car="$(git -C "$HOME/origin.git" log --merges --format='%H %P' "$m^1..$m^2" | awk -v h="$HEAD_car_a" '$3 == h {print $1}')"
+  hand_revert "$car"
+  checks "$(git -C "$HOME/origin.git" rev-parse main)" SUCCESS
+  depart
+  assert_success
+  assert_output --partial 'are green: o/app#302. Reverted by hand, so not shipped: o/app#301'
+  assert_equal "$(grep -c "^arg=Merged in $m.$" "$MOCK_GH_LOG")" 1
+  assert_equal "$(grep -c '^arg=Train revert: ' "$MOCK_GH_LOG")" 1
+  grep -q 'this car was reverted by hand in' "$MOCK_GH_LOG"
+  run "$HOPPER" train report o/app
+  assert_line --regexp '^- Reverted by hand: o/app#301, in [0-9a-f]{7}; it is back in its lane$'
+}
+
+@test "merge-only: an origin that can't be fetched doesn't ship (#86)" {
+  merge_only
+  cars_ab
+  assemble
+  echo 'mv "$HOME/origin.git" "$HOME/away.git" 2>/dev/null || true' >"$HOME/checks/hook"
+  depart
+  assert_failure 1
+  [[ "$stderr" == *"couldn't fetch o/app to see whether train"*"It stays open"* ]] || false
+  mv "$HOME/away.git" "$HOME/origin.git"
+  rm "$HOME/checks/hook"
+  next_is depart
+  depart
+  assert_success
+  assert_equal "$(state | jq -r .status)" shipped
+}
+
+@test "merge-only: a required name corrected on main is used from then on, for the revert PR too (#86)" {
+  gone missing
+  [[ "$stderr" == *"test has not run"*"push a commit that runs it, or correct ci.required"* ]] || false
+  assert_unproven
+  settings '.ci.required = ["new"]'
+  checks default '[{"name": "new", "r": "SUCCESS"}]'
+  restart
+  depart
+  assert_success
+  assert_equal "$(state | jq -c '[.status, .ci_now.required, .settings.ci.required]')" '["shipped",["new"],["test"]]'
+  # The same, with the new check red: the revert PR only runs the new name.
+  fresh
+  gone missing
+  settings '.ci.required = ["new"]'
+  checks default '[{"name": "new", "r": "FAILURE"}]'
+  sed -i.x 's/name: "test"/name: "new"/g' "$MOCK_GH_DIR/HopperPullState.sh"
+  depart
+  assert_failure 1
+  assert_reverted
+}
+
+@test "merge-only: only the newest run of a workflow on a push counts (#86)" {
+  merge_only
+  # An old cancelled run and its new dispatch; a pull request's and a schedule's runs say nothing.
+  checks default '[{"r": "CANCELLED", "run": 1}, {"r": "SUCCESS", "run": 2, "event": "workflow_dispatch"},
+    {"r": "FAILURE", "run": 3, "event": "pull_request"}, {"r": "FAILURE", "run": 4, "event": "schedule"}]'
+  cars_ab
+  assemble
+  depart
+  assert_success
+}
+
+@test "merge-only: one of two jobs with the required name that fails is red (#86)" {
+  gone '[{"r": "SUCCESS", "run": 2}, {"r": "FAILURE", "run": 2}]'
+  assert_failure 1
+  assert_reverted
+}
+
+@test "merge-only: a required job beyond the first 100 checks counts (#86)" {
+  # The same name twice: the first page alone would look green.
+  gone "$(jq -nc '[{r: "SUCCESS"}] + [range(120) | {name: "x\(.)", r: "SUCCESS"}] + [{r: "FAILURE"}]')"
+  assert_failure 1
+  assert_reverted
+  # Only there, and green.
+  fresh
+  gone "$(jq -nc '[range(250) | {name: "x\(.)", r: "SUCCESS"}] + [{r: "SUCCESS"}]')"
+  assert_success
+  assert_equal "$(grep -c . "$HOME/checks/asked")" 3
+}
+
+@test "merge-only: checks that can't all be read are never green (#86)" {
+  merge_only
+  checks default "$(jq -nc '[{r: "SUCCESS"}] + [range(120) | {name: "x\(.)", r: "SUCCESS"}] + [{r: "FAILURE"}]')"
+  touch "$HOME/checks/nopage2"
+  fake_clock
+  cars_ab
+  assemble
+  depart
+  [[ "$stderr" == *"GitHub did not say how they did"* ]] || false
+  assert_unproven
+}
+
+# A merge-only train with green checks that is cut off once the state matches the jq condition WHEN.
+cut_off() { # WHEN
+  merge_only
+  cars_ab
+  assemble
+  cut_again "$1"
+}
+
+# The same for a train that is already out.
+cut_again() { # WHEN
+  # state_edit publishes the state with mv.
+  cat >"$HOME/bin/mv" <<'SH'
+#!/bin/bash
+/bin/mv "$@" || exit
+for last in "$@"; do :; done
+case "$last" in */state.json) ;; *) exit 0 ;; esac
+[ ! -f "$HOME/cut" ] || ! jq -e "$(cat "$HOME/cut")" "$last" >/dev/null 2>&1 || kill -9 "$(cat "$HOME/pid")"
+SH
+  chmod +x "$HOME/bin/mv"
+  echo "$1" >"$HOME/cut"
+  run bash -c 'echo $$ >"$HOME/pid"; exec "$0" train depart o/app' "$HOPPER"
+  rm "$HOME/cut"
+  assert_equal "$status" 137
+  assert_equal "$(state | jq -c '[.status, .verified]')" '["open",true]'
+  next_is depart
+}
+
+# The merge that brought car-a into the release branch.
+car_a_merge() {
+  git -C "$HOME/origin.git" log --merges --format='%H %P' "$(merge_sha)^1..$(merge_sha)^2" |
+    awk -v h="$HEAD_car_a" '$3 == h {print $1}'
+}
+
+@test "merge-only: reverted by hand after its green checks were saved and it was cut off, it never ships (#86)" {
+  cut_off '.verified == true'
+  hand_revert "$(merge_sha)"
+  # Without origin nobody knows: it stays open.
+  mv "$HOME/origin.git" "$HOME/away.git"
+  depart
+  assert_failure 1
+  [[ "$stderr" == *"couldn't fetch o/app to see whether train"*"It stays open"* ]] || false
+  assert_equal "$(state | jq -r .status)" open
+  mv "$HOME/away.git" "$HOME/origin.git"
+  depart
+  assert_failure 1
+  assert_reverted
+  [ ! -f "$HOME/prs/901" ] || false
+}
+
+# A commit on main after the train. push_back takes main back to the train's merge again.
+newer_commit() {
+  git -C "$HOME/merger" fetch -q origin
+  git -C "$HOME/merger" checkout -q -B main origin/main
+  git -C "$HOME/merger" commit -q --allow-empty -m 'Newer'
+  git -C "$HOME/merger" push -q origin main
+  git -C "$HOME/merger" rev-parse HEAD
+}
+push_back() { git -C "$HOME/origin.git" update-ref refs/heads/main "$(merge_sha)"; }
+
+@test "merge-only: green checks of a newer commit that a force-push took away don't count (#86)" {
+  local what
+  # What the merge's own checks say when they are looked at again.
+  for what in CANCELLED FAILURE SUCCESS; do
+    [ ! -d "$HOME/checks" ] || fresh
+    gone CANCELLED
+    newer_commit >"$HOME/newer"
+    checks "$(cat "$HOME/newer")" SUCCESS
+    echo "$what" >"$HOME/what"
+    cat >"$HOME/checks/hook" <<'EOF2'
+# While the newer commit is asked about: third, after the merge in both departs.
+[ "$(grep -c . "$HOME/checks/asked")" = 2 ] || exit 0
+git -C "$HOME/origin.git" update-ref refs/heads/main "$(cat "$HOME/prs/900.merged")"
+cp "$HOME/what" "$HOME/checks/default"
+EOF2
+    restart
+    depart
+    assert_output --partial "isn't on main any more, so its checks don't count"
+    case "$what" in
+      CANCELLED) assert_unproven ;;
+      FAILURE) assert_failure 1 && assert_reverted ;;
+      SUCCESS)
+        assert_success
+        assert_equal "$(state | jq -r .checked)" "$(merge_sha)"
+        ;;
+    esac
+  done
+}
+
+@test "merge-only: red checks that were run again while a newer commit was looked at (#86)" {
+  local what
+  for what in SUCCESS FAILURE; do
+    [ ! -d "$HOME/checks" ] || fresh
+    merge_only
+    cars_ab
+    assemble
+    checks default FAILURE
+    echo "$what" >"$HOME/what"
+    {
+      declare -f newer_commit
+      cat <<'EOF2'
+# The newer commit comes while the merge is asked about; the rerun, while the newer one is.
+case "$(grep -c . "$HOME/checks/asked" 2>/dev/null)" in
+  0 | '') echo CANCELLED >"$HOME/checks/$(newer_commit)" ;;
+  1) cp "$HOME/what" "$HOME/checks/default" ;;
+esac
+EOF2
+    } >"$HOME/checks/hook"
+    depart
+    if [ "$what" = SUCCESS ]; then
+      assert_success
+      assert_equal "$(state | jq -c '[.status, .checked]')" "[\"shipped\",\"$(merge_sha)\"]"
+    else
+      assert_failure 1
+      assert_equal "$(state | jq -r .status)" reverted
+    fi
+  done
+}
+
+@test "merge-only: a saved green whose commit a force-push took away is dropped on resume (#86)" {
+  local what when
+  for what in CANCELLED FAILURE SUCCESS; do
+    when='.verified == true'
+    [ "$what" != FAILURE ] || when='.items_shipped == true'
+    [ ! -d "$HOME/checks" ] || fresh
+    gone CANCELLED
+    checks "$(newer_commit)" SUCCESS
+    restart
+    cut_again "$when"
+    push_back
+    checks default "$what"
+    depart
+    case "$what" in
+      CANCELLED) assert_unproven ;;
+      FAILURE)
+        assert_failure 1
+        assert_equal "$(state | jq -r .status)" reverted
+        assert_equal "$(grep -c '^arg=Train revert: ' "$MOCK_GH_LOG")" 2
+        ;;
+      SUCCESS)
+        assert_success
+        assert_equal "$(state | jq -r .checked)" "$(merge_sha)"
+        ;;
+    esac
+  done
+}
+
+@test "merge-only: reverted by hand while the revert PR's CI runs, that PR isn't merged (#86)" {
+  merge_only
+  checks default FAILURE
+  echo 'bash "$HOME/hand"' >"$HOME/ci/901.hook"
+  { declare -f hand_revert && echo '[ -f "$HOME/done" ] || { touch "$HOME/done"; hand_revert "$(cat "$HOME/prs/900.merged")"; }'; } >"$HOME/hand"
+  cars_ab
+  assemble
+  depart
+  assert_failure 1
+  [[ "$stderr" == *"; reverted in "* ]] || false
+  assert_reverted
+  [ ! -f "$HOME/prs/901.merged" ] || false
+  assert_equal "$(state | jq -r .revert_merge)" "$(git -C "$HOME/origin.git" rev-parse main)"
+}
+
+@test "merge-only: a merged revert that is gone again isn't taken for one (#86)" {
+  local how
+  for how in hand push; do
+    [ ! -d "$HOME/checks" ] || fresh
+    gone FAILURE
+    assert_reverted
+    # Main holds the train again.
+    if [ "$how" = hand ]; then hand_revert "$(cat "$HOME/prs/901.merged")"; else push_back; fi
+    run --separate-stderr "$HOPPER" train depart o/app --train "$(train_id)" --revert
+    assert_failure 1
+    refute_output --partial 'already merged'
+    assert_equal "$(state | jq -c '[.status, .revert_merge]')" '["revert-failed",null]'
+    [[ "$stderr" == *"holds the train again"* ]] || false
+    # By hand it is recorded.
+    hand_revert "$(merge_sha)" "Out again
+
+This reverts commit $(merge_sha)."
+    run --separate-stderr "$HOPPER" train depart o/app --train "$(train_id)"
+    assert_success
+    assert_equal "$(state | jq -r .status)" reverted
+  done
+}
+
+@test "merge-only: a car reverted by hand after the cut-off goes back once, also when it was marked Done (#86)" {
+  local when
+  for when in '.verified == true' '.items_shipped == true'; do
+    [ ! -d "$HOME/checks" ] || fresh
+    cut_off "$when"
+    hand_revert "$(car_a_merge)"
+    depart
+    assert_success
+    assert_output --partial 'are green: o/app#302. Reverted by hand, so not shipped: o/app#301'
+    assert_equal "$(state | jq -c '[.status, .returned]')" '["shipped",[301]]'
+    assert_equal "$(grep -c '^arg=Train revert: ' "$MOCK_GH_LOG")" 1
+  done
+}
+
+@test "merge-only: a car that went back before the cut-off isn't sent back again (#86)" {
+  merge_only
+  cars_ab
+  cut_off '.verified == true'
+  hand_revert "$(car_a_merge)"
+  echo '(.returned | length) == 1' >"$HOME/cut"
+  run bash -c 'echo $$ >"$HOME/pid"; exec "$0" train depart o/app' "$HOPPER"
+  rm "$HOME/cut"
+  assert_equal "$status" 137
+  depart
+  assert_success
+  assert_equal "$(grep -c '^arg=Train revert: ' "$MOCK_GH_LOG")" 1
+}
+
+@test "merge-only: cut off after its checks, and still on main, it ships without asking again (#86)" {
+  cut_off '.verified == true'
+  depart
+  assert_success
+  assert_equal "$(state | jq -r .status)" shipped
+  assert_equal "$(grep -c . "$HOME/checks/asked")" 1
+}
+
+@test "merge-only: cut off between the merge and the checks, it goes on without merging again (#86)" {
+  merge_only
+  cars_ab
+  assemble
+  echo 'kill -9 "$(cat "$HOME/pid")"' >"$HOME/checks/hook"
+  run bash -c 'echo $$ >"$HOME/pid"; exec "$0" train depart o/app' "$HOPPER"
+  assert_equal "$status" 137
+  assert_equal "$(state | jq -c '[.status, .phase, .merge]')" "[\"open\",\"checks\",\"$(merge_sha)\"]"
+  rm "$HOME/checks/hook"
+  next_is depart
+  # Meanwhile the repo got somewhere to deploy: this train still ends as it was assembled.
+  settings '.deploy = {command: ["bin/deploy"], verify: {version_url: "https://app.test/v", health_url: "https://app.test/h"}}'
+  depart
+  assert_success
+  assert_equal "$(state | jq -r .status)" shipped
+  assert_equal "$(grep -c '^arg=--match-head-commit' "$MOCK_GH_LOG")" 1
+  [ ! -f "$HOME/forbidden" ] || false
+}
+
+@test "merge-only: checks that are unread or running at first are waited for (#86)" {
+  merge_only
+  fake_clock
+  echo unread >"$HOME/checks/default"
+  cat >"$HOME/checks/hook" <<'EOF2'
+n="$(grep -c . "$HOME/checks/asked" 2>/dev/null)"
+case "$n" in 0 | '') ;; 1 | 2) echo QUEUED >"$HOME/checks/default" ;; *) echo SUCCESS >"$HOME/checks/default" ;; esac
+EOF2
+  cars_ab
+  assemble
+  depart
+  assert_success
+  assert_equal "$(grep -c . "$HOME/checks/asked")" 4
+}
+
+@test "a train that deploys never asks for the checks on main (#86)" {
+  cars_ab
+  assemble
+  depart
+  assert_success
+  run ! grep -q 'HopperCommitChecks\|HopperBranchChecks' "$MOCK_GH_LOG"
 }
