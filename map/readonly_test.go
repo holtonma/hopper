@@ -65,6 +65,22 @@ func startsProcesses(name, src string) (problems []string, calls int, err error)
 			problems = append(problems, "an import of os/exec")
 		}
 	}
+	// A name that is used other than before a dot may be declared here, as a variable for example,
+	// and then it isn't the package.
+	qualifiers, hidden := map[*ast.Ident]bool{}, map[string]bool{}
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.SelectorExpr: // visited before its parts
+			if x, ok := n.X.(*ast.Ident); ok {
+				qualifiers[x] = true
+			}
+		case *ast.Ident:
+			if !qualifiers[n] {
+				hidden[n.Name] = true
+			}
+		}
+		return true
+	})
 	// is says whether an expression is a name of a package, like os.O_RDONLY.
 	is := func(e ast.Expr, imported, name string) bool {
 		sel, ok := e.(*ast.SelectorExpr)
@@ -72,7 +88,7 @@ func startsProcesses(name, src string) (problems []string, calls int, err error)
 			return false
 		}
 		x, ok := sel.X.(*ast.Ident)
-		return ok && local[x.Name] == imported
+		return ok && local[x.Name] == imported && !hidden[x.Name]
 	}
 	// onlyReads is true for os.OpenFile(..., os.O_RDONLY|syscall.O_NONBLOCK, 0), to the letter.
 	onlyReads := func(call *ast.CallExpr) bool {
@@ -172,6 +188,12 @@ func TestStartsProcesses(t *testing.T) {
 		{"the door with a mode", door, both, `os.OpenFile("x", os.O_RDONLY|syscall.O_NONBLOCK, 0o600)`, "[os.OpenFile]"},
 		{"the door with other flags", door, both, `how := os.O_RDONLY | syscall.O_NONBLOCK; os.OpenFile("x", how, 0)`, "[os.OpenFile]"},
 		{"the door by another name", door, both, `f := os.OpenFile; f("x", os.O_RDONLY|syscall.O_NONBLOCK, 0)`, "[os.OpenFile]"},
+		{"the door with a false syscall", door, both,
+			`_ = syscall.Stat_t{}; { syscall := struct{ O_NONBLOCK int }{os.O_WRONLY}; os.OpenFile("x", os.O_RDONLY|syscall.O_NONBLOCK, 0) }`, "[os.OpenFile]"},
+		{"a false syscall as a parameter", door, both,
+			`func(syscall struct{ O_NONBLOCK int }) { os.OpenFile("x", os.O_RDONLY|syscall.O_NONBLOCK, 0) }(x)`, "[os.OpenFile]"},
+		{"the door with a false os", door, both,
+			`os := struct{ O_RDONLY int }{1}; os.OpenFile("x", os.O_RDONLY|syscall.O_NONBLOCK, 0)`, "[os.OpenFile]"},
 		{"inside the door's call", door, both, `os.OpenFile(func() string { os.Remove("x"); return "" }(), os.O_RDONLY|syscall.O_NONBLOCK, 0)`, "[os.Remove]"},
 		{"plugin", out, `"plugin"`, `plugin.Open("x")`, "[an import of plugin]"},
 		{"cgi", in, `"net/http/cgi"`, `_ = cgi.Handler{Path: "x"}`, "[an import of net/http/cgi]"},
