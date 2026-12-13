@@ -40,6 +40,7 @@ publish() {
 LOCK_HOW=""
 
 # 0: no other process has a mark in DIR. 1: a live one has. 2: only dead ones had; cleared.
+# 3: one that can't be cleared, as DIR isn't ours to write in.
 lock_others() { # DIR
   local f pid rc=0
   for f in "$1"/pid.*; do
@@ -47,7 +48,7 @@ lock_others() { # DIR
     pid="${f##*/pid.}"
     [ "$pid" != "$$" ] || continue
     if kill -0 "$pid" 2>/dev/null; then return 1; fi
-    rm -f "$f"
+    rm -f "$f" 2>/dev/null || return 3
     rc=2
   done
   return "$rc"
@@ -61,7 +62,7 @@ lock_drop() { # DIR
   rmdir "$1" 2>/dev/null || true
 }
 
-# 0: taken. 1: still held after TRIES polls (5 a second). 2: can't write in DIR.
+# 0: taken. 1: still held after TRIES polls (5 a second). 2: can't make DIR or write in it.
 # Sets LOCK_HOW: fresh, dead (cleared a dead holder's mark) or abandoned (cleared a folder
 # that stayed empty for 5 s).
 lock_take() { # DIR TRIES
@@ -89,6 +90,13 @@ lock_take() { # DIR TRIES
         failed=$((failed + 1))
         [ "$failed" -lt 5 ] || return 2
       fi # else a waiter cleared the folder before our mark: try again
+    elif [ ! -w "$(dirname "$1")" ]; then
+      return 2 # nobody can take it from here, held or not
+    elif [ ! -d "$1" ]; then
+      # Let go just now, or it can't be made (a full disk): that fails every time.
+      empty=0
+      failed=$((failed + 1))
+      [ "$failed" -lt 5 ] || return 2
     else
       failed=0
       lock_others "$1" || others=$?
@@ -104,6 +112,7 @@ lock_take() { # DIR TRIES
           how=dead
           pause=0
           ;;
+        3) return 2 ;;
       esac
       if [ "$empty" -gt 25 ]; then
         rmdir "$1" 2>/dev/null && how=abandoned

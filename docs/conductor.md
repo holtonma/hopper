@@ -480,7 +480,8 @@ first limit. It needs Rex: each session runs in a Rex pane.
   - Without a systemd user session it prints a cron line to add instead. When you install the
     timer later, remove that line; install says so when your crontab still has it.
 - One `wake run` goes at a time, so that two never both send `continue`. A second one waits a
-  few seconds for the first; if that isn't done by then, it does nothing and says so.
+  few seconds for the first; if that isn't done by then, it does nothing and says so. When it
+  can't write in hopper's wake folder, it fails with an error instead.
 - Typing into a working session is worse than missing a limit, so `wake run` counts a pane as
   stopped only when all of this holds:
   - Claude Code's limit banner is the last message above the input box (within 5 lines of it; a

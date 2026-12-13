@@ -426,10 +426,12 @@ cmd_wake_run() {
 xml_escape() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 
 # PATH for the agent: the folders of hopper, jq and rex, then /usr/bin:/bin. The PATH that
-# launchd, systemd or cron gives a job may have none of them.
+# launchd, systemd or cron gives a job may have none of them. All absolute: a relative entry in
+# the shell's PATH means another folder there.
 wake_path() { # HOPPER JQ REX
-  local p="" d
-  for d in "$(dirname "$1")" "$(dirname "$2")" "$(dirname "$3")" /usr/bin /bin; do
+  local p="" f d
+  for f in "$1" "$2" "$3" /usr/bin/. /bin/.; do
+    d="$(CDPATH='' cd -- "$(dirname "$f")" && pwd)" || die "can't open the folder of $f."
     case ":$p:" in *":$d:"*) ;; *) p="$p${p:+:}$d" ;; esac
   done
   printf '%s' "$p"
@@ -467,13 +469,31 @@ wake_plist_file() { printf '%s/Library/LaunchAgents/%s.plist' "$HOME" "$WAKE_LAB
 # makes that fail.
 wake_systemd() { systemctl --user show-environment >/dev/null 2>&1; }
 
-# The unit folder systemd reads. It doesn't see what the shell exports, so XDG_CONFIG_HOME
-# counts only when systemd lists that folder too.
+# The folders the units can be in, one per line: the shell's, the usual one, and where systemd
+# has them from. The shell that installed them may have had another XDG_CONFIG_HOME.
+wake_unit_dirs() {
+  local u f
+  printf '%s\n' "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user" "$HOME/.config/systemd/user"
+  for u in timer service; do
+    f="$(systemctl --user show -p FragmentPath --value "$WAKE_UNIT.$u" 2>/dev/null)" || f=""
+    case "$f" in */"$WAKE_UNIT.$u") printf '%s\n' "${f%/*}" ;; esac
+  done
+}
+
+# The one to install in: the first that systemd reads. It doesn't see what the shell exports, so
+# XDG_CONFIG_HOME counts only when systemd lists that folder too.
 wake_unit_dir() {
-  local d="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user" paths
+  local d paths
   paths="$(systemctl --user show -p UnitPath --value 2>/dev/null)" || paths=""
-  case " $paths " in *" $d "*) ;; *) d="$HOME/.config/systemd/user" ;; esac
-  printf '%s' "$d"
+  while IFS= read -r d; do
+    case " $paths " in
+      *" $d "*)
+        printf '%s' "$d"
+        return 0
+        ;;
+    esac
+  done <<<"$(wake_unit_dirs)"
+  printf '%s' "$HOME/.config/systemd/user"
 }
 
 # TEXT for a double-quoted value in a unit file.
@@ -551,13 +571,20 @@ wake_install_systemd() { # HOPPER PATH LOG DRY
 }
 
 wake_uninstall_systemd() {
-  local d found="" up=false
-  for d in "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user" "$HOME/.config/systemd/user"; do
+  local d dirs found="" up=false
+  ! wake_systemd || up=true
+  dirs="$(wake_unit_dirs)"
+  while IFS= read -r d; do
     if [ -f "$d/$WAKE_UNIT.timer" ] || [ -f "$d/$WAKE_UNIT.service" ]; then found="$d"; fi
-  done
-  [ -n "$found" ] || nothing "the wake agent isn't installed."
-  if wake_systemd; then
-    up=true
+  done <<<"$dirs"
+  if [ -z "$found" ]; then
+    [ "$up" = true ] ||
+      nothing "the wake agent isn't in $HOME/.config/systemd/user, and systemd can't be asked; if you installed it with another XDG_CONFIG_HOME, set that and try again."
+    # It can still run without its files.
+    [ "$(systemctl --user is-active "$WAKE_UNIT.timer" 2>/dev/null)" = active ] ||
+      nothing "the wake agent isn't installed."
+  fi
+  if [ "$up" = true ]; then
     # Both fail for a timer that isn't there, as after a partial install, so what counts is
     # whether it still runs. A pass that is going may finish: cutting it off could leave
     # "continue" typed without Enter.
@@ -568,16 +595,20 @@ wake_uninstall_systemd() {
       *) die "systemd couldn't stop $WAKE_UNIT.timer, so its files were kept; run systemctl --user stop $WAKE_UNIT.timer, then try again." ;;
     esac
   fi
-  for d in "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user" "$HOME/.config/systemd/user"; do
+  while IFS= read -r d; do
     rm -f "$d/$WAKE_UNIT.timer" "$d/$WAKE_UNIT.service" "$d/timers.target.wants/$WAKE_UNIT.timer" ||
       die "can't remove $WAKE_UNIT's files in $d"
-  done
+  done <<<"$dirs"
   if [ "$up" = true ]; then
     systemctl --user daemon-reload || die "systemd couldn't reload its units; see its message above."
   else
     say "couldn't reach systemd, so a timer that is already running stops at the next logout or reboot"
   fi
-  say "removed $found/$WAKE_UNIT.timer"
+  if [ -n "$found" ]; then
+    say "removed $found/$WAKE_UNIT.timer"
+  else
+    say "stopped $WAKE_UNIT.timer; its files were already gone"
+  fi
 }
 
 # ---- install and uninstall -------------------------------------------------------------------
@@ -592,7 +623,7 @@ cmd_wake_install() {
   hop="$HOPPER_HOME/bin/hopper"
   jqb="$(command -v jq)" || die "jq isn't on PATH; install it first."
   rexb="$(command -v rex)" || die "rex isn't on PATH; hopper wake needs it to read and resume panes."
-  path="$(wake_path "$hop" "$jqb" "$rexb")"
+  path="$(wake_path "$hop" "$jqb" "$rexb")" || exit
   log="$(wake_log)"
   if [ "$(uname -s)" != Darwin ]; then
     if wake_systemd; then

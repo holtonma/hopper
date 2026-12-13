@@ -593,7 +593,13 @@ has_unit() {
   return 1
 }
 case "$1" in
-  show) cat "$HOME/manager" ;;
+  show)
+    [ "$3" != UnitPath ] || exec cat "$HOME/manager"
+    for d in $(cat "$HOME/manager"); do
+      if [ -f "$d/$5" ]; then echo "$d/$5" && exit; fi
+    done
+    echo
+    ;;
   enable | disable) has_unit "$2" ;;
   restart) has_unit "$2" && : >"$HOME/active" ;;
   stop) [ -e "$HOME/active" ] && rm "$HOME/active" ;;
@@ -617,6 +623,8 @@ EOF
   assert_output "installed $UNITS/hopper-wake.timer: hopper wake run every 5 minutes (log: $XDG_STATE_HOME/hopper/wake.log)"
   assert_equal "$(cat "$HOME/systemctl.log")" "show-environment
 show -p UnitPath --value
+show -p FragmentPath --value hopper-wake.timer
+show -p FragmentPath --value hopper-wake.service
 daemon-reload
 enable hopper-wake.timer
 restart hopper-wake.timer"
@@ -673,7 +681,9 @@ restart hopper-wake.timer"
   assert_line 'OnCalendar=*:0/5'
   [ ! -e "$UNITS" ] && [ ! -e "$XDG_STATE_HOME" ] || false
   assert_equal "$(cat "$HOME/systemctl.log")" "show-environment
-show -p UnitPath --value"
+show -p UnitPath --value
+show -p FragmentPath --value hopper-wake.timer
+show -p FragmentPath --value hopper-wake.service"
 }
 
 @test "install on Linux without a systemd user session: a cron line, and nothing written" {
@@ -719,6 +729,62 @@ show -p UnitPath --value"
   [ ! -e "$HOME/cfg/systemd/user/hopper-wake.timer" ] && [ ! -e "$UNITS/hopper-wake.timer" ] || false
 }
 
+@test "uninstall and a new install on Linux find the units of a shell with another XDG_CONFIG_HOME" {
+  use_fake_systemd
+  local cfg="$HOME/cfg/systemd/user"
+  echo "/run/systemd/user $cfg /usr/lib/systemd/user" >"$HOME/manager" # as with it set for the session
+  XDG_CONFIG_HOME="$HOME/cfg" run "$HOPPER" wake install
+  assert_success
+  [ -f "$cfg/hopper-wake.timer" ] && [ -e "$HOME/active" ] || false
+  unset XDG_CONFIG_HOME
+  run "$HOPPER" wake install
+  assert_success
+  assert_line --partial "installed $cfg/hopper-wake.timer"
+  [ ! -e "$UNITS" ] || false
+  # With no systemd to ask, it doesn't claim that nothing is installed.
+  touch "$HOME/no-systemd"
+  run "$HOPPER" wake uninstall
+  assert_failure 3
+  assert_output --partial "if you installed it with another XDG_CONFIG_HOME, set that"
+  rm "$HOME/no-systemd"
+  run "$HOPPER" wake uninstall
+  assert_success
+  assert_output "removed $cfg/hopper-wake.timer"
+  [ ! -e "$HOME/active" ] || false
+  assert_equal "$(find "$cfg" -name 'hopper-wake*')" ""
+}
+
+@test "uninstall on Linux: stops a timer that runs with none of its files left" {
+  use_fake_systemd
+  "$HOPPER" wake install >/dev/null
+  rm "$UNITS"/hopper-wake.*
+  run "$HOPPER" wake uninstall
+  assert_success
+  assert_output "stopped hopper-wake.timer; its files were already gone"
+  [ ! -e "$HOME/active" ] || false
+}
+
+@test "install: relative folders in PATH are absolute in what it writes" {
+  use_fake_systemd
+  mkdir "$HOME/jqbin"
+  ln -s "$(command -v jq)" "$HOME/jqbin/jq"
+  local how want
+  want="PATH=$REPO_ROOT/bin:$HOME/jqbin:$HOME/bin:/usr/bin:/bin"
+  for how in systemd cron launchd; do
+    case "$how" in
+      cron) touch "$HOME/no-systemd" ;;
+      launchd) printf '%s\n' '#!/bin/sh' 'echo Darwin' >"$HOME/bin/uname" ;;
+    esac
+    PATH="jqbin:./bin:$PATH" CDPATH="$HOME" run "$HOPPER" wake install --dry-run
+    assert_success
+    case "$how" in
+      systemd) assert_line "Environment=\"$want\"" ;;
+      cron) assert_line --partial " $want " ;;
+      launchd) assert_line --partial "<string>${want#PATH=}</string>" ;;
+    esac
+  done
+}
+
 @test "install and uninstall on Linux work with no XDG variables and no TZ" {
   use_fake_systemd
   unset XDG_CONFIG_HOME XDG_STATE_HOME TZ
@@ -756,6 +822,8 @@ show -p UnitPath --value"
   assert_success
   assert_output "removed $UNITS/hopper-wake.timer"
   assert_equal "$(cat "$HOME/systemctl.log")" "show-environment
+show -p FragmentPath --value hopper-wake.timer
+show -p FragmentPath --value hopper-wake.service
 stop hopper-wake.timer
 disable hopper-wake.timer
 is-active hopper-wake.timer
@@ -856,4 +924,16 @@ daemon-reload"
   assert_success
   PATH="$HOME/bin:$(dirname "$(command -v jq)"):/usr/bin:/bin" run "$HOPPER" events --end
   assert_success
+}
+
+@test "run: a wake folder it can't write in is an error, not another pass" {
+  [ "$(id -u)" -ne 0 ] || skip "root can write anywhere"
+  register
+  screen block:lane-1 "$REAL"
+  local dir="$XDG_STATE_HOME/hopper/wake"
+  chmod 500 "$dir"
+  wake_at "$T1400"
+  chmod 700 "$dir"
+  assert_failure 1
+  assert_equal "$stderr" "hopper: can't write in $dir; check its permissions."
 }

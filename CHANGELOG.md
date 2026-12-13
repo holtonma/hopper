@@ -47,7 +47,7 @@
   cron line. It says when lingering is off, since the timer then stops at logout, and when your
   crontab still runs `hopper wake run`. `uninstall` removes the timer. Without a systemd user
   session you still get the cron line. Only one `wake run` goes at a time now, so two at once
-  can't both send `continue`.
+  can't both send `continue`. A relative folder in your `PATH` is written as an absolute one.
 - Release trains, from the first real runs (#29):
   - A train whose finished deploy never shows its commit fails after
     `deploy.verify.grace_minutes` (new, default 3), not the whole `deploy.timeout_minutes`.
