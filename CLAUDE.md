@@ -9,6 +9,8 @@ pushed commit is published.
 - `make deps`: fetch pinned bats into `.deps/` (once).
 - `make hooks`: turn on the pre-commit hook (lint + unit tests), once per clone.
 - `make check`: lint plus all tests. It must pass before every commit and PR.
+- `make test`: the bats tests, as many at a time as the machine has cores (16 at most).
+  `make JOBS=4 test` sets how many, and `JOBS=1` runs them one by one.
 
 ## Layout
 
@@ -54,6 +56,8 @@ pushed commit is published.
 - Every behavior change comes with a bats test; every bug fix with a regression test.
 - Tests use `use_temp_home` and `use_mock_gh` from `test/helpers.bash`; never the real
   `$HOME` or GitHub. Build project fixtures with `project_page` / `with_project`.
+- Tests run at the same time as others (`scripts/test`): keep files under `BATS_TEST_TMPDIR`,
+  get ports from `claim_port`, and don't expect anything to finish within a few seconds.
 - Writes are checked by the exact variables sent (see `writes` in `test/integration/edit.bats`).
 
 ## Workflow

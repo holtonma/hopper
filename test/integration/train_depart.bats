@@ -638,6 +638,7 @@ EOF
 
 @test "depart: when production can't be shown good again, it's revert-failed" {
   cars_ab
+  fake_clock # it waits out the whole timeout
   SETTINGS="$(jq -c '.deploy.rollback = ["true", "{sha}"] | .deploy.timeout_minutes = 1' <<<"$SETTINGS")"
   settings '.'
   assemble
@@ -681,9 +682,17 @@ EOF
 
 # Sets NA to "action|reason"; $output keeps the JSON. Not in a subshell, so $output is kept.
 next_action() {
+  ASKED="$(date +%s)"
   run --separate-stderr "$HOPPER" train next o/app --json
+  ANSWERED="$(date +%s)"
   assert_success
   NA="$(jq -r '"\(.action)|\(.reason)"' <<<"$output")"
+}
+# The decision's `until` is SECONDS after hopper read the clock, however slow the machine is.
+waits() { # SECONDS
+  local u
+  u="$(jq -r .until <<<"$output")"
+  [ "$u" -ge $((ASKED + $1)) ] && [ "$u" -le $((ANSWERED + $1)) ]
 }
 
 @test "next: assemble, review, depart, done, and waits" {
@@ -718,10 +727,7 @@ next_action() {
   answer HopperCars '{"data": {"repository": {"defaultBranchRef": {"name": "main"}, "pullRequests": {"nodes": []}}}}'
   next_action
   [[ "$NA" == "wait|nothing ready yet; lanes are working" ]] || false
-  local u now
-  u="$(jq -r .until <<<"$output")"
-  now="$(date +%s)"
-  [ "$u" -ge $((now + 1790)) ] && [ "$u" -le $((now + 1810)) ] || false
+  waits 1800 || false
   with_project '[{"id": "I1", "ref": "o/app#1", "status": "Done"}, {"id": "X", "ref": "o/web#1", "status": "Todo"}]'
   next_action
   [[ "$NA" == "done|"* ]] || false
@@ -1661,9 +1667,6 @@ EOF
   grep -q 'required checks failed (test failure), and it conflicts with the default branch' "$MOCK_GH_LOG"
 }
 
-# Sets IN to the seconds until the decision's `until`.
-wait_in() { IN=$(($(jq -r .until <<<"$output") - $(date +%s))); }
-
 @test "next: a car that only waits for CI is looked at again in 3 minutes (#29)" {
   local pend='.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[0] |= (.status = "IN_PROGRESS" | .conclusion = null)'
   car 301 1 car-a "$HEAD_car_a" a.txt
@@ -1671,8 +1674,7 @@ wait_in() { IN=$(($(jq -r .until <<<"$output") - $(date +%s))); }
   next_action
   assert_equal "$NA" 'wait|nothing ready yet; lanes are working; CI is still running for o/app#301'
   assert_equal "$(jq -c .pending_ci <<<"$output")" '["o/app#301"]'
-  wait_in
-  [ "$IN" -ge 170 ] && [ "$IN" -le 180 ] || false
+  waits 180 || false
   # GitHub still working out whether it merges is as short-lived.
   edit_car 301 '.mergeable = "UNKNOWN"'
   next_action
@@ -1681,8 +1683,7 @@ wait_in() { IN=$(($(jq -r .until <<<"$output") - $(date +%s))); }
   edit_car 301 '.mergeable = "MERGEABLE" | .commits.nodes[0].commit.statusCheckRollup = null'
   next_action
   assert_equal "$(jq -c .pending_ci <<<"$output")" null
-  wait_in
-  [ "$IN" -ge 1780 ] || false
+  waits 1800 || false
   car 304 4 car-d 1111111111111111111111111111111111111111 d.txt
   edit_car 304 "$pend | .headRefOid = \"2222222222222222222222222222222222222222\""
   next_action
@@ -1697,8 +1698,7 @@ wait_in() { IN=$(($(jq -r .until <<<"$output") - $(date +%s))); }
     '{id: "20000101-1", status: "shipped", merged_at: $t, merged_day: $d}' >"$STATE/o/app/runs/20000101-1/state.json"
   next_action
   [[ "$NA" == "wait|1 car(s) ready; waiting for 5 or the timer; CI is still running for o/app#302" ]] || false
-  wait_in
-  [ "$IN" -le 180 ] || false
+  waits 180 || false
 }
 
 # ---- #36: a Mac that sleeps, dead watchers, and finishing a failed train -----------------
