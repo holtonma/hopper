@@ -151,7 +151,11 @@ func (r reader) word(w *syntax.Word) word {
 	}
 	r.parts(&out, w.Parts, false)
 	if len(out.pieces) > 0 && !out.pieces[0].quoted && !out.pieces[0].unknown {
-		out.pieces[0].text = r.tilde(out.pieces[0].text)
+		if first := &out.pieces[0]; r.assigned["HOME"] && strings.HasPrefix(first.text, "~") {
+			first.unknown = true
+		} else {
+			first.text = r.tilde(first.text)
+		}
 	}
 	// Braces that weren't expanded: too many, or a sequence.
 	if len(w.Parts) > 0 && !out.output {

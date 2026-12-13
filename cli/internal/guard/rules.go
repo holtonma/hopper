@@ -182,7 +182,7 @@ func (c *checker) folder(steps []step, compound bool, dir string) string {
 	if len(steps) > 1 && !steps[0].negated && steps[1].before == "&&" && runs(steps[0], "cd") {
 		args := steps[0].calls[0].args
 		to := c.home
-		if len(args) > 1 {
+		if len(args) > 1 || len(args) == 1 && !args[0].known() {
 			return ""
 		}
 		if len(args) == 1 {

@@ -178,6 +178,10 @@ func (g *gitCall) options(c *checker, args []word) ([]word, string) {
 
 // enter follows -C.
 func (g *gitCall) enter(c *checker, w word) {
+	if !w.known() {
+		g.dir = ""
+		return
+	}
 	to := c.pathOf(w.text, g.dir)
 	if to == "" && g.dir != "" {
 		to = g.dir + "/" + w.text
@@ -223,6 +227,20 @@ func shortened(text, option string) bool {
 	return len(text) > 2 && strings.HasPrefix(option, text)
 }
 
+// unknownFlag says that it can't be told which flag a word is. A value after = may be unknown.
+func unknownFlag(w word) bool {
+	name, _, _ := strings.Cut(w.text, "=")
+	return !w.known() && !strings.HasPrefix(name, "-o") && strings.ContainsAny(name, "$`")
+}
+
+// pushOption is the remote that --repo names.
+func pushOption(w word) string {
+	if !w.known() {
+		return unknownRepo
+	}
+	return w.text
+}
+
 func readPush(args []word) pushArgs {
 	var p pushArgs
 	var positional []word
@@ -236,13 +254,15 @@ func readPush(args []word) pushArgs {
 			positional = append(positional, w)
 		case text == "--":
 			flags = false
+		case unknownFlag(w):
+			p.unsure = true
 		case shortened(text, "--all"), shortened(text, "--mirror"), shortened(text, "--branches"):
 			p.all = true
 		case strings.HasPrefix(text, "--repo="):
-			p.option = text[len("--repo="):]
+			p.option = pushOption(part(w, text[len("--repo="):]))
 		case slices.Contains(values, text):
 			if i++; text == "--repo" && i < len(args) {
-				p.option = args[i].text
+				p.option = pushOption(args[i])
 			}
 		case shortened(text, "--delete"), !strings.HasPrefix(text, "--") && !strings.HasPrefix(text, "-o") && strings.Contains(text, "d"):
 			p.delete = true

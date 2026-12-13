@@ -211,6 +211,7 @@ type request struct {
 	method word // empty when none is given
 	fields []word
 	file   bool // --input: the body comes from a file
+	unsure bool // options that can't be told
 }
 
 func readRequest(args []word) request {
@@ -218,9 +219,13 @@ func readRequest(args []word) request {
 	found := false
 	for i := 0; i < len(args); i++ {
 		w := args[i]
-		name, value, attached := strings.Cut(w.text, "=")
-		if !strings.HasPrefix(name, "--") && len(name) > 1 && strings.Contains("XfF", name[1:2]) && w.isFlag() {
-			value, attached = strings.TrimPrefix(w.text[2:], "="), len(w.text) > 2
+		text := w.text
+		if w.isFlag() && !strings.HasPrefix(text, "--") { // -iX PUT: -i takes no value
+			text = "-" + strings.TrimLeft(text[1:], "i")
+		}
+		name, value, attached := strings.Cut(text, "=")
+		if !strings.HasPrefix(name, "--") && len(name) > 1 && w.isFlag() {
+			value, attached = strings.TrimPrefix(text[2:], "="), len(text) > 2
 			name = name[:2]
 		}
 		take := func() word {
@@ -243,7 +248,15 @@ func readRequest(args []word) request {
 		case "-H", "--header", "-q", "--jq", "-t", "--template", "--hostname", "--cache", "-p", "--preview":
 			take()
 		default:
-			if !w.isFlag() && !found {
+			switch {
+			case w.isFlag():
+				r.unsure = r.unsure || unknownFlag(w)
+			case w.onlyUnknown() && w.splits(): // $ARGS may hold options too
+				r.unsure = true
+				if !found {
+					r.path = w
+				}
+			case !found || !strings.Contains(r.path.text, "/"): // after an unknown option, its value can come first
 				r.path, found = w, true
 			}
 		}
@@ -253,6 +266,9 @@ func readRequest(args []word) request {
 
 // reads says that the request changes nothing.
 func (r request) reads() bool {
+	if r.unsure {
+		return false
+	}
 	if r.method.text == "" {
 		return len(r.fields) == 0 && !r.file
 	}
@@ -298,6 +314,8 @@ func (c *checker) checkAPI(one call, args []word, text string, sc scope) string 
 		if !r.path.known() {
 			branch = "*"
 		}
+	case r.file && (strings.HasSuffix(lower, "/git/refs") || strings.Contains(lower, "/contents/")):
+		branch = "*" // the file says which; fields only go into the address then
 	case strings.HasSuffix(lower, "/git/refs"):
 		branch = "*"
 		if name, ok := strings.CutPrefix(field(r.fields, "ref"), "refs/heads/"); ok {
