@@ -1437,15 +1437,89 @@ merge_car() { # DIR HEAD MESSAGE LOG
   return 1
 }
 
-# 0 when HEAD conflicts with the default branch on its own (CONFLICT_PATHS says where), tried
-# away from BRANCH, which is checked out again afterwards.
-conflicts_alone() { # DIR DEFAULT HEAD BRANCH LOG
+# 0 when HEAD conflicts with BASE, the default branch's commit, on its own (CONFLICT_PATHS says
+# where), tried away from BRANCH, which is checked out again afterwards.
+conflicts_alone() { # DIR BASE HEAD BRANCH LOG
   local rc=1
-  train_git "$1" switch -q --discard-changes --detach "origin/$2" >>"$5" 2>&1 ||
-    die "couldn't check out origin/$2 in $1; see $5."
+  train_git "$1" switch -q --discard-changes --detach "$2" >>"$5" 2>&1 ||
+    die "couldn't check out $2 in $1; see $5."
   merge_car "$1" "$3" "Trial merge" "$5" || rc=0
   train_git "$1" switch -q --discard-changes "$4" >>"$5" 2>&1 || die "couldn't go back to $4 in $1; see $5."
   return "$rc"
+}
+
+# End an assembly without a train: nothing of it is kept, and the caller exits 3.
+no_train() { # owner/repo ID DIR BRANCH BASE NOTIFY REASON
+  local d
+  d="$(runs_dir "$1")"
+  rm -rf "${d:?}/${2:?}"
+  train_git "$3" switch -q --discard-changes --detach "$5" >/dev/null 2>&1 || true
+  train_git "$3" branch -q -D "$4" >/dev/null 2>&1 || true
+  events_append abandoned "$1" "" "no train: $7" "$2" "$6"
+  nothing "no train for $1: $7."
+}
+
+# Read the settings at COMMIT; fails only when they can't be read (see fetch_settings).
+read_settings_at() { # owner/repo COMMIT
+  fetch_settings "$1" "$2"
+  [ "$SETTINGS_FETCH" != failed ]
+}
+
+# 0 when the settings at COMMIT are still SETTINGS, the ones the gate read.
+same_settings_at() { # owner/repo COMMIT SETTINGS
+  retry read_settings_at "$1" "$2" || die "can't read $SETTINGS_PATH from $1 at ${2:0:7}. Check your network and gh auth status, then assemble again."
+  [ "$SETTINGS_FETCH" = ok ] && [ "$(jq -S . <<<"$SETTINGS_TEXT" 2>/dev/null)" = "$(jq -S . <<<"$3")" ]
+}
+
+# 0 when CAR is in the default branch already: BASE contains its head, or GitHub says it's merged
+# (a squash or a rebase merge).
+car_merged() { # owner/repo DIR BASE CAR-JSON
+  local ps
+  ! git -C "$2" merge-base --is-ancestor "$(jq -r .head <<<"$4")" "$3" 2>/dev/null || return 0
+  ps="$(gh_pull_state "$1" "$(jq -r .number <<<"$4")" 2>/dev/null)" || return 1
+  [ "$(jq -r '.state // empty' <<<"$ps" 2>/dev/null)" = MERGED ]
+}
+
+# The commit of the default branch whose own tests failed, and the cars that were ready then. While
+# both stay the same, train next doesn't assemble again: it would only fail again.
+broken_base_file() { printf '%s/broken-base' "$(repo_dir "$1")"; } # owner/repo
+
+# From GATE_CARS: the ready cars and their heads.
+ready_set() { jq -cS '[.[] | select(.ready) | {pr, head}] | sort_by(.pr)' <<<"$GATE_CARS"; }
+
+# The broken commit, when nothing has changed since; else fails. A branch that can't be read
+# counts as unchanged.
+still_broken() { # owner/repo DEFAULT
+  local f sha head
+  f="$(broken_base_file "$1")"
+  [ -f "$f" ] || return 1
+  sha="$(jq -r --argjson now "$(ready_set)" 'select(.ready == $now) | .sha | strings' "$f" 2>/dev/null)" &&
+    [ -n "$sha" ] || return 1
+  head="$(gh_branch_head "$1" "$2" 2>/dev/null)" || head=""
+  [ -z "$head" ] || [ "$head" = "$sha" ] || return 1
+  printf '%s' "$sha"
+}
+
+# 0 when open train ID was built on a commit that is no longer the default branch's head. GitHub is
+# read before the state: depart sets phase merge before it merges, so a head that the train's own
+# merge moved never counts. A head that can't be read counts as not moved; depart_merge looks again.
+train_outdated() { # owner/repo ID
+  local head
+  head="$(gh_branch_head "$1" "$(state_read "$1" "$2" | jq -r .default_branch)" 2>/dev/null)" && [ -n "$head" ] || return 1
+  state_read "$1" "$2" | jq -e --arg h "$head" \
+    '.status == "open" and .merge == null and .phase != "merge" and .base != $h' >/dev/null 2>&1
+}
+
+# 0 when a depart that still runs is working on train ID.
+depart_busy() { # owner/repo ID
+  train_busy_json "$1" | jq -e --arg id "$2" 'any(.[]; .doing == "depart" and .train == $id)' >/dev/null
+}
+
+# Assemble may replace open train ID only when it is out of date and nobody works on it.
+need_replaceable() { # owner/repo ID
+  ! depart_busy "$1" "$2" || die "hopper train depart is still working on train $2 of $1; wait until it ends."
+  train_outdated "$1" "$2" ||
+    die "train $2 of $1 is still open; depart or abandon it first (hopper train abandon $1 $2)."
 }
 
 cmd_train_assemble() {
@@ -1470,16 +1544,23 @@ cmd_train_assemble() {
   repo="$REPO_ARG"
   local open
   open="$(open_train "$repo")"
-  [ -z "$open" ] || die "train $open of $repo is still open; depart or abandon it first (hopper train abandon $repo $open)."
+  [ -z "$open" ] || need_replaceable "$repo" "$open"
 
   train_gate "$repo"
   [ "$(jq -r .ok <<<"$GATE_JSON")" = true ] ||
     die "$repo can't depart: $(jq -r '.problems | join("; ")' <<<"$GATE_JSON")"
   [ -n "$GATE_CO" ] || die "no local checkout of $repo; clone it first."
-  local s="$GATE_SETTINGS" def="$GATE_DEF" co="$GATE_CO" notify per cars why
-  use_train_env "$s"
+  local s="$GATE_SETTINGS" def="$GATE_DEF" co="$GATE_CO" notify per cars why ready
   why="$(release_folder_problem "$repo" "$co")" # before anything is written
   [ -z "$why" ] || die "$why"
+  if [ -n "$open" ]; then
+    # Before looking for ready cars: left open, it would make train next say assemble forever.
+    need_replaceable "$repo" "$open" # again: the gate took a while
+    abandon_train "$repo" "$open" "the default branch moved since assembly"
+    printf 'hopper: train %s was out of date (%s moved since it was assembled); abandoned it.\n' "$open" "$def" >&2
+  fi
+  use_train_env "$s" # after abandon_train, which uses the old train's
+  ready="$(ready_set)"
   notify="$(jq -r '.notify.push != false' <<<"$s")"
   per="$(jq -r .trains.cars_per_train <<<"$s")"
   local back
@@ -1529,54 +1610,64 @@ cmd_train_assemble() {
   done < <(jq -c '.[]' <<<"$cars")
   cars="$kept"
 
+  # BASE is the commit the train is built on and tested with, whatever a later fetch brings.
+  local base changed="$SETTINGS_PATH changed on $def meanwhile; run hopper train assemble $repo again"
+  base="$(git -C "$wt" rev-parse "origin/$def")" || die "can't read origin/$def in $wt."
+  same_settings_at "$repo" "$base" "$s" || no_train "$repo" "$id" "$wt" "$branch" "$base" "$notify" "$changed"
+
   # Build: merge cars until there are LIMIT, then run the tests.
   # - A car that conflicts with the default branch is bumped. One that conflicts only with a
   #   car already in this train is left out: merging the default branch in couldn't help yet.
   # - When the tests fail, the last car merged is bumped, and the rest must pass on their own
   #   (a lower LIMIT) before the train is filled again. Adding a new car straight away would
-  #   blame it for an older car's fault.
-  local merged bumped="[]" left_out with reason tail limit="$per" passed="" set n_merged
+  #   blame it for an older car's fault. But first BASE must pass without any car (BASE_OK).
+  # - When the default branch moved during the tests, its new commits are merged in (BUILD is
+  #   false for that round), or the train is built again on them, and the tests run again.
+  local merged="[]" bumped="[]" left_out="[]" with reason tail limit="$per" passed="" set n_merged
+  local build=true base_ok=false caught_up=false tries=0 gone="" old pr_gone
   while :; do
-    train_git "$wt" switch -q --discard-changes -C "$branch" "origin/$def" >>"$log" 2>&1 ||
-      die "couldn't start $branch from origin/$def in $wt."
-    merged="[]"
-    left_out="[]"
-    while IFS= read -r car; do
-      [ -n "$car" ] || continue
-      [ "$(jq length <<<"$merged")" -lt "$limit" ] || break
-      head="$(jq -r .head <<<"$car")"
-      if merge_car "$wt" "$head" "Train $id: $(jq -r '"\(.pr) \(.title)"' <<<"$car")" "$log"; then
-        merged="$(jq -c --argjson c "$car" '. + [$c]' <<<"$merged")"
-        continue
-      fi
-      if [ "$merged" != "[]" ]; then
-        with="$(jq -r --arg p "$CONFLICT_PATHS" '
-          ($p | split(", ")) as $ps
-          | [.[] | select(any(.files[]?; .path as $f | $ps | index($f))) | .pr] | join(", ")' <<<"$merged")"
-        reason="conflicts with ${with:-the cars before it}${CONFLICT_PATHS:+ in $CONFLICT_PATHS}; it waits for a later train"
-        if ! conflicts_alone "$wt" "$def" "$head" "$branch" "$log"; then
-          printf 'left out %s: %s\n' "$(jq -r .pr <<<"$car")" "$reason" >>"$log"
-          left_out="$(jq -c --argjson c "$car" --arg r "$reason" '. + [$c + {reason: $r}]' <<<"$left_out")"
+    if [ "$build" = true ]; then
+      train_git "$wt" switch -q --discard-changes -C "$branch" "$base" >>"$log" 2>&1 ||
+        die "couldn't start $branch from $def at ${base:0:7} in $wt."
+      caught_up=false
+      merged="[]"
+      left_out="[]"
+      while IFS= read -r car; do
+        [ -n "$car" ] || continue
+        [ "$(jq length <<<"$merged")" -lt "$limit" ] || break
+        head="$(jq -r .head <<<"$car")"
+        if merge_car "$wt" "$head" "Train $id: $(jq -r '"\(.pr) \(.title)"' <<<"$car")" "$log"; then
+          merged="$(jq -c --argjson c "$car" '. + [$c]' <<<"$merged")"
           continue
         fi
+        if [ "$merged" != "[]" ]; then
+          with="$(jq -r --arg p "$CONFLICT_PATHS" '
+            ($p | split(", ")) as $ps
+            | [.[] | select(any(.files[]?; .path as $f | $ps | index($f))) | .pr] | join(", ")' <<<"$merged")"
+          reason="conflicts with ${with:-the cars before it}${CONFLICT_PATHS:+ in $CONFLICT_PATHS}; it waits for a later train"
+          if ! conflicts_alone "$wt" "$base" "$head" "$branch" "$log"; then
+            printf 'left out %s: %s\n' "$(jq -r .pr <<<"$car")" "$reason" >>"$log"
+            left_out="$(jq -c --argjson c "$car" --arg r "$reason" '. + [$c + {reason: $r}]' <<<"$left_out")"
+            continue
+          fi
+        fi
+        reason="$(jq -r .pr <<<"$car") conflicts with the default branch${CONFLICT_PATHS:+ in $CONFLICT_PATHS}. Bring the branch up to date with the default branch (merge it in; never rebase or force-push), resolve the conflict, run the diff audit again at the new head, and mark it In review again."
+        bump_car "$repo" "$id" "$car" "$reason" "$notify"
+        bumped="$(jq -c --argjson c "$car" --arg r "$reason" '. + [$c + {reason: $r}]' <<<"$bumped")"
+        cars="$(jq -c --arg pr "$(jq -r .pr <<<"$car")" 'map(select(.pr != $pr))' <<<"$cars")"
+      done < <(jq -c '.[]' <<<"$cars")
+      if [ "$(jq length <<<"$merged")" -eq 0 ]; then
+        reason="every car was bumped"
+        [ -z "$gone" ] || reason="no car is left; merged into $def by hand meanwhile: $gone"
+        no_train "$repo" "$id" "$wt" "$branch" "$base" "$notify" "$reason"
       fi
-      reason="$(jq -r .pr <<<"$car") conflicts with the default branch${CONFLICT_PATHS:+ in $CONFLICT_PATHS}. Bring the branch up to date with the default branch (merge it in; never rebase or force-push), resolve the conflict, run the diff audit again at the new head, and mark it In review again."
-      bump_car "$repo" "$id" "$car" "$reason" "$notify"
-      bumped="$(jq -c --argjson c "$car" --arg r "$reason" '. + [$c + {reason: $r}]' <<<"$bumped")"
-      cars="$(jq -c --arg pr "$(jq -r .pr <<<"$car")" 'map(select(.pr != $pr))' <<<"$cars")"
-    done < <(jq -c '.[]' <<<"$cars")
-    if [ "$(jq length <<<"$merged")" -eq 0 ]; then
-      rm -rf "$d"
-      train_git "$wt" checkout -q --detach "origin/$def" >/dev/null 2>&1 || true
-      train_git "$wt" branch -q -D "$branch" >/dev/null 2>&1 || true
-      events_append abandoned "$repo" "" "no train: every car was bumped" "$id" "$notify"
-      nothing "no train for $repo: every car was bumped."
     fi
+    build=true
     n_merged="$(jq length <<<"$merged")"
     set="$(jq -r 'map(.pr) | join(", ")' <<<"$merged")"
     local tlog="$d/tests.log" ok=true
     if [ "$set" != "$passed" ]; then # the same cars again need no second run
-      printf -- '--- tests with %s\n' "$set" >>"$log"
+      printf -- '--- tests with %s on %s\n' "$set" "${base:0:7}" >>"$log"
       : >"$tlog"
       train_busy "$repo" "$id" assemble "train $id: testing $set" "$(jq -c 'map(.number)' <<<"$merged")"
       run_commands "$wt" "$tlog" "$(jq -c .tests <<<"$s")" || ok=false
@@ -1585,14 +1676,70 @@ cmd_train_assemble() {
     fi
     if [ "$ok" = true ]; then
       passed="$set"
+      base_ok=true
+      rm -f "$(broken_base_file "$repo")"
       # Room left, and cars not tried yet? Fill the train.
-      [ "$limit" -lt "$per" ] &&
-        [ "$(jq length <<<"$cars")" -gt $((n_merged + $(jq length <<<"$left_out"))) ] || break
-      limit="$per"
+      if [ "$limit" -lt "$per" ] &&
+        [ "$(jq length <<<"$cars")" -gt $((n_merged + $(jq length <<<"$left_out"))) ]; then
+        limit="$per"
+        continue
+      fi
+      # Full. Did the default branch move while the tests ran?
+      retry git_origin "$wt" fetch -q origin "$def" >>"$log" 2>&1 ||
+        die "couldn't fetch $repo's $def after the tests; check your network and access, then assemble again."
+      old="$base"
+      base="$(git -C "$wt" rev-parse "origin/$def")" || die "can't read origin/$def in $wt."
+      [ "$base" != "$old" ] || break
+      passed="" # whatever passed, passed on the old base
+      base_ok=false
+      tries=$((tries + 1))
+      [ "$tries" -le 2 ] || no_train "$repo" "$id" "$wt" "$branch" "$base" "$notify" \
+        "$def kept moving while the train was tested; run hopper train assemble $repo again"
+      printf 'hopper: %s moved to %s while the train was tested; testing again with it.\n' "$def" "${base:0:7}" | tee -a "$log" >&2
+      same_settings_at "$repo" "$base" "$s" || no_train "$repo" "$id" "$wt" "$branch" "$base" "$notify" "$changed"
+      # Cars that someone merged by hand have arrived already.
+      pr_gone=""
+      while IFS= read -r car; do
+        car_merged "$repo" "$wt" "$base" "$car" || continue
+        pr_gone="$(jq -r .pr <<<"$car")"
+        gone="${gone:+$gone, }$pr_gone"
+        printf 'hopper: %s is merged into %s already; the train goes without it.\n' "$pr_gone" "$def" | tee -a "$log" >&2
+        cars="$(jq -c --arg pr "$pr_gone" 'map(select(.pr != $pr))' <<<"$cars")"
+      done < <(jq -c '.[]' <<<"$cars")
+      [ -z "$pr_gone" ] || continue
+      # Merge the new commits in. When that conflicts, or the branch was force-pushed, build again
+      # on them, which finds the car that conflicts. What the tests changed must not get in the way.
+      if git -C "$wt" merge-base --is-ancestor "$old" "$base" 2>/dev/null &&
+        train_git "$wt" reset -q --hard >>"$log" 2>&1 &&
+        merge_car "$wt" "$base" "Train $id: $def at ${base:0:7}" "$log"; then
+        build=false
+        caught_up=true
+      fi
       continue
     fi
-    car="$(jq -c '.[-1]' <<<"$merged")"
     tail="$(tail -n 40 "$tlog")"
+    if [ "$base_ok" != true ]; then
+      # Nothing has passed on this base yet: is it the cars, or the default branch itself?
+      printf -- '--- tests with no car on %s\n' "${base:0:7}" >>"$log"
+      : >"$tlog"
+      train_git "$wt" switch -q --discard-changes --detach "$base" >>"$log" 2>&1 ||
+        die "couldn't check out $def at ${base:0:7} in $wt; see $log."
+      train_busy "$repo" "$id" assemble "train $id: testing $def without cars"
+      run_commands "$wt" "$tlog" "$(jq -c .tests <<<"$s")" || ok=broken
+      train_busy "$repo" "$id" assemble "train $id: assembling"
+      cat "$tlog" >>"$log"
+      if [ "$ok" = broken ]; then
+        jq -cn --arg sha "$base" --argjson ready "$ready" '{sha: $sha, ready: $ready}' |
+          publish "$(broken_base_file "$repo")" || die "can't write $(broken_base_file "$repo")."
+        printf "hopper: the tests' last lines on %s without any car:\n" "$def" >&2
+        tail -n 20 "$tlog" | sed 's/^/  /' >&2
+        no_train "$repo" "$id" "$wt" "$branch" "$base" "$notify" \
+          "the tests fail on $def at ${base:0:7} without any car, so no car was bumped for it; fix $def, or run hopper train assemble $repo again if that was a fluke"
+      fi
+      base_ok=true
+      rm -f "$(broken_base_file "$repo")"
+    fi
+    car="$(jq -c '.[-1]' <<<"$merged")"
     reason="The train's tests failed with $(jq -r .pr <<<"$car") added to $(jq -r '.[:-1] | if length == 0 then "the default branch" else map(.pr) | join(", ") end' <<<"$merged"). Bring the branch up to date with the default branch (merge it in), fix it, audit again, and mark it In review again. The tests' last lines:
 \`\`\`
 $tail
@@ -1606,9 +1753,8 @@ $tail
   [ "$left_out" = "[]" ] || jq -r '.[] | "left out: \(.pr) \(.reason)"' <<<"$left_out" >&2
 
   # Push the release branch and open its PR.
-  local rhead base manifest url pr plan="" review_id=""
+  local rhead manifest url pr plan="" review_id=""
   rhead="$(git -C "$wt" rev-parse HEAD)"
-  base="$(git -C "$wt" rev-parse "origin/$def")"
   manifest="$(train_manifest "$repo" "$id" "$def" "$base" "$merged" "$bumped" "$left_out")"
   git_origin "$wt" push -q -u origin "$branch" >>"$log" 2>&1 ||
     die "couldn't push $branch to $repo; see $log."
@@ -1621,7 +1767,7 @@ $tail
     review_id="$(train_review_id "$repo" "$id")"
     plan="${REX_PAIR_PLANS:-$HOME/.claude/plans}/train-$(slug_part "${repo%%/*}")-$(slug_part "${repo##*/}")-$id.md"
     mkdir -p "$(dirname "$plan")" || die "can't create $(dirname "$plan")"
-    train_plan "$repo" "$id" "$def" "$base" "$merged" "$manifest" | publish "$plan" || die "couldn't write the train's plan $plan."
+    train_plan "$repo" "$id" "$def" "$base" "$merged" "$caught_up" | publish "$plan" || die "couldn't write the train's plan $plan."
   fi
 
   jq -n --arg id "$id" --arg repo "$repo" --arg def "$def" --arg base "$base" --arg head "$rhead" \
@@ -1662,14 +1808,15 @@ train_manifest() { # owner/repo ID DEFAULT BASE CARS BUMPED LEFT-OUT
 
 # The train's plan for rex-pair: the cars, the files each touches, the overlaps, and each
 # car's own reviewed plan.
-train_plan() { # owner/repo ID DEFAULT BASE CARS MANIFEST
+train_plan() { # owner/repo ID DEFAULT BASE CARS CAUGHT-UP
   local car rid f
-  jq -rn --arg repo "$1" --arg id "$2" --arg def "$3" --arg base "$4" --argjson cars "$5" '
+  jq -rn --arg repo "$1" --arg id "$2" --arg def "$3" --arg base "$4" --argjson cars "$5" --argjson up "$6" '
     "# Release train \($id) for \($repo)",
     "",
     "## What to review",
     "",
     "This train merges the cars below onto \($def) at \($base) in one merge each, in this order.",
+    (if $up then "\($def) moved while the train was tested, so the release branch also merges \($def) itself, after the cars." else empty end),
     "Each car already passed its own plan review and diff audit. Review them **together**: do",
     "any two conflict in behavior, data, migrations, configuration or shared code, even where",
     "git merged them cleanly? Name the car(s) behind each finding by PR (like \($cars[0].pr)).",
@@ -2651,6 +2798,19 @@ train_next_json() { # owner/repo
     fi
   }
   if [ -n "$id" ]; then
+    if depart_busy "$repo" "$id"; then
+      decision wait "train $id waits: a depart is still working on it" "$((now_s + 300))" "$id" "$(state_read "$repo" "$id")"
+      return
+    fi
+    # Built on an old commit, it could never merge: no review or CI for it.
+    if train_outdated "$repo" "$id"; then
+      if [ "$wopen" = true ] && [ "$today" -lt "$budget" ]; then
+        decision assemble "train $id is out of date: $GATE_DEF moved since it was assembled; assemble builds a new one" "" "$id" ""
+      else
+        decision wait "train $id is out of date ($GATE_DEF moved), and a new one waits: $(window_or_budget)" "$(later)" "$id" ""
+      fi
+      return
+    fi
     st="$(state_read "$repo" "$id")"
     # The last push check: a refusal holds for the session it ran in, or for all after three in
     # a row; an origin that couldn't be reached is tried again after 10 minutes.
@@ -2703,7 +2863,13 @@ train_next_json() { # owner/repo
     fi
     decision wait "$why" "$until" "" "" | jq --argjson p "$pending" 'if $p == [] then . else . + {pending_ci: $p} end'
   }
-  if [ "$ready" -ge "$per" ]; then
+  local broken
+  # Cars to send back or to park go first, whatever the branch does: one of them may hold its fix.
+  if [ "$ready" -ge 1 ] && [ "$back" -eq 0 ] &&
+    { [ "$excluded" -eq 0 ] || park_failed_lately "$repo"; } &&
+    broken="$(still_broken "$repo" "$GATE_DEF")"; then
+    wait_for "the tests fail on $GATE_DEF at ${broken:0:7} without any car; waiting for it to move or for another ready car" "$((now_s + 1800))"
+  elif [ "$ready" -ge "$per" ]; then
     decision assemble "$ready cars ready" "" "" ""
   elif [ "$back" -gt 0 ]; then
     decision assemble "$back car(s) failed CI or conflict with the default branch; assemble sends them back to their lanes" "" "" ""
