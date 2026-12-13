@@ -465,6 +465,18 @@ prune_ignored_files() { # PATH MARK TESTS
       -o ! -type d ! -name .DS_Store ${mark:+-newer "$mark"} $tests -print0' sh "$2" "$3" <"$PRUNE_TMP/entries")
 }
 
+# Keeps the worktree if anything in it changed since look was written, besides what can be put back.
+# The change time can't be set back, as the modification time can, and a rename changes it too, or
+# that of the folder around.
+prune_still() { # PATH
+  if ! (cd "$1" && find . -type d \( -name node_modules -o -name .venv -o -name __pycache__ -o -path "*/vendor/bundle" \) -prune \
+    -o -cnewer "$PRUNE_TMP/look" -print0) >"$PRUNE_TMP/changed" 2>/dev/null; then
+    keep "can't look into all its folders"
+  elif [ -s "$PRUNE_TMP/changed" ]; then
+    keep "it changed during the last look at it"
+  fi
+}
+
 # A fingerprint of those files: their paths, their contents and where links point. Lists go into it
 # as hashes, so no name can pass for something else. Fails when anything can't be read.
 prune_sum() { # PATH
@@ -508,18 +520,13 @@ prune_one() { # I
     prune_approved "$p" "$head" "$b" "$ignored_sum" false
     if [ "${#REASONS[@]}" -eq 0 ]; then # once more: time has passed
       sum="$ignored_sum"
+      : >"$PRUNE_TMP/look" || keep "can't write in $PRUNE_TMP"
       prune_ignored "$p"
       [ "${#REASONS[@]}" -gt 0 ] || [ "$ignored_sum" = "$sum" ] || keep "its ignored files just changed"
       prune_line "$repo" "$p" "$b" "$head" "$(prune_extra)" >/dev/null || keep "can't describe it"
-      # Reading all files can take long, so what notices a change during that comes last.
       prune_in_use
       prune_local "$1"
-      if [ "${#REASONS[@]}" -eq 0 ]; then
-        cp "$PRUNE_TMP/entries" "$PRUNE_TMP/entries.read" || : >"$PRUNE_TMP/entries.read"
-        prune_entries "$p"
-        [ "${#REASONS[@]}" -gt 0 ] || cmp -s "$PRUNE_TMP/entries" "$PRUNE_TMP/entries.read" ||
-          keep "its ignored files just changed"
-      fi
+      [ "${#REASONS[@]}" -gt 0 ] || prune_still "$p" # last: all of this can take long
     fi
     if [ "${#REASONS[@]}" -eq 0 ]; then
       if err="$(git -C "$main" worktree remove "$p" 2>&1)"; then

@@ -238,21 +238,56 @@ age_entry() { touch -t 202001010000 "$APP/.git/worktrees/$1/index"; } # ID
   kept deep "an ignored file changed within --older-than: tmp/new"
 }
 
-@test "an ignored file written between the first look and the removal keeps it" {
-  wt race
-  # The second lsof is the one just before the removal.
-  cat >>"$HOME/bin/lsof.late" <<'SH'
+# Runs the script on stdin at the second lsof, which is in the last look before a removal.
+at_last_look() {
+  { printf '#!/bin/bash\n' && cat; } >"$HOME/bin/late"
+  mv "$HOME/bin/lsof" "$HOME/bin/lsof.first"
+  cat >"$HOME/bin/lsof" <<'SH'
 #!/bin/bash
-[ ! -f "$HOME/looked" ] || printf 'k\n' >"$HOME/git/app-race/.env"
+[ ! -f "$HOME/looked" ] || "$HOME/bin/late"
 : >"$HOME/looked"
 exec "$HOME/bin/lsof.first" "$@"
 SH
-  mv "$HOME/bin/lsof" "$HOME/bin/lsof.first"
-  mv "$HOME/bin/lsof.late" "$HOME/bin/lsof" && chmod +x "$HOME/bin/lsof"
+  chmod +x "$HOME/bin/lsof" "$HOME/bin/late"
+}
+
+@test "an ignored file written during the last look keeps it" {
+  wt race
+  at_last_look <<'SH'
+printf 'k\n' >"$HOME/git/app-race/.env"
+SH
   prune --yes
   assert_failure 3
-  assert_output --partial "an ignored file changed within --older-than: .env"
+  assert_output --partial "it changed during the last look at it"
   [ -f "$APP-race/.env" ]
+}
+
+@test "--from: old files that arrive in an approved folder during the last look keep it" {
+  local n list="$HOME/list.json"
+  for n in add swap dir; do
+    wt "$n" && mkdir -p "$APP-$n/tmp/sub" "$HOME/new-$n/sub"
+    printf 'one\n' | tee "$APP-$n/tmp/x" >"$APP-$n/tmp/sub/y"
+    printf 'two\n' | tee "$HOME/new-$n/x" >"$HOME/new-$n/sub/y"
+    old "$APP-$n" && old "$HOME/new-$n"
+  done
+  prune --json
+  printf '%s\n' "$output" >"$list"
+  assert_equal "$(jq -c 'map(select(.removable)) | length' "$list")" 3
+  # Each worktree's last look does this again, so all are changed by their own.
+  at_last_look <<'SH'
+cd "$HOME" || exit
+n="$(cat looks 2>/dev/null | wc -l)"
+printf 'x\n' >>looks
+case $((n)) in
+  0) mv new-add/x git/app-add/tmp/new ;;
+  1) cat new-dir/x >git/app-dir/tmp/x && touch -t 202001010000 git/app-dir/tmp/x ;;
+  2) mv git/app-swap/tmp/sub gone && mv new-swap/sub git/app-swap/tmp/sub ;;
+esac
+SH
+  prune --yes --from "$list"
+  assert_failure 3
+  assert_equal "$(grep -c "it changed during the last look at it" <<<"$output")" 3
+  assert_equal "$(cat "$APP-add/tmp/new" "$APP-dir/tmp/x" "$APP-swap/tmp/sub/y")" $'two\ntwo\ntwo'
 }
 
 @test "an ignored file rewritten while the last fingerprint is made keeps it" {
@@ -269,7 +304,7 @@ SH
   chmod +x "$HOME/bin/git"
   prune --yes
   assert_failure 3
-  assert_output --partial "an ignored file changed within --older-than: .env"
+  assert_output --partial "it changed during the last look at it"
   assert_equal "$(cat "$APP-race/.env")" new
 }
 
@@ -303,7 +338,7 @@ SH
   wt used
   local tools="$HOME/tools" t p
   mkdir "$tools"
-  for t in bash jq date touch mktemp rm cat sed grep find xargs du sort cksum tr head tail ls sh dirname basename readlink paste wc cp cmp mkdir mv id uname env; do
+  for t in bash jq date touch mktemp rm cat sed grep find xargs du sort cksum tr head tail ls sh dirname basename readlink paste wc mkdir mv id uname env; do
     p="$(command -v "$t")" && ln -s "$p" "$tools/$t"
   done
   ln -s "$HOME/bin/git" "$tools/git"
