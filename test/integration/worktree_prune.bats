@@ -255,6 +255,34 @@ SH
   [ -f "$APP-race/.env" ]
 }
 
+@test "an ignored file rewritten while the last fingerprint is made keeps it" {
+  wt race && printf 'k\n' >"$APP-race/.env" && old "$APP-race"
+  mv "$HOME/bin/git" "$HOME/bin/git.first"
+  # The second time contents are read is the one just before the removal.
+  cat >"$HOME/bin/git" <<'SH'
+#!/bin/bash
+"$HOME/bin/git.first" "$@" || exit
+case " $* " in *' --no-filters '*) ;; *) exit 0 ;; esac
+[ ! -f "$HOME/read" ] || printf 'new\n' >"$HOME/git/app-race/.env"
+: >"$HOME/read"
+SH
+  chmod +x "$HOME/bin/git"
+  prune --yes
+  assert_failure 3
+  assert_output --partial "an ignored file changed within --older-than: .env"
+  assert_equal "$(cat "$APP-race/.env")" new
+}
+
+@test "ignored files that are hard links to each other are all listed" {
+  wt hard && mkdir "$APP-hard/tmp"
+  printf 'k\n' >"$APP-hard/.env"
+  ln "$APP-hard/.env" "$APP-hard/node_modules"
+  printf 'node_modules\n' >"$HOME/excludes" # a file with that name isn't left out
+  git config core.excludesFile "$HOME/excludes"
+  printf 'n\n' >"$APP-hard/tmp/x" && old "$APP-hard"
+  assert_equal "$(item "$APP-hard" '[.removable, (.ignored | map(.path) | sort)]')" '[true,[".env","node_modules","tmp/"]]'
+}
+
 @test "kept: a process or a registered pane is in it, or nobody can tell" {
   wt used
   mkdir -p "$APP-used/tmp" && printf '%s\n' "$APP-used/tmp" >"$HOME/cwds"
@@ -275,7 +303,7 @@ SH
   wt used
   local tools="$HOME/tools" t p
   mkdir "$tools"
-  for t in bash jq date touch mktemp rm cat sed grep find xargs du sort cksum tr head tail ls sh dirname basename readlink paste wc mkdir mv id uname env; do
+  for t in bash jq date touch mktemp rm cat sed grep find xargs du sort cksum tr head tail ls sh dirname basename readlink paste wc cp cmp mkdir mv id uname env; do
     p="$(command -v "$t")" && ln -s "$p" "$tools/$t"
   done
   ln -s "$HOME/bin/git" "$tools/git"
@@ -554,6 +582,19 @@ SH
   assert_output --partial "$APP-link  (link)  changed since the list you approved"
   assert_output --partial "$APP-line  (line)  an ignored file has a line break in its name"
   assert_equal "$(cat "$APP-bytes/.env")" "key=2"
+}
+
+@test "--from: a list of another version approves nothing, also without ignored files" {
+  local list="$HOME/list.json"
+  wt one
+  wt gone && rm -rf "$APP-gone" && age_entry app-gone
+  "$HOPPER" worktree prune --json | jq 'map(del(.format))' >"$list"
+  prune --yes --from "$list"
+  assert_failure 3
+  assert_output --partial "$APP-one  (one)  the list you approved is from another version of hopper"
+  assert_output --partial "$APP-gone  (gone)  the list you approved is from another version of hopper"
+  [ -d "$APP-one" ]
+  [ -e "$APP/.git/worktrees/app-gone" ]
 }
 
 @test "scope: this clone's repo, a named one, --all; never everything by default" {

@@ -5,6 +5,7 @@
 # --force, and never git branch -D.
 
 PRUNE_LABEL="com.github.holtonma.hopper.prune"
+PRUNE_FORMAT=2    # of the --json list; --from takes no other, as what a fingerprint covers may differ
 PRUNE_GONE_DAYS=7 # how long an entry whose folder is gone waits: the folder may only have moved
 
 prune_log() { printf '%s/hopper/prune.log' "${XDG_STATE_HOME:-$HOME/.local/state}"; }
@@ -391,12 +392,12 @@ prune_merged() { # I
 }
 
 # The ignored files that git worktree remove would delete with the folder, without what a package
-# manager or Python puts back. Writes ignored.json (a list of {path, size}; it can be long), sets
-# ignored_sum, and keeps the worktree when one changed lately or they can't all be read.
-prune_ignored() { # PATH
-  local f entries=() out
-  printf '[]' >"$PRUNE_TMP/ignored.json"
-  ignored_sum=""
+# manager or Python puts back, into $PRUNE_TMP/entries (and as git shows them, folders with a / at
+# the end, into shown). Keeps the worktree when one changed lately or they can't be told.
+prune_entries() { # PATH
+  local f entries=()
+  : >"$PRUNE_TMP/entries"
+  : >"$PRUNE_TMP/shown"
   if ! pgit "$1" ls-files -o -i --exclude-standard --directory -z >"$PRUNE_TMP/ignored" 2>/dev/null; then
     keep "can't list its ignored files"
     return 0
@@ -413,19 +414,36 @@ prune_ignored() { # PATH
     esac
   done <"$PRUNE_TMP/ignored"
   [ "${#entries[@]}" -gt 0 ] || return 0
+  printf '%s\0' "${entries[@]}" >"$PRUNE_TMP/shown"
   # Without the last /: BSD find would print ./vendor//bundle.
   printf '%s\0' "${entries[@]%/}" >"$PRUNE_TMP/entries"
   if ! prune_ignored_files "$1" "$PRUNE_TMP/idle" "" >"$PRUNE_TMP/fresh" 2>/dev/null; then
     keep "can't look into all its ignored folders"
-    return 0
-  fi
-  if IFS= read -r -d '' f <"$PRUNE_TMP/fresh"; then
+  elif IFS= read -r -d '' f <"$PRUNE_TMP/fresh"; then
     keep "an ignored file changed within --older-than: ${f#./}"
-    return 0
   fi
-  if ! out="$(set -o pipefail && cd "$1" && printf '%s\0' "${entries[@]}" | xargs -0 du -sk 2>/dev/null)" ||
-    ! jq -Rnc '[inputs | capture("^(?<k>[0-9]+)\\s+(\\./)?(?<path>.*)$") | {path, size: (.k | tonumber * 1024)}]' \
-      <<<"$out" >"$PRUNE_TMP/ignored.json"; then
+}
+
+# Writes the sizes of those in shown to ignored.json, a list of {path, size} that can be long. Fails
+# unless every one is in it: du leaves out a second hard link to a file it has counted.
+prune_sizes() { # PATH XARGS-ARGS...
+  local dir="$1" n
+  shift
+  n="$(tr -dc '\0' <"$PRUNE_TMP/shown" | wc -c)"
+  (cd "$dir" && xargs -0 "$@" du -sk <"$PRUNE_TMP/shown" 2>/dev/null) >"$PRUNE_TMP/du" &&
+    jq -Rnc '[inputs | capture("^(?<k>[0-9]+)\\s+(\\./)?(?<path>.*)$") | {path, size: (.k | tonumber * 1024)}]' \
+      <"$PRUNE_TMP/du" >"$PRUNE_TMP/ignored.json" &&
+    jq -e --argjson n "$((n))" 'length == $n' >/dev/null <"$PRUNE_TMP/ignored.json"
+}
+
+# prune_entries, and their sizes in ignored.json and their fingerprint in ignored_sum.
+prune_ignored() { # PATH
+  printf '[]' >"$PRUNE_TMP/ignored.json"
+  ignored_sum=""
+  prune_entries "$1"
+  [ "${#REASONS[@]}" -eq 0 ] && [ -s "$PRUNE_TMP/shown" ] || return 0
+  # All at once is fast; one by one counts hard links too.
+  if ! prune_sizes "$1" && ! prune_sizes "$1" -n 1; then
     printf '[]' >"$PRUNE_TMP/ignored.json"
     keep "can't list its ignored files"
     return 0
@@ -490,11 +508,18 @@ prune_one() { # I
     prune_approved "$p" "$head" "$b" "$ignored_sum" false
     if [ "${#REASONS[@]}" -eq 0 ]; then # once more: time has passed
       sum="$ignored_sum"
-      prune_in_use
-      prune_local "$1"
       prune_ignored "$p"
       [ "${#REASONS[@]}" -gt 0 ] || [ "$ignored_sum" = "$sum" ] || keep "its ignored files just changed"
       prune_line "$repo" "$p" "$b" "$head" "$(prune_extra)" >/dev/null || keep "can't describe it"
+      # Reading all files can take long, so what notices a change during that comes last.
+      prune_in_use
+      prune_local "$1"
+      if [ "${#REASONS[@]}" -eq 0 ]; then
+        cp "$PRUNE_TMP/entries" "$PRUNE_TMP/entries.read" || : >"$PRUNE_TMP/entries.read"
+        prune_entries "$p"
+        [ "${#REASONS[@]}" -gt 0 ] || cmp -s "$PRUNE_TMP/entries" "$PRUNE_TMP/entries.read" ||
+          keep "its ignored files just changed"
+      fi
     fi
     if [ "${#REASONS[@]}" -eq 0 ]; then
       if err="$(git -C "$main" worktree remove "$p" 2>&1)"; then
@@ -523,9 +548,10 @@ prune_extra() {
 prune_approved() { # PATH HEAD BRANCH IGNORED-SUM MISSING
   local verdict
   [ -n "$PRUNE_FROM" ] || return 0
-  verdict="$(jq -r --arg p "$1" --arg h "$2" --arg b "$3" --arg s "$4" --argjson m "$5" '
+  verdict="$(jq -r --arg p "$1" --arg h "$2" --arg b "$3" --arg s "$4" --argjson m "$5" --argjson f "$PRUNE_FORMAT" '
     [.[] | select(.path == $p and .removable)][0]
     | if . == null then "not in the list you approved"
+      elif .format != $f then "the list you approved is from another version of hopper; make a new one"
       elif .head != $h or (.branch // "") != $b or (.ignored_sum // "") != $s or (.missing // false) != $m
       then "changed since the list you approved" else "" end' <<<"$PRUNE_FROM")" || verdict="can't read the list you approved"
   [ -z "$verdict" ] || keep "$verdict"
@@ -659,9 +685,9 @@ prune_line() { # REPO PATH BRANCH HEAD EXTRA-JSON
   local reasons='[]'
   [ "${#REASONS[@]}" -eq 0 ] || reasons="$(printf '%s\0' "${REASONS[@]}" | jq -Rsc 'split("\u0000")[:-1]')"
   jq -ce --arg repo "$1" --arg path "$2" --arg branch "$3" --arg head "$4" \
-    --argjson reasons "$reasons" --arg main "$main" --arg issue "$(prune_issue "$3")" '
+    --argjson reasons "$reasons" --arg main "$main" --arg issue "$(prune_issue "$3")" --argjson format "$PRUNE_FORMAT" '
     def n: if . == "" then null else . end;
-    {path: $path, repo: $repo, checkout: $main, branch: ($branch | n), head: $head, issue: ($issue | n),
+    {format: $format, path: $path, repo: $repo, checkout: $main, branch: ($branch | n), head: $head, issue: ($issue | n),
      main: false, missing: false, removable: ($reasons == []), reasons: $reasons, why: "", size: null,
      ignored: [], ignored_sum: "", removed: false, branch_deleted: false, note: "", error: null} + .' <<<"$5"
 }
