@@ -66,10 +66,19 @@ const (
 	closedBlocker = `{"id":"B2","number":9,"state":"CLOSED","repository":{"nameWithOwner":"o/app"}}`
 )
 
+// manyLabels are the labels of an item that has count of them, when names of them came.
+func manyLabels(count, names int) string {
+	var nodes []string
+	for i := range names {
+		nodes = append(nodes, fmt.Sprintf(`{"name":"L%d"}`, i+1))
+	}
+	return fmt.Sprintf(`{"totalCount":%d,"nodes":[%s]}`, count, strings.Join(nodes, ","))
+}
+
 // pages have everything that a board can have.
 func pages() []string {
 	pr := `{"id":"P5","isArchived":true,"content":{"__typename":"PullRequest","id":"CP","number":5,"title":"A PR","url":"u",
-	"state":"MERGED","repository":{"nameWithOwner":"o/app"},"labels":{"totalCount":101,"nodes":[{"name":"a"},{"name":"B"}]}},
+	"state":"MERGED","repository":{"nameWithOwner":"o/app"},"labels":` + manyLabels(101, 100) + `},
 	"priority":{"name":"P1"},"status":{"name":"In review"},"queue":{"number":2.5}}`
 	first := []string{
 		item(1, "OPEN", `,"priority":{"name":"P2"},"queue":{"number":3}`),
@@ -239,12 +248,17 @@ func TestLabelsThatAreMissing(t *testing.T) {
 		whole := strings.Replace(issue, `"Issue"`, `"`+kind+`"`, 1)
 		for with, want := range map[string]string{
 			``: "the labels of O/App#1 are missing", `"labels":null,`: "the labels of O/App#1 are missing",
-			`"labels":{"totalCount":0},`:                       "the labels of O/App#1 are missing",
-			`"labels":{"totalCount":1,"nodes":null},`:          "the labels of O/App#1 are missing",
-			`"labels":{"totalCount":1,"nodes":[null]},`:        "a label of O/App#1 has no name",
-			`"labels":{"nodes":[{"name":"a"},{}]},`:            "a label of O/App#1 has no name",
-			`"labels":{"totalCount":0,"nodes":[]},`:            "",
-			`"labels":{"totalCount":1,"nodes":[{"name":""}]},`: "",
+			`"labels":{"totalCount":0},`:                           "the labels of O/App#1 are missing",
+			`"labels":{"totalCount":1,"nodes":null},`:              "the labels of O/App#1 are missing",
+			`"labels":{"totalCount":1,"nodes":[null]},`:            "a label of O/App#1 has no name",
+			`"labels":{"nodes":[]},`:                               "the labels of O/App#1 are missing",
+			`"labels":{"totalCount":null,"nodes":[]},`:             "the labels of O/App#1 are missing",
+			`"labels":{"totalCount":-1,"nodes":[]},`:               "the labels of O/App#1 are missing",
+			`"labels":{"totalCount":1,"nodes":[]},`:                "only 0 of the 1 labels of O/App#1 came",
+			`"labels":{"totalCount":2,"nodes":[{"name":"a"}]},`:    "only 1 of the 2 labels of O/App#1 came",
+			`"labels":{"totalCount":2,"nodes":[{"name":"a"},{}]},`: "a label of O/App#1 has no name",
+			`"labels":{"totalCount":0,"nodes":[]},`:                "",
+			`"labels":{"totalCount":1,"nodes":[{"name":""}]},`:     "",
 		} {
 			b, _, err := load(t, answer(last, "["+strings.Replace(whole, labels, with, 1)+"]"))
 			if want == "" {
@@ -259,6 +273,32 @@ func TestLabelsThatAreMissing(t *testing.T) {
 	none := `[{"id":"D","content":{"__typename":"DraftIssue","labels":null}},{"id":"N","content":null}]`
 	if b, _, err := load(t, answer(last, none)); err != nil || len(b.Items) != 0 {
 		t.Errorf("a draft and a hidden item have no labels to miss: %+v, %v", b, err)
+	}
+}
+
+// A page has at most 100 labels of an item. Fewer than that, and fewer than it has, is an answer cut
+// short (#189); 100 of more is only worth a warning.
+func TestLabelsUpToTheLimit(t *testing.T) {
+	const one = `{"totalCount":1,"nodes":[{"name":"bug"}]}`
+	for _, tt := range []struct {
+		count, names int
+		whole, cut   bool
+	}{{100, 99, false, false}, {101, 99, false, false}, {100, 100, true, false}, {101, 100, true, true}} {
+		b, stderr, err := load(t, answer(last, "["+strings.Replace(item(1, "OPEN", ""), one, manyLabels(tt.count, tt.names), 1)+"]"))
+		if !tt.whole {
+			want := fmt.Sprintf("only %d of the %d labels of O/App#1 came", tt.names, tt.count)
+			if err == nil || !strings.Contains(err.Error(), want) || stderr != "" {
+				t.Errorf("%d of %d labels: %+v, %v, stderr %q", tt.names, tt.count, b, err, stderr)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%d of %d labels: %v", tt.names, tt.count, err)
+			continue
+		}
+		if got := b.Items[0]; len(got.Labels) != tt.names || got.LabelsCut != tt.cut || (stderr != "") != tt.cut {
+			t.Errorf("%d of %d labels: %d read, cut %v, stderr %q", tt.names, tt.count, len(got.Labels), got.LabelsCut, stderr)
+		}
 	}
 }
 

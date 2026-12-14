@@ -105,6 +105,9 @@ type page struct {
 	}
 }
 
+// labelsRead is how many labels of an item a page has at most: labels(first: 100) in gh/project.go.
+const labelsRead = 100
+
 type named struct{ Name *string }
 
 type node struct {
@@ -119,7 +122,7 @@ type node struct {
 		State      string
 		Repository repository
 		Labels     *struct {
-			TotalCount int
+			TotalCount *int
 			Nodes      []named
 		}
 		BlockedBy struct {
@@ -226,19 +229,23 @@ func incomplete(project config.Project, why string) error {
 }
 
 // item returns a node as an Item. A draft, or something we may not see, is none. An error says what
-// GitHub left out: without its labels, an item would be missing from what --label finds.
+// GitHub left out: without all its labels, an item would be missing from what --label finds.
 func (n node) item(position int) (Item, bool, error) {
 	c := n.Content
 	if c == nil || c.Typename != "Issue" && c.Typename != "PullRequest" {
 		return Item{}, false, nil
 	}
-	if c.Labels == nil || c.Labels.Nodes == nil {
+	if c.Labels == nil || c.Labels.Nodes == nil || c.Labels.TotalCount == nil || *c.Labels.TotalCount < 0 {
 		return Item{}, false, fmt.Errorf("the labels of %s are missing", ref(c.Repository, c.Number))
+	}
+	count, came := *c.Labels.TotalCount, len(c.Labels.Nodes)
+	if came < min(count, labelsRead) {
+		return Item{}, false, fmt.Errorf("only %d of the %d labels of %s came", came, count, ref(c.Repository, c.Number))
 	}
 	item := Item{
 		ItemID: n.ID, ContentID: c.ID, Kind: "issue", Repo: c.Repository.NameWithOwner, Number: c.Number,
 		Ref: ref(c.Repository, c.Number), Title: c.Title, URL: c.URL, State: c.State,
-		Labels: []string{}, LabelsCut: c.Labels.TotalCount > len(c.Labels.Nodes),
+		Labels: []string{}, LabelsCut: count > came,
 		Priority: n.Priority.Name, Status: n.Status.Name, BoardStatus: n.Status.Name,
 		Archived: n.IsArchived, Position: position, Blockers: []Blocker{},
 	}
