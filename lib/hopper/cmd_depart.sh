@@ -73,9 +73,10 @@ train_busy() { # owner/repo ID assemble|depart TEXT [TESTING-JSON]
     BUSY_FILE="$(repo_dir "$1")/busy.$$.json"
     BUSY_SINCE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     BUSY_REPO="$1"
-    trap busy_end EXIT
+    trap train_exit EXIT
   fi
   BUSY_ID="$2" # assemble may have to give its train another number
+  train_lock_note "$2"
   jq -cn --arg id "$2" --arg doing "$3" --arg since "$BUSY_SINCE" --argjson testing "${5:-[]}" \
     --argjson pid "$$" --arg started "$(process_started "$$")" '
     {train: $id, doing: $doing, since: $since, testing: $testing, pid: $pid, started: $started}' |
@@ -83,7 +84,7 @@ train_busy() { # owner/repo ID assemble|depart TEXT [TESTING-JSON]
   events_append busy "$1" "" "$4" "$2" false
 }
 
-# The exit trap of a process that called train_busy. It keeps the exit status.
+# For train_exit, in a process that called train_busy.
 busy_end() {
   rm -f "$BUSY_FILE" 2>/dev/null
   events_append idle "$BUSY_REPO" "" "train $BUSY_ID: hopper stopped working on it" "$BUSY_ID" false
@@ -101,6 +102,130 @@ train_busy_json() { # owner/repo
       | select((.testing | type) == "array" and all(.testing[]; type == "number"))
       | {train, doing, since, testing}' "$f" 2>/dev/null
   done | jq -cs 'sort_by(.since)'
+}
+
+# ---- the train lock ----------------------------------------------------------------------
+# One process at a time makes, departs or abandons a train of a repo: assemble, depart and abandon
+# hold <repo dir>/train.lock (lock_take, in common.sh) from before they read any train's state until
+# they end. Two departs of one train would deploy twice. The holder's mark in it has a note that says
+# who it is, {pid, proc, doing, train, command}, for whoever comes second. Per machine, as the train records are.
+# A command from the train's settings (a deploy, say) has a mark of its own while it runs: it goes on
+# when hopper is killed, and the lock is held until it ends.
+TRAIN_LOCK_DIR=""
+TRAIN_LOCK_DOING=""
+TRAIN_LOCK_ID=""
+
+# Which process has this pid now: another one that gets the pid later gives another answer. Not ps on
+# Linux, where the start time it prints can shift when the clock is corrected. The first word says which
+# kind of answer it is, as only two of one kind can be compared. Fails when it can't tell.
+proc_id() { # PID
+  local os boot stat ticks started
+  os="$(uname -s)" && [ -n "$os" ] || return 1
+  if [ "$os" != Linux ]; then
+    started="$(process_started "$1")" && [ -n "$started" ] || return 1
+    printf 'ps %s' "$started"
+    return 0
+  fi
+  boot="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" && [ -n "$boot" ] || return 1
+  stat="$(cat "/proc/$1/stat" 2>/dev/null)" || return 1
+  # After the program's name, which can hold spaces and brackets.
+  ticks="$(cut -d' ' -f20 <<<"${stat##*) }")"
+  [[ "$ticks" =~ ^[0-9]+$ ]] || return 1
+  printf 'linux %s %s' "$boot" "$ticks"
+}
+
+# Sets TRAIN_HOLDER to the note of the live process that has the train lock, or to nothing: nobody has
+# it, or it can't be told who. This lock is held for hours, so after a crash another program can have
+# the holder's pid. Such a mark is cleared here; lock_take only sees that its pid lives. It is cleared
+# only when two whole answers of one kind differ: whatever can't be read or compared is held.
+TRAIN_HOLDER=""
+train_holder() {
+  local f pid note proc now
+  TRAIN_HOLDER=""
+  for f in "$TRAIN_LOCK_DIR"/pid.*; do
+    pid="${f##*/pid.}"
+    if [ ! -f "$f" ] || [ "$pid" = "$$" ] || ! kill -0 "$pid" 2>/dev/null; then continue; fi
+    note="$(jq -c 'select(type == "object" and (.proc | type) == "string")' "$f" 2>/dev/null)" && [ -n "$note" ] || continue
+    proc="$(jq -r .proc <<<"$note" 2>/dev/null)" && [ -n "$proc" ] || continue
+    now="$(proc_id "$pid")" && [ -n "$now" ] || continue
+    if [ "$proc" = "$now" ]; then
+      # Hopper itself, rather than the command it runs: that one is named only when it is alone.
+      [ -n "$TRAIN_HOLDER" ] && jq -e .command >/dev/null 2>&1 <<<"$note" || TRAIN_HOLDER="$note"
+    elif [ "${proc%% *}" = "${now%% *}" ]; then
+      rm -f "$f" 2>/dev/null
+      rmdir "$TRAIN_LOCK_DIR" 2>/dev/null || true
+    fi
+  done
+}
+
+# Write the holder's note. Moved onto the mark from outside the lock's folder, where any other name
+# counts as a mark. It never fails a train.
+train_lock_note() { # [ID [PID]]
+  local tmp pid="${2:-$$}"
+  TRAIN_LOCK_ID="${1:-}"
+  [ -n "$TRAIN_LOCK_DIR" ] && [ -e "$TRAIN_LOCK_DIR/pid.$pid" ] || return 0
+  tmp="${TRAIN_LOCK_DIR%/*}/train-lock.$pid.tmp"
+  { jq -cn --argjson pid "$pid" --arg proc "$(proc_id "$pid")" --arg doing "$TRAIN_LOCK_DOING" --arg id "$TRAIN_LOCK_ID" \
+    --argjson hopper "$$" '{pid: $pid, proc: $proc, doing: $doing, train: (if $id == "" then null else $id end),
+      command: ($pid != $hopper)}' >"$tmp" &&
+    mv -f "$tmp" "$TRAIN_LOCK_DIR/pid.$pid"; } 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
+}
+
+# In a subshell that is about to run a command from the train's settings: put this process's own mark
+# in the lock. Fails when hopper has died, as another process may have the lock by now. The mark comes
+# first, so whoever takes the lock after that look sees it. A mark that can't be written fails no train.
+train_lock_child() {
+  local pid
+  [ -n "$TRAIN_LOCK_DIR" ] || return 0
+  pid="$(exec /bin/sh -c 'echo "$PPID"')" # $$ is hopper's here, and bash 3.2 has no BASHPID
+  { : >"$TRAIN_LOCK_DIR/pid.$pid"; } 2>/dev/null || true
+  if ! kill -0 "$$" 2>/dev/null; then
+    rm -f "$TRAIN_LOCK_DIR/pid.$pid" 2>/dev/null
+    rmdir "$TRAIN_LOCK_DIR" 2>/dev/null
+    return 1
+  fi
+  train_lock_note "$TRAIN_LOCK_ID" "$pid"
+}
+
+# Why the train lock can't be had, from TRAIN_HOLDER.
+train_held() { # owner/repo
+  if [ -z "$TRAIN_HOLDER" ]; then
+    printf 'another hopper command is working on a train of %s; try again in a minute.' "$1"
+    return 0
+  fi
+  jq -r --arg r "$1" '
+    (if .train then "train \(.train) of \($r)" else "a train of \($r)" end) + " is "
+    + ({assemble: "being assembled by", depart: "departing in", abandon: "being abandoned by"}[.doing] // "held by")
+    + " process \(.pid); wait until it ends."' <<<"$TRAIN_HOLDER"
+}
+
+# Take the train lock for the rest of this process, or die saying who has it. A repo without a folder
+# was never enabled and has no train: there is nothing to lock, and nothing is written.
+train_lock() { # owner/repo assemble|depart|abandon
+  [ -d "$(repo_dir "$1")" ] || return 0
+  TRAIN_LOCK_DIR="$(repo_dir "$1")/train.lock"
+  TRAIN_LOCK_DOING="$2"
+  trap train_exit EXIT
+  train_holder
+  [ -z "$TRAIN_HOLDER" ] || die "$(train_held "$1")"
+  # 7 s: two that start together both back off, and a folder that a crash left empty is cleared after 5.
+  lock_take "$TRAIN_LOCK_DIR" 35
+  case $? in
+    0) ;;
+    2) die "can't write in $TRAIN_LOCK_DIR; check its permissions." ;;
+    *)
+      train_holder
+      die "$(train_held "$1")"
+      ;;
+  esac
+  train_lock_note
+}
+
+# The exit trap of assemble, depart and abandon. It keeps the exit status. The lock goes last, so that
+# the next holder's busy event comes after our idle one.
+train_exit() {
+  [ -z "$BUSY_FILE" ] || busy_end
+  [ -z "$TRAIN_LOCK_DIR" ] || lock_drop "$TRAIN_LOCK_DIR"
 }
 
 # Train IDs of REPO, oldest first.
@@ -338,11 +463,16 @@ use_train_env() { # SETTINGS
   done < <(jq -r '(.env.set // {}) | to_entries[] | "\(.key)=\(.value)"' <<<"$1")
 }
 
-in_train_env() ( # CMD...
+# For a subshell: it changes this process's environment.
+export_train_env() {
   # PATH first: a setting may be called TRAIN_PATH too.
   [ -z "$TRAIN_PATH" ] || export PATH="$TRAIN_PATH$PATH"
   [ "${#TRAIN_SET[@]}" -eq 0 ] || export "${TRAIN_SET[@]}"
   export HOPPER_SLOT=train # last: also over a lane's, when assemble runs in its pane
+}
+
+in_train_env() ( # CMD...
+  export_train_env
   "$@"
 )
 
@@ -372,15 +502,24 @@ repo_or_current() { # WHAT [REPO]
 }
 
 # Run COMMAND words with {sha} replaced and a leading ~ expanded, in DIR, with the train's
-# environment.
+# environment, and with a mark of its own in the train lock.
 run_argv() { # DIR SHA WORD...
-  local dir="$1" sha="$2" w words=()
+  local dir="$1" sha="$2" w rc=0 words=()
   shift 2
   for w in "$@"; do
     w="${w//\{sha\}/$sha}"
     words+=("$(expand_tilde "$w")")
   done
-  (cd "$dir" && in_train_env "${words[@]}")
+  (
+    cd "$dir" && train_lock_child || exit 1
+    export_train_env
+    # exec, so that the process with the mark is the command itself. A shell builtin can't have it.
+    ! type -P -- "${words[0]}" >/dev/null || exec "${words[@]}"
+    "${words[@]}"
+  ) || rc=$?
+  # Its mark is a dead process's now.
+  [ -z "$TRAIN_LOCK_DIR" ] || lock_others "$TRAIN_LOCK_DIR" || true
+  return "$rc"
 }
 
 # Run each command of a JSON list of argv lists in DIR, appending output to LOG.
@@ -1790,6 +1929,9 @@ cmd_train_assemble() {
   done
   repo_or_current assemble "$repo"
   repo="$REPO_ARG"
+  # A repo without a folder has no train lock either, so it stops here.
+  [ -d "$(repo_dir "$repo")" ] || die "$repo can't depart: not enabled: the owner runs hopper train enable $repo"
+  train_lock "$repo" assemble
   local open
   open="$(open_train "$repo")"
   [ -z "$open" ] || die "train $open of $repo is still open; depart or abandon it first (hopper train abandon $repo $open)."
@@ -1837,7 +1979,8 @@ cmd_train_assemble() {
   id="${day//-/}-$TRAIN_N"
   branch="release/$day-$TRAIN_N"
   d="$(runs_dir "$repo")/$id"
-  mkdir -p "$d" || die "can't create $d"
+  # Plain mkdir: a folder that is there already is another train's.
+  { mkdir -p "$(runs_dir "$repo")" && mkdir "$d"; } || die "can't create $d; run hopper train assemble $repo again."
   log="$d/train.log"
   : >"$log"
   train_busy "$repo" "$id" assemble "train $id: assembling"
@@ -2081,6 +2224,7 @@ cmd_train_depart() {
   repo_or_current depart "$repo"
   repo="$REPO_ARG"
   [ -z "$recover" ] || [ -n "$id" ] || usage_error "--$recover needs the train: --train ID."
+  train_lock "$repo" depart
   [ -n "$id" ] || id="$(open_train "$repo")"
   [ -n "$id" ] || id="$(last_departed "$repo" | jq -r 'select(.status == "revert-failed") | .id')"
   [ -n "$id" ] || nothing "$repo has no open train; run hopper train assemble $repo first."
@@ -3256,6 +3400,8 @@ cmd_train_abandon() {
   valid_repo "$repo" || usage_error "train abandon takes owner/repo: $repo"
   [[ "$id" =~ ^[0-9]{8}-[0-9]+$ ]] || usage_error "a train ID looks like 20261210-1: $id"
   repo="$(lower "$repo")"
+  train_lock "$repo" abandon
+  train_lock_note "$id"
   st="$(state_read "$repo" "$id")" || die "no train $id for $repo."
   [ "$(jq -r .status <<<"$st")" = open ] || nothing "train $id of $repo is already $(jq -r .status <<<"$st")."
   [ -z "$(jq -r '.merge // empty' <<<"$st")" ] && [ "$(jq -r .phase <<<"$st")" != merge ] ||
