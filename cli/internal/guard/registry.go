@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -14,6 +15,38 @@ import (
 type registry struct {
 	branches map[string]string
 	blocks   []string
+	deploys  []deploy
+}
+
+// deploy is a workflow that a block text starts with gh workflow run.
+type deploy struct {
+	workflow, repo, block string // the workflow's file in lower case
+}
+
+// deployOf reads a block text as gh workflow run, for the enabled repo that it belongs to. False when
+// it is another command, or doesn't name the workflow's file.
+func deployOf(repo, block string) (deploy, bool) {
+	var words []word
+	for text := range strings.FieldsSeq(block) {
+		words = append(words, plain(text))
+	}
+	if len(words) == 0 || words[0].text != "gh" {
+		return deploy{}, false
+	}
+	repos, args := skipFlags(words[1:])
+	if len(args) == 0 || args[0].text != "workflow" {
+		return deploy{}, false
+	}
+	more, args := skipFlags(args[1:])
+	if len(args) == 0 || args[0].text != "run" {
+		return deploy{}, false
+	}
+	which, last := readWorkflow(args[1:])
+	for _, named := range slices.Concat(repos, more, last) {
+		repo = named
+	}
+	file, ok := workflowFile(which)
+	return deploy{workflow: file, repo: repo, block: block}, ok
 }
 
 // loadRegistry reads the trains folder. Anything there that can't be read is an error: a repo that
@@ -72,6 +105,9 @@ func (r *registry) add(trains, name string) error {
 	for line := range strings.Lines(string(text)) {
 		if line = strings.TrimSuffix(line, "\n"); line != "" {
 			r.blocks = append(r.blocks, line)
+			if d, ok := deployOf(name, line); ok {
+				r.deploys = append(r.deploys, d)
+			}
 		}
 	}
 	return nil

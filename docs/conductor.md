@@ -473,6 +473,8 @@ before the guard was installed aren't seen.
 The guard reads command text. It stops mistakes and casual workarounds, not a session set
 on getting around it: a script file that pushes, or a Python one-liner, gets past it. So does a command behind a program that the guard doesn't know
 to start others (`flock`, `watch`, `strace`, `parallel`, `ssh`) or behind a shell alias.
+An alias of `gh` that was set before, a link in a folder that the command changes to in a way the guard
+can't follow, and `gh run rerun` (it can't tell from a run's number that the run deployed) get past it too.
 Commands the owner types with `!` skip hooks by design. The API rules cover the usual
 `gh api` endpoints, not every GitHub write (`curl` with a token, say). **Branch protection on the default
 branch is the backstop**; turn it on for every conductor repo, with every check in `ci.required`.

@@ -232,6 +232,65 @@ case_stricter_files() {
   stricter plain "rex-pair wait r > $RECORDS/a.json" "$RECORD" 'the shell writes here, not rex-pair'
 }
 
+case_stricter_addresses() {
+  world
+  local say="$PUSH (o/app)."
+  git -C "$HOME/feature" remote add app.git git@github.com:o/app.git
+  git -C "$HOME/solo" config url.https://github.com/o/app.git.pushInsteadOf https://github.com/o/solo.git
+  git -C "$HOME/app" config alias.p push
+  stricter feature 'git push app.git main' "$say" 'a remote whose name looks like an address'
+  stricter solo 'git push https://github.com/o/solo.git main' "$say" 'an address that git rewrites'
+  stricter app 'git p origin main' "$say" 'an alias that is set already'
+  check feature 'git push app.git feature'
+  check app 'git push https://github.com/o/solo.git main'
+  check feature 'git push origin HEAD:main -vodeploy'
+  check app 'git p origin feature'
+}
+
+case_stricter_gh_branches() {
+  world
+  local say="changes to a release-train repo's default branch go only through hopper train depart (o/app)."
+  stricter app 'gh api -X PATCH repos/o/app/git/refs/heads/{branch} -f sha=a' "$say" 'gh fills in the branch'
+  stricter app 'gh api -X PUT repos/o/app/contents/x -F branch={branch}' "$say" 'gh fills in the branch'
+  stricter plain 'gh repo sync o/app' "$say" 'it updates the default branch of a fork'
+  stricter plain 'gh api repos/o/app/merge-upstream -f branch=main' "$say" 'the same through the API'
+  stricter solo 'gh api -X PUT repositories/12/pulls/5/merge' "$MERGE (unknown repo)." 'a repo by its number'
+  stricter app 'gh pr merge 5 -sb https://github.com/o/solo/pull/1' "$MERGE (o/app)." 'a URL in the body is not the target'
+  check app 'gh repo sync'
+  check plain 'gh api repos/o/app/merge-upstream -f branch=feature'
+}
+
+case_stricter_workflows() {
+  world
+  printf 'gh workflow run pages.yml -R o/app -f\n' >>"$STATE/o/app/block"
+  local say='deploys of release-train repos go only through hopper train depart (gh workflow run pages.yml -R o/app -f).'
+  check plain 'gh workflow run pages.yml -R o/app -f sha=a'
+  stricter plain 'gh workflow run pages.yml --repo o/app -f sha=a' "$say" 'the same workflow, written another way'
+  stricter app 'gh workflow run -f sha=a pages.yml' "$say" 'the same workflow, written another way'
+  stricter plain 'gh api repos/o/app/actions/workflows/pages.yml/dispatches -f ref=main' "$say" 'the same workflow through the API'
+  stricter app 'gh workflow run Pages' "the release-train guard can't tell which workflow this starts; name its file, such as ci.yml." 'a title may be that of the workflow that deploys'
+  check app 'gh workflow run ci.yml'
+  check solo 'gh workflow run pages.yml'
+}
+
+case_stricter_links() {
+  world
+  ln -s "$STATE/o/app/enabled" "$HOME/plain/link"
+  ln -s "$STATE/o/app/stop" "$HOME/plain/gone"
+  : >"$RECORDS/r.json"
+  ln -s "$RECORDS/r.json" "$HOME/plain/rec"
+  stricter plain 'echo x > ./link' "$TRAINS" 'a link to a protected file'
+  stricter plain 'echo x > link' "$TRAINS" 'a link to a protected file, named without a /'
+  stricter plain 'echo x > gone' "$TRAINS" 'a link to a protected file that is not there yet'
+  stricter plain 'echo x > rec' "$RECORD" 'a link to a record'
+  stricter plain "unlink $RECORDS/r.json" "$RECORD" 'more programs that change files are known'
+  file Write "$HOME/plain/rec"
+  differs code 0 2 'a link to a record'
+  differs stderr '' "hopper: $RECORD" 'a link to a record'
+  check plain 'cat rec'
+  rm "$HOME/plain/link" "$HOME/plain/gone" "$HOME/plain/rec" # same-output compares what is left
+}
+
 # What the parser proves safe.
 case_looser() {
   world

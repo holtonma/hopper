@@ -4,6 +4,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -13,15 +14,21 @@ type folders struct {
 }
 
 // resolve cleans a path and resolves the links in its longest part that exists.
-func resolve(name string) string {
+func resolve(name string) string { return resolveWithin(name, 40) }
+
+// resolveWithin follows at most that many links whose target doesn't exist: writing to one makes it.
+func resolveWithin(name string, links int) string {
 	name = filepath.Clean(name)
 	rest := ""
 	for dir := name; ; dir = filepath.Dir(dir) {
-		if isDir(dir) {
-			if real, err := filepath.EvalSymlinks(dir); err == nil {
-				dir = real
+		if real, err := filepath.EvalSymlinks(dir); err == nil {
+			return filepath.Join(real, rest)
+		}
+		if target, err := os.Readlink(dir); err == nil && links > 0 {
+			if !filepath.IsAbs(target) {
+				target = filepath.Join(resolveWithin(filepath.Dir(dir), links-1), target)
 			}
-			return filepath.Join(dir, rest)
+			return resolveWithin(filepath.Join(target, rest), links-1)
 		}
 		if dir == "/" || dir == "." {
 			return name
@@ -46,6 +53,13 @@ func (f folders) holdsTrains(name string) bool {
 	return inside(filepath.Clean(f.trains), filepath.Clean(name)) || inside(resolve(f.trains), resolve(name))
 }
 
+// underRecords says that the absolute path is in a folder of rex-pair's review records.
+func underRecords(name string) bool {
+	return slices.ContainsFunc([]string{filepath.Clean(name), resolve(name)}, func(name string) bool {
+		return slices.Contains(strings.Split(strings.ToLower(name), "/"), "rex-pair-reviews")
+	})
+}
+
 // pathOf is a word as an absolute path, or "" when it doesn't look like one.
 func (f folders) pathOf(text, dir string) string {
 	if text == "~" {
@@ -66,12 +80,19 @@ func (f folders) pathOf(text, dir string) string {
 
 // pathsIn are the paths that a word may name: itself, and what follows the = of --flag=PATH.
 func (f folders) pathsIn(text, dir string) []string {
-	var found []string
-	if name := f.pathOf(text, dir); name != "" {
-		found = append(found, name)
-	}
+	texts := []string{text}
 	if _, value, ok := strings.Cut(text, "="); ok {
-		if name := f.pathOf(value, dir); name != "" {
+		texts = append(texts, value)
+	}
+	var found []string
+	for _, text := range texts {
+		name := f.pathOf(text, dir)
+		if name == "" && dir != "" && text != "" { // a name without a / counts when there is such a file
+			if _, err := os.Lstat(dir + "/" + text); err == nil {
+				name = dir + "/" + text
+			}
+		}
+		if name != "" {
 			found = append(found, name)
 		}
 	}

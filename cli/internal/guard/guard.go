@@ -171,7 +171,7 @@ func checkFile(hook hookCall, where folders) string {
 	if where.underTrains(name) {
 		return sayTrains
 	}
-	if slices.Contains(strings.Split(strings.ToLower(filepath.Clean(name)), "/"), "rex-pair-reviews") {
+	if underRecords(name) {
 		return sayRecords
 	}
 	return ""

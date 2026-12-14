@@ -429,6 +429,165 @@ func TestTrainsFolder(t *testing.T) {
 	})
 }
 
+// Links to protected files, whether the file exists or not, and names without a /.
+func TestLinks(t *testing.T) {
+	w := newWorld(t)
+	const state, records = ".local/state/hopper/trains/o/app/", ".claude/plans/rex-pair-reviews/x/"
+	w.file(records+"r.json", "")
+	w.file("plain/real", "")
+	for name, target := range map[string]string{
+		"enabled": w.home + "/" + state + "enabled", "stop": w.home + "/" + state + "stop", "near": "../" + state + "stop", "far": "near",
+		"rec": w.home + "/" + records + "r.json", "recs": "../" + records, "fine": "real", "gone": "nothing", "loop": "loop",
+	} {
+		if err := os.Symlink(target, w.home+"/plain/"+name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"enabled", "stop", "near", "far"} {
+		w.refuses([]verdict{{"plain", "echo x > " + name, sayTrains}, {"plain", "echo x >| ./" + name, sayTrains}, {"plain", "cp x " + name, sayTrains}, {"", "cd ~/plain && tee " + name, sayTrains}})
+	}
+	w.refuses([]verdict{
+		{".local/state/hopper/trains/o/app", "echo x > new", sayTrains},
+		{".local/state/hopper/trains/o/app", "rm new", sayTrains},
+		{".local/state/hopper/trains/o/app", "cat enabled", sayTrains},
+		{"plain", "echo x > rec", sayRecords},
+		{"plain", "rm ./rec", sayRecords},
+		{"plain", "jq . x > recs/new.json", sayRecords},
+		{"plain", "rex-pair wait r > rec", sayRecords},
+		{".claude/plans/rex-pair-reviews/x", "rm r.json", sayRecords},
+	})
+	w.allows([]verdict{
+		{"plain", "echo x > fine", ""}, {"plain", "echo x > gone", ""}, {"plain", "echo x > loop", ""}, {"plain", "echo x > new", ""},
+		{"plain", "cat rec", ""}, {"plain", "cat recs/r.json 2>/dev/null", ""}, {"plain", "rm fine", ""},
+	})
+	for name, say := range map[string]string{"stop": sayTrains, "rec": sayRecords, "recs/new": sayRecords, "fine": "", "gone": ""} {
+		code, stderr := w.tool("Write", "plain", map[string]any{"file_path": w.home + "/plain/" + name})
+		if (code == run.OK) != (say == "") || !strings.Contains(stderr, say) {
+			t.Errorf("Write %s: got %d and %q", name, code, stderr)
+		}
+	}
+}
+
+// A workflow that a block text starts, in every way to start it.
+func TestDeployWorkflows(t *testing.T) {
+	w := newWorld(t)
+	w.file(".local/state/hopper/trains/o/app/block", "gh workflow run pages.yml -R o/app -f\ngh -R o/site workflow run .github/workflows/Site.yaml\n")
+	for _, text := range []string{"gh workflow run Titled", "gh workflow list", "gh workflow", "gh pr list", "gh", "bin/deploy", " "} {
+		if d, ok := deployOf("o/app", text); ok {
+			t.Errorf("%q names no workflow file, but got %v", text, d)
+		}
+	}
+	const deploys = "deploys of release-train repos"
+	w.refuses([]verdict{
+		{"plain", "gh workflow run pages.yml -R o/app -f sha=a", deploys},
+		{"plain", "gh workflow run pages.yml --repo o/app -f sha=a", deploys},
+		{"plain", "gh workflow run -f sha=a --repo=O/App pages.yml", deploys},
+		{"plain", "gh workflow run --ref main .github/workflows/pages.yml -Ro/app", deploys},
+		{"plain", "gh -R o/app workflow run pages.yml", deploys},
+		{"plain", "gh workflow -R o/app run pages.yml", deploys},
+		{"plain", "GH_REPO=o/app gh workflow run pages.yml", deploys},
+		{"plain", "gh workflow run pages.yml", deploys},
+		{"plain", "gh workflow run site.yaml -R o/site", deploys},
+		{"app", "gh workflow run pages.yml -f sha=a", deploys},
+		{"app", "gh workflow run Pages", sayWorkflow},
+		{"app", "gh workflow run 1234", sayWorkflow},
+		{"app", "gh workflow run", sayWorkflow},
+		{"app", `gh workflow run "$W"`, sayWorkflow},
+		{"app", "gh workflow run ci.yml $ARGS", sayWorkflow},
+		{"app", `gh workflow "$WHAT" pages.yml`, deploys},
+		{"plain", "gh api repos/o/app/actions/workflows/pages.yml/dispatches -f ref=main", deploys},
+		{"app", "gh api -X POST 'repos/{owner}/{repo}/actions/workflows/pages.yml/dispatches' --input x", deploys},
+		{"plain", "gh api repos/o/app/actions/workflows/1234/dispatches -f ref=main", sayWorkflow},
+	})
+	w.allows([]verdict{
+		{"app", "gh workflow run ci.yml", ""},
+		{"app", "gh workflow run ci.yml -f note=pages.yml", ""},
+		{"app", "gh workflow run pages.yml -R o/solo", ""},
+		{"solo", "gh workflow run pages.yml", ""},
+		{"solo", "gh workflow run Pages", ""},
+		{"app", "gh workflow view pages.yml", ""},
+		{"app", "gh workflow", ""},
+		{"plain", "gh api repos/o/app/actions/workflows/ci.yml/dispatches -f ref=main", ""},
+		{"plain", "gh api repos/o/app/actions/workflows/pages.yml", ""},
+		{"plain", "gh api repos/o/solo/actions/workflows/1234/dispatches -f ref=main", ""},
+	})
+}
+
+// Remotes named like an address, addresses that git rewrites, and aliases that are set already.
+func TestGitSettings(t *testing.T) {
+	w := newWorld(t)
+	w.git("feature", "remote", "add", "app.git", "git@github.com:o/app.git")
+	w.git("feature", "remote", "add", "up/solo.git", "https://github.com/o/solo.git")
+	w.refuses([]verdict{
+		{"feature", "git push app.git main", "(o/app)"},
+		{"solo", "git push app.git main", "unknown repo"},
+		{"solo", "git remote add x.git git@github.com:o/app.git && git push x.git main", "unknown repo"},
+		{"feature", "git push origin HEAD:main -vodeploy", pushing},
+		{"feature", "git push -vo deploy origin HEAD:main", pushing},
+		{"feature", "git push -vo d origin feature:main", pushing},
+		{"feature", "git push -vd origin main", pushing},
+	})
+	w.allows([]verdict{
+		{"feature", "git push app.git feature", ""}, {"feature", "git push up/solo.git main", ""}, {"app", "git push ../solo.git main", ""},
+		{"feature", "git push origin HEAD:feature -vodeploy", ""}, {"feature", "git push -vo deploy origin feature", ""}, {"feature", "git push -vd origin topic", ""},
+	})
+	const solo, example = "git push https://github.com/o/solo.git main", "git push https://example.com/x.git main"
+	w.git("solo", "config", "url.https://github.com/o/app.git.pushInsteadOf", "https://github.com/o/solo.git")
+	w.git("solo", "config", "url.https://example.com/.insteadOf", "https://github.com/o/")
+	w.refuses([]verdict{{"solo", solo, "(o/app)"}})
+	w.allows([]verdict{{"solo", example, ""}, {"app", solo, ""}})
+	w.git("app", "config", "url.https://github.com/o/app.insteadOf", "https://example.com/x")
+	w.git("app", "config", "--add", "url.https://example.com/y.insteadOf", "https://example.com/")
+	w.refuses([]verdict{{"app", example, "(o/app)"}})
+	w.git("solo", "config", "--global", "url.https://github.com/o/app.insteadOf", "https://example.com/x")
+	w.refuses([]verdict{{"", "cd $X && " + example, "(o/app)"}})
+
+	w.git("app", "config", "alias.p", "push")
+	w.git("app", "config", "alias.pm", "push 'origin' main")
+	w.git("app", "config", "alias.sh", "!git push origin")
+	w.git("app", "config", "alias.s", "status -s")
+	w.git("app", "config", "alias.loop", "loop")
+	w.git("app", "config", "--global", "alias.everywhere", "push origin main")
+	w.refuses([]verdict{
+		{"app", "git p origin main", pushing}, {"app", "git pm", pushing}, {"app", "git sh main", pushing}, {"app", "git loop", sayDeep},
+		{"", "cd $X && git everywhere", pushing},
+	})
+	w.allows([]verdict{{"app", "git p origin feature", ""}, {"app", "git s", ""}, {"app", "git sh feature", ""}, {"app", "git no-such", ""}, {"app", "git no.such", ""}})
+}
+
+// The other ways that gh changes a branch on GitHub.
+func TestGhBranches(t *testing.T) {
+	w := newWorld(t)
+	w.refuses([]verdict{
+		{"app", "gh api -X PATCH repos/o/app/git/refs/heads/{branch} -f sha=a", writing},
+		{"app", "gh api -X PATCH repos/o/app/git/refs/heads/:branch -f sha=a", writing},
+		{"app", "gh api -X PUT repos/o/app/contents/x -F branch={branch}", writing},
+		{"app", "gh api repos/o/app/git/refs -F ref=refs/heads/{branch}", writing},
+		{"plain", "gh api repos/o/app/merge-upstream -f branch=main", writing},
+		{"plain", "gh api repos/o/app/merge-upstream --input x", writing},
+		{"solo", "gh api -X PUT repositories/12/pulls/5/merge", "unknown repo"},
+		{"plain", "gh api graphql -f query='mutation{enqueuePullRequest(input:{}){id}}'", "GitHub API"},
+		{"plain", "gh repo sync o/app", writing},
+		{"plain", "gh repo sync o/app -b main", writing},
+		{"plain", "gh repo sync --branch=main --source x/y o/app", writing},
+		{"plain", `gh repo sync o/app --branch "$B"`, writing},
+		{"plain", "gh repo sync $ARGS", writing},
+		{"app", "gh pr merge 5 -sb https://github.com/o/solo/pull/1", merging},
+	})
+	w.allows([]verdict{
+		{"app", "gh api -X PATCH repos/o/app/git/refs/heads/feature -f sha=a", ""},
+		{"app", "gh api -X PUT repos/o/app/contents/x -F branch=feature", ""},
+		{"plain", "gh api repos/o/app/merge-upstream -f branch=feature", ""},
+		{"solo", "gh api repositories/12/issues -f title=x", ""},
+		{"plain", "gh repo sync o/app -bfeature", ""},
+		{"plain", "gh repo sync o/solo", ""},
+		{"app", "gh repo sync", ""},
+		{"app", "gh repo sync -b main", ""},
+		{"app", "gh repo", ""},
+		{"solo", "gh pr merge 5 -sb https://github.com/o/app/pull/1", ""},
+	})
+}
+
 func TestFiles(t *testing.T) {
 	w := newWorld(t)
 	for _, tt := range []struct {
@@ -461,6 +620,10 @@ func TestReviewRecords(t *testing.T) {
 		{"plain", "sed -i s/a/b/ " + r, sayRecords},
 		{"plain", "sed --in-place=x s/a/b/ " + r, sayRecords},
 		{"plain", "find ~/plans/rex-pair-reviews -delete", sayRecords},
+		{"plain", "unlink " + r, sayRecords},
+		{"plain", "shred -u " + r, sayRecords},
+		{"plain", "rmdir ~/plans/rex-pair-reviews/x", sayRecords},
+		{"plain", "find ~/plans/rex-pair-reviews -exec unlink {} +", sayRecords},
 		{"plain", "/usr/bin/python3 -c 'open(\"" + r + "\")'", sayRecords},
 		{"plain", `"$PY" ` + r, sayRecords},
 		{"plain", "rex-pair wait r > " + r, sayRecords},
@@ -473,6 +636,7 @@ func TestReviewRecords(t *testing.T) {
 		{"plain", "ls " + r + " 2>/dev/null", ""},
 		{"plain", "cat " + r + " 2>&1", ""},
 		{"plain", "sed -n 1p " + r, ""},
+		{"plain", "grep -e patch -e unlink " + r, ""},
 		{"plain", "rex-pair wait r > out; cat " + r, ""},
 		{"app", "git update-ref refs/heads/x abc", ""},
 	})

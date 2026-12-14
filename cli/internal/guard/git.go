@@ -126,8 +126,45 @@ func (c *checker) checkGit(one call, sc scope) string {
 		}
 	case "rebase":
 		return c.checkRebase(rest, sc)
+	default:
+		return c.checkAlias(one, args, sc)
 	}
 	return ""
+}
+
+// notAliases are common commands of git itself, which no alias can replace, so git isn't asked.
+var notAliases = []string{"add", "am", "apply", "archive", "bisect", "blame", "branch", "cat-file", "checkout", "cherry-pick",
+	"clean", "clone", "commit", "describe", "diff", "fetch", "for-each-ref", "grep", "init", "log", "ls-files", "ls-remote",
+	"ls-tree", "merge", "merge-base", "merge-tree", "mv", "pull", "reflog", "remote", "reset", "restore", "rev-list",
+	"rev-parse", "revert", "rm", "show", "show-ref", "stash", "status", "switch", "symbolic-ref", "tag", "update-ref", "worktree"}
+
+// checkAlias checks what a command that is an alias in git's settings runs. In an unknown folder, only
+// the settings for every repo are known.
+func (c *checker) checkAlias(one call, args []word, sc scope) string {
+	name := args[0].text
+	if !args[0].known() || slices.Contains(notAliases, name) || strings.Trim(strings.ToLower(name), "abcdefghijklmnopqrstuvwxyz0123456789-") != "" {
+		return ""
+	}
+	dir := sc.dir
+	if dir == "" {
+		dir = "/"
+	}
+	value, ok := c.git(dir, "config", "--get", "alias."+name)
+	if !ok {
+		return ""
+	}
+	if sc.depth++; sc.depth > 4 {
+		return sayDeep
+	}
+	if command, ok := strings.CutPrefix(strings.TrimSpace(value), "!"); ok {
+		return c.check(command+" "+join(args[1:]), sc)
+	}
+	var words []word
+	for text := range strings.FieldsSeq(value) {
+		words = append(words, plain(strings.Trim(text, `'"`)))
+	}
+	one.args = slices.Concat(words, args[1:])
+	return c.checkGit(one, sc)
 }
 
 // checkRebase checks the commands that git rebase --exec runs.
@@ -270,8 +307,17 @@ func readPush(args []word) pushArgs {
 			if i++; text == "--repo" && i < len(args) {
 				p.option = pushOption(args[i])
 			}
-		case shortened(text, "--delete"), !strings.HasPrefix(text, "--") && !strings.HasPrefix(text, "-o") && strings.Contains(text, "d"):
+		case shortened(text, "--delete"):
 			p.delete = true
+		case !strings.HasPrefix(text, "--"): // a group such as -fd; o and P take the rest of it, or the next word
+			group, value, takes := text, "", false
+			if at := strings.IndexAny(text, "oP"); at >= 0 {
+				group, value, takes = text[:at], text[at+1:], true
+			}
+			p.delete = p.delete || strings.Contains(group, "d")
+			if takes && value == "" {
+				i++
+			}
 		}
 	}
 	if len(positional) > 0 {
@@ -303,13 +349,12 @@ func (c *checker) destinations(g gitCall, remote string) []string {
 	if remote == unknownRepo || g.rewired {
 		return []string{unknownRepo}
 	}
-	if strings.Contains(remote, "://") || strings.HasSuffix(remote, ".git") ||
-		strings.Contains(remote, "@") && strings.Contains(remote, ":") {
-		return []string{c.repoOf(remote)}
-	}
 	lines, ok := "", false
-	if g.dir != "" {
+	if g.dir != "" { // first, as a remote's name may look like an address
 		lines, ok = c.git(g.dir, "remote", "get-url", "--push", "--all", remote)
+	}
+	if !ok && isAddress(remote) {
+		return []string{c.repoOf(c.rewritten(g.dir, remote))}
 	}
 	if !ok {
 		return []string{unknownRepo}
@@ -319,6 +364,40 @@ func (c *checker) destinations(g gitCall, remote string) []string {
 		repos = append(repos, c.repoOf(strings.TrimSpace(line)))
 	}
 	return repos
+}
+
+// isAddress says that what isn't a known remote is an address. A name such as app.git may be one that
+// the command makes first; none has a : in it, or starts with a / or a dot.
+func isAddress(remote string) bool {
+	if strings.HasSuffix(remote, ".git") {
+		return strings.Contains(remote, ":") || strings.HasPrefix(remote, "/") || strings.HasPrefix(remote, ".")
+	}
+	return strings.Contains(remote, "://") || strings.Contains(remote, "@") && strings.Contains(remote, ":")
+}
+
+// rewritten is where git pushes when it is given an address: url.BASE.pushInsteadOf is used over
+// url.BASE.insteadOf, and the longest match of each. In an unknown folder, only the settings for
+// every repo are known.
+func (c *checker) rewritten(dir, address string) string {
+	if dir == "" {
+		dir = "/"
+	}
+	settings, _ := c.git(dir, "config", "-z", "--get-regexp", `^url\..*\.(push)?insteadof$`)
+	prefixes, found := map[bool]string{}, map[bool]string{} // by whether it is for pushes only
+	for setting := range strings.SplitSeq(settings, "\x00") {
+		name, prefix, ok := strings.Cut(setting, "\n")
+		base, push := strings.CutSuffix(strings.TrimPrefix(name, "url."), ".pushinsteadof")
+		base = strings.TrimSuffix(base, ".insteadof")
+		if _, again := found[push]; ok && strings.HasPrefix(address, prefix) && (!again || len(prefix) > len(prefixes[push])) {
+			prefixes[push], found[push] = prefix, base+address[len(prefix):]
+		}
+	}
+	for _, push := range []bool{true, false} {
+		if to, ok := found[push]; ok {
+			return to
+		}
+	}
+	return address
 }
 
 func (c *checker) checkPush(g gitCall, args []word, guess bool) string {

@@ -114,7 +114,7 @@ func (c *checker) checkScript(s *script, text string, trainsCommand bool, sc sco
 			return why
 		}
 	}
-	if strings.Contains(low, "rex-pair-reviews") && slices.ContainsFunc(steps, writesRecords) {
+	if c.namesRecords(s, low, sc.dir) && slices.ContainsFunc(steps, func(st step) bool { return c.writesRecords(st, sc.dir) }) {
 		return sayRecords
 	}
 	if strings.Contains(low, "refs/remotes/") && slices.ContainsFunc(s.words, func(w word) bool {
@@ -243,6 +243,13 @@ func (c *checker) checkTrains(s *script, low, dir string) string {
 			return sayTrains
 		}
 	}
+	if dir != "" { // a file that isn't there yet, named without a /
+		for _, cmd := range s.commands {
+			if slices.ContainsFunc(cmd.writes, func(w redirect) bool { return !w.toFD && c.underTrains(c.target(w.target, dir)) }) {
+				return sayTrains
+			}
+		}
+	}
 	if dir == "" {
 		for _, name := range []string{"hopper/trains", ".local/state/hopper", "stop-all"} {
 			if strings.Contains(low, name) {
@@ -256,9 +263,28 @@ func (c *checker) checkTrains(s *script, low, dir string) string {
 var writers = []string{"tee", "mv", "cp", "rm", "ln", "touch", "chmod", "truncate", "dd", "install", "rsync",
 	"python", "python3", "perl", "ruby", "node", "osascript", "bash", "sh", "zsh"}
 
+// recordWriters change the files that they are given. Their names are also ordinary words, so only a
+// program that runs counts, not any word.
+var recordWriters = []string{"unlink", "rmdir", "trash", "shred", "chown", "patch", "sponge", "split", "csplit",
+	"gzip", "gunzip", "ed", "ex", "vi", "vim", "curl", "wget"}
+
+// target is the file that a redirection writes to, as an absolute path when the folder is known.
+func (c *checker) target(w word, dir string) string {
+	if name := c.pathOf(w.text, dir); name != "" {
+		return name
+	}
+	return dir + "/" + w.text
+}
+
+// namesRecords says whether a command line names rex-pair's records, or a link to them.
+func (c *checker) namesRecords(s *script, low, dir string) bool {
+	return strings.Contains(low, "rex-pair-reviews") || dir != "" && underRecords(dir) ||
+		slices.ContainsFunc(s.words, func(w word) bool { return slices.ContainsFunc(c.pathsIn(w.text, dir), underRecords) })
+}
+
 // writesRecords says whether a command writes something, in a command line that names rex-pair's
 // records. rex-pair itself may, and text for another pane is checked on its own.
-func writesRecords(st step) bool {
+func (c *checker) writesRecords(st step, dir string) bool {
 	exempt := slices.ContainsFunc(st.calls, func(one call) bool {
 		return one.name == "rex-pair" || (one.name == "rex" || one.name == "tmux") && strings.HasPrefix(one.arg(0), "send")
 	})
@@ -266,14 +292,14 @@ func writesRecords(st step) bool {
 		if w.toFD || w.target.known() && w.target.text == "/dev/null" {
 			continue
 		}
-		if !exempt || !w.target.known() || strings.Contains(strings.ToLower(w.target.text), "rex-pair-reviews") {
+		if !exempt || !w.target.known() || underRecords(c.target(w.target, dir)) {
 			return true
 		}
 	}
 	if exempt {
 		return false
 	}
-	if slices.ContainsFunc(st.calls, func(one call) bool { return one.name == "" }) {
+	if slices.ContainsFunc(st.calls, func(one call) bool { return one.name == "" || slices.Contains(recordWriters, one.name) }) {
 		return true
 	}
 	sed := false
@@ -334,7 +360,7 @@ func (c *checker) removesTrains(one call, dir string) bool {
 		if name == "" && dir != "" {
 			name = dir + "/" + w.text
 		}
-		if name != "" && c.holdsTrains(name) {
+		if name != "" && (c.holdsTrains(name) || c.underTrains(name)) {
 			return true
 		}
 		if _, holds := c.globReach(w, dir); holds {

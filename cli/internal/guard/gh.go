@@ -22,10 +22,11 @@ func sayMerge(repo string) string {
 }
 
 const (
-	sayAliases = "aliases for merging or pushing aren't allowed while release trains are on; ask the owner."
-	sayGraphQL = "merging through the GitHub API is blocked while release trains are on; use hopper train depart."
-	sayQuery   = "the release-train guard can't read this GraphQL query; write it out in the command."
-	sayGhWhat  = "the release-train guard can't tell what this gh command does; write it out."
+	sayAliases  = "aliases for merging or pushing aren't allowed while release trains are on; ask the owner."
+	sayGraphQL  = "merging through the GitHub API is blocked while release trains are on; use hopper train depart."
+	sayQuery    = "the release-train guard can't read this GraphQL query; write it out in the command."
+	sayWorkflow = "the release-train guard can't tell which workflow this starts; name its file, such as ci.yml."
+	sayGhWhat   = "the release-train guard can't tell what this gh command does; write it out."
 )
 
 // blocked says that the target is enabled or unknown.
@@ -109,6 +110,10 @@ func (c *checker) checkGh(one call, text string, sc scope) string {
 		}
 	case "pr":
 		return c.checkPr(one, args[1:], targets, sc)
+	case "workflow":
+		return c.checkWorkflow(one, args[1:], targets, sc)
+	case "repo":
+		return c.checkSync(args[1:])
 	case "api":
 		return c.checkAPI(one, args[1:], text, sc)
 	}
@@ -135,7 +140,7 @@ func (c *checker) checkPr(one call, args []word, targets []string, sc scope) str
 		if repo, n := repoFlag(args, i, "dmrs"); n > 0 {
 			targets = append(targets, repo)
 			i += n - 1
-		} else if slices.Contains(values, args[i].text) {
+		} else if slices.Contains(values, args[i].text) || shortValue(args[i].text, "dmrs", "bFtA") {
 			i++
 		} else if repo, ok := pullRepo(args[i]); ok {
 			targets = append(targets, repo)
@@ -148,6 +153,130 @@ func (c *checker) checkPr(one call, args []word, targets []string, sc scope) str
 		return sayMerge(targets[i])
 	}
 	return ""
+}
+
+// checkSync refuses gh repo sync REPO, which updates a branch of a fork on GitHub: the default one when
+// none is named. Without REPO, it updates the checkout.
+func (c *checker) checkSync(args []word) string {
+	if len(args) == 0 || args[0].text != "sync" {
+		return ""
+	}
+	target, branch := "", "*"
+	for i := 1; i < len(args); i++ {
+		w := args[i]
+		value, attached := strings.CutPrefix(w.text, "--branch=")
+		if !attached && strings.HasPrefix(w.text, "-b") && len(w.text) > 2 {
+			value, attached = strings.TrimPrefix(w.text[2:], "="), true
+		}
+		switch {
+		case attached:
+			branch = knownText(part(w, value))
+		case w.text == "-b" || w.text == "--branch":
+			if i++; i < len(args) {
+				branch = knownText(args[i])
+			}
+		case w.text == "-s" || w.text == "--source":
+			i++
+		case w.splits():
+			target, branch = unknownRepo, "*"
+		case !w.isFlag() && target == "":
+			target = repoName(w)
+		}
+	}
+	if target != "" && c.blocked(target) && c.isDefault(target, branch) {
+		return sayBranch(target)
+	}
+	return ""
+}
+
+// knownText is a word's text, or * when it can't be told.
+func knownText(w word) string {
+	if !w.known() {
+		return "*"
+	}
+	return w.text
+}
+
+// isDefault says that a branch, * for any, is the repo's default one.
+func (c *checker) isDefault(repo, branch string) bool {
+	return branch == "*" || slices.Contains(c.defaults(repo), branch)
+}
+
+func sayBranch(repo string) string {
+	return "changes to a release-train repo's default branch go only through hopper train depart (" + shown(repo) + ")."
+}
+
+// shortValue says that a group of one-letter flags ends in one that takes the next word as its value.
+// flags are the letters that take none.
+func shortValue(text, flags, values string) bool {
+	if !strings.HasPrefix(text, "-") || strings.HasPrefix(text, "--") {
+		return false
+	}
+	rest := strings.TrimLeft(text[1:], flags)
+	return len(rest) == 1 && strings.Contains(values, rest)
+}
+
+// checkWorkflow refuses gh workflow run for a workflow that deploys, however it is written.
+func (c *checker) checkWorkflow(one call, args []word, targets []string, sc scope) string {
+	more, args := skipFlags(args)
+	if len(c.deploys) == 0 || len(args) == 0 || args[0].text != "run" && (args[0].known() || one.guess) {
+		return ""
+	}
+	which, last := readWorkflow(args[1:])
+	targets = slices.Concat(targets, more, last)
+	if len(targets) == 0 {
+		targets = []string{c.ghTarget(one, sc)}
+	}
+	for _, repo := range targets {
+		if why := c.startsDeploy(repo, which, one.guess); why != "" {
+			return why
+		}
+	}
+	return ""
+}
+
+// readWorkflow reads what follows gh workflow run: the workflow, and the repos that -R names.
+func readWorkflow(args []word) (which word, repos []string) {
+	which = unknownWord("") // without one, gh asks
+	found := false
+	for i := 0; i < len(args); i++ {
+		w := args[i]
+		if repo, n := repoFlag(args, i, ""); n > 0 {
+			repos = append(repos, repo)
+			i += n - 1
+		} else if slices.Contains([]string{"-F", "--field", "-f", "--raw-field", "-r", "--ref"}, w.text) {
+			i++
+		} else if w.splits() && !w.isFlag() { // may hold options too
+			return unknownWord(w.text), append(repos, unknownRepo)
+		} else if !w.isFlag() && !found {
+			which, found = w, true
+		}
+	}
+	return which, repos
+}
+
+// startsDeploy says why a workflow of repo may not be started: it is one that a block text starts, or
+// it can't be told which one it is, because it is named by its title or its number.
+func (c *checker) startsDeploy(repo string, which word, guess bool) string {
+	for _, d := range c.deploys {
+		if repo != unknownRepo && d.repo != unknownRepo && !strings.EqualFold(repo, d.repo) {
+			continue
+		}
+		file, ok := workflowFile(which)
+		switch {
+		case ok && file == d.workflow:
+			return sayDeploy(d.block)
+		case !ok && !guess:
+			return sayWorkflow
+		}
+	}
+	return ""
+}
+
+// workflowFile is the name of a workflow's file in lower case; false when it isn't given by that.
+func workflowFile(w word) (string, bool) {
+	name := strings.ToLower(w.text[strings.LastIndexByte(w.text, '/')+1:])
+	return name, w.known() && (strings.HasSuffix(name, ".yml") || strings.HasSuffix(name, ".yaml"))
 }
 
 var pullURL = regexp.MustCompile(`^(?i:https?://)?[^/=]+/([^/]+/[^/]+)/pull/`)
@@ -278,8 +407,10 @@ func (r request) reads() bool {
 }
 
 var (
-	mutation  = regexp.MustCompile(`(?is)mutation.*(merge|updateref|createcommitonbranch|deleteref)|(merge|updateref|createcommitonbranch|deleteref).*mutation`)
-	mergePath = regexp.MustCompile(`/merges?$|/merge/|/auto-merge`)
+	mutation = regexp.MustCompile(`(?is)mutation.*(merge|enqueuepullrequest|updateref|createcommitonbranch|deleteref)|(merge|enqueuepullrequest|updateref|createcommitonbranch|deleteref).*mutation`)
+	// dispatchPath starts a workflow.
+	dispatchPath = regexp.MustCompile(`(?i)/actions/workflows/([^/]+)/dispatches/?$`)
+	mergePath    = regexp.MustCompile(`/merges?$|/merge/|/auto-merge`)
 	// harmless are the parts of the API that can't change a branch, whatever follows them.
 	harmless = regexp.MustCompile(`/(issues|labels|comments|statuses|check-runs|check-suites|actions|releases|hooks|deployments|milestones|reviews|requested_reviewers|search|user|gists|notifications|projects)(/|$)`)
 )
@@ -301,6 +432,9 @@ func (c *checker) checkAPI(one call, args []word, text string, sc scope) string 
 		return ""
 	}
 	target := c.apiTarget(one, r.path, address, sc)
+	if found := dispatchPath.FindStringSubmatch(address); found != nil {
+		return c.startsDeploy(target, part(r.path, found[1]), one.guess)
+	}
 	if !c.blocked(target) {
 		return ""
 	}
@@ -312,27 +446,33 @@ func (c *checker) checkAPI(one call, args []word, text string, sc scope) string 
 		return sayMerge(target)
 	case strings.Contains(lower, heads):
 		branch = address[strings.Index(lower, heads)+len(heads):]
-		if !r.path.known() {
+		if !r.path.known() || hasBranch(branch) {
 			branch = "*"
 		}
-	case r.file && (strings.HasSuffix(lower, "/git/refs") || strings.Contains(lower, "/contents/")):
+	case r.file && (strings.HasSuffix(lower, "/git/refs") || strings.HasSuffix(lower, "/merge-upstream") || strings.Contains(lower, "/contents/")):
 		branch = "*" // the file says which; fields only go into the address then
 	case strings.HasSuffix(lower, "/git/refs"):
 		branch = "*"
 		if name, ok := strings.CutPrefix(field(r.fields, "ref"), "refs/heads/"); ok {
 			branch = name
 		}
-	case strings.Contains(lower, "/contents/"):
+	case strings.Contains(lower, "/contents/"), strings.HasSuffix(lower, "/merge-upstream"):
 		branch = strings.TrimPrefix(field(r.fields, "branch"), "refs/heads/")
 	case !one.guess && !r.path.known() && !harmless.MatchString(lower):
 		return sayGhWhat
 	default:
 		return ""
 	}
-	if branch == "*" || slices.Contains(c.defaults(target), branch) {
-		return "changes to a release-train repo's default branch go only through hopper train depart (" + shown(target) + ")."
+	if c.isDefault(target, branch) {
+		return sayBranch(target)
 	}
 	return ""
+}
+
+// hasBranch says that gh puts the branch that is checked out into the text: {branch}, or :branch in
+// older versions.
+func hasBranch(text string) bool {
+	return strings.Contains(text, "{branch}") || strings.Contains(text, ":branch")
 }
 
 // field is the value of a request's field, or * when it is missing or can't be told.
@@ -340,7 +480,7 @@ func field(fields []word, name string) string {
 	value := "*"
 	for _, w := range fields {
 		if rest, ok := strings.CutPrefix(w.text, name+"="); ok {
-			if !w.known() || strings.HasPrefix(rest, "@") {
+			if !w.known() || strings.HasPrefix(rest, "@") || hasBranch(rest) {
 				return "*"
 			}
 			value = rest
@@ -382,7 +522,7 @@ func (c *checker) apiTarget(one call, w word, address string, sc scope) string {
 		}
 		return parts[2] + "/" + parts[3]
 	}
-	if !w.known() {
+	if !w.known() || strings.EqualFold(parts[1], "repositories") { // by its number
 		return unknownRepo
 	}
 	return c.ghTarget(one, sc)
