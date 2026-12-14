@@ -1692,7 +1692,7 @@ train_manifest() { # owner/repo ID DEFAULT BASE CARS BUMPED LEFT-OUT
 
 # The train's plan for rex-pair: the cars, the files each touches, the overlaps, and each
 # car's own reviewed plan.
-train_plan() { # owner/repo ID DEFAULT BASE CARS MANIFEST SETTINGS
+train_plan() { # owner/repo ID DEFAULT BASE CARS MANIFEST
   local car rid f
   jq -rn --arg repo "$1" --arg id "$2" --arg def "$3" --arg base "$4" --argjson cars "$5" '
     "# Release train \($id) for \($repo)",
@@ -1719,7 +1719,7 @@ train_plan() { # owner/repo ID DEFAULT BASE CARS MANIFEST SETTINGS
       | ([$a.files[]?.path] - ([$a.files[]?.path] - [$b.files[]?.path])) as $both
       | select($both | length > 0) | "- \($a.pr) and \($b.pr): \($both | join(", "))"]
      | if length == 0 then "None by file." else .[] end)'
-  train_hold_rule "$7"
+  train_hold_rule "$7" # SETTINGS, after the manifest
   printf '\n## Each car'"'"'s plan\n'
   while IFS= read -r car; do
     rid="$(jq -r '.review // empty' <<<"$car")"
