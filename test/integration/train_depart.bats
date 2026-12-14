@@ -4393,6 +4393,24 @@ EOF
   assert_equal "$(state | jq -r '[.status, .deploy_retry.result] | join(" ")')" 'shipped success'
 }
 
+@test "deploy retry: a depart that was cut off after noting the second failure reverts, with no third try (#130)" {
+  cut_in_second_command 1 # a third try would work
+  edit_state '.deploy_retry += {result: "failure", failure: "the deploy command failed, after one more try"}'
+  depart
+  assert_failure 1
+  assert_equal "$(train_deploys)" 2
+  assert_equal "$(state | jq -r '[.status, .failure] | join("|")')" 'reverted|deploy failed: the deploy command failed, after one more try'
+}
+
+@test "deploy retry: a depart that was cut off after noting that the second try worked only verifies (#130)" {
+  cut_in_second_command 1
+  edit_state '.deploy_retry.result = "success"'
+  depart
+  assert_failure 1 # the site never shows it
+  assert_equal "$(train_deploys)" 2
+  [[ "$(state | jq -r .failure)" == "verification failed: "* ]] || fail "$(state | jq -r .failure)"
+}
+
 @test "deploy retry: the first try's failed run doesn't fail the second (#130)" {
   cars_ab
   fake_clock

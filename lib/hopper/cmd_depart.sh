@@ -1134,10 +1134,11 @@ wait_rerun() { # owner/repo RUN WORKFLOW TIMEOUT-MINUTES
   done
 }
 
-# Note how the train's deploy retry ended, for the report.
+# Note how the train's deploy retry ended, for the report and for a depart that goes on after a cut.
 retry_ended() { # owner/repo ID success|failure|not-started|unknown
-  state_edit "$1" "$2" '.deploy_retry.result = $r' --arg r "$3"
   [ "$3" != failure ] || WHY_FAILED="$WHY_FAILED, after one more try"
+  state_edit "$1" "$2" '.deploy_retry += {result: $r, failure: (if $r == "success" then null else $why end)}' \
+    --arg r "$3" --arg why "${WHY_FAILED:-}"
 }
 
 # Wait for the re-run that the train's state has, and note how it ended.
@@ -1230,6 +1231,12 @@ deploy_retry() { # owner/repo ID SETTINGS SHA DIR DEFAULT SINCE
   fi
 }
 
+# How the second try of SHA ended, if an interrupted depart got as far as noting it: {result, failure}.
+retry_noted() { # owner/repo ID SHA
+  [ "$REDEPLOY" = true ] || state_read "$1" "$2" | jq -c --arg sha "$3" 'select(.reverting != true)
+    | .deploy_retry // empty | select(.sha == $sha and .result != null) | {result, failure}'
+}
+
 # Did an interrupted depart start a second try of SHA whose end isn't known yet?
 retry_pending() { # owner/repo ID SHA
   [ "$REDEPLOY" != true ] && state_read "$1" "$2" | jq -e --arg sha "$3" '.reverting != true
@@ -1268,7 +1275,7 @@ resume_command() { # owner/repo ID SETTINGS SHA DIR DEFAULT
 # try (deploy_retry). Sets DEPLOYED_SHA.
 DEPLOYED_SHA=""
 deploy_current() { # owner/repo ID SETTINGS SHA DIR DEFAULT
-  local s="$3" target="$4" head since cmd commit ok resumed
+  local s="$3" target="$4" head since cmd commit ok resumed noted
   cmd="$(jq -c .deploy.command <<<"$s")"
   while :; do
     state_edit "$1" "$2" '.deploying = $h' --arg h "$target"
@@ -1287,7 +1294,14 @@ deploy_current() { # owner/repo ID SETTINGS SHA DIR DEFAULT
     fi
     ok=false
     resumed=2
-    if retry_pending "$1" "$2" "$target" && ! rerun_pending "$1" "$2" "$target"; then
+    noted="$(retry_noted "$1" "$2" "$target")"
+    if [ -n "$noted" ]; then # never a third try: go on to the check, or to the revert
+      resumed=0
+      if [ "$(jq -r .result <<<"$noted")" != success ]; then
+        resumed=1
+        WHY_FAILED="$(jq -r '.failure // "the second try failed too"' <<<"$noted")"
+      fi
+    elif retry_pending "$1" "$2" "$target" && ! rerun_pending "$1" "$2" "$target"; then
       resumed=0
       resume_command "$1" "$2" "$s" "$target" "$5" "$6" || resumed=$?
     fi
