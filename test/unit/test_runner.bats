@@ -503,6 +503,30 @@ failing_suite() {
   done
 }
 
+@test "once more: a name with # skip in it is no skipped test, unless it is skipped (audit 4)" {
+  LIST="$BATS_TEST_TMPDIR/list"
+  local name flag
+  for name in 'accepts # skip directive' 'ends in # skip'; do
+    for flag in '' --timing; do
+      rm -f "$REPO/test/a.bats" "$RAN.again" "$RAN.skip" "$LIST"
+      # shellcheck disable=SC2016 # for the sample to expand
+      sample a "$name" 'if [ -e "$RAN.skip" ]; then skip; fi; [ -e "$RAN.again" ]'
+      run outside env HOPPER_FAILED_TESTS="$LIST" scripts/test test ${flag:+"$flag"}
+      assert_failure 1
+      assert_equal "$(cat "$LIST")" $'test/a.bats\t'"$name"
+      touch "$RAN.again"
+      run outside env HOPPER_RETRY_TESTS="$LIST" scripts/test test ${flag:+"$flag"}
+      assert_success
+      assert_line --partial "ok 1 $name"
+      refute_line --regexp '^(begin|suite) '
+      touch "$RAN.skip"
+      run outside env HOPPER_RETRY_TESTS="$LIST" scripts/test test ${flag:+"$flag"}
+      assert_failure 1
+      assert_output --partial "was skipped when it ran again, so nothing shows that it passes: $name"
+    done
+  done
+}
+
 @test "once more: a folder that the list doesn't name runs whole" {
   mkdir "$REPO/test/unit" "$REPO/test/unit_extra"
   many unit/a 3

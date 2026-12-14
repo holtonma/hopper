@@ -251,7 +251,7 @@ mkdir "$TMPDIR" "$HOPPER_TEST_SHARED" || exit 2
 worker() {
   local i file count regex status start begins=()
   # What bats has inside: the same output, with a line before each test that starts.
-  [ -z "$failed_list" ] || begins=(--formatter cat)
+  [ -z "$failed_list$retry_list" ] || begins=(--formatter cat)
   for i in "${mine[@]}"; do
     # Not mkdir, which can report success to two at once (#51).
     (set -C && : >"$work/claim.$i") 2>/dev/null || continue
@@ -290,7 +290,7 @@ problems=()
 : >"$work/again"
 
 show_group() { # N
-  local file count regex status seconds group_ran group_failed nth name
+  local file count regex status seconds group_ran group_failed group_skipped nth name
   {
     read -r file
     read -r count
@@ -299,19 +299,25 @@ show_group() { # N
   read -r status seconds <"$work/exit.$1"
   # Number the tests through the whole run; bats starts every group at 1. It also numbers
   # failures that are no test's, such as a setup_file's: 0 stands for those. A test's own comes after
-  # its "begin", which bats prints only for the list of failed tests (see worker).
-  LC_ALL=C awk -v n="$ran" -v counts="$work/counts" -v failures="$work/failed.new" -v nths="$work/nths" -v list="$failed_list" '
+  # its "begin", which bats prints only for a list of failed tests (see worker). "begin" also has the
+  # test's name, so a "# skip" in the name isn't taken for a skipped test: only what follows the name counts.
+  LC_ALL=C awk -v n="$ran" -v counts="$work/counts" -v failures="$work/failed.new" -v nths="$work/nths" -v list="$failed_list$retry_list" '
     /^1\.\.[0-9]+$/ { next }
     list != "" && /^suite / { next }
-    list != "" && /^begin [0-9]+ / { begun[$2] = 1; next }
+    list != "" && /^begin [0-9]+ / { begun[$2] = substr($0, length("begin " $2 " ") + 1); next }
+    list != "" && /^ok [0-9]+/ {
+      rest = substr($0, length("ok " $2 " ") + 1)
+      if (($2 in begun) && index(rest, begun[$2]) == 1) rest = substr(rest, length(begun[$2]) + 1)
+      if (rest ~ /^(.* )?# skip( |$)/) skipped++
+    }
     /^ok [0-9]+/ { ran++; delete begun[$2]; sub(/^ok [0-9]+/, "ok " (n + ran)) }
     /^not ok [0-9]+/ { ran++; bad++
       print (($3 in begun) ? $3 : 0) >nths
       delete begun[$3]
       sub(/^not ok [0-9]+/, "not ok " (n + ran)); print >failures }
     { print }
-    END { print ran + 0, bad + 0 >counts }' "$work/out.$1"
-  read -r group_ran group_failed <"$work/counts"
+    END { print ran + 0, bad + 0, skipped + 0 >counts }' "$work/out.$1"
+  read -r group_ran group_failed group_skipped <"$work/counts"
   if [ -e "$work/failed.new" ]; then
     cat "$work/failed.new" >>"$work/failed"
     rm "$work/failed.new"
@@ -326,9 +332,8 @@ show_group() { # N
     done <"$work/nths"
     rm "$work/nths"
   fi
-  # A failed test that is skipped the second time hasn't passed. A name with "# skip" in it is
-  # taken for that too: better a car too many sent back than a failure that nobody sees.
-  if [ -n "$retry_list" ] && grep -qE '^ok [0-9]+ .*# skip( |$)' "$work/out.$1"; then
+  # A failed test that is skipped the second time hasn't passed.
+  if [ -n "$retry_list" ] && [ "$group_skipped" -gt 0 ]; then
     problems+=("a failed test in $file was skipped when it ran again, so nothing shows that it passes: $(cat "$work/names.$1")")
   fi
   ran=$((ran + group_ran))
