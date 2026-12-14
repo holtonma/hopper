@@ -288,7 +288,8 @@ bump_followups() { # owner/repo ID STATE CAR REASON
     printf '%s\n' "$none"
     return
   fi
-  kept="$(kept_followups "$1" "$2" "$(jq -c '[{pr, item}]' <<<"$4")")" || kept="[]"
+  # Of all the cars: what was kept about another one may be what now holds this car together with it.
+  kept="$(kept_followups "$1" "$2" "$(jq -c '.cars | map({pr, item})' <<<"$3")")" || kept="[]"
   printf '%s\n' "$found" "$kept" "$4" | jq -cn --arg reason "$5" --argjson most 40000 "$JQ_FINDINGS"'
     input as $found | input as $kept | input as $car
     | ("\n\nThe review also found what is quoted here in this car. It didn'"'"'t hold the train, and hopper won'"'"'t file it"

@@ -1833,6 +1833,40 @@ $(long 3 'too long' 41000)"
   assert_equal "$(state | jq -c --arg o "$first diff-1.2" '.bumped[0].listed | index([$o]) != null')" true
 }
 
+@test "held: a car's kept follow-up that now holds it with another car is the other lane's, not filed too (audit, #184)" {
+  issue_fakes
+  reviewed_train '' '1. **Medium — something in b (#302)**
+   Holds the train: yes
+2. **Low — one fix for it**
+   Holds the train: no
+   o/app#301
+3. **Low — only in a**
+   Holds the train: no
+   o/app#301'
+  hold_it
+  local first
+  first="$(train_id)"
+  abandon
+  ride '' '1. **Medium — one fix for it**
+   Holds the train: yes
+   o/app#301 and o/app#302'
+  hold_it
+  : >"$MOCK_GH_LOG"
+  bump 302 'one fix for it'
+  assert_success
+  # What is only about a stays kept, and isn't told to b.
+  run ! grep -q 'only in a' "$MOCK_GH_LOG"
+  assert_equal "$(state | jq -c '.bumped[0].listed')" "[\"$first diff-1.2\",\"$(train_id) diff-1.1\"]"
+  abandon
+  only_car a
+  ride '' ''
+  depart
+  assert_success
+  followups
+  assert_success
+  assert_equal "$(jq -r .title "$HOME"/issues/*.json)" 'only in a'
+}
+
 @test "held: without train reviews, and after a refused depart, a kept follow-up is still filed once (#184)" {
   issue_fakes
   reviewed_train '' "$HOLD_A
