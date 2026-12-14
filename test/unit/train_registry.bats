@@ -109,10 +109,12 @@ release folder: $git/app-train"
   TMPDIR="$BATS_TEST_TMPDIR/tmp" run "$HOPPER" train enable o/app
   assert_success
   assert_equal "$(find "$BATS_TEST_TMPDIR/tmp" -name 'hopper-settings.*')" ''
-  # Without a place for the file, the settings count as unread.
+  # Without a place for the files, nothing is read and nothing is enabled.
   TMPDIR="$BATS_TEST_TMPDIR/none" run "$HOPPER" train enable o/web
   assert_failure 1
-  assert_output --partial "couldn't read .hopper/conductor.json from o/web"
+  assert_output "hopper: can't make a temporary folder in $BATS_TEST_TMPDIR/none; check its space and permissions.
+hopper: can't read o/web's default branch. Check the repo and gh auth status."
+  [ ! -e "$STATE/o/web/enabled" ]
 }
 
 @test "enable and train settings: the branch name is encoded in the request (#93)" {
