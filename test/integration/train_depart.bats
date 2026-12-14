@@ -4601,6 +4601,46 @@ EOF
   [ -z "$(find "$STATE" -name '*.lock')" ] || false
 }
 
+# Another command has the state's lock when the request is to be noted, and keeps it for SECONDS of
+# the 120 that a look at CI may take.
+slow_lock() { # SECONDS
+  ci_waits
+  echo 'grep -c "contents/.github/workflows/" "$MOCK_GH_LOG" >"$HOME/reads"; ci_is SUCCESS; ci_run 10 completed success 2' >"$HOME/on-rerun"
+  assemble
+  local d
+  d="$STATE/o/app/runs/$(train_id)"
+  cat >"$HOME/holder" <<EOF
+. "$REPO_ROOT/lib/hopper/common.sh"
+lock_take "$d/state.json.lock" 50 || exit 1
+touch "\$HOME/held"
+for i in \$(seq 100); do ls "$d"/rerun.* >/dev/null 2>&1 && break; /bin/sleep 0.1; done
+echo \$((\$(cat "\$HOME/slept") + $1)) >"\$HOME/slept"
+lock_drop "$d/state.json.lock"
+EOF
+  cat >"$HOME/api-hook" <<'EOF'
+case "$*" in *contents/.github/workflows/*) ;; *) exit 0 ;; esac
+[ ! -f "$HOME/held" ] || exit 0
+# In a group of its own: gh's is ended with gh.
+perl -e 'setpgrp(0, 0); exec @ARGV' bash "$HOME/holder" >/dev/null 2>&1 3>&- &
+for i in $(seq 100); do [ -f "$HOME/held" ] || /bin/sleep 0.1; done
+EOF
+  depart
+  assert_success
+  [ -f "$HOME/held" ] || false
+  # Asked once, at a later look: each look reads the workflow's file twice.
+  assert_equal "$(reruns)" 1
+  assert_equal "$(cat "$HOME/reads")" 4
+  assert_equal "$(state | jq -c '[.ci_reruns[] | [.started, .pending, .result]]')" '[[true,false,"success"]]'
+}
+
+@test "ci re-run: no request when the wait for the state's lock left too little time for it (#110)" {
+  slow_lock 106
+}
+
+@test "ci re-run: no request when the wait for the state's lock took all the time (#110)" {
+  slow_lock 130
+}
+
 @test "ci re-run: a claim that a killed depart left without a record is explained in the log (#110)" {
   ci_waits
   assemble

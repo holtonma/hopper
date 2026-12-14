@@ -22,15 +22,22 @@ state_read() { # owner/repo ID
 
 # Apply a jq edit to a train's state, with jq args after it. From the read to the write it has the
 # state's lock: another depart of the train can't write back what it read before this edit.
-state_edit() { # owner/repo ID JQ [jq args...]
-  local f prog="$3" new locked=0
-  f="$(state_file "$1" "$2")"
-  shift 3
+state_edit() { state_edit_if true "$@"; } # owner/repo ID JQ [jq args...]
+
+# state_edit, unless TEST fails once it has the lock, which may take a while: then nothing is written.
+state_edit_if() { # TEST owner/repo ID JQ [jq args...]
+  local f ok="$1" prog="$4" new locked=0
+  f="$(state_file "$2" "$3")"
+  shift 4
   lock_take "$f.lock" 150 || locked=$?
   case "$locked" in
     1) die "another hopper command has held $f.lock for 30 seconds; wait until it is done, then try again." ;;
     2) die "couldn't write $f." ;;
   esac
+  if ! "$ok"; then
+    lock_drop "$f.lock"
+    return 1
+  fi
   if ! new="$(jq -c "$@" "$prog" "$f")"; then
     lock_drop "$f.lock"
     die "couldn't update the train's state in $f."
@@ -921,6 +928,9 @@ may_rerun() { # owner/repo ID SHA WORKFLOW
     | all(.[]; (.started or .pending) | not) and (map(.refused) | add // 0) < 3' >/dev/null
 }
 
+# Is there time for a request to re-run CI? One that is cut off stays pending for good.
+time_to_ask() { [ "$(gh_left)" -ge 15 ]; }
+
 # Does the train's state have a request for this workflow and commit that GitHub didn't refuse?
 rerun_noted() { # owner/repo ID SHA WORKFLOW
   state_read "$1" "$2" | jq -e --arg sha "$3" --arg wf "$4" 'any((.ci_reruns // [])[];
@@ -950,8 +960,7 @@ rerun_failed_ci() { # owner/repo ID SHA rerun|look
     may_rerun "$repo" "$id" "$sha" "$wf" || continue
     checks="$(jq -c --argjson run "$run" "$JQ_BRANCH_CHECKS$JQ_RED_OF_RUN" <<<"$cx")" || continue
     ! ci_starts_deploy "$repo" "$id" || return 0
-    # A request that is cut off stays pending for good, so leave it time.
-    [ "$(gh_left)" -ge 15 ] || return 0
+    time_to_ask || return 0
     # Another depart of this train may have come this far too: only the one that makes this file asks.
     # It stays, unless GitHub refused.
     claim="$(runs_dir "$repo")/$id/rerun.$sha.$wf"
@@ -965,8 +974,8 @@ rerun_failed_ci() { # owner/repo ID SHA rerun|look
       rm -f "$claim"
       continue
     fi
-    # Noted first: without a record, no re-run.
-    (state_edit "$repo" "$id" '(.ci_reruns // []) as $all
+    # Noted first: without a record, no re-run. Nor when the wait for the state's lock took the time.
+    (state_edit_if time_to_ask "$repo" "$id" '(.ci_reruns // []) as $all
       | ([$all[] | select(.sha == $e.sha and .workflow == $e.workflow and .run == $e.run) | .refused] | add // 0) as $refused
       | .ci_reruns = [$all[] | select((.sha == $e.sha and .workflow == $e.workflow and .run == $e.run) | not)]
           + [$e + {refused: $refused}]' \
