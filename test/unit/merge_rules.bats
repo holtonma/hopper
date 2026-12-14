@@ -168,6 +168,28 @@ CASES
   assert_equal "$(cat "$HOME/out")" "$(printf "## U\n- o\n- t\n$more")"
 }
 
+@test "union: a moved heading never takes in what the other side added elsewhere (#66)" {
+  local base='## U\n- a\n- b\n- c\n- d\n- e\n- f\n## R\n- r\n'
+  local adds='## U\n- o\n- a\n- b\n- c\n- mid\n- d\n- e\n- f\n## R\n- r\n'
+  local moved='## U\n- t\n- a\n## R\n- b\n- c\n- d\n- e\n- f\n- r\n'
+  local entry='## U\n- t\n- b\n- c\n- d\n- e\n- f\n## R\n- a\n- r\n' other
+  for other in "$moved" "$entry"; do
+    union "$base" "$adds" "$other"
+    assert_failure
+    union "$base" "$other" "$adds"
+    assert_failure
+  done
+}
+
+@test "union: a title that only one side underlines needs judgment (#66)" {
+  union 'L\n' 'L\nFixed\n-----\n- o\n' 'L\nFixed\n  restart required\n'
+  assert_failure
+  union 'L\n' 'L\nFixed\n  restart required\n' 'L\nFixed\n-----\n- t\n'
+  assert_failure
+  union 'L\n' 'L\nFixed\n-----\n- o\n' 'L\nFixed\n=====\n- t\n'
+  assert_failure
+}
+
 @test "union: an underlined heading both sides start with is there once (#66)" {
   union 'L\n' 'L\nFixed\n-----\n\n- o\n' 'L\nFixed\n-----\n\n- t\n'
   assert_success

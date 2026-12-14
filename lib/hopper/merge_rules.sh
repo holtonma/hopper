@@ -29,7 +29,9 @@ keep_both() { # NO-NEWLINE-AT-END (1 or 0)
       for (i = 1; i <= no && i <= nt; i++) {
         k = plain(o[i])
         if (k != plain(t[i])) break
-        if (k != "" && !level(k, plain(o[i + 1])) && !row(k)) return 0
+        h = level(k, plain(o[i + 1]))
+        if (h != level(k, plain(t[i + 1]))) return 0 # a heading on one side only
+        if (k != "" && !h && !row(k)) return 0
         out(o[i])
       }
       if (i <= no && i <= nt && row(plain(t[i]))) return 0 # it would underline our last line
@@ -69,9 +71,12 @@ keep_both() { # NO-NEWLINE-AT-END (1 or 0)
     }'
 }
 
-# The lines of a file that make headings, and rows that may underline one.
-heading_lines() { # FILE
-  LC_ALL=C awk '{ sub(/\r$/, "") } /^ ? ? ?#/ || /^(==+|--+) *$/ { print }' "$1"
+# 0 when FILE is BASE with lines added, none of them a heading or a row that may underline one.
+only_adds_text() { # BASE FILE
+  diff "$1" "$2" | LC_ALL=C awk '
+    { sub(/\r$/, "") }
+    /^</ || /^> ? ? ?#/ || /^> (==+|--+) *$/ { bad = 1 }
+    END { exit bad }'
 }
 
 # Print a --diff3 merge on stdin without its conflict; fails when there are more.
@@ -92,10 +97,9 @@ merge_union() { # DIR BASE OURS THEIRS OUT
   [ "$rc" -ge 1 ] && [ "$rc" -le 127 ] || return 1
   [ "$(tail -c 1 "$5.diff3" | wc -l)" -eq 1 ] || bare=1
   keep_both "$bare" <"$5.diff3" >"$5" || return 1
-  # A new heading also takes in what the other side added further down, where git saw no conflict. So
-  # when a side changed the headings, the one conflict must be all that either side changed.
-  heading_lines "$2" >"$5.headings"
-  if ! heading_lines "$3" | cmp -s - "$5.headings" || ! heading_lines "$4" | cmp -s - "$5.headings"; then
+  # A new or moved heading also takes in what the other side added further down, where git saw no
+  # conflict. So unless both sides only add text, the one conflict must be all that either changed.
+  if ! only_adds_text "$2" "$3" || ! only_adds_text "$2" "$4"; then
     outside_conflict <"$5.diff3" >"$5.rest" || return 1
     LC_ALL=C awk '{ print }' "$2" | cmp -s - "$5.rest" || return 1
   fi
