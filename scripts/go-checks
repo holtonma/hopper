@@ -134,9 +134,10 @@ check() { # MODULE
 
   go vet ./... || fail 'go vet found problems (above); fix them.'
 
-  # ${race[@]+...}: bash 3.2 calls an empty array unbound under set -u.
+  # ${race[@]+...}: bash 3.2 calls an empty array unbound under set -u. -count=1: one test runs
+  # bin/hopper, and Go's cache of results doesn't see a change outside the module.
   profile="$root/.cover.$module"
-  go test ${race[@]+"${race[@]}"} "-coverprofile=$profile" ./... || fail 'go test failed (above); fix the tests or the code.'
+  go test -count=1 ${race[@]+"${race[@]}"} "-coverprofile=$profile" ./... || fail 'go test failed (above); fix the tests or the code.'
   coverage "$profile"
 
   if tool "$STATICCHECK"; then

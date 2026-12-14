@@ -182,18 +182,19 @@ CASES
     | .deploy.rollback = ["gh", "workflow", "run", "deploy.yml", "-f", "sha={sha}"]
     | .deploy.command = ["bin/deploy", "--sha", "{sha}"]
     | .deploy.timeout_minutes = 20 | .deploy.verify.grace_minutes = 180 | .ci.timeout_minutes = 90
-    | .trains.review = false | .trains.bump_after_failed = 3')"
+    | .trains.review = false | .trains.bump_after_failed = 3 | .trains.hold_on = "any"')"
   assert_success
   run "$HOPPER" train validate "$(variant '.deploy.on_merge = "../x.sh"
     | .deploy.rollback = "bin/rollback"
     | .deploy.timeout_minutes = 0 | .ci.timeout_minutes = 241
-    | .trains.review = "yes" | .trains.bump_after_failed = 6')"
+    | .trains.review = "yes" | .trains.bump_after_failed = 6 | .trains.hold_on = "low"')"
   assert_failure 1
   assert_line 'deploy.on_merge must be a workflow file name like deploy.yml'
   assert_line 'deploy.rollback must be a list of words, with {sha} for the commit to go back to'
   assert_line 'deploy.timeout_minutes must be a whole number from 1 to 180'
   assert_line 'ci.timeout_minutes must be a whole number from 1 to 240'
   assert_line 'trains.review must be true or false'
+  assert_line 'trains.hold_on must be "danger" or "any"'
   assert_line 'trains.bump_after_failed must be a whole number from 1 to 5'
 }
 

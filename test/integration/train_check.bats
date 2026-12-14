@@ -132,6 +132,18 @@ ready_pair() {
   check
   assert_failure 3
   [[ "$(reasons o/app#300)" == *"no local checkout of o/app"* ]]
+  assert_equal "$(jq -c .problems <<<"$output")" '[]'
+}
+
+@test "check: a checkout that couldn't be looked for is a problem, not a missing one (#95)" {
+  ready_pair
+  write_config owner=o project=1 "checkout.o/app=$HOME/gone"
+  check
+  assert_failure 1
+  assert_equal "$(jq -c '[.ok, .ready, .problems]' <<<"$output")" \
+    "[false,0,[\"couldn't look for the local checkout; hopper where o/app says why\"]]"
+  [[ "$(reasons o/app#300)" == "review: couldn't look for the local checkout"* ]] || false
+  [[ "$stderr" == *"the checkout set for o/app in "*" doesn't exist: $HOME/gone"* ]] || false
 }
 
 @test "check: each problem with the review records is its own reason" {
@@ -295,6 +307,104 @@ CASES
   [[ "$(reasons o/app#300)" == *"touches .claude/settings.json"* ]]
 }
 
+@test "check: a renamed file whose old name GitHub leaves out keeps the car back (audit 2, #137)" {
+  with_project '[{"id": "I215", "ref": "o/app#215", "status": "In review"}]'
+  review hopper-app-215 SHIP SHIP "$HEAD215"
+  car 300 "$HEAD215" fix-215 "$(closes 215) | .files.nodes = [{path: \"a.txt\", changeType: \"RENAMED\"}, {path: \"b.txt\", changeType: \"RENAMED\"}]"
+  local a='{"filename": "a.txt", "status": "renamed", "previous_filename": "old-a.txt"}'
+  local b='{"filename": "b.txt", "status": "renamed"}' files
+  # No files, one of the two, no old name, an empty old name.
+  for files in '[]' "[$a]" "[$a, $b]" "[$a, $(jq -c '.previous_filename = ""' <<<"$b")]"; do
+    answer api-rest.2 "$files"
+    rm -f "$MOCK_GH_DIR/.count.api-rest"
+    check
+    assert_failure 3
+    [[ "$(reasons o/app#300)" == *"couldn't read the old name of b.txt"* ]]
+    if [ "$files" = '[]' ]; then
+      [[ "$(reasons o/app#300)" == *"couldn't read the old name of a.txt"* ]]
+    else
+      [[ "$(reasons o/app#300)" != *"old name of a.txt"* ]]
+    fi
+  done
+  answer api-rest.2 "[$a, $(jq -c '.previous_filename = "old-b.txt"' <<<"$b")]"
+  rm -f "$MOCK_GH_DIR/.count.api-rest"
+  check
+  assert_success
+}
+
+# GitHub's list of COUNT renamed files, DIR/N.txt each, whose names are LENGTH characters longer.
+renamed_files() { # COUNT LENGTH DIR
+  jq -nc --argjson n "$1" --argjson l "$2" --arg d "$3" '("x" * $l) as $x
+    | [range($n) | {filename: "\($d)/\(.)\($x).txt", status: "renamed", previous_filename: "old/\(.)\($x).txt"}]'
+}
+
+# Make PR 250 a PR of COUNT renamed files, as GitHub's two lists (the first 100 of them, all of them).
+renames_250() { # COUNT LENGTH [DIR]
+  local all
+  all="$(renamed_files "$1" "$2" "${3:-new}")"
+  CARS="$(printf '%s\n' "$CARS" "$all" | jq -cn 'input as $cars | input as $all | $cars
+    | (.[] | select(.number == 250) | .files) = {totalCount: ($all | length),
+        nodes: [$all[:100][] | {path: .filename, changeType: "RENAMED"}]}')"
+  answer api-rest.2 "$all"
+  rm -f "$MOCK_GH_DIR/.count.api-rest"
+}
+
+@test "check: a PR with 3,000 renames isn't a car, and doesn't cost the others theirs (train bump, #137)" {
+  ready_pair
+  renames_250 3000 400
+  check
+  assert_success
+  assert_equal "$(jq -c '[.ready, [.cars[] | [.pr, .ready]]]' <<<"$output")" '[1,[["o/app#300",true],["o/app#250",false]]]'
+  assert_equal "$(reasons o/app#250)" 'too many files to check (over 100)'
+  assert_equal "$(jq -c '.cars[0] | keys' <<<"$output")" "$(jq -c '.cars[1] | keys' <<<"$output")"
+  assert_equal "$(jq '.cars[0] | has("file_count")' <<<"$output")" false
+  run ! grep -q 'pulls/250/files' "$MOCK_GH_LOG"
+}
+
+@test "check: file names too long for one argument keep only their own car back (train bump, #137)" {
+  ready_pair
+  renames_250 100 6000
+  check
+  assert_success
+  assert_equal "$(jq -c '[.ready, [.cars[] | [.pr, .ready]]]' <<<"$output")" '[1,[["o/app#300",true],["o/app#250",false]]]'
+  assert_equal "$(reasons o/app#250)" 'its file names are too long to check (over 100 KB)'
+  # With every old name missing, and every file excluded, the reasons are as long.
+  renames_250 100 6000 .github/workflows
+  answer api-rest.2 '[]'
+  check
+  assert_success
+  assert_equal "$(jq -c '[.ready, (.cars | length)]' <<<"$output")" '[1,2]'
+  assert_equal "$(jq -c '[.cars[1].reasons[] | split(" ")[0]] | group_by(.) | map([.[0], length])' <<<"$output")" \
+    "$(jq -nc '[["couldn\u0027t", 100], ["its", 1], ["touches", 100]]')"
+  # Status and the map read the record of the check, which is as long.
+  [ "$(wc -c <"$STATE/o/app/last-check.json")" -gt 1200000 ] || false
+  run --separate-stderr "$HOPPER" train status o/app --json
+  assert_success
+  assert_equal "$(jq -c '.[0] | [.ready, .checked_at > 0]' <<<"$output")" '[1,true]'
+  run --separate-stderr "$HOPPER" map --json
+  assert_success
+  assert_equal "$(jq -c '.repos[0].platform | [(.ready | length), [.parked[].reasons | length]]' <<<"$output")" '[1,[201]]'
+}
+
+@test "check: a list of renames that can't be read keeps only its own car back (train bump, #137)" {
+  ready_pair
+  renames_250 1 1
+  printf '{"path": "new' >"$MOCK_GH_DIR/api-rest.2.raw" # cut off in the middle
+  check
+  assert_success
+  assert_equal "$(jq -c '[.cars[] | [.pr, .ready]]' <<<"$output")" '[["o/app#300",true],["o/app#250",false]]'
+  assert_equal "$(reasons o/app#250)" "couldn't read the renamed files"
+}
+
+@test "check: a renamed file named only a newline can't hide that its old name is missing (audit, #137)" {
+  ready_pair
+  CARS="$(jq -c '(.[] | select(.number == 250) | .files.nodes) = [{path: "\n", changeType: "RENAMED"}]' <<<"$CARS")"
+  answer api-rest.2 '[{"filename": "\n", "status": "renamed"}]'
+  check
+  assert_success
+  assert_equal "$(jq -c '[.cars[] | .reasons]' <<<"$output")" '[[],["couldn'"'"'t read the old name of \n"]]'
+}
+
 @test "check: a new migration is fine unless its added lines hold a forbidden word" {
   with_project '[{"id": "I215", "ref": "o/app#215", "status": "In review"}]'
   review hopper-app-215 SHIP SHIP "$HEAD215"
@@ -315,6 +425,147 @@ CASES
   check
   assert_failure 3
   [[ "$(reasons o/app#300)" == *"migration db/migrate/002_add.rb adds drop "* ]]
+}
+
+# PR 300 adds a migration with LINE, after another file with over 200 KB of added lines.
+big_migration() { # LINE
+  with_project '[{"id": "I215", "ref": "o/app#215", "status": "In review"}]'
+  review hopper-app-215 SHIP SHIP "$HEAD215"
+  car 300 "$HEAD215" fix-215 "$(closes 215) | .files.nodes = [{path: \"app/x.rb\", changeType: \"MODIFIED\"},
+    {path: \"db/migrate/002_add.rb\", changeType: \"ADDED\"}]"
+  answer pr-diff "$(
+    printf '%s\n' 'diff --git a/app/x.rb b/app/x.rb' '--- a/app/x.rb' '+++ b/app/x.rb' '@@ -0,0 +1,4000 @@'
+    jq -nr 'range(4000) | "+line \(.) \("x" * 50)"'
+    printf '%s\n' 'diff --git a/db/migrate/002_add.rb b/db/migrate/002_add.rb' '--- /dev/null' \
+      '+++ b/db/migrate/002_add.rb' '@@ -0,0 +1,1 @@' "+$1"
+  )"
+  [ "$(wc -c <"$MOCK_GH_DIR/pr-diff.out")" -gt 200000 ] || false
+}
+
+@test "check: a forbidden word in a new migration is found in a diff of over 200 KB (#199)" {
+  big_migration 'execute "DROP TABLE old_users"'
+  check
+  assert_failure 3
+  assert_equal "$(reasons o/app#300)" 'migration db/migrate/002_add.rb adds drop '
+  assert_equal "$stderr" ''
+}
+
+@test "check: a clean migration in a diff of over 200 KB is fine (#199)" {
+  big_migration 'add_column :users, :nick, :string'
+  check
+  assert_success
+  assert_equal "$(jq -c '[.ready, .cars[0].reasons]' <<<"$output")" '[1,[]]'
+  assert_equal "$stderr" ''
+}
+
+# PR 300 is ready, with a renamed file and a new migration, so every check of its files runs.
+renamed_and_migrated() {
+  with_project '[{"id": "I215", "ref": "o/app#215", "status": "In review"}]'
+  review hopper-app-215 SHIP SHIP "$HEAD215"
+  car 300 "$HEAD215" fix-215 "$(closes 215) | .files.nodes = [{path: \"new.txt\", changeType: \"RENAMED\"},
+    {path: \"db/migrate/002_add.rb\", changeType: \"ADDED\"}]"
+  answer api-rest.2 '[{"filename": "new.txt", "status": "renamed", "previous_filename": "old.txt"}]'
+  answer pr-diff '+++ b/db/migrate/002_add.rb
++add_column :users, :nick, :string'
+}
+
+@test "check: a car isn't ready when jq fails at one of its checks (#199)" {
+  local want on
+  renamed_and_migrated
+  use_failing_jq
+  check
+  assert_success
+  assert_equal "$(jq -c '[.ready, .cars[0].reasons]' <<<"$output")" '[1,[]]'
+  while IFS='^' read -r on want; do
+    rm -f "$MOCK_GH_DIR/.count.api-rest"
+    export JQ_FAILS_ON="$on"
+    check
+    export JQ_FAILS_ON=""
+    [ "$status" -eq 3 ] && [[ "; $(reasons o/app#300); " == *"; $want; "* ]] || {
+      printf 'jq fails on %s: want %s, got exit %s, %s\n' "$on" "$want" "$status" "$(reasons o/app#300)"
+      return 1
+    }
+  done <<'CASES'
+migration \($f) adds^couldn't check the migrations
+"\(.path)\t\(.change)"^couldn't check the migrations
+any(.files[]; .change == "RENAMED")^couldn't read the renamed files
+read the old name of^couldn't read the renamed files
+=.files[].path^couldn't read its file names
+.item_number // empty^couldn't read which item it is for
+=.number^couldn't read its number
+=.head^couldn't read its head
+CASES
+}
+
+@test "check: exclusions that can't be read from the settings stop the check (#199)" {
+  local on
+  renamed_and_migrated
+  use_failing_jq
+  for on in '(.exclusions.paths' '(.exclusions.migrations.paths' '(.exclusions.migrations.forbid'; do
+    rm -f "$MOCK_GH_DIR/.count.api-rest"
+    export JQ_FAILS_ON="$on"
+    check
+    export JQ_FAILS_ON=""
+    assert_failure 1
+    assert_equal "$output" ''
+    [[ "$stderr" == *"couldn't read the exclusions in o/app's settings; run hopper train check o/app again."* ]] || false
+  done
+}
+
+@test "check: review records that can't be compared or read don't count (#199)" {
+  ready_pair
+  local d="$REX_PAIR_PLANS/rex-pair-reviews/abc/runs/hopper-app-215" f
+  for f in '{"repo": ' '' $' \n' '[]' '{}{}'; do # cut off, empty, blank, and not one object
+    printf '%s' "$f" >"$d/run.json"
+    check
+    assert_equal "$f: $(reasons o/app#300)" "$f: review: unreadable review run record (hopper-app-215)"
+  done
+  rm "$d/run.json" # without one, the rest of the record still counts
+  check
+  assert_equal "$(reasons o/app#300)" ''
+  for f in round-1 diff-1; do
+    jq 'del(.plan_sha)' "$d/$f.status.json" >"$d/new"
+    mv "$d/new" "$d/$f.status.json"
+  done
+  check
+  assert_equal "$(reasons o/app#300)" 'review: the plan changed after its review (hopper-app-215)'
+}
+
+@test "review_verdict: a look at the review that fails without a word isn't a SHIP (#199)" {
+  mkdir -p "$REX_PAIR_PLANS/rex-pair-reviews/abc/runs/hopper-app-215"
+  run bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_train.sh"
+    run_problem() { return 1; }
+    review_verdict o/app 215 "$2" main "$HOME/git/app"' _ "$REPO_ROOT" "$HEAD215"
+  assert_output "couldn't check the review (hopper-app-215)"
+}
+
+# COUNT more items, of another repo, with titles of LENGTH characters.
+more_items() { # COUNT LENGTH
+  jq -nc --argjson n "$1" --argjson l "$2" '("r" * 90) as $r
+    | [range(1; $n + 1) | {id: "M\(.)", ref: "o/\($r)#\(.)", status: "In review", title: ("t" * $l)}]'
+}
+
+@test "check: a board too long for one argument still has its cars (#199)" {
+  ready_pair
+  local all i
+  all="$(more_items 1000 1)"
+  mv "$MOCK_GH_DIR/HopperProject.out" "$MOCK_GH_DIR/HopperProject.11.out"
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    answer "HopperProject.$i" "$(project_page "$(jq -c --argjson i "$i" '.[($i - 1) * 100:$i * 100]' <<<"$all")" \
+      "$STD_FIELDS" true "c$i")"
+  done
+  check
+  assert_success
+  assert_equal "$(jq -r .ready <<<"$output")" 2
+}
+
+@test "check: one page of the board too long for one argument is read (#199)" {
+  ready_pair
+  mv "$MOCK_GH_DIR/HopperProject.out" "$MOCK_GH_DIR/HopperProject.2.out"
+  answer HopperProject.1 "$(project_page "$(more_items 98 2000)" "$STD_FIELDS" true c1)"
+  check
+  assert_success
+  assert_equal "$(jq -r .ready <<<"$output")" 2
 }
 
 @test "check: a major Dependabot bump parks, and so does a title hopper can't read" {
@@ -532,7 +783,8 @@ problems() { jq -r '.problems | join("; ")' <<<"$output"; }
   # The rest can't be read: a note.
   history 3 false '[{"oid": "a", "cut": true, "runs": [{"name": "test"}]}]'
   page 5 true test
-  answer_exit HopperCommitChecks.6 1 'HTTP 502'
+  local n
+  for n in 6 7 8; do answer_exit "HopperCommitChecks.$n" 1 'HTTP 502'; done
   check
   assert_success
   [[ "$stderr" == *"couldn't read the checks on o/app's main"* ]] || false
@@ -549,4 +801,150 @@ problems() { jq -r '.problems | join("; ")' <<<"$output"; }
   check
   assert_success
   run ! grep -q HopperBranchChecks "$MOCK_GH_LOG"
+}
+
+# ---- what GitHub requires (#106) -------------------------------------------------------------
+
+# GitHub's REST answers: the settings as before, and what it requires on the branch. "fails" is a
+# read that is refused.
+protection() { # RULES-JSON BRANCH-JSON
+  rm -f "$HOME/rules" "$HOME/branch"
+  [ "$1" = fails ] || printf '%s' "$1" >"$HOME/rules"
+  [ "$2" = fails ] || printf '%s' "$2" >"$HOME/branch"
+  cat >"$MOCK_GH_DIR/api-rest.sh" <<'EOF'
+case "$*" in
+  */rules/branches/*) f="$HOME/rules" ;;
+  */branches/*) f="$HOME/branch" ;;
+  *) f="$MOCK_GH_DIR/api-rest.out" ;;
+esac
+[ -e "$f" ] || { echo 'gh: Upgrade to GitHub Pro (HTTP 403)' >&2; exit 1; }
+cat "$f"
+EOF
+}
+
+rules() { # CHECK...
+  jq -nc '[{type: "deletion"}, {type: "required_status_checks",
+    parameters: {required_status_checks: [$ARGS.positional[] | {context: .}]}}]' --args "$@"
+}
+
+classic() { # CHECK...
+  jq -nc '{protected: true, protection: {enabled: true, required_status_checks:
+    {enforcement_level: "non_admins", contexts: $ARGS.positional, checks: [$ARGS.positional[] | {context: .}]}}}' --args "$@"
+}
+
+NO_PROTECTION='{"protection": {"enabled": false, "required_status_checks": {"enforcement_level": "off", "contexts": [], "checks": []}}}'
+warnings() { jq -r '.warnings | join("; ")' <<<"$output"; }
+no_warnings() { assert_equal "$(jq -c .warnings <<<"$output")" '[]'; }
+
+@test "check: warns about required checks that GitHub doesn't require, and stays ok (#106)" {
+  local want off
+  ready_pair
+  assert_equal "$(jq -c '.ci.required | sort' "$EXAMPLE")" '["lint","test"]'
+  want="GitHub doesn't require lint on main, so a PR can be merged without it; add it to the branch protection of main"
+  protection '[]' "$(classic test)"
+  check
+  assert_success
+  assert_equal "$(jq -c '[.ok, .problems, .ready]' <<<"$output")" '[true,[],2]'
+  assert_equal "$(warnings)" "$want"
+  assert_equal "$stderr" ''
+  run "$HOPPER" train check o/app
+  assert_success
+  assert_line "warning: $want"
+
+  # Protection that is off counts for nothing.
+  for off in "$NO_PROTECTION" "$(classic test lint | jq -c '.protection.enabled = false')" \
+    "$(classic test lint | jq -c '.protection.required_status_checks.enforcement_level = "off"')" \
+    '{"protection": {"enabled": true}}'; do
+    protection '[]' "$off"
+    check
+    assert_success
+    [[ "$(warnings)" == "GitHub doesn't require "*" on main, so a PR can be merged without them; add them to the branch protection of main" ]] || fail "$output"
+    [[ "$(warnings)" == *test* && "$(warnings)" == *lint* ]] || fail "$output"
+  done
+}
+
+@test "check: no warning when rulesets and classic protection require them all between them (#106)" {
+  ready_pair
+  protection "$(rules test lint)" "$NO_PROTECTION"
+  check
+  no_warnings
+  protection "$(rules test)$(rules lint)" "$NO_PROTECTION" # two pages
+  check
+  no_warnings
+  protection '[]' "$(classic lint test other)"
+  check
+  no_warnings
+  protection "$(rules lint)" "$(classic test)"
+  check
+  no_warnings
+  protection fails "$(classic lint test)" # the one that could be read is enough
+  check
+  no_warnings
+  run "$HOPPER" train check o/app
+  assert_success
+  refute_output --partial warning
+}
+
+@test "check: says so when GitHub's rules can't be read (#106)" {
+  local bad want="couldn't read all of GitHub's rules for main, so not checked whether it requires lint"
+  ready_pair
+  for bad in fails '' '{"message": "x"}' 'not json'; do
+    protection "$bad" "$(classic test)"
+    check
+    assert_success
+    assert_equal "$(warnings)" "$want"
+    assert_equal "$stderr" ''
+    protection "$(rules test)" "$bad"
+    check
+    assert_success
+    assert_equal "$(warnings)" "$want"
+  done
+}
+
+@test "check: an answer that is wrong further in counts as not read, also after a good part (#106)" {
+  local bad good want="couldn't read all of GitHub's rules for main, so not checked whether it requires lint"
+  ready_pair
+  good="$(rules lint)"
+  for bad in '[{}]' '["x"]' '[{"type": "required_status_checks"}]' \
+    '[{"type": "required_status_checks", "parameters": {"required_status_checks": "lint"}}]' \
+    '[{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": 1}]}}]'; do
+    protection "$bad" "$(classic test)"
+    check
+    assert_success
+    assert_equal "$(warnings)" "$want"
+    protection "$(jq -c --argjson b "$bad" '. + $b' <<<"$good")" "$(classic test)" # lint comes first
+    check
+    assert_equal "$(warnings)" "$want"
+  done
+  for bad in '.contexts = "lint"' '.checks = {"context": "lint"}' '.checks += [{}]' '.contexts += [null]' 'del(.contexts, .checks)' \
+    '{contexts: [{context: "lint"}]}' '{checks: ["lint"]}' '.contexts = false' '.enforcement_level = true'; do
+    protection "$(rules test)" "$(classic lint | jq -c ".protection.required_status_checks |= ($bad)")"
+    check
+    assert_success
+    assert_equal "$(warnings)" "$want"
+  done
+  protection "$(rules test)" "$(classic lint | jq -c 'del(.protection.enabled)')"
+  check
+  assert_equal "$(warnings)" "$want"
+  for bad in contexts checks; do # one of the two is enough
+    protection "$(rules test)" "$(classic lint | jq -c "del(.protection.required_status_checks.$bad)")"
+    check
+    no_warnings
+  done
+}
+
+@test "check: no warnings without valid settings, and a branch name is encoded (#106)" {
+  ready_pair
+  settings '.version = 2'
+  check
+  assert_failure 1
+  no_warnings
+  protection '[]' "$NO_PROTECTION"
+  : >"$MOCK_GH_LOG"
+  run bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/gh.sh"; . "$1/lib/hopper/cmd_train.sh"
+    protection_warnings o/app "release/1#x" "$2"' _ "$REPO_ROOT" '{"ci": {"required": ["test"]}}'
+  assert_success
+  assert_output --partial 'on release/1#x'
+  grep -qx 'arg=repos/o/app/branches/release%2F1%23x' "$MOCK_GH_LOG"
+  grep -qxF 'arg=repos/o/app/rules/branches/release%2F1%23x?per_page=100' "$MOCK_GH_LOG"
 }

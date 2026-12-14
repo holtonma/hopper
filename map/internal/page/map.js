@@ -9,6 +9,7 @@ const SLIDE_MS = 1500;
 const BUMP_MS = 6000;
 const EVENTS_SHOWN = 8;
 const CARS_DRAWN = 8;
+const SITE_DRAWN = 40; // characters; the card has all of it
 const PARKED_DRAWN = 4;
 const PARKED_LISTED = 5;
 const $ = (id) => document.getElementById(id);
@@ -175,7 +176,7 @@ function drawMap() {
   spots = new Map();
   svg.setAttribute('viewBox', `0 0 ${plan.width} ${plan.height}`);
   const zones = plan.zones.map((z) => [
-    s('rect', { class: z.name === 'GitHub' ? 'zone' : 'zone mac', x: z.x, y: z.y, width: z.w, height: z.h, rx: 90 }),
+    s('rect', { class: `zone ${z.kind}`, x: z.x, y: z.y, width: z.w, height: z.h, rx: 90 }),
     label(z.x + 60, z.y + 19, z.name, 'muted'), label(z.x + z.w - 60, z.y + 19, z.name, 'muted end'),
   ]);
   const { x, y, w, h: high } = plan.desk;
@@ -251,12 +252,10 @@ function drawTerminus(el, repo, { stations, right, y }) {
   const past = repo.last_train ? lastTrainWords(repo.last_train, Date.now()) : null;
   const to = repo.destination;
   if (repo.signal === 'stop') el.append(label(stop, y - 20, 'stopped', `stop ${side}`));
-  if (to) el.append(label(edge, y + 67, to.host || 'live site', `host ${side}`));
-  else if (repo.merge_only) el.append(label(edge, y + 67, 'GitHub only', `host ${side}`));
-  const commit = to ? (to.commit ? to.commit.slice(0, 7) : 'commit unknown') : '';
-  const line = label(edge, y + (to || repo.merge_only ? 83 : 64), commit, `mono muted ${side}`);
-  if (past) line.append(commit ? ' · ' : '', s('tspan', { class: past.tone }, past.text));
-  el.append(line);
+  // Close together: the words of a train on the next row start right below.
+  const live = to ? liveWords(to, SITE_DRAWN) : repo.merge_only ? 'GitHub only' : '';
+  if (live) el.append(label(edge, y + 59, live, `small ${side}`));
+  if (past) el.append(label(edge, y + (live ? 71 : 59), past.text, `small ${past.tone} ${side}`));
 }
 
 // ---- Trains: they slide when their station changes, and a redraw doesn't reset them. Their cars
@@ -436,7 +435,7 @@ function resort() {
   ranked = arrange(ranked, repos.map((repo) => activityOf(repo)), newest, held || running);
   repos = [...ranked.lines, ...ranked.quiet].map((name) => repos.find((r) => r.repo === name));
   lined = repos.slice(0, ranked.lines.length);
-  plan = layout(lined.length);
+  plan = layout(lined.length, last?.snap.machine);
   moveArcs();
   if (selected === null && repos.length > 0) selected = repos[0].repo;
   draw();
@@ -515,7 +514,7 @@ function drawCard() {
         budget ? p(`${budget.today} of ${budget.per_day} trains today`) : null,
         ...(parked.length > 0 ? [p(`${parked.length} parked car${parked.length === 1 ? '' : 's'}`), ...parkedList(repo, parked)] : []),
       ] : null),
-    h('div', {}, h('h3', {}, 'Destination'), to ? [h('p', {}, h('strong', {}, to.host || 'live site')), p(to.commit ? to.commit.slice(0, 7) : 'commit unknown', 'mono')] : repo.merge_only ? [h('p', {}, h('strong', {}, 'GitHub only')), p('Trains end when they merge', 'muted')] : p('Not known', 'muted'),
+    h('div', {}, h('h3', {}, 'Destination'), to ? p(liveWords(to)) : repo.merge_only ? [h('p', {}, h('strong', {}, 'GitHub only')), p('Trains end when they merge', 'muted')] : p('Not known', 'muted'),
       past ? p(past.text, past.tone) : null));
 }
 
@@ -548,14 +547,15 @@ function drawDepartures() {
       out.push(row(repo, 'next', ready, tone, words, ''));
     }
     if (repo.last_train) {
-      const { id, status, when } = repo.last_train;
-      done.push([Date.parse(when) || 0, row(repo, id, '', lastTrainWords(repo.last_train, Date.now()).tone, status === 'shipped' && repo.last_train.merge_only ? 'merged' : status, clock(when, Date.now()))]);
+      const { id, when } = repo.last_train;
+      const { said, tone } = lastTrainWords(repo.last_train, Date.now());
+      done.push([Date.parse(when) || 0, row(repo, id, '', tone, said, clock(when, Date.now()))]);
     }
   }
   redraw($('departures'), ...out, ...done.sort((a, b) => b[0] - a[0]).map(([, el]) => el));
 }
 
-const TONES = { shipped: 'go', bumped: 'wait', parked: 'wait', paused: 'wait', abandoned: 'wait', reverted: 'stop', stopped: 'stop', 'revert-failed': 'stop', 'push-refused': 'stop', 'post-deploy-failed': 'stop' };
+const TONES = { shipped: 'go', bumped: 'wait', parked: 'wait', paused: 'wait', abandoned: 'muted', reverted: 'stop', stopped: 'stop', 'revert-failed': 'stop', 'push-refused': 'stop', 'post-deploy-failed': 'stop' };
 
 function drawEvents(fresh) {
   $('events').replaceChildren(...events.map((event) => h('li', { class: fresh.includes(event) ? 'new' : '' },
@@ -578,6 +578,9 @@ function draw() {
 
 async function getJSON(url) {
   const res = await fetch(url, { signal: AbortSignal.timeout(FETCH_LIMIT_MS) });
+  if (res.status === 401) { // on the local network, after 90 days or hopper map --new-token; the answer is a page
+    throw new Error(`this device is no longer let in; open the link that hopper map --link --port ${location.port || 80} prints`);
+  }
   const body = await res.json();
   if (!res.ok) throw new Error(body.error || `the server answered ${res.status}`);
   return body;

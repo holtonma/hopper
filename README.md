@@ -137,13 +137,14 @@ which agrees with Hopper. "Item reopened" sets a Status of its own (often Todo) 
 reopen, which can overwrite the Status Hopper just set. Turn it off, or point it at the value you
 want, in the project's Workflows settings.
 
-The only local file is `~/.config/hopper/config`:
+The only file you may want to edit is `~/.config/hopper/config`:
 
 ```ini
 owner=your-login               # written by hopper init
 project=3                      # written by hopper init
 root=~/git                     # where to look for local checkouts (repeatable)
 checkout.owner/repo=~/work/x   # an exact path for one repo
+machine=mini                   # another machine for hopper desk brief, as ssh knows it (repeatable)
 ```
 
 `hopper where` looks one level deep in each root for a folder whose `origin` is the repo.
@@ -172,14 +173,16 @@ pick their next item with `hopper lane next OWNER/REPO --claim` and read their s
 `hopper train depart`, which merges, deploys, verifies, and rolls back and reverts on its own
 when a check fails; a repo with nowhere to deploy yet can have trains that end with green checks on
 its default branch (`"deploy": {"none": true}`); `hopper train next` says what to do now and `hopper events` logs it all.
-The events, the checks of the settings file and so every departure need Go; hopper builds that part
+The commands that read the board and the checkouts (`list`, `next`, `queue`, `brief`, `name`, `where`), `worktree`,
+the events, the checks of the settings file and so every departure need Go; hopper builds that part
 on first use.
 The hopper plugin (`/plugin marketplace add holtonma/hopper`) adds the guard and the
 `/hopper:conductor` skill that runs a repo's trains unattended.
 See [docs/conductor.md](docs/conductor.md).
 
 `hopper map` opens a live, read-only view of every repo: its hopper, its platform of cars, its
-trains and the commit that is live (it needs Go). `hopper map --json` prints a snapshot of it. See
+trains and the commit that is live (it needs Go). `hopper map --lan` opens it to your phone too, behind a private link.
+`hopper map --json` prints a snapshot of it. See
 [docs/map.md](docs/map.md).
 
 ## Development

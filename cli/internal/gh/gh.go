@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/holtonma/hopper/cli/internal/clock"
 	"github.com/holtonma/hopper/cli/internal/proc"
 	"github.com/holtonma/hopper/cli/internal/run"
 )
@@ -39,6 +40,9 @@ func New(env run.Env) *Client {
 	if program == "" {
 		program = "gh"
 	}
+	if env.Clock.Sleep == nil {
+		env.Clock.Sleep = clock.Real().Sleep
+	}
 	return &Client{env: env, program: program}
 }
 
@@ -46,9 +50,13 @@ func New(env run.Env) *Client {
 func Installed() bool { return proc.Find("gh") }
 
 // GraphQL sends a query or a mutation. args are gh's: -f name=text, -F name=number, --jq filter.
-// What gh says about a failure goes to the user.
+// What gh says about a failure goes to the user. Only a query is tried again.
 func (c *Client) GraphQL(ctx context.Context, query string, args ...string) (string, error) {
-	return c.call(ctx, oneCall, c.env.Stderr, append([]string{"api", "graphql", "-f", "query=" + query}, args...)...)
+	send := c.once
+	if strings.HasPrefix(query, "query ") {
+		send = c.call
+	}
+	return send(ctx, oneCall, c.env.Stderr, append([]string{"api", "graphql", "-f", "query=" + query}, args...)...)
 }
 
 // pages gets every page of a list from the REST API. What gh says about a failure goes to the user.
@@ -56,12 +64,18 @@ func (c *Client) pages(ctx context.Context, args ...string) (string, error) {
 	return c.call(ctx, allPages, c.env.Stderr, append([]string{"api", "--paginate"}, args...)...)
 }
 
-// call runs gh and returns what it printed, without the line ends at the end.
-func (c *Client) call(ctx context.Context, limit time.Duration, stderr io.Writer, args ...string) (string, error) {
-	out, err := proc.Run(ctx, proc.Cmd{Name: c.program, Args: args, Stderr: stderr, Timeout: limit})
+// once runs gh and returns what it printed, without the line ends at the end. Reads use call.
+func (c *Client) once(ctx context.Context, limit time.Duration, stderr io.Writer, args ...string) (string, error) {
+	out, err := c.quiet(ctx, limit, stderr, args...)
 	if errors.Is(err, proc.ErrTimeout) {
 		c.env.Note(fmt.Sprintf("gh didn't answer in %s; check your network and try again.", limit))
 	}
+	return out, err
+}
+
+// quiet is once without a word to the user about a gh that takes too long.
+func (c *Client) quiet(ctx context.Context, limit time.Duration, stderr io.Writer, args ...string) (string, error) {
+	out, err := proc.Run(ctx, proc.Cmd{Name: c.program, Args: args, Stderr: stderr, Timeout: limit})
 	return strings.TrimRight(string(out), "\n"), err
 }
 

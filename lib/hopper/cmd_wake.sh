@@ -63,13 +63,17 @@ wake_not_found() { # BLOCK
   return 1
 }
 
-# True when the program in BLOCK says it is working or waiting for an answer. Records with an
-# id belong to other programs (rex-pair). With no report, the two-run rule decides alone.
+# The state that the program in BLOCK reports (working, idle, waiting, ...), or nothing. Records
+# with an id belong to other programs (rex-pair).
+wake_program_state() { # BLOCK
+  rex block call -s "$1" -b "$1" program_status '{}' 2>/dev/null |
+    jq -r '[.records[]? | select(has("id") | not)][0].state // empty' 2>/dev/null || true
+}
+
+# True when the program in BLOCK says it is working or waiting for an answer. With no report, the
+# two-run rule decides alone.
 wake_busy() { # BLOCK
-  local s
-  s="$(rex block call -s "$1" -b "$1" program_status '{}' 2>/dev/null |
-    jq -r '[.records[]? | select(has("id") | not)][0].state // empty' 2>/dev/null)" || s=""
-  case "$s" in '' | idle | "done" | error | failed) return 1 ;; esac
+  case "$(wake_program_state "$1")" in '' | idle | "done" | error | failed) return 1 ;; esac
   return 0
 }
 
@@ -132,12 +136,14 @@ cmd_wake_unregister() {
 }
 
 cmd_wake_list() {
-  local json=false f out="[]"
+  local json=false f out="[]" new
   [ "${1:-}" != --json ] || json=true
   [ $# -eq 0 ] || [ "$json" = true ] || usage_error "usage: hopper wake list [--json]"
   for f in "$(wake_dir)"/*.json; do
     [ -f "$f" ] || continue
-    out="$(jq -c --slurpfile x "$f" '. + $x' <<<"$out" 2>/dev/null)" || continue
+    # A damaged file, or one removed just now, leaves the others listed.
+    new="$(jq -c --slurpfile x "$f" '. + $x' <<<"$out" 2>/dev/null)" || continue
+    out="$new"
   done
   if [ "$json" = true ]; then
     printf '%s\n' "$out"

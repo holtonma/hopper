@@ -24,8 +24,9 @@ type Follower interface {
 // stream sends the events after a line as they are written, as Server-Sent Events: "event" with
 // the line number as its id, "reset" when the log started again, and "heartbeat". A heartbeat is
 // a message, not a comment, so that the page sees it, and has no id, so that it doesn't move the
-// line a reconnecting browser asks for.
-func stream(log Follower) http.HandlerFunc {
+// line a reconnecting browser asks for. The stream ends, with nothing more sent, once its request
+// may no longer be answered.
+func stream(log Follower, g guard) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		line, ok := sinceLine(r)
 		// A browser that connects again by itself repeats the address, and says here what it has.
@@ -38,6 +39,10 @@ func stream(log Follower) http.HandlerFunc {
 			return
 		}
 		at, err := log.Start(r.Context(), line)
+		if !g.still(r) {
+			g.refuse(w, r)
+			return
+		}
 		if err != nil {
 			fail(w, http.StatusServiceUnavailable, err.Error())
 			return
@@ -50,6 +55,9 @@ func stream(log Follower) http.HandlerFunc {
 
 		control := http.NewResponseController(w)
 		say := func(message []byte) bool {
+			if !g.still(r) {
+				return false
+			}
 			if err := control.SetWriteDeadline(time.Now().Add(writeLimit)); err != nil {
 				return false
 			}
