@@ -849,11 +849,13 @@ is on, it says HOLD. With `"hold_on": "any"` in `trains`, every finding holds th
 The plan also asks the reviewer to mark each finding with `Holds the train: yes` or `Holds the train: no`, so
 that a HOLD sends back only the cars it is about. A finding without the mark holds the train, and a High one
 always does. When a HOLD marks every finding `no`, it contradicts itself, and they all hold, also when one
-is High. With `"any"` the plan doesn't ask for the mark. The conductor reads the marks; hopper doesn't.
+is High. With `"any"` the plan doesn't ask for the mark, and one that a reviewer writes anyway doesn't count:
+every finding holds. The conductor reads the marks; hopper doesn't.
 
 A conductor never overrules a HOLD, whatever the severity, and `train depart` still needs a SHIP of both
 at the exact head. A SHIP that lists a High finding, or one marked `Holds the train: yes`, broke the rule, so
-the conductor treats it as a HOLD.
+the conductor treats it as a HOLD. `train next` sees only the verdicts, so before a train departs the
+conductor makes sure that it has read both reviews, also after a restart.
 
 **Follow-ups.** When depart accepts the reviews, it keeps their findings in the train's state. After the
 train has shipped, the conductor runs `hopper train followups OWNER/REPO [ID]`:

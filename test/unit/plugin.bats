@@ -194,7 +194,7 @@ enable_app() {
 }
 
 @test "skills: a review HOLD sends back only the cars with a finding that holds the train (#184)" {
-  local review rules docs plan any text mark
+  local review rules depart docs plan any text mark
   # shellcheck disable=SC2016 # Markdown backticks, not expansions
   review="$(sed -n '/^- \*\*`review`\*\*/,/^- \*\*`depart`\*\*/p' "$REPO_ROOT/plugin/skills/conductor/SKILL.md" | tr -s ' \n' ' ')"
   rules="$(sed -n '/^\*\*Rules\*\*/,/^## Start/p' "$REPO_ROOT/plugin/skills/conductor/SKILL.md" | tr -s ' \n' ' ')"
@@ -214,6 +214,20 @@ enable_app() {
   [[ "$review" == *'every finding is marked `no`, the review contradicts itself: they all hold, also when one is High.'* ]] || false
   # shellcheck disable=SC2016 # Markdown backticks, not expansions
   [[ "$docs" == *'marks every finding `no`, it contradicts itself, and they all hold, also when one is High.'* ]] || false
+  # With hold_on "any" a mark that nobody asked for doesn't count.
+  # shellcheck disable=SC2016 # Markdown backticks, not expansions
+  [[ "$review" == *'(`hold_on` is `"any"`), they all do, whatever is written under them. Otherwise:'*'A finding holds the train unless'* ]] || false
+  [[ "$docs" == *"one that a reviewer writes anyway doesn't count: every finding holds."* ]] || false
+  # train next knows only the verdicts, so a restarted conductor reads the reviews before it departs, but
+  # never holds up a train that is merged. The reason it goes by is the one train next gives.
+  # shellcheck disable=SC2016 # the text itself, not expansions
+  depart="$(sed -n '/^- \*\*`depart`\*\*/,/^- \*\*`stopped`\*\*/p' "$REPO_ROOT/plugin/skills/conductor/SKILL.md" | tr -s ' \n' ' ')"
+  [[ "${depart%%'hopper train depart OWNER/REPO'*}" == *'the train is assembled and reviewed'*'read its last plan round and its last audit'*"don't depart"*'already merged'*'never hold that one up'* ]] || false
+  # shellcheck disable=SC2016 # the text itself, not expansions
+  grep -q 'decision depart "train $id is assembled and reviewed"' "$REPO_ROOT/lib/hopper/cmd_depart.sh"
+  # shellcheck disable=SC2016 # the text itself, not expansions
+  grep -q 'decision depart "train $id merged; ' "$REPO_ROOT/lib/hopper/cmd_depart.sh"
+  [[ "$docs" == *'makes sure that it has read both reviews, also after a restart.'* ]] || false
   # A SHIP that breaks the rule.
   for text in "$rules" "$docs"; do
     # shellcheck disable=SC2016 # Markdown backticks, not expansions

@@ -84,7 +84,8 @@ new events (below), then run `train next` again.
     audit. `base` comes from the same JSON.
   - **Audit SHIP**: the train is reviewed; `train next` will say `depart`.
   - **HOLD** (a plan round or the audit): only the cars with a finding that holds the train go back.
-    First decide which findings hold it:
+    First decide which findings hold it. When the plan says that the repo holds its trains for every
+    finding (`hold_on` is `"any"`), they all do, whatever is written under them. Otherwise:
     - A finding holds the train unless the reviewer wrote `Holds the train: no` under it. Without that
       line it holds, and a High one always does. A line that the reviewer only quotes doesn't count.
     - When every finding is marked `no`, the review contradicts itself: they all hold, also when one is High.
@@ -125,7 +126,15 @@ new events (below), then run `train next` again.
   - Never revise the plan or edit code to answer a HOLD.
   - A reviewer usage limit or a failed round: follow the rex-pair rule's fallback steps; if
     the review can't finish, `hopper train abandon` the train, tell the owner, and stop.
-- **`depart`**: `hopper train depart OWNER/REPO --train <train>` in the background. While it
+- **`depart`**: when `reason` says the train is assembled and reviewed, and `review_id` isn't null, first
+  make sure that you have read its last plan round and its last audit in this session. `train next` sees only
+  their verdicts, so after a restart nobody may have read them. `rex-pair next --run <review_id> --round -- '<plan>'`
+  prints a number one higher than the last round's, and `--audit` does the same for audits; `rex-pair wait`
+  with the last number names the review's file. When one of them is a SHIP that you must treat as a HOLD
+  (see Rules), don't depart: do what **HOLD** above says. A train that is already merged has a
+  `reason` that says so: never hold that one up.
+
+  Then `hopper train depart OWNER/REPO --train <train>` in the background. While it
   runs, the owner must hear at once that it is merging, so also run, in the background:
   `hopper events --since <CURSOR> --wait 3600 --repo OWNER/REPO --kind merging --json`.
   - The waiter finds the `merging` event: tell the owner now (below), and go on waiting for
