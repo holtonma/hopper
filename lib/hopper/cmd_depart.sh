@@ -1451,24 +1451,16 @@ conflicts_alone() { # DIR DEFAULT HEAD BRANCH LOG
   return "$rc"
 }
 
-# The release branches that PRs were opened from lately, one per line: at least every one of today.
-lately_release_branches() { # owner/repo
-  local since
-  # A day starts less than 26 hours ago in any time zone.
-  since="$(jq -nr --argjson t "$(($(now) - 172800))" '$t | todate')" || return 1
-  gh_release_branches "$1" "$since"
-}
-
 # Sets TRAIN_N to the first number above every train of DAY that this machine or GitHub knows:
 # the records here, the release branches on origin, and the release PRs, whose branches may be
-# gone. Fails when origin or GitHub doesn't answer. A number has at most 6 digits; a longer one
-# isn't a train's.
+# gone; every one opened after SINCE counts. Fails when origin or GitHub doesn't answer. A number has
+# at most 6 digits; a longer one isn't a train's.
 TRAIN_N=""
-free_train_number() { # owner/repo DIR DAY LOG
+free_train_number() { # owner/repo DIR DAY SINCE LOG
   local here refs prs name n
   here="$(train_ids "$1")" || return 1
-  refs="$(git_origin "$2" ls-remote origin "refs/heads/release/$3-*" 2>>"$4")" || return 1
-  prs="$(lately_release_branches "$1" 2>>"$4")" || return 1
+  refs="$(git_origin "$2" ls-remote origin "refs/heads/release/$3-*" 2>>"$5")" || return 1
+  prs="$(gh_release_branches "$1" "$4" 2>>"$5")" || return 1
   TRAIN_N=0
   while IFS= read -r name; do
     n="${name##*-}"
@@ -1493,7 +1485,7 @@ $prs"
 renumber_train() {
   local old="$id" old_branch="$branch" old_d="$d" tested car
   tested="$(git -C "$wt" rev-parse "HEAD^{tree}")" || die "couldn't read $branch in $wt."
-  free_train_number "$repo" "$wt" "$day" "$log" ||
+  free_train_number "$repo" "$wt" "$day" "$since" "$log" ||
     die "another train took the number $old, and origin or GitHub didn't say which is free. Check your network and access, then run hopper train assemble $repo again."
   id="${day//-/}-$TRAIN_N"
   branch="release/$day-$TRAIN_N"
@@ -1573,12 +1565,16 @@ cmd_train_assemble() {
   release_folder "$repo" "$co" >/dev/null || exit
 
   # The train's ID and records.
-  local tz day id branch d log mark
+  local tz started day since id branch d log mark
   mark="$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
   [ "${#mark}" -eq 16 ] || die "couldn't read random bytes from /dev/urandom; run hopper train assemble $repo again."
   tz="$(jq -r .windows.timezone <<<"$s")"
-  day="$(local_day "$(now)" "$tz")"
-  free_train_number "$repo" "$wt" "$day" /dev/null ||
+  started="$(now)"
+  day="$(local_day "$started" "$tz")"
+  # Every look at the day's release PRs goes back to the same time, however long this takes (a Mac
+  # may sleep for days): 2 days, since a day starts less than 26 hours ago in any time zone.
+  since="$(jq -nr --argjson t "$((started - 172800))" '$t | todate')" || die "couldn't work out the time; run hopper train assemble $repo again."
+  free_train_number "$repo" "$wt" "$day" "$since" /dev/null ||
     die "couldn't see on GitHub which trains $repo had today; check your network and access, then run hopper train assemble $repo again."
   id="${day//-/}-$TRAIN_N"
   branch="release/$day-$TRAIN_N"
@@ -1698,7 +1694,7 @@ $tail
   done
   # Another train may have had this number and be gone again, branch and all, since it was picked.
   # Its PR still shows, and ours isn't open yet.
-  used="$(lately_release_branches "$repo" 2>>"$log")" ||
+  used="$(gh_release_branches "$repo" "$since" 2>>"$log")" ||
     die "pushed $branch, but GitHub didn't say whether another train had used the number $id, so no PR was opened. Check your network and access, then run hopper train assemble $repo again; you can delete the branch."
   ! grep -Fxq -- "$branch" <<<"$used" ||
     die "another train already used the number $id, so no PR was opened. Run hopper train assemble $repo again; you can delete the new branch $branch."

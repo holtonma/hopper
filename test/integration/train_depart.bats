@@ -477,6 +477,39 @@ train $id: hopper stopped working on it"
   assert_equal "$(jq -r .train <<<"$output")" "${day//-/}-3"
 }
 
+@test "assemble: after a sleep of days, the release PRs of the train's own day still count (audit 1, #113)" {
+  cars_ab
+  local day real
+  day="$(today)"
+  real="$(command -v date)"
+  # Once $HOME/slept exists, 3 days have passed.
+  cat >"$HOME/bin/date" <<EOF
+#!/bin/bash
+if [ "\$*" = +%s ] && [ -f "$HOME/slept" ]; then echo \$((\$("$real" +%s) + 259200)); else exec "$real" "\$@"; fi
+EOF
+  chmod +x "$HOME/bin/date"
+  # The first page has a PR from after the train's day, so a later cutoff would end the list there.
+  prs() { # NUMBER
+    jq -n --arg b "release/$day-$1" '[{headRefName: "x", createdAt: (now + 259200 | todate)},
+      {headRefName: "y", createdAt: (now + 3600 | todate)}, {headRefName: $b}]'
+  }
+  prs 1 >"$HOME/prs-1"
+  prs 3 >"$HOME/prs-3"
+  # -1 was used and is gone again. -2 is taken by a branch, and -3 was used and is gone.
+  on_release_push 'case "$b" in
+    *-1) touch "$HOME/slept"; cp "$HOME/prs-1" "$HOME/release-prs" ;;
+    *-2) touch "$HOME/slept"; cp "$HOME/prs-3" "$HOME/release-prs"; "$real" -C "$HOME/origin.git" branch "$b" main ;;
+  esac'
+  assemble
+  assert_failure 1
+  [[ "$stderr" == *"another train already used the number ${day//-/}-1"* ]] || false
+  refute grep -qx 'arg=create' "$MOCK_GH_LOG"
+  rm "$HOME/slept"
+  assemble
+  assert_success
+  assert_equal "$(jq -r .train <<<"$output")" "${day//-/}-4"
+}
+
 @test "assemble: the same cars at the same second never make the same commit twice (#113)" {
   cars_ab
   export GIT_AUTHOR_DATE='2026-12-13T12:00:00Z' GIT_COMMITTER_DATE='2026-12-13T12:00:00Z'
