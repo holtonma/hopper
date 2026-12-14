@@ -144,6 +144,25 @@ High  o/app#5  Old scheme  [Security, feature]  (Todo)'
   assert_failure 2
 }
 
+@test "next: blockers that GitHub left out are an error, not a ready issue (#190)" {
+  local page change
+  page="$(project_page '[{"id": "I1", "ref": "o/app#1", "status": "Todo"}]')"
+  for change in '.blockedBy = null' '.blockedBy.nodes = null' 'del(.blockedBy)'; do
+    answer HopperProject "$(jq ".data.repositoryOwner.projectV2.items.nodes[0].content |= ($change)" <<<"$page")"
+    run --separate-stderr "$HOPPER" next --all
+    assert_failure 1
+    assert_output ''
+    [[ "$stderr" == *"can't read all of project 1 of o: the blockers of o/app#1 are missing"* ]] || false
+    run "$HOPPER" list --all --json
+    assert_failure 1
+  done
+  # The query doesn't ask for what blocks a pull request.
+  with_project '[{"id": "I1", "ref": "o/app#1", "kind": "pr"}]'
+  run "$HOPPER" list --all
+  assert_success
+  assert_output --partial 'o/app#1'
+}
+
 @test "a board without its fields is an error, not an empty one (audit, #95)" {
   local change
   for change in '.fields = null' 'del(.fields)' '.fields.nodes = null'; do
@@ -159,11 +178,13 @@ High  o/app#5  Old scheme  [Security, feature]  (Todo)'
 @test "next --label: labels that GitHub left out are an error, not nothing to do (train audit, #95)" {
   local page labels
   page="$(project_page '[{"id": "I1", "ref": "o/app#1", "labels": ["bug"]}]')"
-  for labels in null '{"totalCount": 1, "nodes": null}' '{"totalCount": 1, "nodes": [null]}'; do
+  for labels in null '{"totalCount": 1, "nodes": null}' '{"totalCount": 1, "nodes": [null]}' \
+    '{"totalCount": 1, "nodes": []}'; do
     answer HopperProject "$(jq --argjson l "$labels" '.data.repositoryOwner.projectV2.items.nodes[0].content.labels = $l' <<<"$page")"
     run "$HOPPER" next --all --label bug
     assert_failure 1
     assert_output --partial "can't read all of project 1 of o"
+    refute_output --partial 'more than 100 labels' # it has one (#189)
   done
   with_project '[{"id": "I1", "ref": "o/app#1"}]'
   run "$HOPPER" next --all --label bug

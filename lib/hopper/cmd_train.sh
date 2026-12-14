@@ -286,7 +286,8 @@ latest_status() { # DIR round|diff
   [ -n "$out" ] && printf '%s' "$out"
 }
 
-# Why run DIR doesn't show a whole-PR SHIP at HEAD, or nothing when it does.
+# Why run DIR doesn't show a whole-PR SHIP at HEAD, or nothing when it does. Nothing and a failure
+# means that nobody looked.
 run_problem() { # DIR owner/repo HEAD DEFAULT CHECKOUT
   local dir="$1" repo="$2" head="$3" def="$4" co="$5" round diff r d url base mb
   round="$(latest_status "$dir" round)" || {
@@ -310,7 +311,9 @@ run_problem() { # DIR owner/repo HEAD DEFAULT CHECKOUT
     printf 'diff audit is %s' "$(jq -r '.verdict // .outcome' <<<"$d")"
     return
   }
-  [ "$(jq -r .plan_sha <<<"$d")" = "$(jq -r .plan_sha <<<"$r")" ] || {
+  # In one jq: two reads that both fail would look the same.
+  [ "$(printf '%s\n' "$d" "$r" | jq -n '(input | .plan_sha) as $d | (input | .plan_sha) as $r
+    | ($d | type) == "string" and $d != "" and $d == $r')" = true ] || {
     printf 'the plan changed after its review'
     return
   }
@@ -322,8 +325,14 @@ run_problem() { # DIR owner/repo HEAD DEFAULT CHECKOUT
     return
   }
   # Same repo, when the run's folder (often a removed worktree) is still there.
-  local rdir
-  rdir="$(jq -r '.repo // empty' "$dir/run.json" 2>/dev/null)" || rdir=""
+  local rdir=""
+  if [ -e "$dir/run.json" ]; then
+    # jq has no complaint about an empty file, so one object is asked for.
+    rdir="$(jq -rs 'if length == 1 and (.[0] | type) == "object" then .[0].repo // empty
+      else error("not a run record") end' "$dir/run.json" 2>/dev/null)" || {
+      printf 'unreadable review run record'; return
+    }
+  fi
   if [ -n "$rdir" ] && [ -d "$rdir" ]; then
     url="$(git -C "$rdir" config --get remote.origin.url 2>/dev/null)" || url=""
     [ "$(lower "$(origin_repo "$url" || true)")" = "$(lower "$repo")" ] || {
@@ -356,7 +365,7 @@ review_verdict() { # owner/repo N HEAD DEFAULT CHECKOUT
     id="$(review_id "$1" "$2" "$k")" || return 1
     for dir in "$plans"/*/runs/"$id"; do
       [ -d "$dir" ] || continue
-      why="$(run_problem "$dir" "$1" "$3" "$4" "$5")"
+      why="$(run_problem "$dir" "$1" "$3" "$4" "$5")" || [ -n "$why" ] || why="couldn't check the review"
       if [ -z "$why" ]; then
         printf 'ok %s' "$id"
         return 0
@@ -575,7 +584,9 @@ train_gate() { # owner/repo
   local settings="${SETTINGS_TEXT:-null}"
   [ -z "$errs" ] || settings=null
   local base_cars
-  base_cars="$(jq -c --arg repo "$repo" --argjson board "$board" --argjson s "$settings" '
+  # All on stdin: a big board is too long for an argument.
+  base_cars="$(printf '%s\n' "$prs" "$board" "$settings" | jq -cn --arg repo "$repo" '
+    input as $prs | input as $board | input as $s |
     def ci_bad: ["FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"];
     def ctxs: [.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[]?
       | if .__typename == "CheckRun"
@@ -584,7 +595,7 @@ train_gate() { # owner/repo
     def major($t): ($t | capture("from v?(?<a>[0-9]+)[^ ]* to v?(?<b>[0-9]+)")? // null) as $m
       | if $m == null then true else $m.a != $m.b end;
     ($repo | ascii_downcase) as $r
-    | [.[] as $pr
+    | [$prs[] as $pr
       | ("\($r)#\($pr.number)") as $me
       | ($board | map(select(.ref == $me)) | .[0]) as $self
       | [$pr.closingIssuesReferences.nodes[]?
@@ -637,7 +648,7 @@ train_gate() { # owner/repo
               end)
           ),
           exclusions: $excluded
-        }]' <<<"$prs")" || die "couldn't work out the cars."
+        }]')" || die "couldn't work out the cars."
 
   # Per-car checks that need files, git or other API calls.
   local co="" looked fetch_env=() full="" line car n head extra excl path renames renamed exclude mig forbid diff why
@@ -666,27 +677,35 @@ train_gate() { # owner/repo
   mig=""
   forbid=""
   if [ "$settings" != null ]; then
+    # A list that can't be read isn't an empty one.
+    local unread="couldn't read the exclusions in $repo's settings; run hopper train check $repo again."
     exclude="$exclude
-$(jq -r '(.exclusions.paths // [])[]' <<<"$settings")"
-    mig="$(jq -r '(.exclusions.migrations.paths // [])[]' <<<"$settings")"
-    forbid="$(jq -r '(.exclusions.migrations.forbid // [])[]' <<<"$settings")"
+$(jq -r '(.exclusions.paths // [])[]' <<<"$settings")" || die "$unread"
+    mig="$(jq -r '(.exclusions.migrations.paths // [])[]' <<<"$settings")" || die "$unread"
+    forbid="$(jq -r '(.exclusions.migrations.forbid // [])[]' <<<"$settings")" || die "$unread"
   fi
   adde() { extra="$(jq -c --arg p "$1" '. + [$p]' <<<"$extra")"; }
   addx() { # a reason that is an exclusion: only the owner can merge the car
     adde "$1"
     excl="$(jq -c --arg p "$1" '. + [$p]' <<<"$excl")"
   }
+  # Whatever can't be read or checked is a reason of its own: it must never look like "no problems".
+  local paths changes rc
   while IFS= read -r car; do
     [ -n "$car" ] || continue
-    n="$(jq -r .number <<<"$car")"
-    head="$(jq -r .head <<<"$car")"
     extra="[]"
     excl="[]"
+    n="$(jq -r .number <<<"$car")" || adde "couldn't read its number"
+    head="$(jq -r .head <<<"$car")" || adde "couldn't read its head"
     # Paths, with renames matched on the old name too. The car keeps the old names: a renamed
     # file is its own under both. The lists go to jq on stdin: they can be too long for an argument.
     # A PR with over 100 files can't be a car, so its renames aren't read.
     renamed=""
-    if jq -e '.file_count <= 100 and any(.files[]; .change == "RENAMED")' >/dev/null <<<"$car"; then
+    rc=0
+    jq -e '.file_count <= 100 and any(.files[]; .change == "RENAMED")' >/dev/null <<<"$car" || rc=$?
+    if [ "$rc" -gt 1 ]; then # 1 is the answer no
+      adde "couldn't read the renamed files"
+    elif [ "$rc" -eq 0 ]; then
       if renames="$(gh_pr_renames "$repo" "$n")" && path="$(jq -r .previous <<<"$renames" 2>/dev/null)" &&
         line="$(printf '%s\n' "$car" "$renames" | jq -cn '
           input as $car | [inputs] as $r
@@ -696,22 +715,26 @@ $(jq -r '(.exclusions.paths // [])[]' <<<"$settings")"
         renamed="$path"
         car="$line"
         # Without its old name, a file could hide an exclusion, and a finding about it has no car.
-        extra="$(jq -c '[.files[] | select(.change == "RENAMED" and .previous == null)
-          | "couldn\u0027t read the old name of \(.path)"]' <<<"$car")"
+        if line="$(printf '%s\n' "$extra" "$car" | jq -cn '
+          input as $e | input as $c | $e + [$c.files[] | select(.change == "RENAMED" and .previous == null)
+            | "couldn\u0027t read the old name of \(.path)"]')"; then
+          extra="$line"
+        else
+          adde "couldn't read the renamed files"
+        fi
       else
         adde "couldn't read the renamed files"
       fi
     fi
+    paths="$(jq -r '.files[].path' <<<"$car")" || adde "couldn't read its file names"
     while IFS= read -r path; do
       [ -n "$path" ] || continue
       if path_matches "$path" "$exclude"; then addx "touches $path"; fi
-    done < <(
-      jq -r '.files[].path' <<<"$car"
-      printf '%s\n' "$renamed"
-    )
+    done <<<"$paths"$'\n'"$renamed"
     # Migrations: only added files, with no forbidden words in their added lines.
     if [ -n "$mig" ]; then
       local mfiles="" ch
+      changes="$(jq -r '.files[] | "\(.path)\t\(.change)"' <<<"$car")" || adde "couldn't check the migrations"
       while IFS=$'\t' read -r path ch; do
         [ -n "$path" ] || continue
         path_matches "$path" "$mig" || continue
@@ -720,22 +743,23 @@ $(jq -r '(.exclusions.paths // [])[]' <<<"$settings")"
         else
           mfiles="$mfiles$path"$'\n'
         fi
-      done < <(jq -r '.files[] | "\(.path)\t\(.change)"' <<<"$car")
+      done <<<"$changes"
       while IFS= read -r path; do
         [ -n "$path" ] && path_matches "$path" "$mig" && addx "migration $path was renamed"
       done <<<"$renamed"
       if [ -n "$mfiles" ] && [ -n "$forbid" ]; then
-        if diff="$(gh_pr_diff "$repo" "$n")"; then
-          why="$(migration_problems "$diff" "$mfiles" "$forbid")"
-          while IFS= read -r path; do [ -z "$path" ] || addx "$path"; done <<<"$why"
-        else
+        if ! diff="$(gh_pr_diff "$repo" "$n")"; then
           adde "couldn't read the diff to check migrations"
+        elif ! why="$(migration_problems "$diff" "$mfiles" "$forbid")"; then
+          adde "couldn't check the migrations"
+        else
+          while IFS= read -r path; do [ -z "$path" ] || addx "$path"; done <<<"$why"
         fi
       fi
     fi
     # The review records.
     local review="null" item_n
-    item_n="$(jq -r '.item_number // empty' <<<"$car")"
+    item_n="$(jq -r '.item_number // empty' <<<"$car")" || adde "couldn't read which item it is for"
     if [ -n "$item_n" ]; then
       why="$(review_verdict "$repo" "$item_n" "$head" "$def" "$co")"
       case "$why" in
@@ -793,12 +817,13 @@ $(jq -r '(.exclusions.paths // [])[]' <<<"$settings")"
 }
 
 # The migration files (one per line in FILES) whose added lines contain a forbidden word,
-# as reasons, one per line.
+# as reasons, one per line. Fails when it couldn't look. The diff goes to jq on stdin: Linux keeps
+# one argument under 128 KB.
 migration_problems() { # DIFF FILES FORBID
-  jq -rn --arg diff "$1" --arg files "$2" --arg forbid "$3" '
+  jq -Rrn --arg files "$2" --arg forbid "$3" '
     ($files | split("\n") | map(select(. != ""))) as $fs
     | ($forbid | split("\n") | map(select(. != "") | ascii_downcase)) as $fb
-    | reduce ($diff | split("\n")[]) as $l ({file: null, hits: []};
+    | reduce inputs as $l ({file: null, hits: []};
         .file as $f
         | if ($l | startswith("+++ b/")) then .file = ($l | ltrimstr("+++ b/"))
         elif ($l | startswith("+++ ")) then .file = null
@@ -806,5 +831,5 @@ migration_problems() { # DIFF FILES FORBID
           ($l | ascii_downcase) as $low
           | .hits += [$fb[] | select(. as $w | $low | contains($w)) | "migration \($f) adds \(.)"]
         else . end)
-    | .hits | unique | .[]'
+    | .hits | unique | .[]' <<<"$1"
 }

@@ -105,6 +105,9 @@ type page struct {
 	}
 }
 
+// labelsRead is how many labels of an item a page has at most: labels(first: 100) in gh/project.go.
+const labelsRead = 100
+
 type named struct{ Name *string }
 
 type node struct {
@@ -119,10 +122,10 @@ type node struct {
 		State      string
 		Repository repository
 		Labels     *struct {
-			TotalCount int
+			TotalCount *int
 			Nodes      []named
 		}
-		BlockedBy struct {
+		BlockedBy *struct {
 			Nodes []*struct {
 				ID         string
 				Number     int
@@ -226,19 +229,23 @@ func incomplete(project config.Project, why string) error {
 }
 
 // item returns a node as an Item. A draft, or something we may not see, is none. An error says what
-// GitHub left out: without its labels, an item would be missing from what --label finds.
+// GitHub left out: without all its labels, an item would be missing from what --label finds.
 func (n node) item(position int) (Item, bool, error) {
 	c := n.Content
 	if c == nil || c.Typename != "Issue" && c.Typename != "PullRequest" {
 		return Item{}, false, nil
 	}
-	if c.Labels == nil || c.Labels.Nodes == nil {
+	if c.Labels == nil || c.Labels.Nodes == nil || c.Labels.TotalCount == nil || *c.Labels.TotalCount < 0 {
 		return Item{}, false, fmt.Errorf("the labels of %s are missing", ref(c.Repository, c.Number))
+	}
+	count, came := *c.Labels.TotalCount, len(c.Labels.Nodes)
+	if came < min(count, labelsRead) {
+		return Item{}, false, fmt.Errorf("only %d of the %d labels of %s came", came, count, ref(c.Repository, c.Number))
 	}
 	item := Item{
 		ItemID: n.ID, ContentID: c.ID, Kind: "issue", Repo: c.Repository.NameWithOwner, Number: c.Number,
 		Ref: ref(c.Repository, c.Number), Title: c.Title, URL: c.URL, State: c.State,
-		Labels: []string{}, LabelsCut: c.Labels.TotalCount > len(c.Labels.Nodes),
+		Labels: []string{}, LabelsCut: count > came,
 		Priority: n.Priority.Name, Status: n.Status.Name, BoardStatus: n.Status.Name,
 		Archived: n.IsArchived, Position: position, Blockers: []Blocker{},
 	}
@@ -254,10 +261,20 @@ func (n node) item(position int) (Item, bool, error) {
 		}
 		item.Labels = append(item.Labels, *label.Name)
 	}
-	for _, b := range c.BlockedBy.Nodes {
-		if b != nil { // null for one that we may not see
+	if c.BlockedBy != nil && c.BlockedBy.Nodes != nil {
+		for _, b := range c.BlockedBy.Nodes {
+			if b == nil { // one that we may not see
+				continue
+			}
+			if b.State == "" {
+				return Item{}, false, fmt.Errorf("a blocker of %s has no state", item.Ref)
+			}
 			item.Blockers = append(item.Blockers, Blocker{ID: b.ID, State: b.State, Ref: ref(b.Repository, b.Number)})
 		}
+	} else if item.Kind == "issue" {
+		// Taken for none, an issue that has to wait would look ready. The query doesn't ask for those
+		// of a pull request.
+		return Item{}, false, fmt.Errorf("the blockers of %s are missing", item.Ref)
 	}
 	if item.closed() {
 		item.Status = new("Done")
