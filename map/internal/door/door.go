@@ -27,19 +27,21 @@ import (
 const elsewhere = "192.0.2.1:9"
 
 const (
-	cookieName  = "hopper_map"
-	cookieLabel = "hopper map cookie v1"
+	cookieLabel = "hopper map cookie v2"
 	cookieAge   = 90 * 24 * time.Hour
 	tokenBytes  = 32
 	fix         = "run hopper map --new-token"
 )
 
-// Door checks links and cookies against the token in a file.
-type Door struct{ file string }
+// Door checks links and cookies against the token in a file, and cookies against the clock too.
+type Door struct {
+	file string
+	now  func() time.Time
+}
 
 // Open returns the door for a token file, or an error when the file can't be used.
-func Open(file string) (*Door, error) {
-	d := &Door{file}
+func Open(file string, now func() time.Time) (*Door, error) {
+	d := &Door{file, now}
 	_, err := d.token()
 	return d, err
 }
@@ -81,10 +83,10 @@ func (d *Door) Link(given string) bool {
 	return err == nil && same(given, token)
 }
 
-// Cookie says whether a request has the current cookie. A browser may send more than one of
-// the name, so each is tried.
-func (d *Door) Cookie(r *http.Request) bool {
-	cookies := r.CookiesNamed(cookieName)
+// Cookie says whether a request has a cookie of the map on this port that was made with the
+// current token and hasn't expired. A browser may send more than one of the name, so each is tried.
+func (d *Door) Cookie(r *http.Request, port int) bool {
+	cookies := r.CookiesNamed(cookieName(port))
 	if len(cookies) == 0 {
 		return false
 	}
@@ -92,27 +94,43 @@ func (d *Door) Cookie(r *http.Request) bool {
 	if err != nil {
 		return false
 	}
-	want, found := cookieValue(token), false
+	now, found := d.now(), false
 	for _, c := range cookies {
-		found = same(c.Value, want) || found
+		found = current(c.Value, token, now) || found
 	}
 	return found
 }
 
 // NewCookie returns the cookie for a device that opened the link with this token. It can't be
 // Secure: the map is served over plain HTTP.
-func NewCookie(token string) *http.Cookie {
+func (d *Door) NewCookie(token string, port int) *http.Cookie {
+	expiry := strconv.FormatInt(d.now().Add(cookieAge).Unix(), 10)
 	return &http.Cookie{
-		Name: cookieName, Value: cookieValue(token), Path: "/", MaxAge: int(cookieAge / time.Second),
+		Name: cookieName(port), Value: expiry + "." + sign(token, expiry), Path: "/", MaxAge: int(cookieAge / time.Second),
 		HttpOnly: true, SameSite: http.SameSiteStrictMode,
 	}
 }
 
-// cookieValue is made from the token, so a new token ends every cookie, and a copied cookie
-// can't be turned back into a link.
-func cookieValue(token string) string {
+// cookieName has the port in it, since a browser sends a host's cookies to every port of the host:
+// with one name, the cookie of a second map there would replace that of the first.
+func cookieName(port int) string { return "hopper_map_" + strconv.Itoa(port) }
+
+// current says whether a cookie's value, "<expiry>.<signature>", is signed with the token and
+// hasn't expired. The browser forgets the cookie then too, but a copy of it may be kept.
+func current(value, token string, now time.Time) bool {
+	expiry, signature, _ := strings.Cut(value, ".")
+	if !same(signature, sign(token, expiry)) {
+		return false
+	}
+	seconds, err := strconv.ParseInt(expiry, 10, 64)
+	return err == nil && now.Before(time.Unix(seconds, 0))
+}
+
+// sign signs a cookie's expiry with the token, so a new token ends every cookie, nobody can put
+// off a cookie's end, and a copied cookie can't be turned back into a link.
+func sign(token, expiry string) string {
 	mac := hmac.New(sha256.New, []byte(token))
-	mac.Write([]byte(cookieLabel))
+	mac.Write([]byte(cookieLabel + "\n" + expiry))
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 

@@ -6,12 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/holtonma/hopper/map/internal/door"
 	"github.com/holtonma/hopper/map/internal/follow"
@@ -36,7 +39,7 @@ func private(t *testing.T) (*door.Door, string) {
 	t.Helper()
 	file := filepath.Join(t.TempDir(), "token")
 	setToken(t, file, token)
-	d, err := door.Open(file)
+	d, err := door.Open(file, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,9 +90,9 @@ func TestLANNeedsTheCookieEverywhere(t *testing.T) {
 		if res.Body.String() != body {
 			t.Errorf("%s: its 401 differs from that of /", what)
 		}
-		refused(t, what+" with the token as its cookie", visit(t, h, tt.method, tt.target, &http.Cookie{Name: "hopper_map", Value: token}))
-		refused(t, what+" with another token's cookie", visit(t, h, tt.method, tt.target, door.NewCookie(other)))
-		if res := visit(t, h, tt.method, tt.target, door.NewCookie(token)); res.Code != tt.status {
+		refused(t, what+" with the token as its cookie", visit(t, h, tt.method, tt.target, &http.Cookie{Name: "hopper_map_7811", Value: token}))
+		refused(t, what+" with another token's cookie", visit(t, h, tt.method, tt.target, d.NewCookie(other, 7811)))
+		if res := visit(t, h, tt.method, tt.target, d.NewCookie(token, 7811)); res.Code != tt.status {
 			t.Errorf("%s with the cookie: %d, want %d", what, res.Code, tt.status)
 		}
 	}
@@ -103,7 +106,7 @@ func TestTheLinkIsSwappedForACookie(t *testing.T) {
 		t.Errorf("the link: %d to %q, %q", res.Code, res.Header().Get("Location"), res.Body)
 	}
 	set := res.Header().Get("Set-Cookie")
-	for _, want := range []string{"hopper_map=", "Path=/", "Max-Age=7776000", "HttpOnly", "SameSite=Strict"} {
+	for _, want := range []string{"hopper_map_7811=", "Path=/", "Max-Age=7776000", "HttpOnly", "SameSite=Strict"} {
 		if !strings.Contains(set, want) {
 			t.Errorf("Set-Cookie %q lacks %s", set, want)
 		}
@@ -125,7 +128,7 @@ func TestTheLinkIsSwappedForACookie(t *testing.T) {
 		"/?t=%ZZ", "/?t=%", "/?t=" + token + "%ZZ", "/?t=" + token + "&t=%ZZ", "/?t=%ZZ&t=" + token, "/?%ZZ=1&t=" + token,
 		"/?t=" + token + ";", "/?t=" + token + "&t=" + token + ";",
 	} {
-		for _, cookie := range []*http.Cookie{nil, door.NewCookie(token)} {
+		for _, cookie := range []*http.Cookie{nil, d.NewCookie(token, 7811)} {
 			res := visit(t, h, "GET", target, cookie)
 			refused(t, target, res)
 			if strings.Contains(res.Body.String(), "script") || strings.Contains(res.Body.String(), "AAAA") {
@@ -145,9 +148,76 @@ func TestANewTokenShutsEveryoneOut(t *testing.T) {
 	h := NewLAN(7811, d, page.Files, fakeSnapshots{data: `{"v":1}`}, fakeLog{}, nil)
 	setToken(t, file, other)
 	refused(t, "the old link", visit(t, h, "GET", "/?t="+token, nil))
-	refused(t, "the old cookie", visit(t, h, "GET", "/snapshot.json", door.NewCookie(token)))
+	refused(t, "the old cookie", visit(t, h, "GET", "/snapshot.json", d.NewCookie(token, 7811)))
 	if res := visit(t, h, "GET", "/?t="+other, nil); res.Code != 303 {
 		t.Errorf("the new link: %d", res.Code)
+	}
+}
+
+// doorAt returns a door to the token file whose clock is off by some time.
+func doorAt(t *testing.T, file string, off time.Duration) *door.Door {
+	t.Helper()
+	d, err := door.Open(file, func() time.Time { return time.Now().Add(off) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+const days90 = 90 * 24 * time.Hour
+
+func TestTheCookieEndsAfter90DaysEverywhere(t *testing.T) {
+	d, file := private(t)
+	live := follow.New(filepath.Join(t.TempDir(), "none"), func() {})
+	go live.Run(t.Context())
+	h := NewLAN(7811, d, page.Files, fakeSnapshots{data: `{"v":1}`}, fakeLog{lines: 2}, live)
+	expired := doorAt(t, file, -days90).NewCookie(token, 7811)
+	for _, tt := range everywhere {
+		refused(t, tt.method+" "+tt.target, visit(t, h, tt.method, tt.target, expired))
+	}
+	// The link still works, and lets the device in for another 90 days.
+	cookies := visit(t, h, "GET", "/?t="+token, expired).Result().Cookies()
+	if len(cookies) != 1 {
+		t.Fatalf("%d cookies", len(cookies))
+	}
+	if res := visit(t, h, "GET", "/snapshot.json", cookies[0]); res.Code != 200 {
+		t.Errorf("after the link was opened again: %d", res.Code)
+	}
+}
+
+// A browser keeps one set of cookies for all ports of a host.
+func TestTwoMapsOnOneHost(t *testing.T) {
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := func(h http.Handler, port int, query string) *httptest.ResponseRecorder {
+		address := &url.URL{Scheme: "http", Host: fmt.Sprintf("den.local:%d", port), Path: "/", RawQuery: query}
+		r := httptest.NewRequestWithContext(t.Context(), "GET", address.String(), nil)
+		for _, c := range jar.Cookies(address) {
+			r.AddCookie(c)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		jar.SetCookies(address, w.Result().Cookies())
+		return w
+	}
+	first, _ := private(t)
+	second, file := private(t)
+	setToken(t, file, other)
+	maps := map[int]http.Handler{
+		7811: NewLAN(7811, first, page.Files, nil, nil, nil),
+		7812: NewLAN(7812, second, page.Files, nil, nil, nil),
+	}
+	for port, token := range map[int]string{7811: token, 7812: other} {
+		if res := open(maps[port], port, "t="+token); res.Code != 303 {
+			t.Errorf("the link of port %d: %d", port, res.Code)
+		}
+	}
+	for port, h := range maps {
+		if res := open(h, port, ""); res.Code != 200 {
+			t.Errorf("port %d, after both links were opened: %d", port, res.Code)
+		}
 	}
 }
 
@@ -172,7 +242,7 @@ func TestANewTokenStopsAnAnswerUnderWay(t *testing.T) {
 		d, file := private(t)
 		slow := replacing{fakeLog{lines: 2}, func() { setToken(t, file, other) }}
 		h := NewLAN(7811, d, page.Files, slow, slow, nil)
-		refused(t, target, visit(t, h, "GET", target, door.NewCookie(token)))
+		refused(t, target, visit(t, h, "GET", target, d.NewCookie(token, 7811)))
 	}
 }
 
@@ -194,7 +264,7 @@ func TestANewTokenStopsAStreamThatIsStarting(t *testing.T) {
 			d, file := private(t)
 			live := starting{replace: func() { setToken(t, file, other) }, err: err}
 			h := NewLAN(7811, d, page.Files, nil, nil, live)
-			refused(t, fmt.Sprintf("%s with the error %v", method, err), visit(t, h, method, "/events", door.NewCookie(token)))
+			refused(t, fmt.Sprintf("%s with the error %v", method, err), visit(t, h, method, "/events", d.NewCookie(token, 7811)))
 		}
 	}
 }
@@ -232,7 +302,7 @@ func TestANewTokenEndsAStream(t *testing.T) {
 		live := follow.New(path, func() {})
 		go live.Run(t.Context())
 		req := httptest.NewRequestWithContext(t.Context(), "GET", "/events?since=0", nil)
-		req.AddCookie(door.NewCookie(token))
+		req.AddCookie(d.NewCookie(token, 7811))
 		w := &wire{header: http.Header{}}
 		ended := make(chan struct{})
 		go func() {
@@ -249,6 +319,39 @@ func TestANewTokenEndsAStream(t *testing.T) {
 		<-ended // at the new line, or at the latest at the next heartbeat
 		if got := w.got(); got != "" {
 			t.Errorf("after the new token the stream sent %q", got)
+		}
+	})
+}
+
+func TestAnExpiredCookieEndsAStream(t *testing.T) {
+	_, file := private(t)
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	if err := os.WriteFile(path, []byte(lines(1, 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		d := doorAt(t, file, 0)
+		live := follow.New(path, func() {})
+		go live.Run(t.Context())
+		req := httptest.NewRequestWithContext(t.Context(), "GET", "/events?since=0", nil)
+		req.AddCookie(doorAt(t, file, 5*time.Second-days90).NewCookie(token, 7811)) // it has 5 seconds left
+		w := &wire{header: http.Header{}}
+		ended := make(chan struct{})
+		began := time.Now()
+		go func() {
+			defer close(ended)
+			NewLAN(7811, d, page.Files, nil, nil, live).ServeHTTP(w, req)
+		}()
+		if got := w.got(); got != sent(1, 1) {
+			t.Fatalf("the stream sent %q", got)
+		}
+		select {
+		case <-ended: // at the next heartbeat
+		case <-time.After(time.Minute):
+			t.Fatal("the stream is still open a minute later")
+		}
+		if got := w.got(); got != "" || time.Since(began) > heartbeat {
+			t.Errorf("after %v the stream ended, and sent %q", time.Since(began), got)
 		}
 	})
 }

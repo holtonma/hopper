@@ -40,12 +40,16 @@ func New(port int, files fs.FS, snapshots Snapshots, log Log, live Follower) htt
 // NewLAN returns the map's handler for a server on the given port that other devices reach. It
 // answers only those that came in by the private link.
 func NewLAN(port int, d *door.Door, files fs.FS, snapshots Snapshots, log Log, live Follower) http.Handler {
-	invited := guard{still: d.Cookie, refuse: unauthorized(port)}
-	return headers(onlyInvited(d, invited, routes(files, snapshots, log, live, invited)))
+	invited := guard{
+		still:  func(r *http.Request) bool { return d.Cookie(r, port) },
+		refuse: unauthorized(port),
+	}
+	return headers(onlyInvited(port, d, invited, routes(files, snapshots, log, live, invited)))
 }
 
 // guard says whether a request may still be answered, and answers one that may not. A route that
-// takes its time asks again before it sends anything, since the token can be replaced meanwhile.
+// takes its time asks again before it sends anything, since the token can be replaced meanwhile, or
+// the cookie expire.
 type guard struct {
 	still  func(*http.Request) bool
 	refuse http.HandlerFunc
@@ -128,7 +132,7 @@ func onlyHere(port int, next http.Handler) http.Handler {
 // onlyInvited guards every route on the local network, unknown ones too. The private link, /?t=...,
 // swaps its token for a cookie and leaves the address bar; everything else needs the cookie. A
 // web page whose name was pointed at this machine has no cookie, so there is no Host check.
-func onlyInvited(d *door.Door, g guard, next http.Handler) http.Handler {
+func onlyInvited(port int, d *door.Door, g guard, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/" && r.Method == http.MethodGet {
 			// URL.Query would drop what it can't decode, and with it a bad token.
@@ -139,7 +143,7 @@ func onlyInvited(d *door.Door, g guard, next http.Handler) http.Handler {
 				return
 			}
 			if has {
-				http.SetCookie(w, door.NewCookie(given[0]))
+				http.SetCookie(w, d.NewCookie(given[0], port))
 				w.Header().Set("Location", "/")
 				w.WriteHeader(http.StatusSeeOther)
 				return

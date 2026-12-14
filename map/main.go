@@ -71,7 +71,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return errors.New("--lan and --link need --token-file; start it with hopper map")
 	}
 	if *onlyLink {
-		d, err := door.Open(*tokenFile)
+		d, err := door.Open(*tokenFile, wallClock)
 		if err != nil {
 			return err
 		}
@@ -84,7 +84,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	var invited *door.Door
 	at := fmt.Sprintf("127.0.0.1:%d", *port)
 	if *lan {
-		d, err := door.Open(*tokenFile)
+		d, err := door.Open(*tokenFile, wallClock)
 		if err != nil {
 			return err
 		}

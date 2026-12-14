@@ -578,8 +578,8 @@ function draw() {
 
 async function getJSON(url) {
   const res = await fetch(url, { signal: AbortSignal.timeout(FETCH_LIMIT_MS) });
-  if (res.status === 401) { // on the local network, after hopper map --new-token; the answer is a page
-    throw new Error(`this device's link no longer works; open the one that hopper map --link --port ${location.port || 80} prints`);
+  if (res.status === 401) { // on the local network, after 90 days or hopper map --new-token; the answer is a page
+    throw new Error(`this device is no longer let in; open the link that hopper map --link --port ${location.port || 80} prints`);
   }
   const body = await res.json();
   if (!res.ok) throw new Error(body.error || `the server answered ${res.status}`);

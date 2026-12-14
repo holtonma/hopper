@@ -192,7 +192,7 @@ func TestLinksArePrintedWhenAsked(t *testing.T) {
 		t.Error(err)
 	}
 
-	d, err := door.Open(file)
+	d, err := door.Open(file, wallClock)
 	if err != nil {
 		t.Fatal(err)
 	}

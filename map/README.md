@@ -44,8 +44,13 @@ read-only, and every request needs the private link or the cookie it was swapped
   everyone when other users could read it, or when it isn't a regular file (a named pipe doesn't hold
   it up). It compares in constant time, and logs no requests.
 - `/?t=TOKEN` sets a cookie (HttpOnly, SameSite=Strict, 90 days) and redirects to `/`, so the
-  token leaves the address bar. The cookie is made from the token but can't be turned back into it. Only `/`
-  takes a token.
+  token leaves the address bar. Only `/` takes a token.
+- The cookie is its expiry and a signature of that, made with the token, which can't be turned back into the
+  token. The server checks both, so a copied cookie ends after 90 days too, as does a stream it opened.
+  Using the map doesn't renew it; opening the link again does.
+- The cookie's name ends in the map's port (`hopper_map_7811`), so two maps on one host don't replace each
+  other's cookies. But browsers send it to every port of the host, so other web programs on the same hostname
+  can receive it, and read the map with it. Where that matters, use a hostname only the map has.
 - Everything else without the cookie, unknown paths too, gets the same 401 page.
 - `hopper map --new-token` ends the old link and every cookie at once. An answer under way becomes a
   401, and an open `/events` stream ends before it sends anything more.

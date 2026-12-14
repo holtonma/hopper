@@ -49,7 +49,7 @@ func TestOpen(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := Open(tokenFile(t, tt.content, tt.mode))
+			_, err := Open(tokenFile(t, tt.content, tt.mode), time.Now)
 			if tt.want == "" {
 				if err != nil {
 					t.Error(err)
@@ -67,7 +67,7 @@ func TestOpen(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "token")
 	for file, want := range map[string]string{missing: "can't read", t.TempDir(): "isn't a regular file", pipe(t): "isn't a regular file"} {
 		var err error
-		soon(t, func() { _, err = Open(file) })
+		soon(t, func() { _, err = Open(file, time.Now) })
 		if err == nil || !strings.Contains(err.Error(), want) || !strings.HasSuffix(err.Error(), "run hopper map --new-token") {
 			t.Errorf("%s: error = %v, want %q and what to run", file, err, want)
 		}
@@ -101,7 +101,7 @@ func soon(t *testing.T, do func()) {
 
 func TestAPipeInTheTokensPlaceLetsNobodyIn(t *testing.T) {
 	file := tokenFile(t, token, 0o600)
-	d, err := Open(file)
+	d, err := Open(file, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,29 +109,95 @@ func TestAPipeInTheTokensPlaceLetsNobodyIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)
-	r.AddCookie(NewCookie(token))
+	r.AddCookie(d.NewCookie(token, 7811))
 	soon(t, func() {
-		if d.Link(token) || d.Cookie(r) {
+		if d.Link(token) || d.Cookie(r, 7811) {
 			t.Error("somebody gets in by a pipe")
 		}
 	})
 }
 
-func TestLinkAndCookie(t *testing.T) {
-	file := tokenFile(t, token+"\n", 0o600)
-	d, err := Open(file)
+// carrying is a request with cookies of one name.
+func carrying(t *testing.T, name string, values ...string) *http.Request {
+	t.Helper()
+	r := httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)
+	for _, v := range values {
+		r.AddCookie(&http.Cookie{Name: name, Value: v})
+	}
+	return r
+}
+
+// The browser drops its cookie after 90 days, but whoever has a copy doesn't.
+func TestACookieEndsAfter90Days(t *testing.T) {
+	made := time.Unix(1_800_000_000, 0)
+	now := made
+	d, err := Open(tokenFile(t, token, 0o600), func() time.Time { return now })
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := func(values ...string) *http.Request {
-		r := httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)
-		for _, v := range values {
-			r.AddCookie(&http.Cookie{Name: cookieName, Value: v})
-		}
-		return r
+	cookie := d.NewCookie(token, 7811)
+	expiry, signature, _ := strings.Cut(cookie.Value, ".")
+	if expiry != "1807776000" || cookie.MaxAge != 7776000 {
+		t.Errorf("it expires at %s, and the browser keeps it %d seconds", expiry, cookie.MaxAge)
 	}
-	good := NewCookie(token).Value
-	if !d.Link(token) || !d.Cookie(request(good)) || !d.Cookie(request("stray", good)) || !d.Cookie(request(good, "stray")) {
+	for _, tt := range []struct {
+		after time.Duration
+		want  bool
+	}{{0, true}, {cookieAge - time.Second, true}, {cookieAge, false}, {cookieAge + time.Second, false}, {10 * cookieAge, false}} {
+		now = made.Add(tt.after)
+		if got := d.Cookie(carrying(t, cookie.Name, cookie.Value), 7811); got != tt.want {
+			t.Errorf("after %v: taken %t, want %t", tt.after, got, tt.want)
+		}
+	}
+	if renewed := d.NewCookie(token, 7811); !d.Cookie(carrying(t, cookie.Name, cookie.Value, renewed.Value), 7811) {
+		t.Error("a new cookie beside the expired one is refused")
+	}
+
+	now = made
+	const huge = "99999999999999999999"
+	for what, value := range map[string]string{
+		"a later expiry":             "1807776001." + signature,
+		"another spelling":           "0" + cookie.Value,
+		"the signature alone":        signature,
+		"no expiry":                  "." + signature,
+		"no signature":               expiry + ".",
+		"no dot":                     expiry + signature,
+		"two dots":                   expiry + ".." + signature,
+		"signed, but no expiry":      "." + sign(token, ""),
+		"signed, but not a number":   "never." + sign(token, "never"),
+		"signed, but a huge number":  huge + "." + sign(token, huge),
+		"signed with another token":  expiry + "." + sign(other, expiry),
+		"the token as the signature": expiry + "." + token,
+	} {
+		if d.Cookie(carrying(t, cookie.Name, value), 7811) {
+			t.Errorf("%s: the cookie is taken", what)
+		}
+	}
+}
+
+func TestACookieIsForOnePort(t *testing.T) {
+	d, err := Open(tokenFile(t, token, 0o600), time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie := d.NewCookie(token, 7812)
+	if cookie.Name != "hopper_map_7812" {
+		t.Errorf("its name is %s", cookie.Name)
+	}
+	if r := carrying(t, cookie.Name, cookie.Value); !d.Cookie(r, 7812) || d.Cookie(r, 7811) {
+		t.Error("it is refused on its own port, or taken on another")
+	}
+}
+
+func TestLinkAndCookie(t *testing.T) {
+	file := tokenFile(t, token+"\n", 0o600)
+	d, err := Open(file, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := func(values ...string) *http.Request { return carrying(t, "hopper_map_7811", values...) }
+	good := d.NewCookie(token, 7811).Value
+	if !d.Link(token) || !d.Cookie(request(good), 7811) || !d.Cookie(request("stray", good), 7811) || !d.Cookie(request(good, "stray"), 7811) {
 		t.Error("a good link or cookie is refused")
 	}
 	for _, bad := range []string{"", other, token[:42], token + "A", good, strings.Repeat("A", 5000)} {
@@ -139,8 +205,8 @@ func TestLinkAndCookie(t *testing.T) {
 			t.Errorf("the link %.50q is taken", bad)
 		}
 	}
-	for _, bad := range [][]string{{}, {""}, {token}, {NewCookie(other).Value}, {good + "A"}, {strings.Repeat("A", 5000)}} {
-		if d.Cookie(request(bad...)) {
+	for _, bad := range [][]string{{}, {""}, {token}, {d.NewCookie(other, 7811).Value}, {good + "A"}, {strings.Repeat("A", 5000)}} {
+		if d.Cookie(request(bad...), 7811) {
 			t.Errorf("the cookie %.50q is taken", bad)
 		}
 	}
@@ -149,26 +215,26 @@ func TestLinkAndCookie(t *testing.T) {
 	if err := os.WriteFile(file, []byte(other), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if d.Link(token) || d.Cookie(request(good)) || !d.Link(other) || !d.Cookie(request(NewCookie(other).Value)) {
+	if d.Link(token) || d.Cookie(request(good), 7811) || !d.Link(other) || !d.Cookie(request(d.NewCookie(other, 7811).Value), 7811) {
 		t.Error("the new token doesn't count, or the old one still does")
 	}
 	if err := os.Chmod(file, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if d.Link(other) || d.Cookie(request(NewCookie(other).Value)) {
+	if d.Link(other) || d.Cookie(request(d.NewCookie(other, 7811).Value), 7811) {
 		t.Error("a token that others can read is taken")
 	}
 	if err := os.Remove(file); err != nil {
 		t.Fatal(err)
 	}
-	if d.Link("") || d.Link(other) || d.Cookie(request(NewCookie(other).Value)) {
+	if d.Link("") || d.Link(other) || d.Cookie(request(d.NewCookie(other, 7811).Value), 7811) {
 		t.Error("somebody gets in without a token file")
 	}
 }
 
 func TestLinks(t *testing.T) {
 	file := tokenFile(t, token, 0o600)
-	d, err := Open(file)
+	d, err := Open(file, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}

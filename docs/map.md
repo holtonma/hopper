@@ -20,13 +20,17 @@ hopper map --link      # print the link again
 hopper map --new-token # make a new link, and shut out the old one and every device that used it
 ```
 
-Open the printed link on the phone or the other laptop. It is needed once per browser: the device is
-remembered for 90 days. Anyone with the link can read the map, private issue titles included, but change
+Open the printed link on the phone or the other laptop. It lets that browser in for 90 days; after that,
+open the link again. Anyone with the link can read the map, private issue titles included, but change
 nothing. This machine needs the link too while `--lan` runs. With `--port N`, give `--link` the same port.
 
 - Use it only on a network you trust: it is plain HTTP, so whoever can watch the traffic can read it.
   Where the network gives machines public IPv6 addresses and filters nothing, the port can be reached from
   the internet too, though nothing answers there without the link.
+- Other web programs on the same hostname can receive the map's cookie, since browsers send it to every port
+  of a host. Whoever has it can read the map until its 90 days are over or you make a new link. If the
+  machine runs web programs that shouldn't see the map, use a hostname only the map has: add one to your
+  network's DNS, and put it in the link in place of the name there.
 - `--lan` prints the link only on a terminal. Don't run `--link` where the output is kept, such as in a
   log or a Claude session.
 - `.local` names need Bonjour, which macOS has and Linux gets from Avahi. If the name isn't found, use the
