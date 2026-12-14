@@ -640,6 +640,11 @@ Then it goes through the ready cars in `train check`'s order (`--skip N,N` left 
    behavior); then a diff audit of the release branch (`--base` the default branch commit
    it was built on) reviews the whole train.
 
+**In any repo with trains, keep one changelog file per change.** When every PR adds its entry at the same
+spot of one `CHANGELOG.md`, every car conflicts with every other, and trains leave with one car each. Let
+each PR add its own small file, and gather the files into the changelog at a release. hopper does so
+with [`changes/`](../changes/README.md) and `scripts/changelog`.
+
 ### The release folder
 
 Trains are built, reviewed and deployed from `<checkout>-train`, beside the repo's checkout.
