@@ -679,7 +679,7 @@ hold_clear() { # ITEM-JSON
 # A comment on each item that waited for the shipped ITEM and has no open blocker left. The same
 # comment is never posted twice, so a rerun, or the next car of the same train, adds nothing.
 release_waiting() { # ITEM-JSON
-  local me ids items info ref repo num line failed=0
+  local me ids items info todo ref repo num line failed=0
   local waited='.items[] | select((.archived | not) and .state == "OPEN")
     | select((.board_status // "Todo" | ascii_downcase) == "todo")
     | select(any((.blockers // [])[]; .id == $me))'
@@ -696,6 +696,11 @@ release_waiting() { # ITEM-JSON
   ids="$(jq -c 'map(.content_id)' <<<"$items")" || return 1
   [ "$ids" != '[]' ] || return 0
   info="$(lane_item_info "$ids" "$REF" 2>/dev/null)" || return 1
+  # From a file: comments can be longer than an argument may be.
+  todo="$(jq -r --slurpfile info <(printf '%s\n' "$info") '.[] | . as $it
+    | select(any($info[0][] | select(.id == $it.content_id) | (.comments.nodes // [])[] | select(. != null);
+                 (.body // "" | gsub("\r"; "") | split("\n")[0]) == $it.line) | not)
+    | [.ref, .repo, (.number | tostring), .line] | @tsv' <<<"$items")" || return 1
   while IFS=$'\t' read -r ref repo num line; do
     [ -n "$ref" ] || continue
     if gh_comment "$repo" "$num" "$line"; then
@@ -703,10 +708,7 @@ release_waiting() { # ITEM-JSON
     else
       failed=1
     fi
-  done < <(jq -r --argjson info "$info" '.[] | . as $it
-    | select(any($info[] | select(.id == $it.content_id) | (.comments.nodes // [])[] | select(. != null);
-                 (.body // "" | gsub("\r"; "") | split("\n")[0]) == $it.line) | not)
-    | [.ref, .repo, (.number | tostring), .line] | @tsv' <<<"$items")
+  done <<<"$todo"
   return "$failed"
 }
 

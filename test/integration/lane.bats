@@ -205,6 +205,16 @@ pick() { jq -r "$1" <<<"$output"; }
 
 TLS_TIMEOUT='Post "https://api.github.com/graphql": net/http: TLS handshake timeout'
 
+@test "comments of a wrong type are an error before anything is claimed (#154)" {
+  with_project '[{"ref": "o/app#1", "status": "Todo"}]'
+  answer HopperLaneItems '{"data":{"nodes":[{"id":"C_o/app#1","comments":{"nodes":"x"}}]}}'
+  run --separate-stderr "$HOPPER" lane next o/app --claim --json
+  assert_equal "$status" 1
+  assert_equal "$output" ''
+  [[ "$stderr" == *"can't order the items of o/app"* ]] || false
+  run ! grep -q mutation "$MOCK_GH_LOG"
+}
+
 @test "a read that fails once is tried again, and the claim goes on (#149)" {
   with_project '[{"id": "I1", "ref": "o/app#1"}]'
   answer_exit HopperProject.1 1 "$TLS_TIMEOUT"

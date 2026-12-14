@@ -105,9 +105,10 @@ train_busy_json() { # owner/repo
 }
 
 # ---- the train lock ----------------------------------------------------------------------
-# One process at a time makes, departs or abandons a train of a repo: assemble, depart and abandon
-# hold <repo dir>/train.lock (lock_take, in common.sh) from before they read any train's state until
-# they end. Two departs of one train would deploy twice. The holder's mark in it has a note that says
+# One process at a time makes, departs or abandons a train of a repo, or bumps a car of one: assemble,
+# depart, abandon and bump hold <repo dir>/train.lock (lock_take, in common.sh) from before they read any train's
+# state until they end. Two departs of one train would deploy twice, and a bump beside a departure could
+# put back a state from before its merge. The holder's mark in it has a note that says
 # who it is, {pid, proc, doing, train, command}, for whoever comes second. Per machine, as the train records are.
 # A command from the train's settings (a deploy, say) has a mark of its own while it runs: it goes on
 # when hopper is killed, and the lock is held until it ends.
@@ -195,13 +196,14 @@ train_held() { # owner/repo
   fi
   jq -r --arg r "$1" '
     (if .train then "train \(.train) of \($r)" else "a train of \($r)" end) + " is "
-    + ({assemble: "being assembled by", depart: "departing in", abandon: "being abandoned by"}[.doing] // "held by")
+    + ({assemble: "being assembled by", depart: "departing in", abandon: "being abandoned by",
+        bump: "having a car bumped by"}[.doing] // "held by")
     + " process \(.pid); wait until it ends."' <<<"$TRAIN_HOLDER"
 }
 
 # Take the train lock for the rest of this process, or die saying who has it. A repo without a folder
 # was never enabled and has no train: there is nothing to lock, and nothing is written.
-train_lock() { # owner/repo assemble|depart|abandon
+train_lock() { # owner/repo assemble|depart|abandon|bump
   [ -d "$(repo_dir "$1")" ] || return 0
   TRAIN_LOCK_DIR="$(repo_dir "$1")/train.lock"
   TRAIN_LOCK_DOING="$2"
@@ -221,7 +223,7 @@ train_lock() { # owner/repo assemble|depart|abandon
   train_lock_note
 }
 
-# The exit trap of assemble, depart and abandon. It keeps the exit status. The lock goes last, so that
+# The exit trap of assemble, depart, abandon and bump. It keeps the exit status. The lock goes last, so that
 # the next holder's busy event comes after our idle one.
 train_exit() {
   [ -z "$BUSY_FILE" ] || busy_end
@@ -448,6 +450,9 @@ train_review_id() { # owner/repo ID
 TRAIN_PATH=""
 TRAIN_SET=()
 TRAIN_GIT=git
+# Only run_tests sets these, while the repo's tests run.
+FAILED_TESTS=""
+RETRY_TESTS=""
 
 use_train_env() { # SETTINGS
   local line
@@ -465,9 +470,14 @@ use_train_env() { # SETTINGS
 
 # For a subshell: it changes this process's environment.
 export_train_env() {
+  # Kept where no setting can change them: one may be called FAILED_TESTS too.
+  set -- "$FAILED_TESTS" "$RETRY_TESTS"
   # PATH first: a setting may be called TRAIN_PATH too.
   [ -z "$TRAIN_PATH" ] || export PATH="$TRAIN_PATH$PATH"
   [ "${#TRAIN_SET[@]}" -eq 0 ] || export "${TRAIN_SET[@]}"
+  unset HOPPER_FAILED_TESTS HOPPER_RETRY_TESTS # another run's, when hopper itself is being tested
+  [ -z "$1" ] || export HOPPER_FAILED_TESTS="$1"
+  [ -z "$2" ] || export HOPPER_RETRY_TESTS="$2"
   export HOPPER_SLOT=train # last: also over a lane's, when assemble runs in its pane
 }
 
@@ -532,6 +542,48 @@ run_commands() { # DIR LOG COMMANDS-JSON [SHA]
     printf '$ %s\n' "${words[*]}" >>"$log"
     run_argv "$dir" "$sha" "${words[@]}" >>"$log" 2>&1 || return 1
   done
+}
+
+# The settings' `tests`, in DIR with the cars SET. A test can fail because the machine is slow, so when
+# a command fails and its runner listed at most RETRY_MAX failed tests in HOPPER_FAILED_TESTS, it runs
+# once more with that list in HOPPER_RETRY_TESTS, to run only those. The whole command, because
+# what comes after the tests in it hasn't run yet. What passes then is added to FLAKY.
+RETRY_MAX=20
+FLAKY="[]"
+run_tests() { # DIR LOG COMMANDS-JSON SET RUN-FOLDER
+  local dir="$1" log="$2" set="$4" list="$5/failed-tests" n i cmd count ok flaky
+  n="$(jq length <<<"$3")"
+  for ((i = 0; i < n; i++)); do
+    cmd="$(jq -c ".[$i]" <<<"$3")"
+    : >"$list" || die "can't write $list; check the disk and its permissions, then run hopper train assemble again."
+    ok=true
+    FAILED_TESTS="$list"
+    run_commands "$dir" "$log" "[$cmd]" || ok=false
+    FAILED_TESTS=""
+    [ "$ok" = false ] || continue
+    count="$(jq -Rs '[split("\n")[] | select(test("[^[:space:]]"))] | length' "$list")" || return 1
+    [ "$count" -ge 1 ] && [ "$count" -le "$RETRY_MAX" ] || return 1
+    # For the report, and now, because the runner may change the list. On stdin, since a line of it
+    # can be too long for an argument.
+    flaky="$(jq -Rsc '[split("\n")[] | select(test("[^[:space:]]"))
+        | .[:1000] | gsub("\t"; ": ") | gsub("[[:cntrl:]]"; "") | .[:300]]' "$list")" &&
+      flaky="$(printf '%s\n' "$FLAKY" "$cmd" "$flaky" | jq -nc --arg w "$set" '
+        input as $all | input as $c | input as $t | $all + [{command: ($c | join(" ")), with: $w, tests: $t}]')" ||
+      flaky=""
+    printf -- '--- %s failed test(s) once more\n' "$count" >>"$log"
+    ok=true
+    RETRY_TESTS="$list"
+    run_commands "$dir" "$log" "[$cmd]" || ok=false
+    RETRY_TESTS=""
+    [ "$ok" = true ] || return 1
+    # The tests passed, whatever happened to the note of them.
+    if [ -n "$flaky" ]; then
+      FLAKY="$flaky"
+    else
+      printf "hopper: couldn't note the flaky tests for the train's report; see %s.\n" "$log" >&2
+    fi
+  done
+  rm -f "$list"
 }
 
 # ---- items: bump and revert -----------------------------------------------------------------
@@ -2066,7 +2118,9 @@ cmd_train_assemble() {
   [ -z "$why" ] || die "$why"
   notify="$(jq -r '.notify.push != false' <<<"$s")"
   per="$(jq -r .trains.cars_per_train <<<"$s")"
-  local back
+  local back reviewed
+  reviewed="$(jq -r '.trains.review != false' <<<"$s")" ||
+    die "couldn't read whether $repo reviews its trains; run hopper train assemble $repo again."
   back="$(bump_send_back "$repo" "$s")" || exit
   jq -r '(.ci_failed | select(length > 0) | "sent back to their lanes (CI failed): \(join(", "))"),
     (.conflicts | select(length > 0) | "sent back to their lanes (conflict with the default branch): \(join(", "))")' <<<"$back" >&2
@@ -2127,6 +2181,7 @@ cmd_train_assemble() {
   # - When the tests fail, the last car merged is bumped, and the rest must pass on their own
   #   (a lower LIMIT) before the train is filled again. Adding a new car straight away would
   #   blame it for an older car's fault.
+  FLAKY="[]"
   local merged bumped="[]" left_out with reason tail limit="$per" passed="" set n_merged
   while :; do
     train_git "$wt" switch -q --discard-changes -C "$branch" "origin/$def" >>"$log" 2>&1 ||
@@ -2174,7 +2229,7 @@ cmd_train_assemble() {
       printf -- '--- tests with %s\n' "$set" >>"$log"
       : >"$tlog"
       train_busy "$repo" "$id" assemble "train $id: testing $set" "$(jq -c 'map(.number)' <<<"$merged")"
-      run_commands "$wt" "$tlog" "$(jq -c .tests <<<"$s")" || ok=false
+      run_tests "$wt" "$tlog" "$(jq -c .tests <<<"$s")" "$set" "$d" || ok=false
       train_busy "$repo" "$id" assemble "train $id: assembling"
       cat "$tlog" >>"$log"
     fi
@@ -2199,6 +2254,7 @@ $tail
     [ "$limit" -gt 0 ] || limit="$per"
   done
   [ "$left_out" = "[]" ] || jq -r '.[] | "left out: \(.pr) \(.reason)"' <<<"$left_out" >&2
+  [ "$FLAKY" = "[]" ] || jq -r '.[] | .with as $w | .tests[] | "flaky test: \(.) (failed once with \($w), then passed)"' <<<"$FLAKY" >&2
 
   # Push the release branch and open its PR.
   local rhead base manifest url pr st plan="" review_id="" was="" tries=0 theirs used
@@ -2228,7 +2284,7 @@ $tail
   pr="${url##*/}"
   [[ "$pr" =~ ^[0-9]+$ ]] || die "couldn't read the release PR's number from: $url"
 
-  if [ "$(jq -r '.trains.review != false' <<<"$s")" = true ]; then
+  if [ "$reviewed" = true ]; then
     review_id="$(train_review_id "$repo" "$id")"
     plan="${REX_PAIR_PLANS:-$HOME/.claude/plans}/train-$(slug_part "${repo%%/*}")-$(slug_part "${repo##*/}")-$id.md"
     mkdir -p "$(dirname "$plan")" || die "can't create $(dirname "$plan")"
@@ -2236,28 +2292,29 @@ $tail
   fi
 
   # The cars come on stdin: together, their files can be too long for an argument.
-  st="$(printf '%s\n' "$merged" "$bumped" "$left_out" | jq -n --arg id "$id" --arg repo "$repo" --arg def "$def" --arg base "$base" --arg head "$rhead" \
+  st="$(printf '%s\n' "$merged" "$bumped" "$left_out" "$FLAKY" | jq -n --arg id "$id" --arg repo "$repo" --arg def "$def" --arg base "$base" --arg head "$rhead" \
     --arg branch "$branch" --argjson pr "$pr" --arg url "$url" --arg wt "$wt" --arg plan "$plan" \
     --arg rid "$review_id" --argjson s "$s" \
     --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
-    input as $cars | input as $bumped | input as $left
+    input as $cars | input as $bumped | input as $left | input as $flaky
     | {id: $id, repo: $repo, status: "open", phase: "assembled", created: $t, updated: $t,
      default_branch: $def, base: $base, release: {branch: $branch, pr: $pr, url: $url, head: $head},
      worktree: $wt, review_id: (if $rid == "" then null else $rid end),
      plan: (if $plan == "" then null else $plan end),
      cars: [$cars[] | {pr, number, url, title, head, head_branch, kind, item, files}],
-     bumped: [$bumped[] | {pr, item, reason}], left_out: [$left[] | {pr, reason}], settings: $s}')" || die "couldn't put together the state of train $id for $d/state.json."
+     bumped: [$bumped[] | {pr, item, reason}], left_out: [$left[] | {pr, reason}], settings: $s}
+     + (if $flaky == [] then {} else {flaky_tests: $flaky} end)')" || die "couldn't put together the state of train $id for $d/state.json."
   printf '%s\n' "$st" | publish "$d/state.json" || die "couldn't write $d/state.json."
   events_append assembled "$repo" "$repo#$pr" "train $id: $(jq -r 'map(.pr) | join(", ")' <<<"$merged")" "$id" "$notify"
-  printf '%s\n' "$merged" "$bumped" "$left_out" | jq -n --arg id "$id" --argjson pr "$pr" --arg url "$url" --arg wt "$wt" --arg rid "$review_id" \
+  printf '%s\n' "$merged" "$bumped" "$left_out" "$FLAKY" | jq -n --arg id "$id" --argjson pr "$pr" --arg url "$url" --arg wt "$wt" --arg rid "$review_id" \
     --arg plan "$plan" --arg base "$base" \
     --argjson back "$back" --argjson parked "$parked" '
-    input as $cars | input as $bumped | input as $left
+    input as $cars | input as $bumped | input as $left | input as $flaky
     | {train: $id, release_pr: $pr, url: $url, worktree: $wt, base: $base,
      review_id: (if $rid == "" then null else $rid end), plan: (if $plan == "" then null else $plan end),
      cars: [$cars[].pr], bumped: [$bumped[] | {pr, reason}],
      left_out: [$left[] | {pr, reason}], ci_failed: $back.ci_failed, conflicts: $back.conflicts,
-     parked: $parked}'
+     parked: $parked, flaky_tests: $flaky}'
 }
 
 # The release PR's body: its cars and what each touches.
@@ -2541,15 +2598,19 @@ depart_push_check() { # owner/repo ID
 
 depart_review() { # owner/repo ID
   local repo="$1" id="$2" st rid plans dir why="" first=""
-  st="$(state_read "$repo" "$id")"
-  rid="$(jq -r '.review_id // empty' <<<"$st")"
+  # No review ID means no review, so a failed read must not look like one.
+  local unread="couldn't read whether train $id needs a review; run hopper train depart $repo again."
+  st="$(state_read "$repo" "$id")" || die "$unread"
+  rid="$(jq -rs 'if length == 1 and (.[0] | type) == "object" then .[0].review_id // empty
+    else error("not a state") end' <<<"$st" 2>/dev/null)" || die "$unread"
   [ -n "$rid" ] || return 0
   state_phase "$repo" "$id" review
   plans="${REX_PAIR_PLANS:-$HOME/.claude/plans}/rex-pair-reviews"
   for dir in "$plans"/*/runs/"$rid"; do
     [ -d "$dir" ] || continue
     # The release head is only in the release folder.
-    why="$(run_problem "$dir" "$repo" "$(jq -r .release.head <<<"$st")" "$(jq -r .default_branch <<<"$st")" "$(jq -r .worktree <<<"$st")")"
+    why="$(run_problem "$dir" "$repo" "$(jq -r .release.head <<<"$st")" "$(jq -r .default_branch <<<"$st")" "$(jq -r .worktree <<<"$st")")" ||
+      [ -n "$why" ] || why="couldn't check the review"
     if [ -z "$why" ]; then
       keep_findings "$repo" "$id" "$dir"
       return 0
@@ -3245,6 +3306,9 @@ report_head() {
           + (if .result == "success" then " and that worked."
              elif .result == "failure" then ", and the deploy failed again."
              else "; how that ended isn\u0027t known." end) end)),
+      (if (.flaky_tests // [] | length) > 0 then "", "## Flaky tests", "",
+        "These failed once in the train\u0027s tests and passed when they ran again on their own. Fix them.", "",
+        (.flaky_tests[] | .with as $w | .tests[] | "- \(.) (with \($w))") else empty end),
       "", "## Cars", "",
       (.cars[] | "- \(.pr) (item \(.item)): \(.title)"),
       (if (.bumped | length) > 0 then "", "## Bumped", "", (.bumped[] | "- \(.pr): \(.reason | split("\n")[0])") else empty end)'
@@ -3435,12 +3499,14 @@ active_items() { # owner/repo
 }
 
 review_done() { # owner/repo STATE
-  local rid plans dir
+  local rid plans dir why
   rid="$(jq -r .review_id <<<"$2")"
   plans="${REX_PAIR_PLANS:-$HOME/.claude/plans}/rex-pair-reviews"
   for dir in "$plans"/*/runs/"$rid"; do
     [ -d "$dir" ] || continue
-    [ -n "$(run_problem "$dir" "$1" "$(jq -r .release.head <<<"$2")" "$(jq -r .default_branch <<<"$2")" "$(jq -r .worktree <<<"$2")")" ] || return 0
+    # Nothing and a failure means that nobody looked, as in depart_review.
+    why="$(run_problem "$dir" "$1" "$(jq -r .release.head <<<"$2")" "$(jq -r .default_branch <<<"$2")" "$(jq -r .worktree <<<"$2")")" || continue
+    [ -n "$why" ] || return 0
   done
   return 1
 }
@@ -3666,6 +3732,8 @@ cmd_train_bump() {
   [[ "$pr" =~ ^[0-9]+$ ]] || usage_error "PR is a number: $pr"
   [[ "$id" =~ ^[0-9]{8}-[0-9]+$ ]] || usage_error "a train ID looks like 20261210-1: $id"
   repo="$(lower "$repo")"
+  train_lock "$repo" bump
+  train_lock_note "$id"
   st="$(state_read "$repo" "$id")" || die "no train $id for $repo."
   car="$(jq -c --argjson n "$pr" '.cars[] | select(.number == $n)' <<<"$st")"
   [ -n "$car" ] || die "$repo#$pr isn't a car of train $id."
