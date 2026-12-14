@@ -165,7 +165,8 @@ EOF
   cat >"$MOCK_GH_DIR/HopperReleasePrs.sh" <<'EOF'
 if [ -f "$HOME/release-prs-fail" ]; then # a failed request may still answer in part
   echo '{"data": {"repository": {"pullRequests": {"pageInfo": {"hasNextPage": false}, "nodes": []}}}, "errors": [{"message": "x"}]}'
-  exit 1
+  [ -s "$HOME/release-prs-fail" ] || exit 1
+  exit 0 # with something in the file, only the answer says that it failed
 fi
 after=0
 for a in "$@"; do case "$a" in after=*) after="${a#after=}" ;; esac; done
@@ -402,6 +403,10 @@ EOF
 @test "assemble: without GitHub's answer about the day's trains, nothing starts (#113)" {
   cars_ab
   touch "$HOME/release-prs-fail"
+  assemble
+  assert_failure 1
+  [[ "$stderr" == *"couldn't see on GitHub which trains o/app had today"* ]] || false
+  echo 'exit 0' >"$HOME/release-prs-fail"
   assemble
   assert_failure 1
   [[ "$stderr" == *"couldn't see on GitHub which trains o/app had today"* ]] || false
