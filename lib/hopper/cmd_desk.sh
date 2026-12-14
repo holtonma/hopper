@@ -482,6 +482,17 @@ desk_ssh_error() { # HOST RC STDERR-FILE
   esac
 }
 
+# The items' nodes (stdin) whose comments can be trusted, as {id, comments}. One bad comment drops all
+# of its item's, since the newest one says whether a train sent the item back.
+desk_good_nodes() {
+  jq -ce '
+    def text: type == "string" or . == null;
+    def ok: type == "object" and (.id | type) == "string"
+      and (.comments | type) == "object" and (.comments.nodes | type) == "array"
+      and all(.comments.nodes[]; . == null or (type == "object" and (.body | text) and (.createdAt | text)));
+    [.[] | select(ok) | {id, comments: {nodes: .comments.nodes}}]'
+}
+
 # The board's part of the brief: one line for each repo, then {in_progress, next_error}. ENABLED-JSON
 # lists the repos with trains on some machine. Dies like load_project when the board can't be read.
 desk_board_json() { # ENABLED-JSON
@@ -499,7 +510,8 @@ desk_board_json() { # ENABLED-JSON
   done <<<"$repos"
   # lane next passes over an item that GitHub leaves out of its answer; here that is said as well.
   if info="$(lane_item_info "$ids" "the board" 2>"$DESK_TMP/items.err")"; then
-    printf '%s\n' "$ids" "$info" | jq -se '.[0] - [.[1][] | select((.comments.nodes? | type) == "array") | .id] == []' >/dev/null ||
+    info="$(desk_good_nodes <<<"$info")" || info="[]"
+    printf '%s\n' "$ids" "$info" | jq -se '.[0] - [.[1][].id] == []' >/dev/null ||
       why="GitHub's answer leaves out some items' comments; try again in a few minutes."
   else
     info="[]"
@@ -637,6 +649,7 @@ desk_text() {
       + (if .registered then pane else "" end);
     def items($head; f): if length == 0 then empty else "  \($head)", (.[] | "    \(f)") end;
     walk(if type == "string" then gsub("\\p{Cc}"; " ") else . end)
+    | .generated_at as $at
     | (.machines[]
        | "\(.name)\(if .local then " (this machine)" else "" end)" + (if .error then ": \(.error)" else "" end),
          (select(.error == null)
@@ -657,5 +670,5 @@ desk_text() {
          (.waiting | items("Waiting"; "\(.ref)  \(.title)  (for \(.for | join(", ")))")),
          ""),
       (.machines[0] | if .error or .cursor.from == null then "Where to go on in the events log isn'\''t known."
-        else "Go on from event \(.cursor.from)." end)'
+        else "Go on from event \(.cursor.from). This brief is from \($at)." end)'
 }

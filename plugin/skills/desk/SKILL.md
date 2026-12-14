@@ -29,16 +29,30 @@ restart it at any time: `/clear`, then `/desk`, is a full refresh.
 1. If `hopper wake --help` exits 0, run `hopper wake register --role desk`, so the session
    resumes by itself after a usage limit. If that fails, go on without it.
 2. Run `hopper desk brief`: each machine's trains, lanes and conductors, the open notes, what
-   waits on the owner and what is next, and on its last line the event to go on from. If
-   `hopper desk --help` fails, this hopper is too old for it: take `CURSOR=$(hopper events --end)`,
+   waits on the owner and what is next, and on its last line the event to go on from and the brief's
+   time. If `hopper desk --help` fails, this hopper is too old for it: take `CURSOR=$(hopper events --end)`,
    say you're watching with `hopper train status --all`, and go to the loop without saving a cursor.
-3. `CURSOR` is the number on that last line (in `--json`, the first machine's `cursor.from`). Save
-   it: `hopper desk cursor <CURSOR>`. If the brief couldn't read the events log, tell the owner.
-   If it says the saved cursor is damaged, tell the owner too and go on from 0 as it says, never from
+3. `CURSOR` is the number on that last line (in `--json`, the first machine's `cursor.from`), and
+   `BRIEF_TIME` the time on it (`generated_at`). Save the cursor: `hopper desk cursor <CURSOR>`. If the
+   brief couldn't read the events log, tell the owner. If it says the saved cursor is damaged, tell the owner too and go on from 0 as it says, never from
    the log's end: that would hide what no desk pushed yet.
 4. Sum the brief up in a few lines: what is in flight, what is stopped or looks stuck (a lane or
    conductor whose pane is gone or waiting), what waits on the owner with its links, and the open
    notes. A machine that can't be reached is one line. Then carry on with what the notes promise.
+   Before all that, if a repo is stopped and its newest train is `revert-failed`, push it at once, as the
+   table below says, even if an earlier desk may have: production may still be on the broken train.
+5. Catch up on what no desk pushed yet, before the loop. This doesn't wait:
+
+   ```sh
+   hopper events --since <CURSOR> --as desk --json --kind \
+     parked,merging,shipped,bumped,abandoned,reverted,revert-failed,push-refused,stopped,post-deploy-failed,paused,resumed
+   ```
+
+   Sum up in one push only the events that are history: their `time` is before `BRIEF_TIME`, **and** the
+   brief shows them settled (a parked item no longer under Needs you, a stopped repo that runs again, a
+   train that has shipped since). Handle every other event as in the loop: one at or after `BRIEF_TIME`,
+   which the brief can't know, a `revert-failed` that isn't shown as settled, and any you doubt. Then set
+   CURSOR to the `end` it printed (also on exit 3, nothing to catch up on) and save it.
 
 ## The loop
 
@@ -57,9 +71,8 @@ which means the hour passed with nothing new), handle each event, save the curso
 `hopper desk cursor <CURSOR>`, and start it again. Save it only after the pushes are sent: a desk
 that is cut off in between then repeats a push instead of losing one.
 
-The first read after a start can hold everything since the last desk. Push one by one only what
-the brief shows is still open (a parked item still under Needs you, a repo still stopped), and
-sum up the rest in one push.
+Every event the loop brings is news, also in its first wait after a start: the brief is older, so never
+take one for history because the brief doesn't show it. Only step 5 above sums up history.
 
 The loop hears only this machine. The brief is what shows the others.
 

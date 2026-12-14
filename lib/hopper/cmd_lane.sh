@@ -275,6 +275,9 @@ cmd_lane_next() {
     nothing "no item for a lane in $repo: nothing in Todo that a lane may take."
   info="$(lane_item_info "$ids" "$repo")" || exit
   item="$(lane_order "$repo" "$info" | jq -c '.[0]')" || exit
+  # The pipe hides a lane_order that failed: then there is no answer at all, not even null.
+  [ -n "$item" ] ||
+    die "can't order the items of $repo, as GitHub's answer about them isn't what hopper expects; try again, and report it if it stays."
   [ "$item" != null ] || nothing "no item for a lane in $repo: nothing in Todo that a lane may take."
   if [ "$claim" = true ]; then
     claim_item "$item" "$(lane_name "$lane")"

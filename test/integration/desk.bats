@@ -115,7 +115,8 @@ files() { find "$XDG_STATE_HOME" -type f -exec cksum {} \; | sort; }
   assert_output --partial 'o/app: running, window open, 2 ready, train 20261211-5 at ci, 0/10 today'
   assert_output --partial 'o/app#2  Two  https://github.com/o/app/issues/2'
   assert_output --partial '1. ship #3 first'
-  assert_equal "${lines[${#lines[@]} - 1]}" 'Go on from event 1.'
+  # The time tells the desk which events are newer than the brief.
+  [[ "${lines[${#lines[@]} - 1]}" =~ ^'Go on from event 1. This brief is from '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z\.$ ]] || false
 }
 
 @test "desk brief: a stopped repo says why" {
@@ -483,6 +484,36 @@ TLS_TIMEOUT='Post "https://api.github.com/graphql": net/http: TLS handshake time
     assert_equal "$(pick '[(.next_error | type), .repos[0].next[0].ref]')" '["string","o/app#4"]'
     [[ "$(pick .next_error)" == *"leaves out some items' comments"* ]] || false
   done
+}
+
+@test "desk brief: comments of a wrong type cost only their own item's, never the board (#154)" {
+  with_project '[
+    {"id": "I2", "ref": "o/app#2", "status": "Needs you"},
+    {"id": "I4", "ref": "o/app#4", "status": "Todo", "queue": 1},
+    {"id": "I5", "ref": "o/app#5", "status": "Todo"},
+    {"id": "I6", "ref": "o/web#6", "status": "Needs you"},
+    {"id": "I7", "ref": "o/web#7", "status": "Todo"}]'
+  comments '[["o/app#4", "hello"], ["o/app#5", "Train bump: t-3"], ["o/web#7"]]'
+  local edit good="$MOCK_GH_DIR/good"
+  cp "$MOCK_GH_DIR/HopperLaneItems.out" "$good"
+  for edit in '.comments.nodes = "x"' '.comments.nodes = {"a": "x"}' '.comments.nodes = 7' '.comments = "x"' \
+    '. = "x"' '.id = 7' '.comments.nodes = ["x"]' '.comments.nodes[0].body = 7' '.comments.nodes[0].createdAt = {}'; do
+    jq -c ".data.nodes[0] |= ($edit)" "$good" >"$MOCK_GH_DIR/HopperLaneItems.out"
+    brief --json
+    assert_success
+    assert_equal "$edit $(pick '[.board, [.repos[] | [.repo, .needs_you[].ref, .next[].ref]]]')" \
+      "$edit "'[null,[["o/app","o/app#2","o/app#5","o/app#4"],["o/web","o/web#6","o/web#7"]]]'
+    [[ "$(pick .next_error)" == *"leaves out some items' comments"* ]] || false
+  done
+}
+
+@test "desk brief: GitHub's message without a final newline doesn't hide hopper's reason (#154)" {
+  answer_exit HopperLaneItems 1
+  printf '%s' "$TLS_TIMEOUT" >"$MOCK_GH_DIR/HopperLaneItems.err"
+  brief --json
+  assert_success
+  [[ "$(pick .next_error)" == *"can't reach GitHub"* ]] || false
+  [[ "$(pick .next_error)" != *"gh auth status"* ]] || false
 }
 
 @test "desk brief, lane next: comments can be longer than an argument may be (#154)" {

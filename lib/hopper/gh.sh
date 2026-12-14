@@ -46,6 +46,8 @@ gh_read_input() { # STDIN-TEXT ARGS...
     [ "$try" -eq "$GH_TRIES" ] || sleep $((pause * try))
   done
   cat "$dir/err" >&2
+  # What hopper says next starts on a line of its own.
+  [ -z "$(tail -c 1 "$dir/err")" ] || printf '\n' >&2
   cat "$dir/out" || [ "$rc" -ne 0 ] || rc=1
   rm -rf "$dir"
   return "$rc"

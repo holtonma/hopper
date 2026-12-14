@@ -108,7 +108,7 @@ enable_app() {
 
 @test "skills: the desk waits for exactly the kinds its table pushes (#41)" {
   local skill="$REPO_ROOT/plugin/skills/desk/SKILL.md" waits pushes
-  waits="$(sed -n '/--as desk --json --kind/{n;p;}' "$skill" | tr -d ' ' | tr ',' '\n' | sort)"
+  waits="$(sed -n '/^## The loop/,$p' "$skill" | sed -n '/--as desk --json --kind/{n;p;}' | tr -d ' ' | tr ',' '\n' | sort)"
   # shellcheck disable=SC2016 # Markdown backticks, not expansions
   pushes="$(grep -E '^\| `.*\| yes' "$skill" | cut -d '|' -f 2 | tr -d ' `' | tr ',' '\n' | sort)"
   [ -n "$waits" ]
@@ -136,4 +136,23 @@ enable_app() {
   [[ "$loop" == *'handle each event, save the cursor'*'hopper desk cursor <CURSOR>'* ]] || false
   grep -q 'hopper desk note "TEXT"' "$skill"
   grep -q 'hopper desk note --done N' "$skill"
+}
+
+@test "skills: a fresh desk sums up only history, and never an event that its loop brings (#154)" {
+  local skill="$REPO_ROOT/plugin/skills/desk/SKILL.md" start loop flat
+  start="$(sed -n '/^## Start/,/^## The loop/p' "$skill")"
+  loop="$(sed -n '/^## The loop/,/^## When the owner/p' "$skill")"
+  # The catch-up asks for the loop's kinds, and doesn't wait.
+  grep -q 'hopper events --since <CURSOR> --as desk --json --kind' <<<"$start"
+  run ! grep -q -- --wait <<<"$start"
+  assert_equal "$(sed -n '/--as desk --json --kind/{n;p;}' <<<"$start" | tr -d ' ')" \
+    "$(sed -n '/--as desk --json --kind/{n;p;}' <<<"$loop" | tr -d ' ')"
+  flat="$(tr -s ' \n' ' ' <<<"$start")"
+  # shellcheck disable=SC2016 # Markdown backticks, not expansions
+  [[ "$flat" == *'`time` is before `BRIEF_TIME`, **and** the brief shows them settled'* ]] || false
+  # shellcheck disable=SC2016
+  [[ "$flat" == *'a `revert-failed` that isn'"'"'t shown as settled'* ]] || false
+  flat="$(tr -s ' \n' ' ' <<<"$loop")"
+  [[ "$flat" == *'Every event the loop brings is news, also in its first wait'* ]] || false
+  [[ "$flat" != *'first read after a start'* ]] || false
 }

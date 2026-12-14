@@ -529,7 +529,9 @@ desk runs `hopper status REF todo --comment "Owner answer: …"` and `hopper que
 the next lane that takes it reads the answer.
 
 The desk can be cleared or restarted at any time, because what it knows is on disk: `/clear`, then
-`/hopper:desk`, is a full refresh. It starts from three commands:
+`/hopper:desk`, is a full refresh. A fresh desk first catches up on the events since the saved cursor, and
+sums up only those that are older than its brief and that the brief shows as settled. Everything newer, and a
+failed revert that isn't settled, is pushed like any other event. It starts from three commands:
 
 - `hopper desk brief [--json]` says where everything stands, and changes nothing:
   - for each machine: every enabled repo's trains (running, or stopped and why, the open train and its
