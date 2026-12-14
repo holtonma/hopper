@@ -120,6 +120,17 @@ func Text(v any) string {
 	return Compact(v)
 }
 
+// Lower lowers A to Z only, as jq's ascii_downcase does: other letters that Go would call equal (the
+// Kelvin sign and k) stay different.
+func Lower(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'A' && r <= 'Z' {
+			return r + 'a' - 'A'
+		}
+		return r
+	}, s)
+}
+
 // write prints v. line is "" for one line, or else what starts a new line where v is.
 func write(b *strings.Builder, v any, line string) {
 	inner, colon := "", ":"

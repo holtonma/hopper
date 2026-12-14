@@ -44,7 +44,8 @@ func TestValid(t *testing.T) {
 	for _, edits := range [][]string{
 		nil,
 		{"version", "1", "lanes.count", "20", "lanes.reviewer", `"codex\n"`, "lanes.fallback", "[]"},
-		{"trains.every_hours", "999999999", "trains.review", "false", "trains.bump_after_failed", "5"},
+		{"trains.every_hours", "999999999", "trains.review", "false", "trains.bump_after_failed", "5", "trains.hold_on", `"any"`},
+		{"trains.hold_on", `"danger"`},
 		{"deploy", `{"none": true}`},
 		{"deploy.rerun_failed_ci", "false"},
 		{
@@ -84,11 +85,12 @@ func TestProblems(t *testing.T) {
 		{"lanes.reviewer", `"Codex!"`, []string{"lanes.reviewer must be a reviewer name (a-z, 0-9, -)"}},
 		{"lanes.reviewer", `"codex\nagy"`, []string{"lanes.reviewer must be a reviewer name (a-z, 0-9, -)"}},
 		{"lanes.fallback", `["agy", 1]`, []string{"lanes.fallback must be a list of reviewer names"}},
-		{"trains", `{"cars_per_train": 0, "per_day": 51, "every_hours": 0, "review": 1, "bump_after_failed": 6}`, []string{
-			"trains.cars_per_train must be a whole number from 1 to 20", "trains.review must be true or false",
+		{"trains", `{"cars_per_train": 0, "per_day": 51, "every_hours": 0, "review": 1, "hold_on": "high", "bump_after_failed": 6}`, []string{
+			"trains.cars_per_train must be a whole number from 1 to 20", "trains.review must be true or false", `trains.hold_on must be "danger" or "any"`,
 			"trains.bump_after_failed must be a whole number from 1 to 5", "trains.per_day must be a whole number from 1 to 50",
 			"trains.every_hours must be a number above 0",
 		}},
+		{"trains.hold_on", `["any"]`, []string{`trains.hold_on must be "danger" or "any"`}},
 		{"windows.timezone", `""`, []string{"windows.timezone must be a time zone name"}},
 		{"windows.timezone", `"Mars/Olympus"`, []string{"windows.timezone is not a time zone this machine knows: Mars/Olympus"}},
 		{"windows.open", "[]", []string{"windows.open must be a non-empty list"}},

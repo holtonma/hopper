@@ -87,6 +87,25 @@ enable_app() {
   grep -q '^| `merging` | yes' "$REPO_ROOT/plugin/skills/desk/SKILL.md"
 }
 
+@test "skills: a train is held for real danger only, a HOLD is never overruled, and findings become follow-ups (#171)" {
+  local skill docs plan rule
+  skill="$(tr -s ' \n' ' ' <"$REPO_ROOT/plugin/skills/conductor/SKILL.md")"
+  docs="$(tr -s ' \n' ' ' <"$REPO_ROOT/docs/conductor.md")"
+  [[ "$skill" == *'Never overrule a HOLD yourself, whatever the severity'* ]] || false
+  [[ "$docs" == *'A conductor never overrules a HOLD, whatever the severity'* ]] || false
+  # At the start, after a train shipped, and after a usage limit.
+  assert_equal "$(grep -o 'hopper train followups OWNER/REPO' <<<"$skill" | wc -l | tr -d ' ')" 3
+  [[ "$skill" == *'Exit 0: the train shipped.'*'hopper train followups OWNER/REPO'*'Exit 1: it refused'* ]] || false
+  # The docs have the rule as the train's plan has it, and the skill names the plan's section.
+  plan="$(bash -c '. "$1/lib/hopper/cmd_followups.sh"; train_hold_rule "{}"' _ "$REPO_ROOT" | tr -s ' \n' ' ')"
+  # shellcheck disable=SC2016 # Markdown backticks, not expansions
+  [[ "$plan" == *'## When to hold the train'* && "$skill" == *'`## When to hold the train`'* ]] || false
+  rule="${plan#*"Say **HOLD** for: "}"
+  rule="${rule%%" Otherwise"*}"
+  [ "${#rule}" -gt 100 ]
+  [[ "$docs" == *"$rule"* ]] || false
+}
+
 @test "skills: the desk waits for exactly the kinds its table pushes (#41)" {
   local skill="$REPO_ROOT/plugin/skills/desk/SKILL.md" waits pushes
   waits="$(sed -n '/--as desk --json --kind/{n;p;}' "$skill" | tr -d ' ' | tr ',' '\n' | sort)"
@@ -107,4 +126,38 @@ enable_app() {
   [[ "$telling" == *'push-refused,stopped,parked --json'* ]] || false
   # shellcheck disable=SC2016 # Markdown backticks, not expansions
   [[ "$telling" == *'`Train exclusion:`'* ]] || false
+}
+
+@test "skills: a review HOLD goes back to the car it is about, and stops the repo only when it is no car's (#137)" {
+  local review stop plan docs
+  # shellcheck disable=SC2016 # Markdown backticks, not expansions
+  review="$(sed -n '/^- \*\*`review`\*\*/,/^- \*\*`depart`\*\*/p' "$REPO_ROOT/plugin/skills/conductor/SKILL.md" | tr -s ' \n' ' ')"
+  [[ "$review" == *"**One car on the train**: every finding is that car's"*'Never stop the repo for it.'* ]] || false
+  # shellcheck disable=SC2016 # Markdown backticks, not expansions
+  [[ "$review" == *'`## Cars`'*'`## Files each car touches`'* ]] || false
+  [[ "$review" == *'One car touched **any** of them'*'the last of those in merge order'* ]] || false
+  [[ "$review" != *'HOLD that names no car'* ]] || false
+  # A renamed file is its car's under the old name too.
+  [[ "$review" == *'A car that renamed a file touched both its names'* ]] || false
+  # File names in the plan are JSON, so a comma in one can't make it two.
+  # shellcheck disable=SC2016 # Markdown backticks, not expansions
+  [[ "$review" == *'File names there are JSON'*'`{"path": "new", "renamed_from": "old"}`'*'Compare whole names'* ]] || false
+  # The only stop is the one for a finding that is no car's.
+  stop="${review#*"**Only if a finding is no car's**"}"
+  [ "$stop" != "$review" ] || false
+  [[ "$stop" == *'hopper train stop OWNER/REPO'* ]] || false
+  [[ "${review%%"**Only if a finding is no car's**"*}" != *'hopper train stop'* ]] || false
+  docs="$(tr -s ' \n' ' ' <"$REPO_ROOT/docs/conductor.md")"
+  [[ "$docs" != *'stops departures if it names none'* ]] || false
+  [[ "$docs" == *'With one car on the train, every finding is that car'* ]] || false
+  # Files decide only for a finding that names no car, so a named car's finding never stops the repo.
+  [[ "$docs" != *"or points at no car's files"* ]] || false
+  [[ "$docs" == *'Only when a finding names no car do its files decide'* ]] || false
+  [[ "$docs" == *'stops departures only when a finding is about the default branch itself, or when it names no car and no car touched a file it names'* ]] || false
+  [[ "$docs" == *'A car that renamed a file touched both its names'* ]] || false
+  [[ "$docs" == *'The plan writes file names as JSON'* ]] || false
+  # The headings the skill reads are the ones the train's plan has.
+  plan="$(sed -n '/^train_plan()/,/^}/p' "$REPO_ROOT/lib/hopper/cmd_depart.sh")"
+  [[ "$plan" == *'"## Cars"'*'"## Files each car touches"'* ]] || false
+  [[ "$plan" == *'{path, renamed_from: .previous}'* ]] || false
 }

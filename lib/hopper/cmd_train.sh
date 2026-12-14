@@ -52,7 +52,7 @@ cmd_train() {
       need_basics
       cmd_train_check "$@"
       ;;
-    next | assemble | depart | abandon | bump | worktree)
+    next | assemble | depart | followups | abandon | bump | worktree)
       need_basics
       "cmd_train_$sub" "$@"
       ;;
@@ -200,15 +200,18 @@ cmd_train_switch() { # enable|disable|stop|start ARGS...
       printf '%s\n' "$def" | publish "$d/enabled" || die "can't write $d/enabled"
       say "enabled $repo (default branch $def)"
       # Where its trains will be built, so a wrong checkout is noticed now.
-      local co why
-      if co="$(find_checkout "$repo" 2>/dev/null)"; then
-        say "checkout: $co"
-        say "release folder: $co-train"
-        why="$(release_folder_problem "$(lower "$repo")" "$co")"
-        [ -z "$why" ] || printf 'hopper: %s\n' "$why" >&2
-      else
-        say "no local checkout found: clone $repo, or set checkout.$repo=<dir> in $(config_file), before its first train."
-      fi
+      local why
+      look_for_checkout "$repo"
+      case $? in
+        0)
+          say "checkout: $CHECKOUT"
+          say "release folder: $CHECKOUT-train"
+          why="$(release_folder_problem "$(lower "$repo")" "$CHECKOUT")"
+          [ -z "$why" ] || printf 'hopper: %s\n' "$why" >&2
+          ;;
+        1) say "no local checkout found: clone $repo, or set checkout.$repo=<dir> in $(config_file), before its first train." ;;
+        *) say "couldn't look for the local checkout: fix what hopper where $repo says, before its first train." ;;
+      esac
       ;;
     disable)
       d="$(repo_dir "$repo")"
@@ -439,6 +442,22 @@ branch_checks_problem() { # owner/repo DEFAULT SETTINGS
   fi
 }
 
+# What GitHub's own protection of BRANCH, the backstop behind the guard, lacks: a JSON list with one
+# sentence when it doesn't require every check in ci.required, else an empty one. Only a warning: it
+# never stops a train. gh's own words are dropped, as a repo without rulesets can answer with an error.
+protection_warnings() { # owner/repo BRANCH SETTINGS
+  local rules classic unread=false
+  rules="$(gh_rule_checks "$1" "$2" 2>/dev/null)" || { rules="" unread=true; }
+  classic="$(gh_protection_checks "$1" "$2" 2>/dev/null)" || { classic="" unread=true; }
+  jq -c --arg b "$2" --arg has "$rules"$'\n'"$classic" --argjson unread "$unread" '
+    (.ci.required - ($has | split("\n"))) as $missing
+    | ($missing | join(", ")) as $m
+    | if $missing == [] then []
+      elif $unread then ["couldn'"'"'t read all of GitHub'"'"'s rules for \($b), so not checked whether it requires \($m)"]
+      else ["GitHub doesn'"'"'t require \($m) on \($b), so a PR can be merged without \(if ($missing | length) > 1 then "them" else "it" end); add \(if ($missing | length) > 1 then "them" else "it" end) to the branch protection of \($b)"]
+      end' <<<"$3"
+}
+
 cmd_train_check() {
   local repo="" json=false
   while [ $# -gt 0 ]; do
@@ -462,12 +481,16 @@ cmd_train_check() {
   fi
 
   train_gate "$repo"
+  local warnings="[]"
+  [ -z "$GATE_SETTINGS" ] || warnings="$(protection_warnings "$repo" "$GATE_DEF" "$GATE_SETTINGS")" || warnings="[]"
+  GATE_JSON="$(jq --argjson w "$warnings" '. + {warnings: $w}' <<<"$GATE_JSON")"
   if [ "$json" = true ]; then
     printf '%s\n' "$GATE_JSON"
   else
     jq -r '
       (if .ok then "\(.repo): ok to depart; \(.ready) of \(.cars | length) cars ready"
        else "\(.repo): not ok to depart: \(.problems | join("; "))" end),
+      (.warnings[] | "warning: \(.)"),
       (.cars[] | "\(if .ready then "ready     " else "not ready " end) \(.pr)"
         + (if .item != null and .item != (.pr | ascii_downcase) then " (closes \(.item))" else "" end)
         + "  \(.title)"
@@ -591,6 +614,7 @@ train_gate() { # owner/repo
           kind: (if $bot then "dependabot" elif $self != null then "pr" else "issue" end),
           item: $link.item, item_number: $link.n,
           files: [$pr.files.nodes[]? | {path, change: .changeType}],
+          file_count: ($pr.files.totalCount // 0),
           bodies: ([$pr.body // ""] + [$closes[].body]),
           reasons: (
             (if $link.several then ["closes several hopper issues"] else [] end)
@@ -617,16 +641,27 @@ train_gate() { # owner/repo
         }]' <<<"$prs")" || die "couldn't work out the cars."
 
   # Per-car checks that need files, git or other API calls.
-  local co="" fetch_env=() full="[]" car n head reasons extra excl path renamed exclude mig forbid diff why
-  if co="$(find_checkout "$repo" 2>/dev/null)"; then
+  local co="" looked fetch_env=() full="" line car n head extra excl path renames renamed exclude mig forbid diff why
+  # A program that can't be built is only a problem here, and nothing on stderr: without settings,
+  # nothing before this has needed it.
+  looked=3
+  if (cli_ready) 2>/dev/null; then
+    look_for_checkout "$repo"
+    looked=$?
+    co="$CHECKOUT"
+  fi
+  # stderr has the reason, which can name folders of this machine; problems can end up on GitHub.
+  case "$looked" in
+    2) addp "couldn't look for the local checkout; hopper where $repo says why" ;;
+    3) addp "can't look for the local checkout: hopper's Go program can't run; hopper where $repo says why" ;;
+  esac
+  if [ -n "$co" ]; then
     no_prompt_env "$co"
     local heads
     heads="$(jq -r '.[].head_branch' <<<"$base_cars" | sort -u)"
     # shellcheck disable=SC2086 # branch names, one per word
     env "${fetch_env[@]}" git -C "$co" fetch -q origin "$def" $heads >/dev/null 2>&1 ||
       printf "hopper: couldn't fetch from %s; using what %s already has.\n" "$repo" "$co" >&2
-  else
-    co=""
   fi
   exclude="$BUILTIN_EXCLUSIONS"
   mig=""
@@ -648,10 +683,25 @@ $(jq -r '(.exclusions.paths // [])[]' <<<"$settings")"
     head="$(jq -r .head <<<"$car")"
     extra="[]"
     excl="[]"
-    # Paths, with renames matched on the old name too.
+    # Paths, with renames matched on the old name too. The car keeps the old names: a renamed
+    # file is its own under both. The lists go to jq on stdin: they can be too long for an argument.
+    # A PR with over 100 files can't be a car, so its renames aren't read.
     renamed=""
-    if jq -e 'any(.files[]; .change == "RENAMED")' >/dev/null <<<"$car"; then
-      renamed="$(gh_pr_renames "$repo" "$n")" || adde "couldn't read the renamed files"
+    if jq -e '.file_count <= 100 and any(.files[]; .change == "RENAMED")' >/dev/null <<<"$car"; then
+      if renames="$(gh_pr_renames "$repo" "$n")" && path="$(jq -r .previous <<<"$renames" 2>/dev/null)" &&
+        line="$(printf '%s\n' "$car" "$renames" | jq -cn '
+          input as $car | [inputs] as $r
+          | ($r | map({key: .path, value: .previous}) | from_entries) as $old
+          | $car | .files |= map(if ($old[.path] // "") != "" then .previous = $old[.path] else . end)' 2>/dev/null)" &&
+        [ -n "$line" ]; then
+        renamed="$path"
+        car="$line"
+        # Without its old name, a file could hide an exclusion, and a finding about it has no car.
+        extra="$(jq -c '[.files[] | select(.change == "RENAMED" and .previous == null)
+          | "couldn\u0027t read the old name of \(.path)"]' <<<"$car")"
+      else
+        adde "couldn't read the renamed files"
+      fi
     fi
     while IFS= read -r path; do
       [ -n "$path" ] || continue
@@ -691,22 +741,36 @@ $(jq -r '(.exclusions.paths // [])[]' <<<"$settings")"
       why="$(review_verdict "$repo" "$item_n" "$head" "$def" "$co")"
       case "$why" in
         ok\ *) review="\"${why#ok }\"" ;;
+        "no local checkout of "*)
+          [ "$looked" -lt 2 ] || why="couldn't look for the local checkout"
+          adde "review: $why"
+          ;;
         *) adde "review: $why" ;;
       esac
     fi
-    reasons="$(jq -c --argjson e "$extra" '.reasons + $e' <<<"$car")"
-    full="$(jq -c --argjson c "$car" --argjson r "$reasons" --argjson rv "$review" \
-      --argjson x "$excl" \
-      '. + [$c | del(.bodies) | . + {review: $rv, reasons: $r, exclusions: (.exclusions + $x), ready: ($r | length == 0)}]' <<<"$full")"
+    # A train passes each of its cars to jq as one argument, which Linux keeps under 128 KB, so a
+    # bigger car isn't ready.
+    if line="$(printf '%s\n' "$car" "$extra" "$excl" "$review" | jq -cn '
+      (input | del(.bodies)) as $c | input as $e | input as $x | input as $rv
+      | ($c.reasons + $e + (if ($c | tojson | utf8bytelength) > 100000
+          then ["its file names are too long to check (over 100 KB)"] else [] end)) as $r
+      | $c + {review: $rv, reasons: $r, exclusions: ($c.exclusions + $x), ready: ($r | length == 0)}')" &&
+      [ -n "$line" ]; then
+      full="$full$line"$'\n'
+    else
+      printf "hopper: couldn't check %s#%s, so it is left out; run hopper train check %s again.\n" "$repo" "$n" "$repo" >&2
+    fi
   done < <(jq -c '.[]' <<<"$base_cars")
+  full="$(jq -sc . <<<"$full")" || die "couldn't work out the cars."
 
-  GATE_JSON="$(jq -n --arg repo "$repo" --arg def "$def" --argjson problems "$problems" \
-    --arg errs "$errs" --argjson stopped "$stopped" --argjson window "$window" --argjson cars "$full" '
-    {repo: $repo, default_branch: $def, ok: ($problems | length == 0), problems: $problems,
+  GATE_JSON="$(jq --arg repo "$repo" --arg def "$def" --argjson problems "$problems" \
+    --arg errs "$errs" --argjson stopped "$stopped" --argjson window "$window" '
+    . as $cars
+    | {repo: $repo, default_branch: $def, ok: ($problems | length == 0), problems: $problems,
      settings_errors: ($errs | split("\n") | map(select(. != ""))), stopped: $stopped,
      window: $window,
-     cars: [$cars[] | del(.files, .head_branch, .item_number, .number, .exclusions)],
-     ready: ($cars | map(select(.ready)) | length)}')"
+     cars: [$cars[] | del(.files, .file_count, .head_branch, .item_number, .number, .exclusions)],
+     ready: ($cars | map(select(.ready)) | length)}' <<<"$full")"
   GATE_CARS="$full"
   GATE_HARD="$(jq -c '[.[] | select(startswith("window ") | not)]' <<<"$problems")"
   GATE_DEF="$def"

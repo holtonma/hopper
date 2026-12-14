@@ -45,6 +45,8 @@ fi
 . "$LIB_DIR/cmd_train.sh"
 # shellcheck source=../lib/hopper/cmd_depart.sh
 . "$LIB_DIR/cmd_depart.sh"
+# shellcheck source=../lib/hopper/cmd_followups.sh
+. "$LIB_DIR/cmd_followups.sh"
 # shellcheck source=../lib/hopper/events.sh
 . "$LIB_DIR/events.sh"
 # shellcheck source=../lib/hopper/cmd_wake.sh
@@ -60,7 +62,9 @@ hopper: a queue of GitHub issues, across your repos, that feeds your coding agen
 
 Usage:
   hopper init [--owner LOGIN] [--title TITLE]   find or create the project and its fields
-  hopper doctor                                 check gh, auth, config and the project
+  hopper doctor                                 check gh, auth, config and the project, and
+                                                that GitHub requires the CI checks of repos
+                                                with release trains
   hopper install-skill [--copy]                 put the /hopper skill in ~/.claude/skills
 
   hopper list [--label L]... [--repo O/R | --all] [--status S] [--limit N] [--done] [--json]
@@ -138,6 +142,9 @@ Usage:
   hopper train status [OWNER/REPO | --all] [--json]
                                                 each repo's trains, from local state only
   hopper train report OWNER/REPO [ID]           a train's report (default: the latest)
+  hopper train followups OWNER/REPO [ID]        file what the review of a shipped train found as
+                                                issues, first in the queue (default: every
+                                                train that has some left; safe to run again)
   hopper train abandon OWNER/REPO ID            close an open train that hasn't merged
   hopper train bump OWNER/REPO PR --train ID --reason TEXT
                                                 send a car back to its lane (Todo, queue first)
@@ -162,7 +169,9 @@ Usage:
   hopper lane next OWNER/REPO [--claim [--lane NAME]] [--json]
                                                 the next item for a lane: bumped cars, the
                                                 queue, ready-for-claude, then priority; --claim
-                                                claims it under a lock so lanes never collide
+                                                claims it under a lock so lanes never collide;
+                                                exit 4: GitHub or the lock can't be reached
+                                                now, so try again in a few minutes
   hopper map [--port N] [--no-open]             the live map in your browser, on this machine
                                                 only (needs Go; port 7811 unless --port)
   hopper map --json [--repo O/R] [--board-max-age SECS]
@@ -173,7 +182,7 @@ Usage:
   hopper --version | --help | COMMAND --help
 
 REF is 12 or #12 (in the current repo) or owner/repo#12: an issue or a pull request.
-Exit codes: 0 ok, 1 error, 2 usage, 3 nothing to do.
+Exit codes: 0 ok, 1 error, 2 usage, 3 nothing to do, 4 try again later (lane next only).
 
 Config: ~/.config/hopper/config (owner=, project=, root=DIR, checkout.OWNER/REPO=DIR).
 HOPPER_OWNER and HOPPER_PROJECT override owner and project.
@@ -207,23 +216,18 @@ main() {
       return 0
       ;;
     review-id) cmd_review_id "$@" ;; # for the skill; not in --help
-    where) cmd_where "$@" ;;
     install-skill) cmd_install_skill "$@" ;;
     train) cmd_train "$@" ;; # before need_basics: the guard must never fail open
     wake) cmd_wake "$@" ;;   # local only, and run by a timer: never needs gh
   esac
   case "$cmd" in
-    review-id | where | install-skill | train | wake) return 0 ;;
+    review-id | install-skill | train | wake) return 0 ;;
   esac
   need_basics
   case "$cmd" in
     init) cmd_init "$@" ;;
     doctor) cmd_doctor "$@" ;;
-    list) cmd_list "$@" ;;
-    next) cmd_next "$@" ;;
     queue) cmd_queue "$@" ;;
-    brief) cmd_brief "$@" ;;
-    name) cmd_name "$@" ;;
     checkout-state) cmd_checkout_state "$@" ;;
     worktree) cmd_worktree "$@" ;;
     add) cmd_add "$@" ;;

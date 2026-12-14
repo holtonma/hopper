@@ -66,10 +66,24 @@ const (
 	closedBlocker = `{"id":"B2","number":9,"state":"CLOSED","repository":{"nameWithOwner":"o/app"}}`
 )
 
+// manyLabels are the labels of an item that has count of them, when names of them came. The first two
+// are a and B, so that a change of case shows, whichever way it goes (#200).
+func manyLabels(count, names int) string {
+	var nodes []string
+	for i := range names {
+		name := fmt.Sprintf("L%d", i+1)
+		if i < 2 {
+			name = []string{"a", "B"}[i]
+		}
+		nodes = append(nodes, fmt.Sprintf(`{"name":%q}`, name))
+	}
+	return fmt.Sprintf(`{"totalCount":%d,"nodes":[%s]}`, count, strings.Join(nodes, ","))
+}
+
 // pages have everything that a board can have.
 func pages() []string {
 	pr := `{"id":"P5","isArchived":true,"content":{"__typename":"PullRequest","id":"CP","number":5,"title":"A PR","url":"u",
-	"state":"MERGED","repository":{"nameWithOwner":"o/app"},"labels":{"totalCount":101,"nodes":[{"name":"a"},{"name":"B"}]}},
+	"state":"MERGED","repository":{"nameWithOwner":"o/app"},"labels":` + manyLabels(101, 100) + `},
 	"priority":{"name":"P1"},"status":{"name":"In review"},"queue":{"number":2.5}}`
 	first := []string{
 		item(1, "OPEN", `,"priority":{"name":"P2"},"queue":{"number":3}`),
@@ -167,6 +181,24 @@ func TestDoneByTheBoard(t *testing.T) {
 	}
 }
 
+func TestGitHubCantBeReached(t *testing.T) {
+	program := filepath.Join(t.TempDir(), "gh")
+	if err := os.WriteFile(program, []byte("#!/bin/sh\necho 'gh: HTTP 502' >&2\nexit 1\n"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	var stderr strings.Builder
+	env := run.Env{
+		Getenv: func(name string) string {
+			return map[string]string{"HOPPER_GH": program, "HOPPER_RETRY_SECONDS": "0"}[name]
+		},
+		Stderr: &stderr,
+	}
+	const want = "can't reach GitHub to read project 1 of o; try again in a few minutes."
+	if _, err := Load(t.Context(), env, gh.New(env), project); err == nil || err.Error() != want || stderr.String() != "gh: HTTP 502\n" {
+		t.Errorf("got %v, %q", err, &stderr)
+	}
+}
+
 // A board that wasn't read whole is an error, never an empty or a shorter one.
 func TestAReadThatIsCutOff(t *testing.T) {
 	const try = "Try again, or check: hopper doctor"
@@ -196,8 +228,121 @@ func TestAReadThatIsCutOff(t *testing.T) {
 			t.Errorf("%s: got %+v, %v", tt.name, b, err)
 		}
 	}
+	whole := answer(last, "[]")
+	start, end := strings.Index(whole, `"fields":`), strings.Index(whole, `"items":`)
+	for fields, want := range map[string]string{
+		``: "the project's fields are missing", `"fields":null,`: "the project's fields are missing",
+		`"fields":{},`: "the project's fields are missing", `"fields":{"nodes":null},`: "the project's fields are missing",
+		`"fields":{"nodes":[]},`: "",
+	} {
+		b, _, err := load(t, whole[:start]+fields+whole[end:])
+		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("with %q: %+v, %v", fields, b, err)
+		}
+	}
 	if b, _, err := load(t, answer(last, "[]")); err != nil || len(b.Items) != 0 {
 		t.Errorf("a board without items: %+v, %v", b, err)
+	}
+}
+
+// Blockers that GitHub left out are an error: taken for none, a blocked issue would look ready (#190).
+// The query doesn't ask for those of a pull request.
+func TestBlockersThatAreMissing(t *testing.T) {
+	const blockers = `,"blockedBy":{"nodes":[]}`
+	const missing, stateless = "the blockers of O/App#1 are missing", "a blocker of O/App#1 has no state"
+	issue := item(1, "OPEN", "")
+	pr := strings.Replace(issue, `"Issue"`, `"PullRequest"`, 1)
+	for _, tt := range []struct{ item, with, want, status string }{
+		{issue, ``, missing, ""},
+		{issue, `,"blockedBy":null`, missing, ""},
+		{issue, `,"blockedBy":{}`, missing, ""},
+		{issue, `,"blockedBy":{"nodes":null}`, missing, ""},
+		{item(1, "CLOSED", ""), `,"blockedBy":null`, missing, ""},
+		{issue, `,"blockedBy":{"nodes":[{"id":"B","number":8}]}`, stateless, ""},
+		{issue, `,"blockedBy":{"nodes":[{"id":"B","number":8,"state":null}]}`, stateless, ""},
+		{issue, `,"blockedBy":{"nodes":[` + closedBlocker + `,{"id":"B","number":8,"state":""}]}`, stateless, ""},
+		{issue, blockers, "", "-"},
+		{issue, `,"blockedBy":{"nodes":[null]}`, "", "-"},
+		{issue, `,"blockedBy":{"nodes":[` + openBlocker + `]}`, "", "Waiting"},
+		{issue, `,"blockedBy":{"nodes":[` + closedBlocker + `]}`, "", "-"},
+		{pr, ``, "", "-"},
+		{pr, `,"blockedBy":null`, "", "-"},
+		{pr, `,"blockedBy":{}`, "", "-"},
+		{pr, `,"blockedBy":{"nodes":null}`, "", "-"},
+	} {
+		whole := strings.Replace(tt.item, blockers, tt.with, 1)
+		b, _, err := load(t, answer(last, "["+whole+"]"))
+		if tt.want != "" {
+			if err == nil || !strings.Contains(err.Error(), "can't read all of project 1 of o: "+tt.want+". Try again") {
+				t.Errorf("%s: %+v, %v", whole, b, err)
+			}
+			continue
+		}
+		if err != nil || len(b.Items) != 1 || text(b.Items[0].Status) != tt.status {
+			t.Errorf("%s: %+v, %v", whole, b, err)
+		}
+	}
+}
+
+// Labels that GitHub left out are an error: taken for none, --label would pass the item over.
+func TestLabelsThatAreMissing(t *testing.T) {
+	const labels = `"labels":{"totalCount":1,"nodes":[{"name":"bug"}]},`
+	issue := item(1, "OPEN", "")
+	for _, kind := range []string{"Issue", "PullRequest"} {
+		whole := strings.Replace(issue, `"Issue"`, `"`+kind+`"`, 1)
+		for with, want := range map[string]string{
+			``: "the labels of O/App#1 are missing", `"labels":null,`: "the labels of O/App#1 are missing",
+			`"labels":{"totalCount":0},`:                           "the labels of O/App#1 are missing",
+			`"labels":{"totalCount":1,"nodes":null},`:              "the labels of O/App#1 are missing",
+			`"labels":{"totalCount":1,"nodes":[null]},`:            "a label of O/App#1 has no name",
+			`"labels":{"nodes":[]},`:                               "the labels of O/App#1 are missing",
+			`"labels":{"totalCount":null,"nodes":[]},`:             "the labels of O/App#1 are missing",
+			`"labels":{"totalCount":-1,"nodes":[]},`:               "the labels of O/App#1 are missing",
+			`"labels":{"totalCount":1,"nodes":[]},`:                "only 0 of the 1 labels of O/App#1 came",
+			`"labels":{"totalCount":2,"nodes":[{"name":"a"}]},`:    "only 1 of the 2 labels of O/App#1 came",
+			`"labels":{"totalCount":2,"nodes":[{"name":"a"},{}]},`: "a label of O/App#1 has no name",
+			`"labels":{"totalCount":0,"nodes":[]},`:                "",
+			`"labels":{"totalCount":1,"nodes":[{"name":""}]},`:     "",
+		} {
+			b, _, err := load(t, answer(last, "["+strings.Replace(whole, labels, with, 1)+"]"))
+			if want == "" {
+				if err != nil || len(b.Items) != 1 {
+					t.Errorf("%s with %s: %+v, %v", kind, with, b, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "can't read all of project 1 of o: "+want+". Try again") {
+				t.Errorf("%s with %q: %+v, %v", kind, with, b, err)
+			}
+		}
+	}
+	none := `[{"id":"D","content":{"__typename":"DraftIssue","labels":null}},{"id":"N","content":null}]`
+	if b, _, err := load(t, answer(last, none)); err != nil || len(b.Items) != 0 {
+		t.Errorf("a draft and a hidden item have no labels to miss: %+v, %v", b, err)
+	}
+}
+
+// A page has at most 100 labels of an item. Fewer than that, and fewer than it has, is an answer cut
+// short (#189); 100 of more is only worth a warning.
+func TestLabelsUpToTheLimit(t *testing.T) {
+	const one = `{"totalCount":1,"nodes":[{"name":"bug"}]}`
+	for _, tt := range []struct {
+		count, names int
+		whole, cut   bool
+	}{{100, 99, false, false}, {101, 99, false, false}, {100, 100, true, false}, {101, 100, true, true}} {
+		b, stderr, err := load(t, answer(last, "["+strings.Replace(item(1, "OPEN", ""), one, manyLabels(tt.count, tt.names), 1)+"]"))
+		if !tt.whole {
+			want := fmt.Sprintf("only %d of the %d labels of O/App#1 came", tt.names, tt.count)
+			if err == nil || !strings.Contains(err.Error(), want) || stderr != "" {
+				t.Errorf("%d of %d labels: %+v, %v, stderr %q", tt.names, tt.count, b, err, stderr)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%d of %d labels: %v", tt.names, tt.count, err)
+			continue
+		}
+		if got := b.Items[0]; len(got.Labels) != tt.names || got.LabelsCut != tt.cut || (stderr != "") != tt.cut {
+			t.Errorf("%d of %d labels: %d read, cut %v, stderr %q", tt.names, tt.count, len(got.Labels), got.LabelsCut, stderr)
+		}
 	}
 }
 

@@ -1,0 +1,88 @@
+#!/bin/bash
+# Check that the parts of a test run ran everything exactly once, and list the slowest files.
+#
+#   scripts/test-parts DIR RESULTS-FILE...     such as: scripts/test-parts test part-*.tsv
+#
+# DIR is the folder that was tested, and each file is what scripts/test wrote to RESULTS for one
+# PART. The results of one whole run work too. Exits 1 when a group of tests ran in no part or
+# in more than one, or when a test file is in no group.
+set -u
+
+die() {
+  printf 'test-parts: %s\n' "$*" >&2
+  exit 2
+}
+
+# Absolute, because of the cd below.
+files=()
+for arg in ${2+"${@:2}"}; do
+  case "$arg" in /*) ;; *) arg="$PWD/$arg" ;; esac
+  [ -f "$arg" ] && [ -r "$arg" ] || die "can't read $arg; name the files that scripts/test wrote to RESULTS."
+  files+=("$arg")
+done
+cd "$(dirname "$0")/.." || exit 2
+[ ${#files[@]} -gt 0 ] && [ -d "$1" ] ||
+  die 'name the tested folder and the results, such as: scripts/test-parts test part-*.tsv'
+
+# As scripts/test writes it.
+dir="$1"
+while [[ "$dir" == ?*/ ]]; do dir="${dir%/}"; done
+while [[ "$dir" == ./?* ]]; do
+  dir="${dir#./}"
+  while [[ "$dir" == /?* ]]; do dir="${dir#/}"; done
+done
+
+work="$(mktemp -d "${TMPDIR:-/tmp}/hopper-test-parts.XXXXXX")" || die "can't make a temp folder."
+trap 'rm -rf "$work"' EXIT
+{ find "$dir" -name '*.bats' -type f >"$work/found" && sort "$work/found" >"$work/expected"; } ||
+  die "can't list the test files in $dir (see above)."
+: >"$work/totals"
+
+LC_ALL=C awk -F '\t' -v expected="$work/expected" -v totals="$work/totals" '
+  function problem(text) { print "test-parts: " text | "cat >&2"; bad = 1 }
+  # Before the results, so that a file they name is known to be there.
+  BEGIN {
+    while ((got = (getline line <expected)) > 0) { known[line] = 1; names[++count] = line }
+    if (got < 0) problem("can\047t read the list of test files.")
+  }
+  function number(text) { return text ~ /^[0-9]+$/ }
+  NF != 5 || !number($1) || !number($2) || !number($4) || !number($5) || $3 == "" || $1 < 1 || $1 + 0 > $2 + 0 {
+    name = FILENAME
+    sub(/.*\//, "", name)
+    problem(name ", line " FNR " isn\047t a result of scripts/test: " $0)
+    next
+  }
+  {
+    if (!groups) groups = $2 + 0
+    if ($2 + 0 != groups && !disagree) {
+      problem("the parts disagree on the number of groups (" groups " and " $2 "); run them all from the same commit.")
+      disagree = 1
+    }
+    if (!($3 in known) && !($3 in tests)) problem("the results name " $3 ", which isn\047t a test file here.")
+    times[$1 + 0]++
+    file_of[$1 + 0] = $3
+    if (!($3 in tests)) files++
+    tests[$3] += $4
+    seconds[$3] += $5
+    all += $4
+  }
+  END {
+    if (!groups && !bad) problem("the files have no results.")
+    for (i = 1; i <= groups && !disagree; i++) {
+      if (!times[i]) problem("group " i " of " groups " ran in no part.")
+      else if (times[i] > 1) problem("group " i " of " groups " (" file_of[i] ") ran " times[i] " times.")
+    }
+    for (i = 1; groups && i <= count; i++) if (!(names[i] in tests)) problem("no part ran " names[i] ".")
+    if (!bad) printf "%d tests in %d groups from %d files, each group in exactly one part.\n", all, groups, files
+    for (f in tests) printf "%8d %6d  %s\n", seconds[f], tests[f], f >totals
+    close("cat >&2")
+    exit bad
+  }' "${files[@]}"
+status=$?
+
+if [ -s "$work/totals" ]; then
+  printf '\nThe 10 slowest files. The seconds are added up over tests that ran at the same time.\n\n'
+  printf '%8s %6s  %s\n' seconds tests file
+  sort -k1,1nr -k3 "$work/totals" | head -n 10
+fi
+exit "$status"
