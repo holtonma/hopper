@@ -1476,7 +1476,7 @@ $NOTE_B"
 sends back o/app#301 (Medium, o/app#301): a.txt loses data (o/app#301)
 follow-up (Low, o/app#302): the docs lag"
   : >"$MOCK_GH_LOG"
-  bump 301 'a.txt loses data'
+  bump 301 'a.txt loses data' --finding diff-1.1
   assert_success
   # Its comment has only the reason: the follow-up isn't its own.
   run ! grep -q 'the docs lag' "$MOCK_GH_LOG"
@@ -1568,7 +1568,7 @@ $NOTE_B"
   hold_it
   local id
   id="$(train_id)"
-  bump 301 'a.txt loses data'
+  bump 301 'a.txt loses data' --finding diff-1.1
   assert_success
   [ ! -e "$HOME/pwned" ]
   # The whole text, in a fence that nothing in it ends; the event has only the reason.
@@ -1643,11 +1643,11 @@ true null'
    o/app#301"
   hold_it
   answer_exit issue-comment 1
-  bump 301 x
+  bump 301 x --finding diff-1.1
   assert_equal "$(state | jq -c '.bumped')" '[{"pr":"o/app#301","item":"o/app#1","reason":"x"}]'
   rm "$MOCK_GH_DIR/issue-comment.exit"
   # A reason that leaves no room.
-  bump 301 "$(printf 'x%.0s' {1..39900})"
+  bump 301 "$(printf 'x%.0s' {1..39900})" --finding diff-1.1
   assert_success
   assert_equal "$(state | jq -c '.bumped[1].listed')" "[\"$(train_id) diff-1.1\"]"
   abandon
@@ -1676,7 +1676,7 @@ $NOTE_B"
    o/app#302'
   hold_it
   : >"$MOCK_GH_LOG"
-  bump 302 'the docs lag'
+  bump 302 'the docs lag' --finding diff-1.1
   assert_success
   run ! grep -q 'The review also found' "$MOCK_GH_LOG"
   assert_equal "$(state | jq -c '.bumped[0].listed')" "[\"$first diff-1.2\",\"$(train_id) diff-1.1\"]"
@@ -1711,7 +1711,7 @@ $NOTE_B
   hold_it
   second="$(train_id)"
   : >"$MOCK_GH_LOG"
-  bump 302 'something new'
+  bump 302 'something new' --finding diff-1.1
   assert_success
   assert_equal "$(grep -ci 'the docs lag' "$MOCK_GH_LOG")" 1
   grep -q 'in newer words' "$MOCK_GH_LOG"
@@ -1789,7 +1789,7 @@ $NOTE_B"
 $(long 2 fits 10100)
 $(long 3 'too long' 41000)"
   hold_it
-  bump 301 x
+  bump 301 x --finding diff-1.1
   assert_success
   grep -q 'the fix of fits' "$MOCK_GH_LOG"
   run ! grep -q 'the fix of too long' "$MOCK_GH_LOG"
@@ -1823,7 +1823,7 @@ $(long 3 'too long' 41000)"
    o/app#302 alone"
     hold_it
     : >"$MOCK_GH_LOG"
-    bump 301 x
+    bump 301 x --finding diff-1.1
     assert_success
   }
   # It holds b now, so it is b's to fix: a isn't told, and that doesn't retire it.
@@ -1856,7 +1856,7 @@ $(long 3 'too long' 41000)"
    o/app#301 and o/app#302'
   hold_it
   : >"$MOCK_GH_LOG"
-  bump 302 'one fix for it'
+  bump 302 'one fix for it' --finding diff-1.1
   assert_success
   # What is only about a stays kept, and isn't told to b.
   run ! grep -q 'only in a' "$MOCK_GH_LOG"
@@ -1886,15 +1886,15 @@ $(long 3 'too long' 41000)"
    Holds the train: yes
    o/app#301 and o/app#302: b should change."
   hold_it
-  bump 301 'a.txt loses data'
+  bump 301 'a.txt loses data' --finding diff-1.1
   assert_success
   assert_equal "$(state | jq -c '.bumped[0].listed')" "[\"$(train_id) diff-1.1\"]"
   answer_exit issue-comment 1
-  bump 302 'b must change'
+  bump 302 'b must change' --finding diff-1.2
   rm "$MOCK_GH_DIR/issue-comment.exit"
   assert_equal "$(state | jq -c '.bumped[1] | has("listed")')" false
   # Its comment gets there the second time.
-  bump 302 'b must change'
+  bump 302 'b must change' --finding diff-1.2
   assert_success
   assert_equal "$(state | jq -c '.bumped[2].listed')" "[\"$first diff-1.2\",\"$(train_id) diff-1.2\"]"
 }
@@ -1929,6 +1929,41 @@ $NOTE_B"
   bump 301 'a must change' --finding diff-1.1 --finding diff-1.2
   assert_success
   assert_equal "$(state | jq -c '.bumped[0].listed')" "[\"$(train_id) diff-1.1\",\"$first diff-1.2\",\"$(train_id) diff-1.2\"]"
+}
+
+@test "held: a bump that names no finding retires none, and an unread HOLD leaves the other review's as they are (audit, #184)" {
+  issue_fakes
+  reviewed_train '' "$HOLD_A
+2. **Low — a must change**
+   Holds the train: no
+   o/app#301"
+  hold_it
+  abandon
+  # b merges later, and goes back for something that hopper couldn't parse.
+  ride '' '1. **Medium — a must change**
+   Holds the train: yes
+   o/app#301 and o/app#302: a should change.'
+  hold_it
+  bump 302 'what hopper did not list'
+  assert_success
+  assert_equal "$(state | jq -c '.bumped[0] | has("listed")')" false
+  abandon
+  only_car a
+  ride '' ''
+  grep -q 'a must change' "$(state | jq -r .plan)"
+  # The audit's text is gone: what the plan round found keeps its own mark.
+  local id
+  id="$(train_id)"
+  cp "$REVIEWS/diff-1.status.json" "$REVIEWS/round-1.status.json"
+  printf '%s\n' '1. **Low — a note**
+   Holds the train: no' >"$REVIEWS/round-1.review.md"
+  hold_it
+  rm "$REVIEWS/diff-1.review.md"
+  assert_equal "$(train_findings '[.verdict, .unreadable, .findings[0].key, .findings[0].holds] | tojson' 2>/dev/null)" \
+    '["HOLD",true,"round-1.1",false]'
+  bump 301 'from the unread review'
+  assert_success
+  [[ "$(cat "$MOCK_GH_LOG")" == *"Train bump: $id"*'a note'* ]] || false
 }
 
 @test "held: without train reviews, and after a refused depart, a kept follow-up is still filed once (#184)" {

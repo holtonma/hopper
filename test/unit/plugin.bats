@@ -134,6 +134,8 @@ enable_app() {
   review="$(sed -n '/^- \*\*`review`\*\*/,/^- \*\*`depart`\*\*/p' "$REPO_ROOT/plugin/skills/conductor/SKILL.md" | tr -s ' \n' ' ')"
   docs="$(tr -s ' \n' ' ' <"$REPO_ROOT/docs/conductor.md")"
   [[ "$review" == *'hopper train findings OWNER/REPO <train> --json'*'never bump a car for it'*'stays In review'*'hopper train bump'*'--finding <key>'* ]] || false
+  # shellcheck disable=SC2016 # Markdown backticks, not expansions
+  [[ "$review" == *"lists only the other one's findings, whose "*'every finding in it holds'*'`--finding <key>` for each of those that hopper lists with `holds` true'* ]] || false
   # A SHIP is looked at too: with hold_on any, a Low finding without a mark holds the train (audit, #184).
   # shellcheck disable=SC2016 # Markdown backticks, not expansions
   [[ "$(tr -s ' \n' ' ' <"$REPO_ROOT/plugin/skills/conductor/SKILL.md")" == *'after every review that says SHIP, run `hopper train findings OWNER/REPO <train> --json`: when its `verdict` is `HOLD`, go on as for a HOLD'*'every finding holds'* ]] || false

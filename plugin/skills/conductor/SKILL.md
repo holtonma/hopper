@@ -89,7 +89,10 @@ new events (below), then run `train next` again.
     read the review. `holds` says whether a finding holds the train. One with `holds` false is a
     follow-up: never bump a car for it. A car with only follow-ups stays In review and goes on the
     next train at the same head; hopper files them when it ships. A finding in the review that
-    hopper doesn't list, and every one when `unreadable` is true, holds the train.
+    hopper doesn't list holds the train. When `unreadable` is true, hopper couldn't read the review that
+    held it, and lists only the other one's findings, whose `holds` still counts: read that review
+    yourself, and every finding in it holds. If you can't read it either, abandon the train, tell the
+    owner, and stop.
 
     For each finding that holds, decide which car it goes back to. `send_back` is hopper's answer
     (null when no car fits); the rules here go before it, as you can read what the finding says. The plan lists the cars in merge order (`## Cars`) and the files of each
@@ -112,8 +115,8 @@ new events (below), then run `train next` again.
     Then:
     - Bump each car that got a finding that holds, once, with all of those: `hopper train bump
       OWNER/REPO <PR> --train <train> --reason "<the findings, one line>"`, with a
-      `--finding <key>` for each of those that hopper lists (its `key`), so hopper knows which findings
-      this lane got. hopper adds that car's follow-ups to the comment itself. `<PR>` is the car's PR
+      `--finding <key>` for each of those that hopper lists with `holds` true (its `key`), so hopper knows
+      which findings this lane got. One that hopper doesn't list has no key: only the reason says it. hopper adds that car's follow-ups to the comment itself. `<PR>` is the car's PR
       number, never its item's. When you chose the car over another one, the reason also says
       why (`o/app#12 touches lib/a.sh too; this car merges later, so it changes`). Don't bump
       the other one for that finding: it may go on the next train.
