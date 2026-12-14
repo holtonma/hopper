@@ -1,0 +1,189 @@
+#!/bin/bash
+# The changelog: one small file per change in changes/, so no two PRs touch the same file.
+#
+#   scripts/changelog check             the files' format, and that Unreleased is empty (make lint)
+#   scripts/changelog release X.Y.Z     gather the files into CHANGELOG.md (make changelog)
+#
+# changes/README.md describes the format.
+set -u
+export LC_ALL=C
+
+POINTER='Each change has its own file in [changes/](changes/) until a release gathers them here.'
+HEADINGS='Added|Changed|Deprecated|Removed|Fixed|Security|Verified live' # in a release's order
+
+die() {
+  printf 'changelog: %s\n' "$*" >&2
+  exit 2
+}
+
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
+cd "$root" || exit 2
+
+# Fills names with what is in changes/, dotfiles too, apart from what is no change. A link is
+# refused: a release removes the files, and they could be anywhere.
+names=()
+list_changes() {
+  local path
+  names=()
+  if [[ -L changes || ! -d changes ]]; then
+    printf 'changes:1: make it a plain folder, not a link.\n'
+    return 1
+  fi
+  shopt -s nullglob dotglob
+  for path in changes/*; do
+    case "$path" in
+      changes/README.md | changes/.DS_Store) ;;
+      *) names+=("${path#changes/}") ;;
+    esac
+  done
+  shopt -u nullglob dotglob
+}
+
+check_file() { # NAME
+  local file="changes/$1" name_re='^[1-9][0-9]*-[a-z0-9]+(-[a-z0-9]+)*\.md$'
+  if [[ ! "$1" =~ $name_re ]]; then
+    printf '%s:1: name it <issue or PR number>-<slug>.md, with a-z, 0-9 and - in the slug.\n' "$file"
+    return 1
+  fi
+  if [[ -L "$file" || ! -f "$file" ]]; then
+    printf '%s:1: make it a plain file.\n' "$file"
+    return 1
+  fi
+  awk -v file="$file" -v headings="$HEADINGS" '
+    function problem(line, text) { printf "%s:%d: %s\n", file, line, text; bad = 1 }
+    function end_heading() {
+      if (heading && !entries) problem(heading, "add an entry under this heading, or remove it.")
+    }
+    BEGIN {
+      n = split(headings, h, "|")
+      for (i = 1; i <= n; i++) known["### " h[i]] = 1
+      gsub(/[|]/, ", ", headings)
+    }
+    /\r/ { problem(NR, "save the file with plain line endings (LF)."); exit }
+    /^[ \t]*$/ { if (!blank) blank = NR; next }
+    /^#/ {
+      end_heading()
+      if (!($0 in known)) problem(NR, "use ### and one of these headings: " headings ".")
+      else if ($0 in seen) problem(NR, "put all entries of one heading under it once.")
+      seen[$0] = 1; heading = NR; entries = 0; blank = 0; after_heading = 1
+      next
+    }
+    {
+      if (!heading) { problem(NR, "start the file with a heading, such as ### Added."); exit }
+      if (blank && !after_heading) problem(blank, "remove the blank line; they go only around headings.")
+      blank = 0; after_heading = 0
+      if ($0 ~ /^- +[^ \t]/) entries++
+      else if ($0 !~ /^  /) problem(NR, "start an entry with \"- \", and indent its other lines by two spaces.")
+      else if (!entries) problem(NR, "start the entry with \"- \" before its indented lines.")
+    }
+    END {
+      if (!bad) {
+        end_heading()
+        if (!heading) problem(1, "write the entry, or remove the file.")
+        else if (blank && entries) problem(blank, "remove the blank line at the end.")
+      }
+      exit bad
+    }' "$file"
+}
+
+check_unreleased() {
+  if [[ ! -f CHANGELOG.md ]]; then
+    printf 'CHANGELOG.md:1: the file is missing; restore it.\n'
+    return 1
+  fi
+  awk -v pointer="$POINTER" '
+    function problem(line, text) { printf "CHANGELOG.md:%d: %s\n", line, text; bad = 1 }
+    /^## / { inside = 0 }
+    $0 == "## Unreleased" {
+      if (found++) problem(NR, "keep only one ## Unreleased heading.")
+      inside = 1
+      next
+    }
+    !inside || /^[ \t]*$/ { next }
+    $0 == pointer && !pointers++ { next }
+    !told++ { problem(NR, "move what is under Unreleased to a file in changes/ (see changes/README.md).") }
+    END {
+      if (!found) problem(1, "put back the ## Unreleased heading.")
+      else if (!pointers) problem(1, "put this line back under ## Unreleased: " pointer)
+      exit bad
+    }' CHANGELOG.md
+}
+
+check() {
+  local name bad=0
+  list_changes || bad=1
+  for name in ${names[@]+"${names[@]}"}; do check_file "$name" || bad=1; done
+  check_unreleased || bad=1
+  return "$bad"
+}
+
+# The new CHANGELOG.md, until it is moved into place.
+new=""
+release() { # VERSION
+  local version="$1" version_re='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+  local name found sorted today files=()
+  [[ "$version" =~ $version_re ]] ||
+    die 'give the version as three numbers, such as: make changelog VERSION=0.2.0'
+  check >&2 || die 'fix the problems above first; nothing was changed.'
+  [[ ${#names[@]} -gt 0 ]] || die 'there are no files in changes/, so there is nothing to release.'
+  # Printed, not an exit status: awk failing must not pass for a version that isn't there.
+  found="$(awk -v v="## $version" '$0 == v || index($0, v " ") == 1 { n++ } END { print n + 0 }' CHANGELOG.md)" ||
+    die "can't read CHANGELOG.md; nothing was changed."
+  [[ "$found" == 0 ]] || die "CHANGELOG.md already has $version; choose another version."
+
+  # Names without changes/ in front, or sort wouldn't see the number.
+  sorted="$(printf '%s\n' "${names[@]}" | sort -t- -k1,1n -k2)" ||
+    die "can't sort the files; nothing was changed."
+  while IFS= read -r name; do files+=("changes/$name"); done <<<"$sorted"
+  # As many lines as files, and every file among them: nothing is left out or there twice.
+  [[ ${#files[@]} -eq ${#names[@]} ]] || die "can't sort the files; nothing was changed."
+  for name in "${names[@]}"; do
+    case $'\n'"$sorted"$'\n' in
+      *$'\n'"$name"$'\n'*) ;;
+      *) die "can't sort the files; nothing was changed." ;;
+    esac
+  done
+  today="$(date +%Y-%m-%d)" || die "can't read the date; nothing was changed."
+  trap '[[ -z "$new" ]] || rm -f "$new"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM HUP
+  new="$(mktemp CHANGELOG.md.XXXXXX)" || die "can't write here; nothing was changed."
+
+  # The change files are read first, then CHANGELOG.md, where the release goes under Unreleased.
+  awk -v headings="$HEADINGS" -v pointer="$POINTER" -v title="## $version - $today" '
+    FILENAME != "CHANGELOG.md" {
+      if (/^### /) section = substr($0, 5)
+      else if (!/^[ \t]*$/) text[section] = text[section] $0 "\n"
+      next
+    }
+    $0 == "## Unreleased" {
+      printf "%s\n\n%s\n\n%s\n", $0, pointer, title
+      n = split(headings, h, "|")
+      for (i = 1; i <= n; i++) if (h[i] in text) printf "\n### %s\n\n%s", h[i], text[h[i]]
+      skip = 1
+      next
+    }
+    skip && /^## / { skip = 0; print "" }
+    !skip { print }' "${files[@]}" CHANGELOG.md >"$new" ||
+    die "can't write the new CHANGELOG.md; nothing was changed."
+  # mktemp makes a file that only its owner can read.
+  chmod 644 "$new" || die "can't write the new CHANGELOG.md; nothing was changed."
+  mv "$new" CHANGELOG.md || die "can't replace CHANGELOG.md; nothing was changed."
+  new=""
+  rm -- "${files[@]}" ||
+    die 'CHANGELOG.md is written, but some gathered files are still in changes/; remove them by hand.'
+  printf 'changelog: gathered %d files into %s. Review the diff, and set HOPPER_VERSION in bin/hopper.\n' \
+    "${#files[@]}" "$version"
+}
+
+case "${1:-}" in
+  check)
+    [[ $# -eq 1 ]] || die 'check takes no arguments.'
+    check >&2
+    ;;
+  release)
+    [[ $# -eq 2 ]] || die 'give one version, such as: make changelog VERSION=0.2.0'
+    release "$2"
+    ;;
+  *) die 'use: scripts/changelog check, or scripts/changelog release X.Y.Z' ;;
+esac
