@@ -758,6 +758,19 @@ EOF
   grep -q '^#### Plan for hopper-app-1' "$plan"
 }
 
+@test "assemble: when trains.review can't be read there is no train, not one without a review (#199)" {
+  cars_ab
+  review_on
+  use_failing_jq
+  export JQ_FAILS_ON='.trains.review != false'
+  assemble
+  export JQ_FAILS_ON=""
+  assert_failure 1
+  [[ "$stderr" == *"couldn't read whether o/app reviews its trains; run hopper train assemble o/app again."* ]] || false
+  run ! grep -qx 'arg=create' "$MOCK_GH_LOG"
+  [ ! -d "$STATE/o/app/runs" ] || false
+}
+
 @test "assemble: the plan lists a renamed file under both names, so a finding about the old one has its car (#137)" {
   mk_rename
   rename_car 301 1
@@ -1084,6 +1097,42 @@ long_names() { # NUMBER COUNT LENGTH
   assert_equal "$(cause)" car-changed
   grep -qx 'arg=close' "$MOCK_GH_LOG"
   run ! grep -qx 'arg=merge' "$MOCK_GH_LOG"
+}
+
+# depart_review on its own, as other steps read the same; STUBS replaces functions of hopper.
+depart_review_with() { # STUBS
+  run bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_train.sh"; . "$1/lib/hopper/cmd_depart.sh"
+    state_phase() { :; }
+    '"$1"'
+    depart_review o/app "$2"
+    echo went on' _ "$REPO_ROOT" "$(train_id)"
+}
+
+@test "depart: a review that can't be looked up or checked isn't skipped (#199)" {
+  cars_ab
+  review_on
+  assemble
+  assert_success
+  local id rid unread
+  id="$(train_id)"
+  rid="$(state | jq -r .review_id)"
+  unread="couldn't read whether train $id needs a review; run hopper train depart o/app again."
+  use_failing_jq
+  export JQ_FAILS_ON='.review_id // empty'
+  depart_review_with ''
+  export JQ_FAILS_ON=""
+  assert_failure 1
+  assert_output --partial "$unread"
+  depart_review_with 'state_read() { return 1; }'
+  assert_failure 1
+  assert_output --partial "$unread"
+  depart_review_with 'state_read() { :; }' # an empty file
+  assert_failure 1
+  assert_output --partial "$unread"
+  mkdir -p "$REX_PAIR_PLANS/rex-pair-reviews/abc/runs/$rid"
+  depart_review_with 'run_problem() { return 1; }'
+  assert_failure 1
+  assert_output --partial "review train $id first (rex-pair review ID $rid): couldn't check the review."
 }
 
 @test "depart: a train with no review yet waits, open" {
@@ -4974,6 +5023,13 @@ CASES
   rm "$MOCK_GH_DIR/pr-diff.exit"
   answer pr-diff '+++ b/db/migrate/002_x.rb
 +remove_column :users, :nick'
+  # Nor does anybody when the check of it fails (#199).
+  use_failing_jq
+  export JQ_FAILS_ON='migration \($f) adds'
+  assemble
+  export JQ_FAILS_ON=""
+  assert_failure 3
+  no_writes
   assemble
   assert_failure 3
   assert_equal "$(writes HopperSetOption)" 'item=I3 field=F_ST option=o_need'

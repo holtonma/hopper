@@ -335,6 +335,9 @@ itself or the one board issue it closes. A car is **ready** when all of these ho
     `forbid` word;
   - a major Dependabot bump, or a Dependabot title hopper can't read.
 
+  When hopper can't read the car's files, or can't check its migrations, the car isn't ready, and
+  the reason says so. That isn't an exclusion, so nothing is parked: the next check looks again.
+
   No train ever takes such a car: the owner reviews and merges it, or closes it. `check` only
   lists it; `train assemble` [parks it](#hopper-train-assemble) for the owner.
 
