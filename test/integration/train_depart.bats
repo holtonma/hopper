@@ -294,10 +294,10 @@ edit_car() { # NUMBER JQ
   answer HopperCars "$(jq -c '{data: {repository: {defaultBranchRef: {name: "main"}, pullRequests: {nodes: .}}}}' <<<"$CARS")"
 }
 
-# main gets old.txt. Then car-r renames it to new.txt and changes its first line, and car-e
+# main gets old.txt. Then car-r renames it to NEW (new.txt) and changes its first line, and car-e
 # changes the same line under the old name, so the two conflict. car-f changes b.txt.
-mk_rename() {
-  local w="$HOME/seed"
+mk_rename() { # [NEW]
+  local w="$HOME/seed" new="${1:-new.txt}"
   git -C "$w" switch -q main
   seq 1 20 >"$w/old.txt"
   git -C "$w" add -A
@@ -310,22 +310,22 @@ mk_rename() {
   )")"
   HEAD_car_f="$(branch "$w" car-f b.txt 'b from car-f')"
   git -C "$w" switch -q -c car-r main
-  git -C "$w" mv old.txt new.txt
+  git -C "$w" mv old.txt "$new"
   {
     echo car-r
     seq 2 20
-  } >"$w/new.txt"
+  } >"$w/$new"
   git -C "$w" commit -q -am car-r
   git -C "$w" push -q "$HOME/origin.git" car-r
   HEAD_car_r="$(git -C "$w" rev-parse HEAD)"
 }
 
-# The car PR NUMBER for ITEM that renames old.txt to new.txt, as GitHub tells it.
-rename_car() { # NUMBER ITEM
-  car "$1" "$2" car-r "$HEAD_car_r" new.txt
+# The car PR NUMBER for ITEM that renames old.txt to NEW (new.txt), as GitHub tells it.
+rename_car() { # NUMBER ITEM [NEW]
+  car "$1" "$2" car-r "$HEAD_car_r" "${3:-new.txt}"
   edit_car "$1" '.files.nodes[0].changeType = "RENAMED"'
   mkdir -p "$HOME/pr-files"
-  printf '[{"filename": "new.txt", "status": "renamed", "previous_filename": "old.txt"}]\n' >"$HOME/pr-files/$1"
+  jq -n --arg f "${3:-new.txt}" '[{filename: $f, status: "renamed", previous_filename: "old.txt"}]' >"$HOME/pr-files/$1"
 }
 
 # The lines of a train plan's section.
@@ -525,6 +525,17 @@ depart() { run --separate-stderr "$HOPPER" train depart o/app; }
   assert_success
   assert_equal "$(jq -c '[.cars, .left_out]' <<<"$output")" \
     '[["o/app#302"],[{"pr":"o/app#303","reason":"conflicts with o/app#302 in new.txt; it waits for a later train"}]]'
+}
+
+@test "assemble: a conflict in a file with a comma in its name is one path, not two (audit 1, #137)" {
+  mk_rename a,b.txt
+  car 301 1 car-e "$HEAD_car_e" old.txt
+  car 302 2 car-f "$HEAD_car_f" b.txt # not part of the conflict in a,b.txt
+  rename_car 303 3 a,b.txt
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, .left_out]' <<<"$output")" \
+    '[["o/app#301","o/app#302"],[{"pr":"o/app#303","reason":"conflicts with o/app#301 in a,b.txt; it waits for a later train"}]]'
 }
 
 # ---- depart ----------------------------------------------------------------------------
