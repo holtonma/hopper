@@ -165,7 +165,7 @@ branch_worktree() { # BASE PATH BRANCH PR-REF ISSUE-REF
 # for an issue that already has one.
 issue_open_prs() {
   local out
-  if ! out="$(gh_issue_prs "$REF_REPO" "$REF_NUM" 2>/dev/null)" ||
+  if ! out="$(gh_issue_prs "$REF_REPO" "$REF_NUM")" ||
     ! jq -e '.data.repository.issue | type == "object"' >/dev/null 2>&1 <<<"$out"; then
     die "can't tell whether $REF has an open PR; check gh auth status and try again."
   fi

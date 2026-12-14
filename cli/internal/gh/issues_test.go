@@ -30,6 +30,14 @@ func TestIsPullThatTakesTooLong(t *testing.T) {
 	}
 }
 
+// Without the second try, a pull request would be shown as an issue.
+func TestIsPullIsAskedAgain(t *testing.T) {
+	f := newFake(t, "[ $N != 1 ] || { echo 'HTTP 502' >&2; exit 1; }; echo 'PullRequest P_1'")
+	if !f.IsPull(t.Context(), "o/app", "7") || len(f.calls()) != 2 || f.stderr.Len() > 0 {
+		t.Errorf("not taken for a pull request after %d calls, or said %q", len(f.calls()), &f.stderr)
+	}
+}
+
 func TestIssues(t *testing.T) {
 	f := newFake(t, `echo "answer $N"; echo said >&2; [ $N != 4 ]`)
 	title, err := f.IssueTitle(t.Context(), "o/app", "7")

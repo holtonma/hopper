@@ -137,6 +137,18 @@ case_github_fails() {
   hopper_run list --json
 }
 
+# Each read is tried 3 times (#149).
+case_github_unreachable() {
+  board
+  export HOPPER_RETRY_SECONDS=0
+  answer_exit HopperProject 1 'gh: HTTP 502'
+  hopper_run list --all
+  hopper_run next --all
+  hopper_run queue
+  answer_exit repo-view 1 'gh: HTTP 502'
+  hopper_run list
+}
+
 case_half_a_board() {
   board
   local why="a board that GitHub didn't give whole is an error, never a shorter list (#93)"

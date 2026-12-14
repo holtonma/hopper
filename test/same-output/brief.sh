@@ -56,6 +56,19 @@ case_kind_unknown() {
   hopper_run brief 2
 }
 
+# Each read is tried 3 times (#149).
+case_github_unreachable() {
+  board
+  export HOPPER_RETRY_SECONDS=0
+  answer_exit HopperProject 1 'gh: HTTP 502'
+  hopper_run brief 2
+  answer_exit HopperItemId 1 'gh: HTTP 502'
+  hopper_run brief 2
+  answer_exit issue-view 1 'gh: HTTP 502'
+  hopper_run brief 2
+  hopper_run name 2
+}
+
 case_config() {
   board
   rm "$XDG_CONFIG_HOME/hopper/config"

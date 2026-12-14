@@ -501,7 +501,8 @@ problems() { jq -r '.problems | join("; ")' <<<"$output"; }
   # The rest can't be read: a note.
   history 3 false '[{"oid": "a", "cut": true, "runs": [{"name": "test"}]}]'
   page 5 true test
-  answer_exit HopperCommitChecks.6 1 'HTTP 502'
+  local n
+  for n in 6 7 8; do answer_exit "HopperCommitChecks.$n" 1 'HTTP 502'; done
   check
   assert_success
   [[ "$stderr" == *"couldn't read the checks on o/app's main"* ]] || false

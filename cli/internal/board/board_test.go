@@ -167,6 +167,24 @@ func TestDoneByTheBoard(t *testing.T) {
 	}
 }
 
+func TestGitHubCantBeReached(t *testing.T) {
+	program := filepath.Join(t.TempDir(), "gh")
+	if err := os.WriteFile(program, []byte("#!/bin/sh\necho 'gh: HTTP 502' >&2\nexit 1\n"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	var stderr strings.Builder
+	env := run.Env{
+		Getenv: func(name string) string {
+			return map[string]string{"HOPPER_GH": program, "HOPPER_RETRY_SECONDS": "0"}[name]
+		},
+		Stderr: &stderr,
+	}
+	const want = "can't reach GitHub to read project 1 of o; try again in a few minutes."
+	if _, err := Load(t.Context(), env, gh.New(env), project); err == nil || err.Error() != want || stderr.String() != "gh: HTTP 502\n" {
+		t.Errorf("got %v, %q", err, &stderr)
+	}
+}
+
 // A board that wasn't read whole is an error, never an empty or a shorter one.
 func TestAReadThatIsCutOff(t *testing.T) {
 	const try = "Try again, or check: hopper doctor"

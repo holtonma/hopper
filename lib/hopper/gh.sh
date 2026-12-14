@@ -6,14 +6,62 @@
 
 GH="${HOPPER_GH:-gh}"
 
+# ---- reads are tried again ---------------------------------------------------------------
+# Every read goes through gh_read, so a short network problem doesn't fail a command. A write
+# never does: when its answer is lost, nobody knows whether GitHub made the change.
+
+GH_TRIES=3
+GH_UNREACHABLE=75 # what gh_read returns when GitHub can't be reached; gh uses 1, 2 and 4 itself
+
+# Does what gh said on stderr, in FILE, mean that GitHub couldn't be reached or couldn't answer
+# now? An answer about the request itself (HTTP 4xx, no such thing) doesn't, whatever names it has.
+gh_unreachable() { # FILE
+  ! grep -qiE 'HTTP 4[0-9][0-9]|Could not resolve to a' "$1" || return 1
+  grep -qiw 'EOF' "$1" ||
+    grep -qiE 'HTTP 5[0-9][0-9]|timeout|timed out|deadline exceeded|connection (reset|refused)|connection lost|broken pipe|no such host|name resolution|network is unreachable|no route to host|error connecting to|something went wrong while executing your query' "$1"
+}
+
+# gh ARGS... for a read, up to GH_TRIES times, with HOPPER_RETRY_SECONDS (2) and then twice that
+# in between. Only the last try's output is printed, byte for byte. Returns gh's exit code,
+# GH_UNREACHABLE, or 1 when the output couldn't be written: half an answer is no answer.
+gh_read() { gh_read_input "" "$@"; }
+
+gh_read_input() { # STDIN-TEXT ARGS...
+  local text="$1" pause="${HOPPER_RETRY_SECONDS:-2}" dir rc=0 try
+  shift
+  case "$pause" in 0) ;; '' | *[!0-9]* | 0* | ?????*) pause=2 ;; esac
+  dir="$(mktemp -d "${TMPDIR:-/tmp}/hopper-read.XXXXXX" 2>/dev/null)" || {
+    printf "hopper: can't make a temporary folder in %s; check its space and permissions.\n" "${TMPDIR:-/tmp}" >&2
+    return 1
+  }
+  for ((try = 1; try <= GH_TRIES; try++)); do
+    rc=0
+    if [ -n "$text" ]; then
+      "$GH" "$@" <<<"$text" >"$dir/out" 2>"$dir/err" || rc=$?
+    else
+      "$GH" "$@" </dev/null >"$dir/out" 2>"$dir/err" || rc=$?
+    fi
+    if [ "$rc" -eq 0 ] || ! gh_unreachable "$dir/err"; then break; fi
+    rc="$GH_UNREACHABLE"
+    [ "$try" -eq "$GH_TRIES" ] || sleep $((pause * try))
+  done
+  cat "$dir/err" >&2
+  cat "$dir/out" || [ "$rc" -ne 0 ] || rc=1
+  rm -rf "$dir"
+  return "$rc"
+}
+
 gql() { # QUERY [gh -f/-F args...]  -> JSON on stdout
   local q="$1"
   shift
-  "$GH" api graphql -f query="$q" "$@"
+  case "$q" in
+    'query '*) gh_read api graphql -f query="$q" "$@" ;;
+    *) "$GH" api graphql -f query="$q" "$@" ;;
+  esac
 }
 
 current_repo() {
-  "$GH" repo view --json nameWithOwner -q .nameWithOwner 2>/dev/null
+  gh_read repo view --json nameWithOwner -q .nameWithOwner 2>/dev/null
 }
 
 # 0 when gh is logged in and the token can use Projects. Prints a reason when not.
@@ -153,21 +201,25 @@ M_UPDATE_OPTIONS='mutation HopperUpdateOptions($field: ID!, $options: [ProjectV2
 
 # A GraphQL request whose variables include JSON values: built with jq, sent on stdin.
 gql_json() { # QUERY VARIABLES-JSON
-  jq -n --arg q "$1" --argjson v "$2" '{query: $q, variables: $v}' |
-    "$GH" api graphql --input -
+  local body
+  body="$(jq -n --arg q "$1" --argjson v "$2" '{query: $q, variables: $v}')" || return 1
+  case "$1" in
+    'query '*) gh_read_input "$body" api graphql --input - ;;
+    *) "$GH" api graphql --input - <<<"$body" ;;
+  esac
 }
 
 gh_viewer_login() { gql "$Q_VIEWER" --jq .data.viewer.login; }
 gh_owner() { gql "$Q_OWNER" -f owner="$1"; }
 
-# Every page of the project, as a JSON array of responses.
+# Every page of the project, as a JSON array of responses. Fails with gh_read's code.
 gh_project_pages() { # OWNER NUMBER
   local cursor="" page pages="[]" more
   while :; do
     if [ -n "$cursor" ]; then
-      page="$(gql "$Q_PROJECT" -f owner="$1" -F number="$2" -f cursor="$cursor")" || return 1
+      page="$(gql "$Q_PROJECT" -f owner="$1" -F number="$2" -f cursor="$cursor")" || return
     else
-      page="$(gql "$Q_PROJECT" -f owner="$1" -F number="$2")" || return 1
+      page="$(gql "$Q_PROJECT" -f owner="$1" -F number="$2")" || return
     fi
     pages="$(jq -c --argjson p "$page" '. + [$p]' <<<"$pages")" || return 1
     more="$(jq -r '.data.repositoryOwner.projectV2.items.pageInfo | "\(.hasNextPage) \(.endCursor)"' <<<"$page")" || return 1
@@ -236,28 +288,28 @@ GH_CLOSE_ERR=""
 # shellcheck disable=SC2034 # GH_CLOSE_ERR is read in cmd_edit.sh
 gh_close_issue() { GH_CLOSE_ERR="$("$GH" issue close "$2" -R "$1" --reason completed 2>&1)"; }
 gh_reopen_issue() { quiet_gh issue reopen "$2" -R "$1"; }
-gh_issue_state() { "$GH" issue view "$2" -R "$1" --json state -q .state; } # -> OPEN|CLOSED
+gh_issue_state() { gh_read issue view "$2" -R "$1" --json state -q .state; } # -> OPEN|CLOSED
 
 gh_issue_view() { # owner/repo NUMBER
-  "$GH" issue view "$2" -R "$1" --json number,title,url,state,body,labels,author,createdAt,comments
+  gh_read issue view "$2" -R "$1" --json number,title,url,state,body,labels,author,createdAt,comments
 }
 
 # "<headRefName> <isCrossRepository>" of a PR.
 gh_pr_head() { # owner/repo NUMBER
-  "$GH" pr view "$2" -R "$1" --json headRefName,isCrossRepository -q '"\(.headRefName) \(.isCrossRepository)"'
+  gh_read pr view "$2" -R "$1" --json headRefName,isCrossRepository -q '"\(.headRefName) \(.isCrossRepository)"'
 }
 
 gh_pr_view() { # owner/repo NUMBER
-  "$GH" pr view "$2" -R "$1" --json number,title,url,state,body,labels,author,createdAt,comments,headRefName,baseRefName,isDraft,isCrossRepository,files
+  gh_read pr view "$2" -R "$1" --json number,title,url,state,body,labels,author,createdAt,comments,headRefName,baseRefName,isDraft,isCrossRepository,files
 }
 
 gh_open_issues() { # owner/repo -> numbers, one per line (every page; pull requests left out)
-  "$GH" api --paginate "repos/$1/issues?state=open&per_page=100" \
+  gh_read api --paginate "repos/$1/issues?state=open&per_page=100" \
     --jq '.[] | select(.pull_request == null) | .number'
 }
 
 gh_open_dependabot_prs() { # owner/repo -> numbers, one per line (every page)
-  "$GH" api --paginate "repos/$1/pulls?state=open&per_page=100" \
+  gh_read api --paginate "repos/$1/pulls?state=open&per_page=100" \
     --jq '.[] | select(.user.login == "dependabot[bot]") | .number'
 }
 
@@ -298,16 +350,16 @@ gh_cars() { gql "$Q_CARS" -f owner="${1%%/*}" -f name="${1#*/}"; } # owner/repo
 gh_settings_file() { # owner/repo BRANCH
   local branch
   branch="$(jq -rn --arg b "$2" '$b | @uri')" || return 1 # a # or an & would end the name
-  "$GH" api -H 'Accept: application/vnd.github.raw' "repos/$1/contents/.hopper/conductor.json?ref=$branch"
+  gh_read api -H 'Accept: application/vnd.github.raw' "repos/$1/contents/.hopper/conductor.json?ref=$branch"
 }
 
 # The old names of a PR's renamed files, one per line.
 gh_pr_renames() { # owner/repo NUMBER
-  "$GH" api --paginate "repos/$1/pulls/$2/files?per_page=100" \
+  gh_read api --paginate "repos/$1/pulls/$2/files?per_page=100" \
     --jq '.[] | select(.status == "renamed") | .previous_filename // empty'
 }
 
-gh_pr_diff() { "$GH" pr diff "$2" -R "$1"; } # owner/repo NUMBER
+gh_pr_diff() { gh_read pr diff "$2" -R "$1"; } # owner/repo NUMBER
 
 # ---- lanes -------------------------------------------------------------------------------
 
@@ -448,7 +500,7 @@ gh_pr_close() { # owner/repo NUMBER COMMENT
 
 # The runs of WORKFLOW for commit SHA, as JSON [{databaseId, status, conclusion}].
 gh_workflow_runs() { # owner/repo WORKFLOW SHA
-  "$GH" run list -R "$1" --workflow "$2" --commit "$3" --json databaseId,status,conclusion
+  gh_read run list -R "$1" --workflow "$2" --commit "$3" --json databaseId,status,conclusion
 }
 
 # The workflow runs that could have changed production: those on BRANCH created at or after
@@ -467,7 +519,7 @@ gh_runs_since() { # owner/repo BRANCH SINCE COMMIT
 runs_page() { # owner/repo FILTER...
   local repo="$1" out
   shift
-  out="$("$GH" api --paginate -X GET "repos/$repo/actions/runs" "$@" -f per_page=100 --jq '
+  out="$(gh_read api --paginate -X GET "repos/$repo/actions/runs" "$@" -f per_page=100 --jq '
     {total: .total_count, runs: [.workflow_runs[] | {id, status, conclusion, event, created_at, name, path}]}')" || return 1
   jq -cse 'if length == 0 then error("no answer")
     else (map(.runs[]) | unique_by(.id)) as $r
@@ -478,7 +530,7 @@ runs_page() { # owner/repo FILTER...
 # This repo's PR from branch HEAD into BASE as {number, state, url, headRefOid}: the merged one,
 # else the open one, else nothing (a closed one doesn't count).
 gh_pr_for_branch() { # owner/repo HEAD BASE
-  "$GH" pr list -R "$1" --head "$2" --base "$3" --state all --json number,state,url,headRefOid,isCrossRepository --jq '
+  gh_read pr list -R "$1" --head "$2" --base "$3" --state all --json number,state,url,headRefOid,isCrossRepository --jq '
     map(select(.isCrossRepository != true)) as $p
     | [($p[] | select(.state == "MERGED")), ($p[] | select(.state == "OPEN"))][0] // empty'
 }

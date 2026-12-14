@@ -10,6 +10,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -159,6 +160,10 @@ func Load(ctx context.Context, env run.Env, client *gh.Client, project config.Pr
 	used := map[string]bool{"": true} // a cursor that comes back would have us read for ever
 	for {
 		text, err := client.ProjectPage(ctx, project.Owner, project.Number, cursor)
+		if errors.Is(err, gh.ErrUnreachable) {
+			//lint:ignore ST1005 the user reads it as it is, and load_project in lib/hopper/items.sh says the same
+			return nil, fmt.Errorf("can't reach GitHub to read project %s of %s; try again in a few minutes.", project.Number, project.Owner)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("can't read project %s of %s. Check: hopper doctor", project.Number, project.Owner)
 		}

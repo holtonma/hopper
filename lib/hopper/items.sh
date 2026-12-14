@@ -58,9 +58,11 @@ normalize_project() {
 load_project() {
   [ -n "$PROJECT" ] && return 0
   load_project_config
-  local pages
-  pages="$(gh_project_pages "$CFG_OWNER" "$CFG_PROJECT")" ||
-    die "can't read project $CFG_PROJECT of $CFG_OWNER. Check: hopper doctor"
+  local pages rc=0
+  pages="$(gh_project_pages "$CFG_OWNER" "$CFG_PROJECT")" || rc=$?
+  [ "$rc" -ne "$GH_UNREACHABLE" ] ||
+    try_later "can't reach GitHub to read project $CFG_PROJECT of $CFG_OWNER; try again in a few minutes."
+  [ "$rc" -eq 0 ] || die "can't read project $CFG_PROJECT of $CFG_OWNER. Check: hopper doctor"
   PROJECT="$(normalize_project <<<"$pages" 2>/dev/null)" ||
     die "project $CFG_PROJECT of $CFG_OWNER was not found. Check: hopper doctor"
   pj '.items[] | select(.labels_cut) | .ref' -r | while IFS= read -r r; do

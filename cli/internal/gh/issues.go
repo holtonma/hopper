@@ -25,7 +25,7 @@ func (c *Client) IsPull(ctx context.Context, repo, number string) bool {
 
 func (c *Client) isPull(ctx context.Context, limit time.Duration, repo, number string) bool {
 	owner, name, _ := strings.Cut(repo, "/")
-	answer, err := c.quiet(ctx, limit, nil, "api", "graphql", "-f", "query="+itemID,
+	answer, err := c.retry(ctx, c.quiet, limit, nil, "api", "graphql", "-f", "query="+itemID,
 		"-f", "owner="+owner, "-f", "name="+name, "-F", "number="+number,
 		"--jq", `.data.repository.issueOrPullRequest | select(. != null) | "\(.__typename) \(.id)"`)
 	return err == nil && strings.HasPrefix(answer, "PullRequest ")

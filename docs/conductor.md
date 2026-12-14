@@ -284,6 +284,14 @@ then sees its claim and takes another item. A lock whose holder has died is take
 lock is per machine: run a repo's lanes on one machine. Nothing to take exits 3. To see which
 lane held the lock when, set `HOPPER_LANE_TRACE` to a file: each step is appended to it.
 
+Every read from GitHub is tried up to 3 times when the network fails, GitHub takes too long or it
+answers with a 5xx error, after 2 and then 4 seconds (`HOPPER_RETRY_SECONDS` sets the first wait, up
+to 9999; the second is twice that). When `lane next` still can't reach GitHub, or another lane holds the lock for too
+long, it exits **4**: nothing is wrong with the item or the sign-in and nothing was claimed, so a lane
+hands off and asks again at its next check. Exit 1 still means stop and look. That includes a claim
+whose write failed: writes aren't tried again, since GitHub may have made the change, so the item can
+be In progress with no lane on it.
+
 A claim (here or with `hopper claim`) also records who has the item, in
 `~/.local/state/hopper/lanes/<owner>/<repo>/<number>.json` (lower case):
 `{"lane": "lane-2", "ref": "o/app#12", "claimed_at": "2026-12-12T15:04:05Z"}`. The lane's name
@@ -729,7 +737,9 @@ after the grace, not at once.
 
 **Keeping the Mac awake.** depart runs `caffeinate` while it works, and won't merge a train while
 the Mac could sleep anyway (see `train next`). A train that has merged always goes on. Waits try
-again after network errors, with longer pauses, and don't count time spent asleep.
+again after network errors, with longer pauses. The time spent on reads and their retries counts
+towards a timeout; time spent asleep doesn't, except up to 5 minutes when the Mac sleeps in the middle
+of a check.
 
 **When deploy or verify fails**, depart reverts on its own, with no one present:
 `hopper train stop` for the repo, the rollback deploy of the commit before the train
