@@ -7,6 +7,7 @@ import (
 
 	"github.com/holtonma/hopper/cli/internal/events"
 	"github.com/holtonma/hopper/cli/internal/guard"
+	"github.com/holtonma/hopper/cli/internal/queue"
 	"github.com/holtonma/hopper/cli/internal/run"
 	"github.com/holtonma/hopper/cli/internal/train"
 )
@@ -19,6 +20,12 @@ type Env = run.Env
 var commands = map[string]func(context.Context, []string, Env) int{
 	"events":                events.Run,
 	"events-append":         events.RunAppend,
+	"list":                  queue.RunList,
+	"next":                  queue.RunNext,
+	"queue":                 queue.RunQueue,
+	"brief":                 queue.RunBrief,
+	"name":                  queue.RunName,
+	"where":                 queue.RunWhere,
 	"train":                 train.Run,
 	"train-guard":           guard.Run,
 	"train-settings-errors": train.RunErrors,

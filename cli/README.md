@@ -21,9 +21,11 @@ over to it.
 | `internal/refs` | `12`, `#12` and `owner/repo#12` |
 | `internal/config` | reading `~/.config/hopper/config` |
 | `internal/board` | the project: its fields, its items and their order |
+| `internal/checkout` | where a repo is checked out here, and the short name for work on an issue |
 | `internal/settings` | a repo's `.hopper/conductor.json`: the rules for it, and the deploy window |
 | `internal/guard` | `hopper train guard`: which commands an agent may run. The only one that uses a library from outside, `mvdan.cc/sh`, to parse shell commands |
 | `internal/events` | the events log: `hopper events`, and `Append` for everything that writes to it |
+| `internal/queue` | `hopper list`, `next`, `queue` (showing it), `brief`, `name` and `where` |
 | `internal/train` | `hopper train validate`, `window` and `settings` |
 
 There are three layers, and a package imports only from the ones below its own: `command`, then one
@@ -33,7 +35,7 @@ What the next steps are expected to add, each in its own package:
 
 | Step | Packages |
 |---|---|
-| #95, #96 | `internal/queue`: the reading, then the writing commands |
+| #96 | the rest of `internal/queue`: the writing commands |
 | #97 | `internal/lane` |
 | #98 | `internal/wake` |
 | #99, #100 | the rest of `internal/train` |

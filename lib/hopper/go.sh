@@ -3,10 +3,11 @@
 # are, and the program that has them. It is built from cli/ on first use and again after cli/
 # changed, into this checkout's own .build/, so several checkouts never swap each other's.
 
-# The moved commands. scripts/same-output asks this too.
+# The moved commands. scripts/same-output asks this too. Of queue, only showing it has moved.
 go_command() { # NAME [SUBCOMMAND]
   case "$1 ${2:-}" in
-    'events '* | 'train guard' | 'train validate' | 'train window' | 'train settings') return 0 ;;
+    'events '* | 'list '* | 'next '* | 'brief '* | 'name '* | 'where '* | 'queue ' | 'queue --json') return 0 ;;
+    'train guard' | 'train validate' | 'train window' | 'train settings') return 0 ;;
   esac
   return 1
 }

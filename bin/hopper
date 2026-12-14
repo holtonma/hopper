@@ -72,7 +72,9 @@ hopper: a queue of GitHub issues, across your repos, that feeds your coding agen
 
 Usage:
   hopper init [--owner LOGIN] [--title TITLE]   find or create the project and its fields
-  hopper doctor                                 check gh, auth, config and the project
+  hopper doctor                                 check gh, auth, config and the project, and
+                                                that GitHub requires the CI checks of repos
+                                                with release trains
   hopper install-skill [--copy]                 put the /hopper skill in ~/.claude/skills
 
   hopper list [--label L]... [--repo O/R | --all] [--status S] [--limit N] [--done] [--json]
@@ -224,23 +226,18 @@ main() {
       return 0
       ;;
     review-id) cmd_review_id "$@" ;; # for the skill; not in --help
-    where) cmd_where "$@" ;;
     install-skill) cmd_install_skill "$@" ;;
     train) cmd_train "$@" ;; # its parts differ in what they need
     wake) cmd_wake "$@" ;;   # local only, and run by a timer: never needs gh
   esac
   case "$cmd" in
-    review-id | where | install-skill | train | wake) return 0 ;;
+    review-id | install-skill | train | wake) return 0 ;;
   esac
   need_basics
   case "$cmd" in
     init) cmd_init "$@" ;;
     doctor) cmd_doctor "$@" ;;
-    list) cmd_list "$@" ;;
-    next) cmd_next "$@" ;;
     queue) cmd_queue "$@" ;;
-    brief) cmd_brief "$@" ;;
-    name) cmd_name "$@" ;;
     checkout-state) cmd_checkout_state "$@" ;;
     worktree) cmd_worktree "$@" ;;
     add) cmd_add "$@" ;;

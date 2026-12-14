@@ -121,14 +121,14 @@ cmd_doctor() {
   else
     printf 'note     hopper map needs Go (brew install go, or https://go.dev/dl)\n'
   fi
-  # Nor does the Go program: the queue works without it. But trains don't depart then, and the guard
-  # blocks.
+  # Nor does the Go program: changing the board works without it. Trains don't depart then, and the
+  # guard blocks.
   if ! cli_outdated "$HOPPER_HOME"; then
     ok "events and trains (built)"
   elif cli_go "$HOPPER_HOME" >/dev/null; then
     ok "events and trains (built on first use)"
   else
-    printf 'note     hopper events, notifications and release trains need Go (brew install go, or https://go.dev/dl)\n'
+    printf 'note     hopper list, next, queue, brief, name, where, worktree, events, notifications and release trains need Go (brew install go, or https://go.dev/dl)\n'
     printf 'note     the train guard needs Go too: where its hook is installed, it blocks every command until then\n'
   fi
   [ "$bad" -eq 0 ] || return 1
@@ -154,7 +154,25 @@ cmd_doctor() {
   else
     ok "fields: Priority, Status, Queue"
   fi
+  doctor_trains
   [ "$bad" -eq 0 ]
+}
+
+# For each repo with release trains: does GitHub itself require its CI checks? Never fails doctor.
+doctor_trains() {
+  local repo def warnings
+  while IFS= read -r repo; do
+    [ -n "$repo" ] || continue
+    SETTINGS_TEXT=""
+    if def="$(gh_default_branch "$repo" 2>/dev/null)" && [ -n "$def" ]; then fetch_settings "$repo" "$def" 2>/dev/null; fi
+    if [ -z "$SETTINGS_TEXT" ] || ! warnings="$(protection_warnings "$repo" "$def" "$SETTINGS_TEXT")"; then
+      printf "warning  %s: couldn't read its train settings, so not checked whether GitHub requires its CI checks. Run: hopper train check %s\n" "$repo" "$repo"
+    elif [ "$warnings" = "[]" ]; then
+      printf 'ok       %s: GitHub requires its CI checks on %s\n' "$repo" "$def"
+    else
+      jq -r --arg r "$repo" '.[] | "warning  \($r): \(.)"' <<<"$warnings"
+    fi
+  done < <(enabled_repos)
 }
 
 # ---- install-skill ---------------------------------------------------------------------
