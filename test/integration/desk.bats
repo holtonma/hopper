@@ -22,7 +22,7 @@ setup() {
     {"id": "I4", "ref": "o/app#4", "title": "Four", "status": "Todo", "blocked_by": [{"ref": "o/app#3"}]},
     {"id": "I5", "ref": "o/app#5", "title": "Five", "status": "In review"},
     {"id": "I6", "ref": "o/old#6", "title": "Six", "status": "Done"}]'
-  answer HopperLaneItems '{"data":{"nodes":[]}}'
+  comments '[["o/app#3"]]'
   # Only what a test puts in BIN is there of rex and rex-pair.
   BIN="$HOME/bin"
   mkdir -p "$BIN" "$HOME/basics" "$HOME/hosts" "$HOME/panes"
@@ -404,7 +404,8 @@ same_as_lane_next() { # REF WHY
     {"id": "I5", "ref": "o/app#5", "priority": "P3", "status": "Todo"},
     {"id": "I6", "ref": "o/web#6", "priority": "P0", "status": "Todo"},
     {"id": "I7", "ref": "o/web#7", "priority": "P3", "status": "Todo"}]'
-  comments '[["o/app#5", "Implemented in o/app#9.", "Train bump: t-3\n\nCI failed."], ["o/web#7", "Train bump: t-4"]]'
+  comments '[["o/app#5", "Implemented in o/app#9.", "Train bump: t-3\n\nCI failed."], ["o/web#7", "Train bump: t-4"],
+    ["o/app#1"], ["o/app#4"], ["o/web#6"]]'
   brief --json
   assert_equal "$(pick '[.next_error, (.repos[] | [.next[] | [.ref, .why]])]')" \
     '[null,[["o/app#5","bump"],["o/app#4","queue"],["o/app#1","priority"]],[["o/web#7","bump"],["o/web#6","priority"]]]'
@@ -426,6 +427,22 @@ same_as_lane_next() { # REF WHY
   brief
   assert_success
   assert_line --partial 'The board: the order under Next may be wrong'
+}
+
+@test "desk brief: an answer that leaves out one item's comments is said too (#154)" {
+  with_project '[{"id": "I4", "ref": "o/app#4", "status": "Todo", "queue": 1}, {"id": "I5", "ref": "o/app#5", "status": "Todo"}]'
+  local edit
+  comments '[["o/app#4"], ["o/app#5", "Train bump: t-3"]]'
+  local good="$MOCK_GH_DIR/good"
+  cp "$MOCK_GH_DIR/HopperLaneItems.out" "$good"
+  brief --json
+  assert_equal "$(pick '[.next_error, .repos[0].next[0].ref]')" '[null,"o/app#5"]'
+  for edit in '.data.nodes[1] = null' 'del(.data.nodes[1])' '.data.nodes[1].comments = null'; do
+    jq -c "$edit" "$good" >"$MOCK_GH_DIR/HopperLaneItems.out"
+    brief --json
+    assert_success
+    assert_equal "$(pick '[(.next_error | type), .repos[0].next[0].ref]')" '["string","o/app#4"]'
+  done
 }
 
 @test "desk brief, lane next: comments can be longer than an argument may be (#154)" {
@@ -510,7 +527,8 @@ sh -c '\''PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/local/go/
   brief --json
   assert_equal "$(pick '.machines[1].error')" null
   for edit in '.lanes[0] = 5' '.lanes[0].ref = 5' '.trains[0].repo = null' '.trains[0].stopped = "x"' \
-    '.lanes[0].review_limit = "x"' '.conductors[0].review_limit = []' '.trains[0].recent = [1]' '.notes[0].text = {}' '.conductors[0].repo = []' '.cursor.from = "1"' '.v = 2' '[.]'; do
+    '.lanes[0].review_limit = "x"' '.lanes[0].review_limit = null' \
+    '.conductors[0].review_limit = []' '.conductors[0].review_limit = null' '.trains[0].recent = [1]' '.notes[0].text = {}' '.conductors[0].repo = []' '.cursor.from = "1"' '.v = 2' '[.]'; do
     jq -c "$edit" <<<"$good" >"$HOME/answer"
     brief --json
     assert_success

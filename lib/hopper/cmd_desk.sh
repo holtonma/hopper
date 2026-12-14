@@ -438,6 +438,7 @@ DESK_CHECK_JQ='
   def list(f): type == "array" and all(.[]; f);
   def review: on((.run | s) and (.kind | sn) and (.n | nn) and (.outcome | sn) and (.verdict | sn) and (.reviewer | sn));
   def pane: on((.block | s) and (.state | IN("working", "idle", "waiting", "gone", "unknown")) and (.paused_until | sn));
+  def limit: (has("review_limit") | not) or (.review_limit | n);
   def train: o((.id | s) and (.status | sn) and (.when | sn) and (.cars | list(n)) and (.merge_only | b));
   def ok: o(.v == 1
     and (.cursor | o((.saved | nn) and (.end | nn) and (.from | nn) and (.error | sn)))
@@ -449,9 +450,9 @@ DESK_CHECK_JQ='
           and (.open_train | on((.id | s) and (.phase | sn) and (.hold | . == null or b)))
           and (.recent | list(train)) end))))
     and (.lanes | list(o((.repo | sn) and (.lane | sn) and (.ref | sn) and (.claimed_at | sn) and (.block | sn) and (.registered | b)
-          and (.pane | pane) and (.review | review) and (.review_limit | nn))))
+          and (.pane | pane) and (.review | review) and limit)))
     and (.conductors | list(o((.repo | s) and (.registered | b) and (.train | sn) and (.phase | sn)
-          and (.pane | pane) and (.review | review) and (.review_limit | nn)))));
+          and (.pane | pane) and (.review | review) and limit))));
 '
 
 # One machine of the brief, from its answer in FILE, or with ERROR.
@@ -496,10 +497,10 @@ desk_board_json() { # ENABLED-JSON
     one="$(lane_candidate_ids "$r")" || exit
     ids="$(printf '%s\n' "$ids" "$one" | jq -sc add)" || exit
   done <<<"$repos"
-  info="$(lane_item_info "$ids" "the board" 2>/dev/null)" || {
-    info="[]"
+  # lane next passes over an item that GitHub leaves out of its answer; here that is said as well.
+  info="$(lane_item_info "$ids" "the board" 2>/dev/null)" || info="[]"
+  printf '%s\n' "$ids" "$info" | jq -se '.[0] - [.[1][] | select((.comments.nodes? | type) == "array") | .id] == []' >/dev/null ||
     next_error="the order under Next may be wrong: the items' comments can't be read, and an item that a train sent back comes first. Check gh auth status."
-  }
   while IFS= read -r r; do
     [ -n "$r" ] || continue
     next="$(lane_order "$r" "$info" | jq -c --argjson n "$MAP_NEXT_MAX" '[.[:$n][] | {ref, title, why, url}]')" &&
