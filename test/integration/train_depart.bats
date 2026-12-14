@@ -1802,6 +1802,37 @@ $(long 3 'too long' 41000)"
   jq -r .body "$HOME/issues/50.json" | grep -qx '\[cut here: the review says more\]'
 }
 
+@test "held: a kept follow-up of two cars reaches each lane, whichever the next review names (audit, #184)" {
+  issue_fakes
+  reviewed_train '' "$HOLD_A
+2. **Low — for both**
+   Holds the train: no
+   o/app#301 and o/app#302"
+  hold_it
+  local first
+  first="$(train_id)"
+  abandon
+  again() { # yes|no: does it hold b now?
+    ride '' "$HOLD_A
+2. **Low — for both**
+   Holds the train: $1
+   o/app#302 alone"
+    hold_it
+    : >"$MOCK_GH_LOG"
+    bump 301 x
+    assert_success
+  }
+  # It holds b now, so it is b's to fix: a isn't told, and that doesn't retire it.
+  again yes
+  run ! grep -q 'for both' "$MOCK_GH_LOG"
+  assert_equal "$(state | jq -c '.bumped[0].listed')" "[\"$(train_id) diff-1.1\"]"
+  abandon
+  back_in_review 1
+  again no
+  grep -q 'for both' "$MOCK_GH_LOG"
+  assert_equal "$(state | jq -c --arg o "$first diff-1.2" '.bumped[0].listed | index([$o]) != null')" true
+}
+
 @test "held: without train reviews, and after a refused depart, a kept follow-up is still filed once (#184)" {
   issue_fakes
   reviewed_train '' "$HOLD_A
@@ -1875,6 +1906,15 @@ $NOTE_B"
   echo '{"outcome": "timeout"}' >"$REVIEWS/round-1.status.json"
   findings_of o/app "$id"
   assert_failure 3
+  # A SHIP whose text is gone says nothing; a HOLD is still one (audit, #184).
+  echo '{"outcome": "ok", "verdict": "SHIP"}' >"$REVIEWS/round-1.status.json"
+  findings_of o/app "$id" --json
+  assert_failure 3
+  assert_output ''
+  echo '{"outcome": "ok", "verdict": "HOLD"}' >"$REVIEWS/round-1.status.json"
+  findings_of o/app "$id" --json
+  assert_success
+  assert_equal "$(jq -c '[.verdict, .unreadable]' <<<"$output")" '["HOLD",true]'
   findings_of o/app 20200101-1
   assert_failure 1
   findings_of o/app

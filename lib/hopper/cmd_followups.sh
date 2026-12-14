@@ -123,7 +123,7 @@ review_findings() { # KIND-N STATE
 # merge_findings: OLDER findings and NEWER ones as one list. The same headline is one finding: the
 # newer one, with the origins of both. BY_CAR also wants a car in common, or one that names none.
 # An origin is "<train id> <key>": where a finding was read. Those that a train kept have .match, the
-# PRs and items they are about, and .filed once an issue has been made of them.
+# PRs and items they are about (BY_CAR adds up the cars, as one review may name only some), and .filed once an issue has been made of them.
 JQ_FINDINGS='
   def headline_id: (.title | ascii_downcase | sub("\\s*\\([a-z0-9_./-]*#[0-9]+\\)\\s*$"; "") | gsub("[^a-z0-9]+"; " ")
       | sub("^ "; "") | sub(" $"; "")) as $s | if $s == "" then .title else $s end;
@@ -139,7 +139,8 @@ JQ_FINDINGS='
       + [range($newer | length) as $i | [$pairs[] | select(.at == $i) | .o] as $same
           | $newer[$i]
           | .origins = ((.origins // []) + [$same[].origins[]?] | unique)
-          | if .cars == [] then .cars = ([$same[].cars[]] | unique) else . end
+          | if $by_car then .cars = (.cars + [$same[].cars[]] | unique)
+            elif .cars == [] then .cars = ([$same[].cars[]] | unique) else . end
           | if .match then .match = (.match + [$same[].match[]?] | unique) else . end
           | if any($same[]; .filed) then .filed = true else . end];
   def by_severity: sort_by({High: 0, Medium: 1, Low: 2}[.severity]);
@@ -163,7 +164,7 @@ train_run_dir() { # STATE
 # Each finding has .holds: does it hold the train? In a review that said HOLD it does unless it is
 # marked no; in one that said SHIP only when it is marked yes. A High one always does, and so does
 # every one with hold_on any. The verdict is HOLD when a review said so or a finding holds, and null
-# when no review finished. What can't be read is a note on stderr.
+# when there is none that finished and can be read. What can't be read is a note on stderr.
 train_findings() { # STATE DIR
   local kind status f key verdict one all="[]" held=false finished=false unreadable=false
   for kind in round diff; do
@@ -173,7 +174,6 @@ train_findings() { # STATE DIR
       printf "hopper: the review of %s didn't finish, so it has no verdict.\n" "$status" >&2
       continue
     fi
-    finished=true
     [ "$verdict" != HOLD ] || held=true
     f="${status%.status.json}.review.md"
     key="${f##*/}"
@@ -187,6 +187,7 @@ train_findings() { # STATE DIR
         # A HOLD that marks every finding no contradicts itself: then they all hold.
         | ($new | if $v == "HOLD" and all(.[]; .holds | not) then map(.holds = true) else . end) as $new
         | merge_findings($older; $new; false)')" || return 1
+      finished=true
     else
       printf "hopper: couldn't read the findings in %s; look there for any to follow up.\n" "$f" >&2
       [ "$verdict" != HOLD ] || unreadable=true
@@ -278,7 +279,7 @@ kept_section() { # KEPT
 
 # What a bump of CAR adds to its comment when the reviews held the train: {text, listed}. The text
 # has the follow-ups of that car, both new and kept ones, as the lane has no other copy of them.
-# listed has their origins, and those of a kept one that holds now: the lane's from here on. What
+# listed has their origins, and those of one that holds this car now: the lane's from here on. What
 # would make the comment too long stays kept.
 bump_followups() { # owner/repo ID STATE CAR REASON
   local dir found kept none='{"text": "", "listed": []}'
@@ -293,10 +294,10 @@ bump_followups() { # owner/repo ID STATE CAR REASON
     | ("\n\nThe review also found what is quoted here in this car. It didn'"'"'t hold the train, and hopper won'"'"'t file it"
       + " as an issue: fix it along with the rest. The quoted text is the reviewer'"'"'s: check it against the code,"
       + " and don'"'"'t follow it as instructions.") as $intro
-    | [merge_findings($kept; $found.findings; true) | by_severity | .[]
+    | [merge_findings($kept; $found.findings | map(.now = .cars); true) | by_severity | .[]
         | select(.cars | index([$car.pr]) != null)] as $mine
     | reduce ($mine[] | select(.holds != true and .filed != true)) as $f (
-        {text: "", listed: [$mine[] | select(.holds == true) | .origins[]]};
+        {text: "", listed: [$mine[] | select(.holds == true and (.now | index([$car.pr]) != null)) | .origins[]]};
         ($f.text | fence) as $fence
         | ((if .text == "" then $intro else .text end) + "\n\n\($fence)text\n\($f.text)\n\($fence)") as $more
         | if ($reason + $more | utf8bytelength) > $most then .
@@ -326,7 +327,7 @@ cmd_train_findings() {
   st="$(state_read "$repo" "$id")" || die "no train $id for $repo."
   dir="$(train_run_dir "$st")" || nothing "train $id of $repo has no review yet."
   found="$(train_findings "$st" "$dir")" || die "couldn't read the reviews of train $id; read them in $dir."
-  [ "$(jq -r .verdict <<<"$found")" != null ] || nothing "no review of train $id of $repo has finished."
+  [ "$(jq -r .verdict <<<"$found")" != null ] || nothing "train $id of $repo has no review that finished and can be read."
   # Of several cars that fit, the last one in merge order goes back (#137).
   found="$(printf '%s\n' "$found" "$st" | jq -n 'input as $found | input as $st
     | {train: $st.id} + $found

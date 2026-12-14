@@ -288,6 +288,8 @@ MIXED='1. **High — one**
   run reads "$all"
   assert_output 'SHIP, five false'
   # The newer review wins on the same headline, and only its own findings follow its HOLD.
+  run reads .verdict '.settings.trains.hold_on = "any"'
+  assert_output HOLD
   says diff-1 HOLD '1. Medium — Five
    Holds the train: yes
 2. Low — six

@@ -769,9 +769,11 @@ line of its own. `hopper train findings OWNER/REPO ID` reads that:
 - In a review that said HOLD, a finding without the line holds the train. A High one always does.
 - When a HOLD marks all its findings `no`, they all hold: it contradicts itself.
 - In a review that said SHIP, a finding holds only when it is High or marked `yes`.
+- With `"hold_on": "any"` they all hold, whatever the review said.
 
 A conductor never overrules a HOLD, whatever the severity, and `train depart` still needs a SHIP of both
-at the exact head. A SHIP with a finding that holds the train broke the rule, so the conductor treats it as a HOLD.
+at the exact head. A SHIP with a finding that holds the train broke the rule: the conductor runs
+`hopper train findings` after each review, and treats such a SHIP as a HOLD.
 
 **Follow-ups.** When depart accepts the reviews, it keeps their findings in the train's state. After the
 train has shipped, the conductor runs `hopper train followups OWNER/REPO [ID]`:
@@ -934,7 +936,7 @@ These are the contract with rex-pair lanes (holtonma/rex-pair#42):
 |---|---|
 | `hopper train status [OWNER/REPO \| --all] [--json]` | each repo's state from local files only: stopped, the window now (by the settings last read), ready cars at the last check, the open train, the last train, trains today out of the budget |
 | `hopper train report OWNER/REPO [ID]` | a train's report, with how long each stop took and each car PR's verification steps |
-| `hopper train findings OWNER/REPO ID [--json]` | what a train's reviews found: which findings hold it, and the car each of those sends back (exit 3: no review has finished) |
+| `hopper train findings OWNER/REPO ID [--json]` | what a train's reviews found: which findings hold it, and the car each of those sends back (exit 3: no review that finished and can be read) |
 | `hopper train followups OWNER/REPO [ID]` | file the findings a shipped train left with as issues, first in the queue (see [What holds a train](#what-holds-a-train)) |
 | `hopper train abandon OWNER/REPO ID` | close a train that hasn't merged |
 | `hopper train worktree [OWNER/REPO]` | the release folder, `<checkout>-train` (a clone), made if needed; prints its path |

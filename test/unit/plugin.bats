@@ -134,6 +134,11 @@ enable_app() {
   review="$(sed -n '/^- \*\*`review`\*\*/,/^- \*\*`depart`\*\*/p' "$REPO_ROOT/plugin/skills/conductor/SKILL.md" | tr -s ' \n' ' ')"
   docs="$(tr -s ' \n' ' ' <"$REPO_ROOT/docs/conductor.md")"
   [[ "$review" == *'hopper train findings OWNER/REPO <train> --json'*'never bump a car for it'*'stays In review'*'hopper train bump'* ]] || false
+  # A SHIP is looked at too: with hold_on any, a Low finding without a mark holds the train (audit, #184).
+  # shellcheck disable=SC2016 # Markdown backticks, not expansions
+  [[ "$(tr -s ' \n' ' ' <"$REPO_ROOT/plugin/skills/conductor/SKILL.md")" == *'after every review that says SHIP, run `hopper train findings OWNER/REPO <train> --json`: when its `verdict` is `HOLD`, go on as for a HOLD'*'every finding holds'* ]] || false
+  # shellcheck disable=SC2016 # Markdown backticks, not expansions
+  [[ "$docs" == *'With `"hold_on": "any"` they all hold, whatever the review said'* ]] || false
   [[ "$docs" == *"A car whose findings are all follow-ups isn't sent back: it stays In review"* ]] || false
   # Both forms in the plan's rule are ones that hopper reads.
   plan="$(bash -c '. "$1/lib/hopper/cmd_followups.sh"; train_hold_rule "{}"' _ "$REPO_ROOT")"
