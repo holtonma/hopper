@@ -613,6 +613,7 @@ train_gate() { # owner/repo
           kind: (if $bot then "dependabot" elif $self != null then "pr" else "issue" end),
           item: $link.item, item_number: $link.n,
           files: [$pr.files.nodes[]? | {path, change: .changeType}],
+          file_count: ($pr.files.totalCount // 0),
           bodies: ([$pr.body // ""] + [$closes[].body]),
           reasons: (
             (if $link.several then ["closes several hopper issues"] else [] end)
@@ -639,7 +640,7 @@ train_gate() { # owner/repo
         }]' <<<"$prs")" || die "couldn't work out the cars."
 
   # Per-car checks that need files, git or other API calls.
-  local co="" looked fetch_env=() full="[]" car n head reasons extra excl path renamed exclude mig forbid diff why
+  local co="" looked fetch_env=() full="" line car n head extra excl path renames renamed exclude mig forbid diff why
   # A program that can't be built is only a problem here, and nothing on stderr: without settings,
   # nothing before this has needed it.
   looked=3
@@ -681,10 +682,25 @@ $(jq -r '(.exclusions.paths // [])[]' <<<"$settings")"
     head="$(jq -r .head <<<"$car")"
     extra="[]"
     excl="[]"
-    # Paths, with renames matched on the old name too.
+    # Paths, with renames matched on the old name too. The car keeps the old names: a renamed
+    # file is its own under both. The lists go to jq on stdin: they can be too long for an argument.
+    # A PR with over 100 files can't be a car, so its renames aren't read.
     renamed=""
-    if jq -e 'any(.files[]; .change == "RENAMED")' >/dev/null <<<"$car"; then
-      renamed="$(gh_pr_renames "$repo" "$n")" || adde "couldn't read the renamed files"
+    if jq -e '.file_count <= 100 and any(.files[]; .change == "RENAMED")' >/dev/null <<<"$car"; then
+      if renames="$(gh_pr_renames "$repo" "$n")" && path="$(jq -r .previous <<<"$renames" 2>/dev/null)" &&
+        line="$(printf '%s\n' "$car" "$renames" | jq -cn '
+          input as $car | [inputs] as $r
+          | ($r | map({key: .path, value: .previous}) | from_entries) as $old
+          | $car | .files |= map(if ($old[.path] // "") != "" then .previous = $old[.path] else . end)' 2>/dev/null)" &&
+        [ -n "$line" ]; then
+        renamed="$path"
+        car="$line"
+        # Without its old name, a file could hide an exclusion, and a finding about it has no car.
+        extra="$(jq -c '[.files[] | select(.change == "RENAMED" and .previous == null)
+          | "couldn\u0027t read the old name of \(.path)"]' <<<"$car")"
+      else
+        adde "couldn't read the renamed files"
+      fi
     fi
     while IFS= read -r path; do
       [ -n "$path" ] || continue
@@ -731,19 +747,29 @@ $(jq -r '(.exclusions.paths // [])[]' <<<"$settings")"
         *) adde "review: $why" ;;
       esac
     fi
-    reasons="$(jq -c --argjson e "$extra" '.reasons + $e' <<<"$car")"
-    full="$(jq -c --argjson c "$car" --argjson r "$reasons" --argjson rv "$review" \
-      --argjson x "$excl" \
-      '. + [$c | del(.bodies) | . + {review: $rv, reasons: $r, exclusions: (.exclusions + $x), ready: ($r | length == 0)}]' <<<"$full")"
+    # A train passes each of its cars to jq as one argument, which Linux keeps under 128 KB, so a
+    # bigger car isn't ready.
+    if line="$(printf '%s\n' "$car" "$extra" "$excl" "$review" | jq -cn '
+      (input | del(.bodies)) as $c | input as $e | input as $x | input as $rv
+      | ($c.reasons + $e + (if ($c | tojson | utf8bytelength) > 100000
+          then ["its file names are too long to check (over 100 KB)"] else [] end)) as $r
+      | $c + {review: $rv, reasons: $r, exclusions: ($c.exclusions + $x), ready: ($r | length == 0)}')" &&
+      [ -n "$line" ]; then
+      full="$full$line"$'\n'
+    else
+      printf "hopper: couldn't check %s#%s, so it is left out; run hopper train check %s again.\n" "$repo" "$n" "$repo" >&2
+    fi
   done < <(jq -c '.[]' <<<"$base_cars")
+  full="$(jq -sc . <<<"$full")" || die "couldn't work out the cars."
 
-  GATE_JSON="$(jq -n --arg repo "$repo" --arg def "$def" --argjson problems "$problems" \
-    --arg errs "$errs" --argjson stopped "$stopped" --argjson window "$window" --argjson cars "$full" '
-    {repo: $repo, default_branch: $def, ok: ($problems | length == 0), problems: $problems,
+  GATE_JSON="$(jq --arg repo "$repo" --arg def "$def" --argjson problems "$problems" \
+    --arg errs "$errs" --argjson stopped "$stopped" --argjson window "$window" '
+    . as $cars
+    | {repo: $repo, default_branch: $def, ok: ($problems | length == 0), problems: $problems,
      settings_errors: ($errs | split("\n") | map(select(. != ""))), stopped: $stopped,
      window: $window,
-     cars: [$cars[] | del(.files, .head_branch, .item_number, .number, .exclusions)],
-     ready: ($cars | map(select(.ready)) | length)}')"
+     cars: [$cars[] | del(.files, .file_count, .head_branch, .item_number, .number, .exclusions)],
+     ready: ($cars | map(select(.ready)) | length)}' <<<"$full")"
   GATE_CARS="$full"
   GATE_HARD="$(jq -c '[.[] | select(startswith("window ") | not)]' <<<"$problems")"
   GATE_DEF="$def"

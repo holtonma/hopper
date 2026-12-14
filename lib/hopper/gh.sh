@@ -353,10 +353,11 @@ gh_settings_file() { # owner/repo BRANCH
   gh_read api -H 'Accept: application/vnd.github.raw' "repos/$1/contents/.hopper/conductor.json?ref=$branch"
 }
 
-# The old names of a PR's renamed files, one per line.
+# A PR's renamed files, one JSON object {path, previous} per line.
 gh_pr_renames() { # owner/repo NUMBER
   gh_read api --paginate "repos/$1/pulls/$2/files?per_page=100" \
-    --jq '.[] | select(.status == "renamed") | .previous_filename // empty'
+    --jq '.[] | select(.status == "renamed" and .previous_filename != null)
+      | {path: .filename, previous: .previous_filename} | tojson'
 }
 
 gh_pr_diff() { gh_read pr diff "$2" -R "$1"; } # owner/repo NUMBER
@@ -528,7 +529,7 @@ gh_branch_head() { # owner/repo BRANCH -> commit SHA
 
 # Opens a PR and prints its URL.
 gh_pr_create() { # owner/repo BASE HEAD TITLE BODY
-  "$GH" pr create -R "$1" --base "$2" --head "$3" --title "$4" --body "$5"
+  printf '%s\n' "$5" | "$GH" pr create -R "$1" --base "$2" --head "$3" --title "$4" --body-file -
 }
 
 Q_RELEASE_PRS='query HopperReleasePrs($owner: String!, $name: String!, $after: String) {
