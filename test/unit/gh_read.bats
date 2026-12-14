@@ -135,7 +135,7 @@ EOS
   answer_exit issue-view 1
   for said in 'gh: no' $'gh: no\n' $'one\ntwo' ''; do
     printf '%s' "$said" >"$MOCK_GH_DIR/issue-view.err"
-    gh_issue_title o/app 1 2>"$BATS_TEST_TMPDIR/said" || true
+    gh_issue_state o/app 1 2>"$BATS_TEST_TMPDIR/said" || true
     printf '%s' "${said%$'\n'}${said:+$'\n'}" >"$BATS_TEST_TMPDIR/want"
     cmp "$BATS_TEST_TMPDIR/want" "$BATS_TEST_TMPDIR/said"
   done
