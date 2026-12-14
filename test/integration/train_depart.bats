@@ -4086,6 +4086,11 @@ deploy_run() { # STATUS CONCLUSION ATTEMPT
 }
 goes_live() { cat "$HOME/prs/900.merged" >"$HOME/site/version"; }
 reruns() { cat "$HOME/reruns" 2>/dev/null | wc -l | tr -d ' '; }
+rerun_never_started() {
+  assert_equal "$(state | jq -r '[.status, .deploy_retry.result, .failure] | join("|")')" \
+    "reverted|not-started|deploy failed: the deploy.yml run failed and couldn't be re-run"
+  assert_equal "$(report_retry | tail -n 1)" "- The failed jobs couldn't be re-run."
+}
 report_retry() {
   "$HOPPER" train report o/app | awk '/^## / { on = ($0 == "## Deploy retry"); next } on && NF'
 }
@@ -4201,8 +4206,22 @@ train_deploys() { grep -c "$(cat "$HOME/prs/900.merged")" "$HOME/site/deploys"; 
   depart
   assert_failure 1
   assert_equal "$(reruns)" 1
-  [[ "$(state | jq -r .failure)" == *"the deploy.yml run failed and couldn't be re-run"* ]] || fail "$(state | jq -r .failure)"
-  assert_equal "$(state | jq -r .status)" reverted
+  rerun_never_started
+}
+
+@test "deploy retry: a refused re-run is reported as that with a timeout under 5 minutes too (#130)" {
+  deploy_fails '.deploy.timeout_minutes = 2'
+  echo 'exit 1' >"$HOME/on-rerun"
+  # GitHub answers once after the re-run, with the first attempt, and then not at all.
+  cat >"$HOME/ciruns/hook" <<'EOF'
+[ ! -f "$HOME/reruns" ] || [ "$(cat "$HOME/slept")" -lt 60 ] || rm -f "$HOME/ciruns/10"
+EOF
+  echo '[{"databaseId": 10, "status": "completed", "conclusion": "failure"}]' >"$HOME/run-list"
+  assemble
+  depart
+  assert_failure 1
+  assert_equal "$(reruns)" 1
+  rerun_never_started
 }
 
 @test "deploy retry: a re-run whose answer got lost counts (#130)" {
@@ -4318,6 +4337,46 @@ EOF
   assert_equal "$(cat "$HOME/site/version")" "$BASE"
   assert_equal "$(state | jq -r '[.status, .deploy_retry.result] | join(" ")')" 'reverted failure'
   assert_equal "$(report_retry | tail -n 1)" '- The deploy command was run once more, and the deploy failed again.'
+}
+
+# Cut depart off while the deploy command runs for the second time. It fails TIMES times.
+cut_in_second_command() { # TIMES
+  flaky_deploy "$1"
+  mv "$HOME/bin/deploy" "$HOME/bin/deploy-flaky"
+  cat >"$HOME/bin/deploy" <<'EOF'
+#!/bin/bash
+if [ ! -f "$HOME/cut" ] && [ -f "$HOME/site/deploys" ]; then
+  echo "$1" >>"$HOME/site/deploys"
+  touch "$HOME/cut"
+  kill -9 "$(cat "$HOME/depart-pid")"
+  exit 1
+fi
+exec "$HOME/bin/deploy-flaky" "$1"
+EOF
+  chmod +x "$HOME/bin/deploy"
+  assemble
+  run bash -c 'echo $$ >"$HOME/depart-pid"; exec "$1" train depart o/app' _ "$HOPPER"
+  assert_failure
+  assert_equal "$(state | jq -c '[.status, .deploy_retry.run, .deploy_retry.result]')" '["open",null,null]'
+  assert_equal "$(train_deploys)" 2
+}
+
+@test "deploy retry: a second deploy command that was cut off and then fails is reported as failed (#130)" {
+  cut_in_second_command 5
+  depart
+  assert_failure 1
+  assert_equal "$(train_deploys)" 3
+  assert_equal "$(state | jq -r '[.status, .deploy_retry.result] | join(" ")')" 'reverted failure'
+  [[ "$(state | jq -r .failure)" == *", after one more try" ]] || fail "$(state | jq -r .failure)"
+  assert_equal "$(report_retry | tail -n 1)" '- The deploy command was run once more, and the deploy failed again.'
+}
+
+@test "deploy retry: a second deploy command that was cut off and then works ships the train (#130)" {
+  cut_in_second_command 1
+  depart
+  assert_success
+  assert_equal "$(train_deploys)" 3
+  assert_equal "$(state | jq -r '[.status, .deploy_retry.result] | join(" ")')" 'shipped success'
 }
 
 @test "deploy retry: the first try's failed run doesn't fail the second (#130)" {
