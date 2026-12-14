@@ -1,5 +1,6 @@
 #!/bin/bash
-# Lint everything that runs: shellcheck, shfmt, no personal home paths, no secrets.
+# Lint everything that runs: shellcheck, shfmt, no personal home paths, no secrets,
+# and the changelog files in changes/.
 # Used by `make lint`, the pre-commit hook, and CI. Exits non-zero on any problem.
 set -uo pipefail
 
@@ -54,6 +55,9 @@ if [[ ${#files[@]} -gt 0 ]]; then
     problem "personal home paths found (above); use \$HOME, ~ or a placeholder."
   fi
 fi
+
+# One file per change in changes/, and nothing written under Unreleased by hand.
+scripts/changelog check || problem 'the changelog needs fixing (above).'
 
 # Secrets: gitleaks when available (CI always runs it on the full history).
 if command -v gitleaks >/dev/null 2>&1; then
