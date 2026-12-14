@@ -538,12 +538,18 @@ run_commands() { # DIR LOG COMMANDS-JSON [SHA]
 
 # A car back to its lane: comment, Todo, front of the queue, event. Never fails the caller.
 bump_car() { # owner/repo TRAIN CAR-JSON REASON NOTIFY
-  local repo="$1" train="$2" car="$3" reason="$4" item pr
+  local repo="$1" train="$2" car="$3" reason="$4" item pr rc=0
   item="$(jq -r .item <<<"$car")"
   pr="$(jq -r .pr <<<"$car")"
   (cmd_status "$item" todo --comment "Train bump: $train
 $reason") >/dev/null || printf "hopper: couldn't send %s back to Todo; do it by hand.\n" "$item" >&2
-  (QUEUED_EVENT=false queue_add --front "$item") >/dev/null || printf "hopper: couldn't put %s first in the queue.\n" "$item" >&2
+  (QUEUED_EVENT=false queue_add --front "$item") >/dev/null || rc=$?
+  # The board lock's trap turns Ctrl-C into an exit code, so bash wouldn't stop this process.
+  case "$rc" in
+    0) ;;
+    130 | 143) exit "$rc" ;;
+    *) printf "hopper: couldn't put %s first in the queue.\n" "$item" >&2 ;;
+  esac
   events_append bumped "$repo" "$item" "$pr bumped from train $train: $reason" "$train" "$5"
 }
 
@@ -1957,7 +1963,7 @@ cmd_train_assemble() {
   notify="$(jq -r '.notify.push != false' <<<"$s")"
   per="$(jq -r .trains.cars_per_train <<<"$s")"
   local back
-  back="$(bump_send_back "$repo" "$s")"
+  back="$(bump_send_back "$repo" "$s")" || exit
   jq -r '(.ci_failed | select(length > 0) | "sent back to their lanes (CI failed): \(join(", "))"),
     (.conflicts | select(length > 0) | "sent back to their lanes (conflict with the default branch): \(join(", "))")' <<<"$back" >&2
   local parked
