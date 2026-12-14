@@ -481,10 +481,24 @@ of a train reads the release branch:
 rex-pair open "$(hopper train worktree o/app)" --name conductor-app -- "/hopper:conductor o/app"
 ```
 
-The skill loops on `hopper train next`, reviews each train with rex-pair (a HOLD bumps the
-cars it names, or stops departures if it names none), runs `hopper train depart` in the
-background (pushing its `merging` warning meanwhile), and stops when departures stop or nothing is left. It pushes its repo's train
-outcomes to the owner's phone only when no `/desk` session is running.
+The skill loops on `hopper train next`, reviews each train with rex-pair, runs `hopper train depart`
+in the background (pushing its `merging` warning meanwhile), and stops when departures stop or
+nothing is left. It pushes its repo's train outcomes to the owner's phone only when no `/desk`
+session is running.
+
+A review HOLD sends each finding back to one car, with `hopper train bump`; the train is
+abandoned and the next one goes without the bumped cars:
+
+- With one car on the train, every finding is that car's, also when it names no car.
+- With several, a finding is the car's that it names. When it names two or more, only the one that
+  should change goes back: the one the finding says, else the last of them in merge order.
+- Only when a finding names no car do its files decide: it is the car's that touched a file it names.
+  When two or more did, the last of those goes back, and the reason says why; the others may go on
+  the next train. A car that renamed a file touched both its names, and the train's plan lists both.
+
+On a train with several cars, the conductor stops departures only when a finding is about the
+default branch itself, or when it names no car and no car touched a file it names (or it names no
+file). Any other finding that names a car goes back to a car, even when it names no file.
 
 For the status line, add to `~/.claude/settings.json`:
 

@@ -252,6 +252,31 @@ CASES
   [[ "$(reasons o/app#300)" == *"touches .claude/settings.json"* ]]
 }
 
+@test "check: a renamed file whose old name GitHub leaves out keeps the car back (audit 2, #137)" {
+  with_project '[{"id": "I215", "ref": "o/app#215", "status": "In review"}]'
+  review hopper-app-215 SHIP SHIP "$HEAD215"
+  car 300 "$HEAD215" fix-215 "$(closes 215) | .files.nodes = [{path: \"a.txt\", changeType: \"RENAMED\"}, {path: \"b.txt\", changeType: \"RENAMED\"}]"
+  local a='{"filename": "a.txt", "status": "renamed", "previous_filename": "old-a.txt"}'
+  local b='{"filename": "b.txt", "status": "renamed"}' files
+  # No files, one of the two, no old name, an empty old name.
+  for files in '[]' "[$a]" "[$a, $b]" "[$a, $(jq -c '.previous_filename = ""' <<<"$b")]"; do
+    answer api-rest.2 "$files"
+    rm -f "$MOCK_GH_DIR/.count.api-rest"
+    check
+    assert_failure 3
+    [[ "$(reasons o/app#300)" == *"couldn't read the old name of b.txt"* ]]
+    if [ "$files" = '[]' ]; then
+      [[ "$(reasons o/app#300)" == *"couldn't read the old name of a.txt"* ]]
+    else
+      [[ "$(reasons o/app#300)" != *"old name of a.txt"* ]]
+    fi
+  done
+  answer api-rest.2 "[$a, $(jq -c '.previous_filename = "old-b.txt"' <<<"$b")]"
+  rm -f "$MOCK_GH_DIR/.count.api-rest"
+  check
+  assert_success
+}
+
 @test "check: a new migration is fine unless its added lines hold a forbidden word" {
   with_project '[{"id": "I215", "ref": "o/app#215", "status": "In review"}]'
   review hopper-app-215 SHIP SHIP "$HEAD215"

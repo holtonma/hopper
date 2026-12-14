@@ -98,9 +98,18 @@ EOF
 echo "$*" >>"$HOME/caffeinated"
 EOF
   chmod +x "$HOME/bin/pmset" "$HOME/bin/ioreg" "$HOME/bin/caffeinate"
-  # The REST API: the settings file, and the workflow runs that $HOME/runs prints as a list
-  # (none without it; a failure there is a failed read).
+  # The REST API: the settings file, the files of PR N in $HOME/pr-files/N (none without it), and
+  # the workflow runs that $HOME/runs prints as a list (none without it; a failure there is a
+  # failed read).
   cat >"$MOCK_GH_DIR/api-rest.sh" <<'EOF'
+for a in "$@"; do
+  case "$a" in */pulls/*/files\?*)
+    n="${a#*/pulls/}"
+    cat "$HOME/pr-files/${n%%/*}" 2>/dev/null || echo '[]'
+    exit 0
+    ;;
+  esac
+done
 case "$*" in
   *actions/runs/[0-9]*) # one run: $HOME/ciruns/<id>
     [ ! -f "$HOME/ciruns/hook" ] || bash "$HOME/ciruns/hook"
@@ -304,6 +313,45 @@ writes() { # OP
 edit_car() { # NUMBER JQ
   CARS="$(jq -c --argjson n "$1" "(.[] | select(.number == \$n)) |= ($2)" <<<"$CARS")"
   answer HopperCars "$(jq -c '{data: {repository: {defaultBranchRef: {name: "main"}, pullRequests: {nodes: .}}}}' <<<"$CARS")"
+}
+
+# main gets old.txt. Then car-r renames it to NEW (new.txt) and changes its first line, and car-e
+# changes the same line under the old name, so the two conflict. car-f changes b.txt.
+mk_rename() { # [NEW]
+  local w="$HOME/seed" new="${1:-new.txt}"
+  git -C "$w" switch -q main
+  seq 1 20 >"$w/old.txt"
+  git -C "$w" add -A
+  git -C "$w" commit -q -m old.txt
+  git -C "$w" push -q "$HOME/origin.git" main
+  BASE="$(git -C "$w" rev-parse HEAD)"
+  HEAD_car_e="$(branch "$w" car-e old.txt "$(
+    echo car-e
+    seq 2 20
+  )")"
+  HEAD_car_f="$(branch "$w" car-f b.txt 'b from car-f')"
+  git -C "$w" switch -q -c car-r main
+  git -C "$w" mv old.txt "$new"
+  {
+    echo car-r
+    seq 2 20
+  } >"$w/$new"
+  git -C "$w" commit -q -am car-r
+  git -C "$w" push -q "$HOME/origin.git" car-r
+  HEAD_car_r="$(git -C "$w" rev-parse HEAD)"
+}
+
+# The car PR NUMBER for ITEM that renames old.txt to NEW (new.txt), as GitHub tells it.
+rename_car() { # NUMBER ITEM [NEW]
+  car "$1" "$2" car-r "$HEAD_car_r" "${3:-new.txt}"
+  edit_car "$1" '.files.nodes[0].changeType = "RENAMED"'
+  mkdir -p "$HOME/pr-files"
+  jq -n --arg f "${3:-new.txt}" '[{filename: $f, status: "renamed", previous_filename: "old.txt"}]' >"$HOME/pr-files/$1"
+}
+
+# The lines of a train plan's section.
+plan_section() { # PLAN HEADING
+  awk -v h="## $2" '/^## / { on = ($0 == h); next } on && NF' "$1"
 }
 
 train_id() { find "$STATE/o/app/runs" -mindepth 1 -maxdepth 1 -exec basename {} \; | sort | tail -n 1; }
@@ -707,6 +755,77 @@ EOF
   grep -q '^- o/app#302: b.txt' "$plan"
   grep -q '^None by file.' "$plan"
   grep -q '^#### Plan for hopper-app-1' "$plan"
+}
+
+@test "assemble: the plan lists a renamed file under both names, so a finding about the old one has its car (#137)" {
+  mk_rename
+  rename_car 301 1
+  car 302 2 car-f "$HEAD_car_f" b.txt
+  SETTINGS="$(jq -c '.trains.review = true' <<<"$SETTINGS")"
+  settings '.'
+  assemble
+  assert_success
+  local plan
+  plan="$(jq -r .plan <<<"$output")"
+  assert_equal "$(plan_section "$plan" 'Files each car touches')" \
+    $'- o/app#301: new.txt (renamed from old.txt)\n- o/app#302: b.txt'
+  assert_equal "$(plan_section "$plan" Overlaps)" 'None by file.'
+  assert_equal "$(state | jq -c '[.cars[].files]')" \
+    '[[{"path":"new.txt","change":"RENAMED","previous":"old.txt"}],[{"path":"b.txt","change":"MODIFIED"}]]'
+}
+
+@test "assemble: a train that gets another number keeps the old names of renamed files (#137)" {
+  mk_rename
+  rename_car 301 1
+  SETTINGS="$(jq -c '.trains.review = true' <<<"$SETTINGS")"
+  settings '.'
+  on_release_push '[ -f "$HOME/taken" ] || { echo "$b" >"$HOME/taken"; "$real" -C "$HOME/origin.git" branch "$b" main; }'
+  assemble
+  assert_success
+  [ -f "$HOME/taken" ]
+  [ "$(state | jq -r .release.branch)" != "$(cat "$HOME/taken")" ]
+  assert_equal "$(plan_section "$(state | jq -r .plan)" 'Files each car touches')" '- o/app#301: new.txt (renamed from old.txt)'
+}
+
+@test "assemble: a car that renames a file overlaps with one that touches its old name (#137)" {
+  mk_rename
+  rename_car 301 1
+  car 302 2 car-f "$HEAD_car_f" old.txt # only GitHub's file list matters here
+  SETTINGS="$(jq -c '.trains.review = true' <<<"$SETTINGS")"
+  settings '.'
+  assemble
+  assert_success
+  assert_equal "$(plan_section "$(jq -r .plan <<<"$output")" Overlaps)" '- o/app#301 and o/app#302: old.txt'
+}
+
+@test "assemble: a car left out over a renamed file names the car it conflicts with, whichever renamed it (#137)" {
+  mk_rename
+  rename_car 301 1
+  car 302 2 car-e "$HEAD_car_e" old.txt
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, .left_out]' <<<"$output")" \
+    '[["o/app#301"],[{"pr":"o/app#302","reason":"conflicts with o/app#301 in new.txt; it waits for a later train"}]]'
+  run "$HOPPER" train abandon o/app "$(train_id)"
+  assert_success
+  CARS='[]'
+  car 302 2 car-e "$HEAD_car_e" old.txt
+  rename_car 303 3
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, .left_out]' <<<"$output")" \
+    '[["o/app#302"],[{"pr":"o/app#303","reason":"conflicts with o/app#302 in new.txt; it waits for a later train"}]]'
+}
+
+@test "assemble: a conflict in a file with a comma in its name is one path, not two (audit 1, #137)" {
+  mk_rename a,b.txt
+  car 301 1 car-e "$HEAD_car_e" old.txt
+  car 302 2 car-f "$HEAD_car_f" b.txt # not part of the conflict in a,b.txt
+  rename_car 303 3 a,b.txt
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, .left_out]' <<<"$output")" \
+    '[["o/app#301","o/app#302"],[{"pr":"o/app#303","reason":"conflicts with o/app#301 in a,b.txt; it waits for a later train"}]]'
 }
 
 # ---- depart ----------------------------------------------------------------------------

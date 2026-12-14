@@ -82,13 +82,33 @@ new events (below), then run `train next` again.
     `rex-pair review --diff --run <review_id> --base <base> -- '<plan>'`, then `wait` the
     audit. `base` comes from the same JSON.
   - **Audit SHIP**: the train is reviewed; `train next` will say `depart`.
-  - **HOLD that names cars** (PR numbers or `owner/repo#N` refs that are cars of the train):
-    for each named car, `hopper train bump OWNER/REPO <PR> --train <train> --reason "<the
-    finding, one line>"`. Then `hopper train abandon OWNER/REPO <train>`. The next
-    `assemble` builds a new train without them.
-  - **HOLD that names no car**: `hopper train abandon OWNER/REPO <train>`, then
-    `hopper train stop OWNER/REPO --reason "train <train> review HOLD: <one line>"`, push it
-    to the owner, and stop.
+  - **HOLD** (a plan round or the audit): first decide, for each finding, which car it goes back
+    to. The plan lists the cars in merge order (`## Cars`) and the files of each
+    (`## Files each car touches`).
+    - **One car on the train**: every finding is that car's, whatever it names. Never stop the
+      repo for it.
+    - **Several cars**: the first of these that fits.
+      1. The finding is about the default branch itself (the fault is there without any of the
+         cars): no car's.
+      2. It names one car, by its PR or its item as `## Cars` lists them (`#N` or
+         `owner/repo#N`): that car's.
+      3. It names two or more cars: only the one that should change, as the finding says. When
+         it doesn't say, the last of them in merge order.
+      4. It names no car: compare the files it names with each car's list. One car touched **any**
+         of them: that car's. Two or more did: the last of those in merge order. A car that
+         renamed a file touched both its names (`new (renamed from old)`).
+      5. No car touched any of those files, or it names none: no car's.
+
+    Then:
+    - Bump each car that got a finding, once, with all its findings: `hopper train bump
+      OWNER/REPO <PR> --train <train> --reason "<the findings, one line>"`. `<PR>` is the car's PR
+      number, never its item's. When you chose the car over another one, the reason also says
+      why (`o/app#12 touches lib/a.sh too; this car merges later, so it changes`). Don't bump
+      the other one for that finding: it may go on the next train.
+    - `hopper train abandon OWNER/REPO <train>`, always. The next `assemble` builds a new train
+      without the bumped cars.
+    - **Only if a finding is no car's**: then also `hopper train stop OWNER/REPO --reason "train
+      <train> review HOLD: <one line>"`, push it to the owner, and stop.
   - Never revise the plan or edit code to answer a HOLD.
   - A reviewer usage limit or a failed round: follow the rex-pair rule's fallback steps; if
     the review can't finish, `hopper train abandon` the train, tell the owner, and stop.
