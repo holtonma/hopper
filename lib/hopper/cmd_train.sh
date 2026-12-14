@@ -52,7 +52,7 @@ cmd_train() {
       need_basics
       cmd_train_check "$@"
       ;;
-    next | assemble | depart | abandon | bump | worktree)
+    next | assemble | depart | followups | abandon | bump | worktree)
       need_basics
       "cmd_train_$sub" "$@"
       ;;

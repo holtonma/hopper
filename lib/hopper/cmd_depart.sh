@@ -1966,7 +1966,7 @@ $tail
     review_id="$(train_review_id "$repo" "$id")"
     plan="${REX_PAIR_PLANS:-$HOME/.claude/plans}/train-$(slug_part "${repo%%/*}")-$(slug_part "${repo##*/}")-$id.md"
     mkdir -p "$(dirname "$plan")" || die "can't create $(dirname "$plan")"
-    train_plan "$repo" "$id" "$def" "$base" "$merged" "$manifest" | publish "$plan" || die "couldn't write the train's plan $plan."
+    train_plan "$repo" "$id" "$def" "$base" "$merged" "$manifest" "$s" | publish "$plan" || die "couldn't write the train's plan $plan."
   fi
 
   jq -n --arg id "$id" --arg repo "$repo" --arg def "$def" --arg base "$base" --arg head "$rhead" \
@@ -2036,6 +2036,7 @@ train_plan() { # owner/repo ID DEFAULT BASE CARS MANIFEST
       | ([$a.files[]?.path] - ([$a.files[]?.path] - [$b.files[]?.path])) as $both
       | select($both | length > 0) | "- \($a.pr) and \($b.pr): \($both | join(", "))"]
      | if length == 0 then "None by file." else .[] end)'
+  train_hold_rule "$7" # SETTINGS, after the manifest
   printf '\n## Each car'"'"'s plan\n'
   while IFS= read -r car; do
     rid="$(jq -r '.review // empty' <<<"$car")"
@@ -2171,7 +2172,7 @@ depart_gate() { # owner/repo ID
        elif ($now.ready | not) then "\($c.pr) is no longer ready: \($now.reasons | join("; "))"
        else empty end] | join("; ")' <<<"$st")"
   if [ -n "$stale" ]; then
-    abandon_train "$repo" "$id" "a car changed: $stale"
+    abandon_train "$repo" "$id" "a car changed: $stale" car-changed
     die "train $id abandoned: $stale. Assemble a new one."
   fi
 }
@@ -2259,7 +2260,10 @@ depart_review() { # owner/repo ID
     [ -d "$dir" ] || continue
     # The release head is only in the release folder.
     why="$(run_problem "$dir" "$repo" "$(jq -r .release.head <<<"$st")" "$(jq -r .default_branch <<<"$st")" "$(jq -r .worktree <<<"$st")")"
-    [ -n "$why" ] || return 0
+    if [ -z "$why" ]; then
+      keep_findings "$repo" "$id" "$dir"
+      return 0
+    fi
     [ -n "$first" ] || first="$why"
   done
   die "review train $id first (rex-pair review ID $rid): ${first:-no review found}."
@@ -2293,7 +2297,7 @@ depart_ci() { # owner/repo ID
       { awk -v p="$c" '$1 != p' "$f"; } | publish "$f"
     fi
   done < <(jq -c '.cars[]' <<<"$st")
-  abandon_train "$repo" "$id" "$why"
+  abandon_train "$repo" "$id" "$why" ci
   die "train $id abandoned: $why."
 }
 
@@ -2311,7 +2315,7 @@ depart_merge() { # owner/repo ID
     die "can't read $repo's default branch head; train $id stays open."
   # The default branch must not have moved since assembly: the release branch was tested on it.
   [ "$before" = "$(jq -r .base <<<"$st")" ] || {
-    abandon_train "$repo" "$id" "the default branch moved since assembly"
+    abandon_train "$repo" "$id" "the default branch moved since assembly" base-moved
     die "train $id abandoned: the default branch moved since it was assembled. Assemble a new one."
   }
   state_edit "$repo" "$id" '.before = $b' --arg b "$before"
@@ -2839,14 +2843,16 @@ depart_finish() { # owner/repo ID
   if [ "$only" = true ]; then say "$how"; else say "train $id shipped: $went"; fi
 }
 
-abandon_train() { # owner/repo ID WHY
+# CAUSE is for hopper map: car-changed, ci, base-moved, review or conductor.
+abandon_train() { # owner/repo ID WHY CAUSE
   local st notify
   st="$(state_read "$1" "$2")"
   use_train_env "$(jq -c .settings <<<"$st")"
   notify="$(jq -r '.settings.notify.push != false' <<<"$st")"
   gh_pr_close "$1" "$(jq -r .release.pr <<<"$st")" "Train $2 abandoned: $3" 2>/dev/null ||
     printf "hopper: couldn't close train %s's PR #%s; close it by hand.\n" "$2" "$(jq -r .release.pr <<<"$st")" >&2
-  state_edit "$1" "$2" '.status = "abandoned" | .abandoned = $w' --arg w "$3"
+  state_edit "$1" "$2" '.status = "abandoned" | .abandoned = $w | .abandoned_for = $c | .updated = $t' \
+    --arg w "$3" --arg c "$4" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   local wt
   wt="$(jq -r .worktree <<<"$st")"
   train_git "$wt" checkout -q --detach >/dev/null 2>&1 || true
@@ -2926,6 +2932,7 @@ write_report() { # owner/repo ID
         /^#+ / { if (on) exit; if (tolower($0) ~ /verif/) { on = 1; next } }
         on { print }' | sed '/./,$!d'
     done < <(jq -c '.cars[]' <<<"$st")
+    followups_section "$st"
   } | publish "$f" 2>/dev/null || printf "hopper: couldn't write the report %s.\n" "$f" >&2
 }
 
@@ -3114,8 +3121,9 @@ decision() { # ACTION REASON UNTIL TRAIN STATE
   [ -z "${GATE_SETTINGS:-}" ] || tz="$(jq -r .windows.timezone <<<"$GATE_SETTINGS")"
   [ -n "$5" ] && tz="$(jq -r '.settings.windows.timezone // "UTC"' <<<"$5")"
   [ -z "$3" ] || ul="$(date_at "$3" "$tz" '%a %H:%M %Z')"
-  jq -n --arg a "$1" --arg r "$2" --arg u "$3" --arg ul "$ul" --arg t "$4" --argjson st "${5:-null}" '
-    {action: $a, reason: $r}
+  jq -n --arg a "$1" --arg r "$2" --arg u "$3" --arg ul "$ul" --arg t "$4" --slurpfile state <(printf '%s\n' "${5:-null}") '
+    $state[0] as $st # with the findings it can be too long for an argument
+    | {action: $a, reason: $r}
     + (if $u == "" then {} else {until: ($u | tonumber), until_local: $ul} end)
     + (if $t == "" then {} else {train: $t} end)
     + (if $st == null then {} else {release_pr: $st.release.pr, worktree: $st.worktree, base: $st.base,
@@ -3206,7 +3214,8 @@ repo_status_json() { # owner/repo
     st="$(state_read "$r" "$id")" || continue
     [ "$(jq -r .status <<<"$st")" = open ] && continue
     last="$(jq -c '{id, status, merge, cars: [(.cars // [])[].number], when: (.shipped_at // .merged_at // .updated),
-      merge_only: (.settings.deploy.none == true)}' <<<"$st")"
+      merge_only: (.settings.deploy.none == true),
+      cause: (if .status == "abandoned" then .abandoned_for else null end)}' <<<"$st")"
   done
   if [ -n "$s" ] && jq -e .windows.timezone >/dev/null 2>&1 <<<"$s"; then
     today="$(trains_today "$r" "$s")"
@@ -3242,7 +3251,7 @@ cmd_train_report() {
 }
 
 cmd_train_abandon() {
-  local repo="${1:-}" id="${2:-}" st
+  local repo="${1:-}" id="${2:-}" st cause
   [ $# -eq 2 ] || usage_error "usage: hopper train abandon OWNER/REPO ID"
   valid_repo "$repo" || usage_error "train abandon takes owner/repo: $repo"
   [[ "$id" =~ ^[0-9]{8}-[0-9]+$ ]] || usage_error "a train ID looks like 20261210-1: $id"
@@ -3251,7 +3260,13 @@ cmd_train_abandon() {
   [ "$(jq -r .status <<<"$st")" = open ] || nothing "train $id of $repo is already $(jq -r .status <<<"$st")."
   [ -z "$(jq -r '.merge // empty' <<<"$st")" ] && [ "$(jq -r .phase <<<"$st")" != merge ] ||
     die "train $id has merged (or is merging); only hopper train depart $repo can finish it."
-  abandon_train "$repo" "$id" "abandoned by the conductor"
+  # The review sent it back when one of its own cars was bumped before CI. Those bumped while it was
+  # assembled never were its cars.
+  cause="$(jq -r '[.cars[].pr] as $cars
+    | if (.phase as $p | ["assembled", "gate", "review"] | index($p) != null)
+        and any(.bumped[]?; .pr as $b | $cars | index($b) != null)
+      then "review" else "conductor" end' <<<"$st")" || die "can't read the cars of train $id of $repo."
+  abandon_train "$repo" "$id" "abandoned by the conductor" "$cause"
   say "abandoned train $id of $repo"
 }
 
