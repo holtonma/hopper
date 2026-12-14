@@ -655,7 +655,11 @@ $(jq -r '(.exclusions.paths // [])[]' <<<"$settings")"
         renamed="$(jq -r '.[].previous' <<<"$renames")"
         car="$(jq -c --argjson r "$renames" '
           ($r | map({key: .path, value: .previous}) | from_entries) as $old
-          | .files |= map(if $old[.path] then .previous = $old[.path] else . end)' <<<"$car")"
+          | .files |= map(if ($old[.path] // "") != "" then .previous = $old[.path] else . end)' <<<"$car")"
+        # Without its old name, a file could hide an exclusion, and a finding about it has no car.
+        while IFS= read -r path; do
+          [ -z "$path" ] || adde "couldn't read the old name of $path"
+        done < <(jq -r '.files[] | select(.change == "RENAMED" and .previous == null) | .path' <<<"$car")
       else
         adde "couldn't read the renamed files"
       fi

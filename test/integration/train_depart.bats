@@ -771,6 +771,19 @@ EOF
     '[[{"path":"new.txt","change":"RENAMED","previous":"old.txt"}],[{"path":"b.txt","change":"MODIFIED"}]]'
 }
 
+@test "assemble: a train that gets another number keeps the old names of renamed files (#137)" {
+  mk_rename
+  rename_car 301 1
+  SETTINGS="$(jq -c '.trains.review = true' <<<"$SETTINGS")"
+  settings '.'
+  on_release_push '[ -f "$HOME/taken" ] || { echo "$b" >"$HOME/taken"; "$real" -C "$HOME/origin.git" branch "$b" main; }'
+  assemble
+  assert_success
+  [ -f "$HOME/taken" ]
+  [ "$(state | jq -r .release.branch)" != "$(cat "$HOME/taken")" ]
+  assert_equal "$(plan_section "$(state | jq -r .plan)" 'Files each car touches')" '- o/app#301: new.txt (renamed from old.txt)'
+}
+
 @test "assemble: a car that renames a file overlaps with one that touches its old name (#137)" {
   mk_rename
   rename_car 301 1
