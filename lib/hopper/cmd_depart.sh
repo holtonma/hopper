@@ -2786,8 +2786,9 @@ decision() { # ACTION REASON UNTIL TRAIN STATE
   [ -z "${GATE_SETTINGS:-}" ] || tz="$(jq -r .windows.timezone <<<"$GATE_SETTINGS")"
   [ -n "$5" ] && tz="$(jq -r '.settings.windows.timezone // "UTC"' <<<"$5")"
   [ -z "$3" ] || ul="$(date_at "$3" "$tz" '%a %H:%M %Z')"
-  jq -n --arg a "$1" --arg r "$2" --arg u "$3" --arg ul "$ul" --arg t "$4" --argjson st "${5:-null}" '
-    {action: $a, reason: $r}
+  jq -n --arg a "$1" --arg r "$2" --arg u "$3" --arg ul "$ul" --arg t "$4" --slurpfile state <(printf '%s\n' "${5:-null}") '
+    $state[0] as $st # with the findings it can be too long for an argument
+    | {action: $a, reason: $r}
     + (if $u == "" then {} else {until: ($u | tonumber), until_local: $ul} end)
     + (if $t == "" then {} else {train: $t} end)
     + (if $st == null then {} else {release_pr: $st.release.pr, worktree: $st.worktree, base: $st.base,

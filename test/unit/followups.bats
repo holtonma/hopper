@@ -111,6 +111,20 @@ EOF2
   assert_output 'quotes a review|the end of one
 opens a fence|never closed
 comes after it|the end of three'
+  run findings '.[].title' <<'EOF2'
+1. **Low — quotes with tildes**
+
+~~~text
+```sh
+x
+```
+1. **High — a quoted one**
+```sh
+y
+```
+~~~
+EOF2
+  assert_output 'quotes with tildes'
 }
 
 @test "findings: the car is the one it names, else the one whose file it names, whole; several stay several" {
@@ -131,6 +145,14 @@ o/app#302
 
 o/app#302
 o/app#301 o/app#302'
+  # At the start of a line too.
+  run findings '.[].cars[]' <<'EOF2'
+1. **Low — a file**
+
+It fails in
+b.txt:3 as well.
+EOF2
+  assert_output 'o/app#302'
   ST="$(jq -c '.cars |= .[:1]' <<<"$ST")"
   run findings '.[].cars[]' <<<'1. Low — the only car is always it'
   assert_output 'o/app#301'

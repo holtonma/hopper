@@ -50,15 +50,15 @@ review_findings() { # KIND-N STATE
     | (if $wt == "" then . else swap($wt + "/"; "") | swap($wt; ".") end) | swap($home; "~") | swap("file://"; "")
     | split("\n") as $lines
 
-    # The lines inside code fences. One that never closes is none: another opening line, or the
-    # end of the review, gives it up.
+    # The lines inside code fences. One that never closes is none: another opening line of
+    # its kind, or the end of the review, gives it up.
     | (reduce range(0; $lines | length) as $i ({open: null, inside: {}};
         ($lines[$i] | first_match("^\\s*(?:[-*>]\\s+)*(`{3,}|~{3,})(.*)$")) as $m
         | if $m == null then .
           else $m.captures[0].string as $f | ($m.captures[1].string | test("\\S")) as $info
             | if .open != null and ($info | not) and $f[:1] == .open.mark[:1] and ($f | length) >= (.open.mark | length)
               then reduce range(.open.at; $i + 1) as $j (.; .inside[$j | tostring] = true) | .open = null
-              elif (.open == null or ($info and ($f | length) >= (.open.mark | length)))
+              elif (.open == null or ($info and $f[:1] == .open.mark[:1] and ($f | length) >= (.open.mark | length)))
                 and ($f[:1] == "~" or ($m.captures[1].string | contains("`") | not))
               then .open = {at: $i, mark: $f}
               else . end
@@ -91,7 +91,7 @@ review_findings() { # KIND-N STATE
             | "\(.[0].string // .[1].string // $repo | ascii_downcase)#\(.[2].string)"]) as $refs
         | def names($path): $full | split($path) as $p
             | any(range(1; ($p | length)); . as $i
-                | ($p[$i - 1] | test("[A-Za-z0-9_./-]$") | not) and ($p[$i] | test("^(?:[A-Za-z0-9_/-]|\\.[A-Za-z0-9])") | not));
+                | ($p[$i - 1][-1:] | test("[A-Za-z0-9_./-]") | not) and ($p[$i] | test("^(?:[A-Za-z0-9_/-]|\\.[A-Za-z0-9])") | not));
           {key: "\($review).\($k + 1)", severity,
            title: (.title | if length > 200 then .[:199] + "…" else . end),
            text: ($full | if length > 10000 then .[:10000] + "\n[cut here: the review says more]" else . end),

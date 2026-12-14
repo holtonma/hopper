@@ -723,6 +723,10 @@ The review found these and let the train ship.
 
 - o/app#50 (Medium, o/app#301): In both reviews
 - o/app#51 (Low, o/app#302): the docs lag"
+  # A state too long for one argument on Linux (128 KB) still gets its decision.
+  edit_state '.findings[0].text = ("x" * 200000) | .status = "open" | .phase = "deploy"'
+  assert_equal "$("$HOPPER" train next o/app --json | jq -r .action)" depart
+  edit_state '.status = "shipped"'
   # Again: nothing to do, and no write.
   : >"$MOCK_GH_LOG"
   followups
