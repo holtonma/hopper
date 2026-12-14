@@ -159,11 +159,13 @@ High  o/app#5  Old scheme  [Security, feature]  (Todo)'
 @test "next --label: labels that GitHub left out are an error, not nothing to do (train audit, #95)" {
   local page labels
   page="$(project_page '[{"id": "I1", "ref": "o/app#1", "labels": ["bug"]}]')"
-  for labels in null '{"totalCount": 1, "nodes": null}' '{"totalCount": 1, "nodes": [null]}'; do
+  for labels in null '{"totalCount": 1, "nodes": null}' '{"totalCount": 1, "nodes": [null]}' \
+    '{"totalCount": 1, "nodes": []}'; do
     answer HopperProject "$(jq --argjson l "$labels" '.data.repositoryOwner.projectV2.items.nodes[0].content.labels = $l' <<<"$page")"
     run "$HOPPER" next --all --label bug
     assert_failure 1
     assert_output --partial "can't read all of project 1 of o"
+    refute_output --partial 'more than 100 labels' # it has one (#189)
   done
   with_project '[{"id": "I1", "ref": "o/app#1"}]'
   run "$HOPPER" next --all --label bug
