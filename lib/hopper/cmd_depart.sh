@@ -26,7 +26,9 @@ state_edit() { state_edit_if true "$@"; } # owner/repo ID JQ [jq args...]
 
 # state_edit, unless TEST fails once it has the lock, which may take a while: then nothing is written.
 state_edit_if() { # TEST owner/repo ID JQ [jq args...]
-  local f ok="$1" prog="$4" new locked=0
+  local f ok="$1" prog="$4" new locked=0 LOCK_PID
+  # shellcheck disable=SC2034 # lock_take and lock_drop read it
+  LOCK_PID="$(shell_pid)" # this may be a subshell that goes on when hopper is killed
   f="$(state_file "$2" "$3")"
   shift 4
   lock_take "$f.lock" 150 || locked=$?
@@ -199,7 +201,7 @@ train_lock_note() { # [ID [PID]]
 train_lock_child() {
   local pid
   [ -n "$TRAIN_LOCK_DIR" ] || return 0
-  pid="$(exec /bin/sh -c 'echo "$PPID"')" # $$ is hopper's here, and bash 3.2 has no BASHPID
+  pid="$(shell_pid)" # $$ is hopper's here
   { : >"$TRAIN_LOCK_DIR/pid.$pid"; } 2>/dev/null || true
   if ! kill -0 "$$" 2>/dev/null; then
     rm -f "$TRAIN_LOCK_DIR/pid.$pid" 2>/dev/null

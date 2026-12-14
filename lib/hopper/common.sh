@@ -41,8 +41,13 @@ publish() {
 # other live process has one: of two contenders, at least the later writer sees the other.
 # Marks are named by pid so that clearing a dead holder can't hit a live one: only the dead
 # process's own mark is deleted, and rmdir refuses a folder with a mark in it.
-# Marks use $$: not reentrant, and one lock attempt per process at a time.
+# Marks use $$: not reentrant, and one lock attempt per process at a time. $$ is hopper's pid in a
+# subshell too, so a subshell that may outlive hopper sets LOCK_PID to its own (shell_pid) first.
 
+# The pid of this very shell, also in a subshell: bash 3.2 has no BASHPID.
+shell_pid() { exec /bin/sh -c 'echo "$PPID"'; } # only as $(shell_pid)
+
+LOCK_PID=""
 LOCK_HOW=""
 
 # 0: no other process has a mark in DIR. 1: a live one has. 2: only dead ones had; cleared.
@@ -52,7 +57,7 @@ lock_others() { # DIR
   for f in "$1"/pid.*; do
     [ -e "$f" ] || continue
     pid="${f##*/pid.}"
-    [ "$pid" != "$$" ] || continue
+    [ "$pid" != "${LOCK_PID:-$$}" ] || continue
     if kill -0 "$pid" 2>/dev/null; then return 1; fi
     rm -f "$f" 2>/dev/null || return 3
     rc=2
@@ -63,8 +68,8 @@ lock_others() { # DIR
 # Let go. Without our mark in DIR this does nothing: an empty folder may be another
 # process's, just made.
 lock_drop() { # DIR
-  [ -e "$1/pid.$$" ] || return 0
-  rm -f "$1/pid.$$"
+  [ -e "$1/pid.${LOCK_PID:-$$}" ] || return 0
+  rm -f "$1/pid.${LOCK_PID:-$$}"
   rmdir "$1" 2>/dev/null || true
 }
 
@@ -74,13 +79,13 @@ lock_drop() { # DIR
 lock_take() { # DIR TRIES
   local polls=0 empty=0 failed=0 how=fresh pause others
   LOCK_HOW=""
-  rm -f "$1/pid.$$" # from a dead process that had our pid
+  rm -f "$1/pid.${LOCK_PID:-$$}" # from a dead process that had our pid
   while :; do
     pause=0.2
     others=0
     if mkdir "$1" 2>/dev/null; then
       empty=0
-      if { : >"$1/pid.$$"; } 2>/dev/null; then
+      if { : >"$1/pid.${LOCK_PID:-$$}"; } 2>/dev/null; then
         failed=0
         lock_others "$1" || others=$?
         [ "$others" -ne 2 ] || how=dead

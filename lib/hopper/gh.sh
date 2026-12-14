@@ -43,7 +43,9 @@ gh_read_input() { # STDIN-TEXT ARGS...
     fi
     if [ "$rc" -eq 0 ] || ! gh_unreachable "$dir/err"; then break; fi
     rc="$GH_UNREACHABLE"
-    [ "$try" -eq "$GH_TRIES" ] || sleep $((pause * try))
+    [ "$try" -lt "$GH_TRIES" ] || break
+    [ -z "$GH_UNTIL" ] || [ "$(gh_left)" -gt $((pause * try)) ] || break # no time for another (gh_within)
+    sleep $((pause * try))
   done
   cat "$dir/err" >&2
   # What hopper says next starts on a line of its own.
@@ -589,9 +591,14 @@ gh_run() { # owner/repo RUN-ID
 # of the request from the HTTP status: accepted, refused (nothing was started), or unknown when the
 # answer doesn't say. GitHub's answer itself goes to stderr.
 gh_ask_rerun() { # owner/repo RUN-ID
-  local out code=""
-  out="$("$GH" api -i -X POST "repos/$1/actions/runs/$2/rerun-failed-jobs")" || true
+  local out code="" rc=0
+  out="$("$GH" api -i -X POST "repos/$1/actions/runs/$2/rerun-failed-jobs")" || rc=$?
   printf '%s\n' "$out" >&2
+  # Cut off (gh_until) or killed: what it printed until then may not be the whole answer.
+  if [ "$rc" -ge 124 ]; then
+    echo unknown
+    return 0
+  fi
   [[ "${out%%$'\n'*}" =~ ^HTTP/[0-9.]+[[:space:]]+([0-9]{3}) ]] && code="${BASH_REMATCH[1]}"
   case "$code" in
     2??) echo accepted ;;

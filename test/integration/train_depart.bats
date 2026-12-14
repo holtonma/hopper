@@ -5918,6 +5918,35 @@ EOF
   [ -z "$(find "$STATE" -name '*.lock')" ] || false
 }
 
+# $$ is the killed hopper's pid in a subshell that it leaves running, so the lock must not go by that.
+@test "ci re-run: a state edit that outlives its hopper keeps the state's lock until it is done (#110)" {
+  mkdir -p "$HOME/repo/runs/T"
+  echo '{}' >"$HOME/repo/runs/T/state.json"
+  cat >"$HOME/lib" <<EOF
+. "$REPO_ROOT/lib/hopper/common.sh"; . "$REPO_ROOT/lib/hopper/cmd_depart.sh"
+repo_dir() { echo "\$HOME/repo"; }
+EOF
+  cat >"$HOME/orphan" <<'EOF'
+. "$HOME/lib"
+jq() {
+  command jq "$@"
+  touch "$HOME/was-read"
+  # Until the other edit is done, or for 3 seconds: with the lock it has to wait.
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do [ -f "$HOME/other-done" ] || sleep 0.2; done
+}
+(state_edit o/app T '.orphan = true'; touch "$HOME/orphan-done") >/dev/null 2>&1 3>&- &
+while [ ! -f "$HOME/was-read" ]; do sleep 0.1; done
+kill -9 $$
+EOF
+  run bash "$HOME/orphan"
+  assert_failure
+  run bash -c '. "$HOME/lib"; state_edit o/app T ".other = true"; touch "$HOME/other-done"'
+  assert_success
+  for i in $(seq 300); do [ -f "$HOME/orphan-done" ] || sleep 0.1; done
+  assert_equal "$(jq -c . "$HOME/repo/runs/T/state.json")" '{"orphan":true,"other":true}'
+  [ ! -e "$HOME/repo/runs/T/state.json.lock" ] || false
+}
+
 # Another command has the state's lock when the request is to be noted, and keeps it for SECONDS of
 # the 120 that a look at CI may take.
 slow_lock() { # SECONDS
@@ -6067,6 +6096,39 @@ EOF
     "$GH" -c "echo as before"' _ "$REPO_ROOT"
   assert_success
   assert_output $'a  b\n7\n124\nas before'
+}
+
+@test "gh_ask_rerun: a request that is cut off after the first line of a refusal is unknown (#110)" {
+  printf '#!/bin/bash\necho "HTTP/2.0 403 Forbidden"\n[ ! -f "$HOME/hangs" ] || exec sleep 300\nexit 1\n' >"$HOME/fake-gh"
+  chmod +x "$HOME/fake-gh"
+  touch "$HOME/hangs"
+  run bash -c '
+    now() { date +%s; }
+    . "$1/lib/hopper/common.sh"; . "$1/lib/hopper/gh.sh"
+    GH="$HOME/fake-gh"
+    gh_within 3 gh_ask_rerun o/app 10 2>/dev/null
+    rm "$HOME/hangs"
+    gh_within 100 gh_ask_rerun o/app 10 2>/dev/null' _ "$REPO_ROOT"
+  assert_success
+  assert_output $'unknown\nrefused'
+}
+
+@test "gh_within: a read isn't tried again when the pause before it takes the time that is left (#110)" {
+  printf '#!/bin/bash\necho >>"$HOME/tries"\necho "connection refused" >&2\nexit 1\n' >"$HOME/fake-gh"
+  chmod +x "$HOME/fake-gh"
+  run bash -c '
+    echo 0 >"$HOME/clock"
+    now() { cat "$HOME/clock"; }
+    sleep() { echo $(($(now) + $1)) >"$HOME/clock"; }
+    . "$1/lib/hopper/common.sh"; . "$1/lib/hopper/gh.sh"
+    GH="$HOME/fake-gh" HOPPER_RETRY_SECONDS=2
+    for s in 2 5 100; do
+      : >"$HOME/tries"; echo 0 >"$HOME/clock"
+      gh_within "$s" gh_read api x 2>/dev/null
+      echo "$? $(wc -l <"$HOME/tries" | tr -d " ") $(now)"
+    done' _ "$REPO_ROOT"
+  assert_success
+  assert_output $'75 1 0\n75 2 2\n75 3 6'
 }
 
 @test "gh_until: what gh leaves running can't hold its output open (#110)" {
