@@ -709,6 +709,147 @@ server --hopper $COPY/bin/hopper --events $XDG_STATE_HOME/hopper/events.jsonl --
   assert_equal "$(cat "$LOG")" ''
 }
 
+# The private link of --lan (#40).
+token_file() { printf '%s' "$XDG_STATE_HOME/hopper/map/token"; }
+mode_of() { perl -e 'printf "%o", (stat $ARGV[0])[2] & 07777' "$1"; }
+# The name the map gives this machine: these tests fake it.
+named() { # OS
+  # shellcheck disable=SC2016 # for the fake to expand
+  printf '#!/bin/bash\nif [ "$1" = -n ]; then echo den.example.com; else echo %s; fi\n' "$1" >"$FAKES/uname"
+  printf '#!/bin/bash\necho Den-Mac\n' >"$FAKES/scutil"
+  chmod +x "$FAKES/uname" "$FAKES/scutil"
+}
+
+@test "hopper map --new-token makes another token for this user only, prints none, and needs no Go (#40)" {
+  live
+  local first
+  without_go "$COPY/bin/hopper" map --new-token
+  assert_success
+  first="$(cat "$(token_file)")"
+  [[ "$first" =~ ^[A-Za-z0-9_-]{43}$ ]] || false
+  assert_equal "$(mode_of "$(token_file)")" 600
+  [[ "$output" == *'hopper map --link'* && "$output$stderr" != *"$first"* ]] || false
+  chmod 644 "$(token_file)"
+  run --separate-stderr "$COPY/bin/hopper" map --new-token
+  assert_success
+  assert_equal "$(mode_of "$(token_file)")" 600
+  [ "$(cat "$(token_file)")" != "$first" ] || false
+  [[ "$output$stderr" != *"$(cat "$(token_file)")"* ]] || false
+  assert_equal "$(cd "$XDG_STATE_HOME/hopper/map" && printf '%s ' *)" 'token '
+  assert_equal "$(cat "$LOG")" ''
+}
+
+@test "hopper map --new-token says so when a folder is in the token's place (#40)" {
+  live
+  mkdir -p "$(token_file)"
+  run --separate-stderr "$COPY/bin/hopper" map --new-token
+  assert_failure 1
+  assert_equal "$stderr" "hopper: $(token_file) is a folder; remove it and run this again."
+  assert_equal "$(ls -A "$(token_file)")" ''
+}
+
+# hopper map --new-token when the name that its pid gives is taken by a file others can read, or by
+# a link to TARGET. exec keeps the pid.
+over_planted() { # [TARGET]
+  # shellcheck disable=SC2016 # for the inner shell to expand
+  run --separate-stderr /bin/bash -c '
+    f="$1.tmp.$$"
+    printf "%s" "$f" >"$2"
+    if [ -n "$4" ]; then ln -s "$4" "$f"; else echo old >"$f" && chmod 644 "$f"; fi
+    exec "$3" map --new-token' planted "$(token_file)" "$HOME/planted" "$COPY/bin/hopper" "${1:-}"
+}
+
+@test "hopper map --new-token isn't led by a temporary file that already exists (#40)" {
+  live
+  mkdir -p "$XDG_STATE_HOME/hopper/map"
+  over_planted
+  assert_success
+  assert_equal "$(mode_of "$(token_file)")" 600
+  [[ "$(cat "$(token_file)")" =~ ^[A-Za-z0-9_-]{43}$ ]] || false
+  assert_equal "$(cat "$(cat "$HOME/planted")")" old
+
+  echo mine >"$HOME/mine"
+  over_planted "$HOME/mine"
+  assert_success
+  assert_equal "$(cat "$HOME/mine")" mine
+  [ ! -L "$(token_file)" ] || false
+  assert_equal "$(mode_of "$(token_file)")" 600
+}
+
+@test "hopper map --new-token sets the mode itself, and replaces a named pipe (#40)" {
+  live
+  mkdir -p "$XDG_STATE_HOME/hopper/map"
+  mkfifo "$(token_file)"
+  # A mktemp whose file others can read.
+  # shellcheck disable=SC2016 # for the fake to expand
+  printf '#!/bin/bash\nf="$(%s "$@")" && chmod 644 "$f" && echo "$f"\n' "$(command -v mktemp)" >"$FAKES/mktemp"
+  chmod +x "$FAKES/mktemp"
+  run --separate-stderr "$COPY/bin/hopper" map --new-token
+  assert_success
+  [ -f "$(token_file)" ] || false
+  assert_equal "$(mode_of "$(token_file)")" 600
+}
+
+@test "hopper map --new-token that can't put the token in place keeps the old one, and leaves nothing (#40)" {
+  live
+  local first
+  "$COPY/bin/hopper" map --new-token
+  first="$(cat "$(token_file)")"
+  printf '#!/bin/bash\nexit 1\n' >"$FAKES/mv"
+  chmod +x "$FAKES/mv"
+  run --separate-stderr "$COPY/bin/hopper" map --new-token
+  assert_failure 1
+  assert_equal "$stderr" "hopper: can't write the token in $XDG_STATE_HOME/hopper/map; check that the folder is yours."
+  assert_equal "$(cat "$(token_file)")" "$first"
+  assert_equal "$(cd "$XDG_STATE_HOME/hopper/map" && printf '%s ' *)" 'token '
+}
+
+@test "hopper map --lan makes the token once, and starts the server without showing the link or a browser (#40)" {
+  live
+  named Linux
+  touch "$LOG.listen"
+  : >"$LOG.opened" # so the server ends at once
+  start --lan
+  assert_success
+  local first
+  first="$(cat "$(token_file)")"
+  assert_equal "$(mode_of "$(token_file)")" 600
+  assert_equal "$(tail -n 1 "$LOG")" "server --hopper $COPY/bin/hopper --events $XDG_STATE_HOME/hopper/events.jsonl --port $PORT --lan --token-file $(token_file) --name den.local"
+  named Darwin
+  start --lan --no-open
+  assert_success
+  [[ "$(tail -n 1 "$LOG")" == *' --name Den-Mac.local' ]] || false
+  assert_equal "$(cat "$(token_file)")" "$first"
+  sleep 0.5
+  run grep -E '^(open|xdg-open) ' "$LOG"
+  assert_failure
+}
+
+@test "hopper map --lan shows the link only on a terminal (#40)" {
+  live
+  # script gives the command a terminal; macOS and Linux take it differently.
+  if [ "$(uname -s)" = Darwin ]; then
+    run script -q /dev/null "$COPY/bin/hopper" map --lan --port "$PORT" </dev/null
+  else
+    run script -qec "'$COPY/bin/hopper' map --lan --port $PORT" /dev/null </dev/null
+  fi
+  assert_success
+  [[ "$(tail -n 1 "$LOG")" == 'server '*' --show-link' ]] || false
+}
+
+@test "hopper map --link asks the server for the links, and needs a token first (#40)" {
+  live
+  named Linux
+  run --separate-stderr "$COPY/bin/hopper" map --link
+  assert_failure 1
+  assert_equal "$stderr" 'hopper: there is no private link yet; start the map with hopper map --lan first.'
+  assert_equal "$(cat "$LOG")" ''
+  "$COPY/bin/hopper" map --new-token
+  start --link
+  assert_success
+  assert_equal "$(tail -n 1 "$LOG")" "server --link --token-file $(token_file) --name den.local --port $PORT"
+}
+
 @test "doctor says whether the map can run, and never fails for it (#39)" {
   live
   run "$COPY/bin/hopper" doctor
@@ -728,13 +869,16 @@ server --hopper $COPY/bin/hopper --events $XDG_STATE_HOME/hopper/events.jsonl --
   local args
   for args in '--repo o/app' '--board-max-age 60' '--json --repo' '--json --repo nope' '--json --all' '--json o/app' \
     '--json --board-max-age' '--json --board-max-age x' '--json --board-max-age -1' '--json --board-max-age 08' \
-    '--json --port 80' '--json --no-open' '--port' '--port 0' '--port 65536' '--port x' '--lan'; do
+    '--json --port 80' '--json --no-open' '--port' '--port 0' '--port 65536' '--port x' \
+    '--lan --link' '--link --new-token' '--new-token --lan' '--json --lan' '--json --link' '--json --new-token' \
+    '--lan --repo o/app' '--link --no-open' '--new-token --port 80' '--new-token --no-open' '--lan x'; do
     # shellcheck disable=SC2086 # several words on purpose
     run "$COPY/bin/hopper" map $args
     assert_failure 2
   done
   [ ! -s "$MOCK_GH_LOG" ] || false
   [ ! -s "$LOG" ] || false
+  [ ! -e "$XDG_STATE_HOME/hopper/map" ] || false
   run "$HOPPER" map --help
   assert_success
   assert_output --partial 'hopper map [--port N] [--no-open]'
