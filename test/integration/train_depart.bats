@@ -325,6 +325,9 @@ edit_state() { # JQ
   jq "$1" "$f" >"$f.x" && mv "$f.x" "$f"
 }
 
+# Why the last train was called off, as train status has it.
+cause() { "$HOPPER" train status o/app --json | jq -r '.[0].last_train.cause'; }
+
 assemble() { run --separate-stderr "$HOPPER" train assemble o/app; }
 depart() { run --separate-stderr "$HOPPER" train depart o/app; }
 
@@ -773,6 +776,7 @@ EOF
   assert_failure 1
   [[ "$stderr" == *"abandoned: o/app#302 "* ]] || false
   assert_equal "$(state | jq -r .status)" abandoned
+  assert_equal "$(cause)" car-changed
   grep -qx 'arg=close' "$MOCK_GH_LOG"
   run ! grep -qx 'arg=merge' "$MOCK_GH_LOG"
 }
@@ -831,6 +835,7 @@ EOF
   assert_failure 1
   [[ "$stderr" == *"abandoned: CI test failure"* ]] || false
   assert_equal "$(state | jq -r .status)" abandoned
+  assert_equal "$(cause)" ci
   assert_equal "$(cat "$STATE/o/app/failures" | sort | paste -sd, -)" 'o/app#301 1,o/app#302 1'
   run ! grep -q '^arg=Train bump' "$MOCK_GH_LOG"
   rm -f "$HOME/prs/900"
@@ -1080,6 +1085,39 @@ waits() { # SECONDS
   run "$HOPPER" train abandon o/app "$(train_id)"
   assert_failure 1
   assert_output --partial "only hopper train depart o/app can finish it"
+}
+
+@test "depart: the default branch moved, and the train is called off for that (#157)" {
+  cars_ab
+  assemble
+  main_gets z.txt z
+  depart
+  assert_failure 1
+  [[ "$stderr" == *"the default branch moved since it was assembled"* ]] || false
+  assert_equal "$(cause)" base-moved
+}
+
+@test "abandon: says whether the review sent the train back, and when it ended (#157)" {
+  cars_ab
+  called_off() { # JQ-EDIT of the assembled train's state
+    rm -f "$HOME/prs/900"
+    assemble
+    assert_success
+    edit_state "$1"
+    run "$HOPPER" train abandon o/app "$(train_id)"
+    assert_success
+    cause
+  }
+  local bumped='.bumped += [{pr: "o/app#302", item: null, reason: "HOLD"}]' phase
+  assert_equal "$(called_off .)" conductor
+  for phase in assembled gate review; do
+    assert_equal "$(called_off "$bumped | .phase = \"$phase\"")" review
+  done
+  assert_equal "$(called_off "$bumped | .phase = \"ci\"")" conductor
+  # Bumped while the train was put together, so it never was one of its cars.
+  assert_equal "$(called_off '.bumped = [{pr: "o/app#303", item: null, reason: "conflict"}]')" conductor
+  called_off '.updated = "2020-01-01T00:00:00Z"' >/dev/null
+  assert_equal "$("$HOPPER" train status o/app --json | jq '.[0].last_train.when | now - fromdateiso8601 < 600')" true
 }
 
 @test "status: from local state only, without gh" {

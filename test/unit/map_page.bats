@@ -49,7 +49,7 @@ JS
 const assert = require('node:assert');
 const map = layout(8);
 const inside = (zone, x) => x > zone.x && x < zone.x + zone.w;
-const [github, mac] = map.zones;
+const [github, here] = map.zones;
 for (const line of map.lines) {
   let before = 0;
   for (const s of line.stations) {
@@ -59,8 +59,8 @@ for (const line of map.lines) {
     assert(s.distance > before);
     before = s.distance;
   }
-  const where = line.stations.map((s) => (inside(mac, s.x) ? 'mac' : inside(github, s.x) ? 'github' : 'production'));
-  assert.deepEqual(where, ['mac', 'mac', 'mac', 'github', 'github', 'production', 'production', 'production']);
+  const where = line.stations.map((s) => (inside(here, s.x) ? 'here' : inside(github, s.x) ? 'github' : 'production'));
+  assert.deepEqual(where, ['here', 'here', 'here', 'github', 'github', 'production', 'production', 'production']);
   const end = line.points.at(-1);
   assert.deepEqual([pointAt(line, 1e6).x, pointAt(line, 1e6).y], end);
   assert.deepEqual([pointAt(line, -5).x, pointAt(line, -5).y], line.points[0]);
@@ -101,21 +101,58 @@ assert.equal(words('orchard/web#67', 'orchard/api#3'), 'Waiting for #67, orchard
 JS
 }
 
-@test "map page: only a shipped train is called shipped" {
+@test "map page: how the last train ended, in plain words (#157)" {
   page <<'JS'
 const assert = require('node:assert');
 const now = Date.parse('2026-12-12T15:00:00Z');
-const words = (status, when = '2026-12-12T09:05:00Z') => lastTrainWords({ status, when }, now);
-assert.deepEqual(words('shipped'), { text: 'last shipped 09:05', tone: 'go' });
-assert.deepEqual(words('reverted'), { text: 'reverted 09:05', tone: 'stop' });
-assert.deepEqual(words('abandoned'), { text: 'abandoned 09:05', tone: 'wait' });
-assert.deepEqual(words('revert-failed'), { text: 'revert failed 09:05', tone: 'stop' });
-assert.equal(words('shipped', '2026-12-11T22:10:00Z').text, 'last shipped Dec 11 22:10');
-assert.equal(words('shipped', null).text, 'last shipped');
-assert.equal(words('parked').text, 'parked 09:05');
+const words = (status, more) => lastTrainWords({ status, when: '2026-12-12T09:05:00Z', ...more }, now);
+const off = (cause) => words('abandoned', { cause });
+assert.deepEqual(words('shipped'), { said: 'shipped', text: 'Last train: shipped, 09:05.', tone: 'go' });
+assert.deepEqual(words('reverted'), { said: 'reverted', text: 'Last train: reverted, 09:05.', tone: 'stop' });
+assert.deepEqual(words('revert-failed'), { said: 'revert failed', text: 'Last train: revert failed, 09:05. It needs you.', tone: 'stop' });
+// Called off before its merge: nothing is broken, so it is grey.
+assert.deepEqual(off('review'), { said: 'sent back in review', text: 'Last train: sent back in review, 09:05. Nothing merged.', tone: 'muted' });
+assert.equal(off('ci').text, 'Last train: CI failed, 09:05. Nothing merged.');
+assert.equal(off('car-changed').text, 'Last train: called off, a car changed, 09:05. Nothing merged.');
+assert.equal(off('base-moved').text, 'Last train: called off, the default branch moved, 09:05. Nothing merged.');
+for (const cause of ['conductor', null, undefined, 'toString']) assert.equal(off(cause).text, 'Last train: called off, 09:05. Nothing merged.');
+for (const cause of ['review', 'ci', 'car-changed', 'base-moved', null]) assert.equal(off(cause).tone, 'muted');
+assert.equal(words('shipped', { when: '2026-12-11T22:10:00Z' }).text, 'Last train: shipped, Dec 11 22:10.');
+assert.equal(words('shipped', { when: null }).text, 'Last train: shipped.');
+assert.deepEqual(words('paint'), { said: 'paint', text: 'Last train: paint, 09:05.', tone: 'muted' });
 // Nothing was deployed (#86).
-assert.equal(lastTrainWords({ status: 'shipped', when: null, merge_only: true }, now).text, 'last merged');
-assert.equal(lastTrainWords({ status: 'reverted', when: null, merge_only: true }, now).text, 'reverted');
+assert.equal(words('shipped', { when: null, merge_only: true }).text, 'Last train: merged.');
+assert.equal(words('reverted', { when: null, merge_only: true }).text, 'Last train: reverted.');
+JS
+}
+
+@test "map page: what is live and where, with the path of a Pages site (#157)" {
+  page <<'JS'
+const assert = require('node:assert');
+const site = (address, host = 'x') => siteOf({ host, version_url: address });
+assert.equal(site('https://o.github.io/hopper/version'), 'o.github.io/hopper');
+assert.equal(site('https://o.github.io/hopper/version.json?x=/a/b#/c'), 'o.github.io/hopper');
+assert.equal(site('https://o.github.io/hopper/version/'), 'o.github.io/hopper');
+assert.equal(site('https://app.example.com/version'), 'app.example.com');
+assert.equal(site('https://app.example.com'), 'app.example.com');
+assert.equal(site('https:///version', null), 'live site'); // URL() would read the host "version"
+assert.equal(site('nonsense'), 'live site');
+const to = { host: 'o.github.io', version_url: 'https://o.github.io/hopper/version', commit: '3ea3f82aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' };
+assert.equal(liveWords(to), 'Live: 3ea3f82 at o.github.io/hopper');
+assert.equal(liveWords({ ...to, commit: null }), 'Live: unknown commit at o.github.io/hopper');
+assert.equal(liveWords(to, 13), 'Live: 3ea3f82 at o.github.io/…');
+JS
+}
+
+@test "map page: the zone on the map's own machine has its name (#157)" {
+  page <<'JS'
+const assert = require('node:assert');
+const named = (machine) => layout(1, machine).zones.map((z) => [z.kind, z.name]);
+assert.deepEqual(named('box'), [['github', 'GitHub'], ['here', 'box']]);
+assert.deepEqual(named('box.local')[1], ['here', 'box']);
+for (const none of [undefined, null, '', '.local', ' ']) assert.deepEqual(named(none)[1], ['here', 'This machine']);
+assert.deepEqual(named('GitHub')[1], ['here', 'GitHub']);
+assert.equal(named('a'.repeat(30))[1][1], `${'a'.repeat(23)}…`);
 JS
 }
 
@@ -1491,5 +1528,45 @@ Object.assign(reasons, { isConnected: true, open: true });
 reasons.say('toggle');
 draw();
 assert.deepEqual(folds().map((el) => el.attrs.open), ['', undefined]);
+JS
+}
+
+@test "map page: under each label, whose site and whose train it is, also beside a repo named like the host (#157)" {
+  several <<'JS'
+const commit = '3ea3f82aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+const site = (address, more) => ({ host: new URL(address).host, version_url: address, commit, ...more });
+const when = new Date(time - 60000).toISOString();
+const ended = (status, more) => ({ id: '20261212-1', status, when, merge_only: false, cars: [], cause: null, ...more });
+const list = [
+  repoOf('o.github.io', { ...work(9), destination: site('https://o.github.io/version'), last_train: ended('shipped') }),
+  repoOf('app', { ...work(8), destination: site('https://o.github.io/app/version'), last_train: ended('abandoned', { cause: 'review' }) }),
+  repoOf('tool', { ...work(7), merge_only: true, last_train: ended('shipped', { merge_only: true }) }),
+  repoOf('new', { ...work(6), last_train: ended('abandoned') }),
+  repoOf('long', { ...work(5), destination: site(`https://o.github.io/${'a'.repeat(60)}/version`, { commit: null }) }),
+];
+await reply('/snapshot.json', { ...all(...list), machine: 'box.local' });
+const at = clock(when, time);
+const line = (name) => onMap('repo')[lined.findIndex((r) => r.repo === 'o/' + name)];
+const under = (name) => line(name).all((el) => el.tag === 'text' && /^(Live|Last train|GitHub only)/.test(el.textContent))
+  .map((el) => [el.textContent, Number(el.attrs.y) - lineOf('o/' + name).y, el.attrs.class.split(' ').filter((c) => c && c !== 'end').join(' ')]);
+assert.deepEqual(under('o.github.io'), [['Live: 3ea3f82 at o.github.io', 59, 'small'], [`Last train: shipped, ${at}.`, 71, 'small go']]);
+assert.deepEqual(under('app'), [['Live: 3ea3f82 at o.github.io/app', 59, 'small'], [`Last train: sent back in review, ${at}. Nothing merged.`, 71, 'small muted']]);
+assert.deepEqual(under('tool'), [['GitHub only', 59, 'small'], [`Last train: merged, ${at}.`, 71, 'small go']]);
+assert.deepEqual(under('new'), [[`Last train: called off, ${at}. Nothing merged.`, 59, 'small muted']]);
+assert.deepEqual(under('long'), [[`Live: unknown commit at o.github.io/${'a'.repeat(27)}…`, 59, 'small']]);
+assert.equal(onMap('host').length, 0);
+assert.equal(onMap('here').length, 1);
+assert(root.all((el) => el.tag === 'text' && el.textContent === 'box').length > 0);
+assert.doesNotMatch(root.textContent, /Mac/);
+
+select('o/app');
+assert.match(ids.card.textContent, /Live: 3ea3f82 at o\.github\.io\/appLast train: sent back in review, .*Nothing merged\./);
+select('o/long');
+assert(ids.card.textContent.includes(`o.github.io/${'a'.repeat(60)}`));
+const row = ids.departures.children.find((el) => el.textContent.includes('sent back in review'));
+assert(row.textContent.includes('app'));
+assert(row.all((el) => el.tag === 'td' && el.attrs.class === 'muted').length === 1);
+takeEvents([written(0, abandoned)], { first: false, reset: false });
+assert.equal(ids.events.all((el) => el.attrs.class === 'muted' && /abandoned/.test(el.textContent)).length, 1);
 JS
 }

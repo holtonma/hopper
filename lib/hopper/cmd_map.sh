@@ -257,7 +257,7 @@ map_repo_json() { # owner/repo
             cars: [$train.cars[] | {pr: .number, title: title, item: item, url}], release_pr} end),
         assembling: (if $st.enabled and $st.open_train == null
                      then [$busy[] | select(.doing == "assemble") | {id: .train, since, testing}][0] else null end),
-        last_train: ($st.last_train | if . == null then null else {id, status, when, merge_only, cars} end),
+        last_train: ($st.last_train | if . == null then null else {id, status, when, merge_only, cars, cause} end),
         merge_only: ($settings.deploy.none? == true),
         destination: ($settings.deploy.verify.version_url? // null
           | if . == null then null

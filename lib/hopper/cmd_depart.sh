@@ -2166,7 +2166,7 @@ depart_gate() { # owner/repo ID
        elif ($now.ready | not) then "\($c.pr) is no longer ready: \($now.reasons | join("; "))"
        else empty end] | join("; ")' <<<"$st")"
   if [ -n "$stale" ]; then
-    abandon_train "$repo" "$id" "a car changed: $stale"
+    abandon_train "$repo" "$id" "a car changed: $stale" car-changed
     die "train $id abandoned: $stale. Assemble a new one."
   fi
 }
@@ -2288,7 +2288,7 @@ depart_ci() { # owner/repo ID
       { awk -v p="$c" '$1 != p' "$f"; } | publish "$f"
     fi
   done < <(jq -c '.cars[]' <<<"$st")
-  abandon_train "$repo" "$id" "$why"
+  abandon_train "$repo" "$id" "$why" ci
   die "train $id abandoned: $why."
 }
 
@@ -2306,7 +2306,7 @@ depart_merge() { # owner/repo ID
     die "can't read $repo's default branch head; train $id stays open."
   # The default branch must not have moved since assembly: the release branch was tested on it.
   [ "$before" = "$(jq -r .base <<<"$st")" ] || {
-    abandon_train "$repo" "$id" "the default branch moved since assembly"
+    abandon_train "$repo" "$id" "the default branch moved since assembly" base-moved
     die "train $id abandoned: the default branch moved since it was assembled. Assemble a new one."
   }
   state_edit "$repo" "$id" '.before = $b' --arg b "$before"
@@ -2834,14 +2834,16 @@ depart_finish() { # owner/repo ID
   if [ "$only" = true ]; then say "$how"; else say "train $id shipped: $went"; fi
 }
 
-abandon_train() { # owner/repo ID WHY
+# CAUSE is for hopper map: car-changed, ci, base-moved, review or conductor.
+abandon_train() { # owner/repo ID WHY CAUSE
   local st notify
   st="$(state_read "$1" "$2")"
   use_train_env "$(jq -c .settings <<<"$st")"
   notify="$(jq -r '.settings.notify.push != false' <<<"$st")"
   gh_pr_close "$1" "$(jq -r .release.pr <<<"$st")" "Train $2 abandoned: $3" 2>/dev/null ||
     printf "hopper: couldn't close train %s's PR #%s; close it by hand.\n" "$2" "$(jq -r .release.pr <<<"$st")" >&2
-  state_edit "$1" "$2" '.status = "abandoned" | .abandoned = $w' --arg w "$3"
+  state_edit "$1" "$2" '.status = "abandoned" | .abandoned = $w | .abandoned_for = $c | .updated = $t' \
+    --arg w "$3" --arg c "$4" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   local wt
   wt="$(jq -r .worktree <<<"$st")"
   train_git "$wt" checkout -q --detach >/dev/null 2>&1 || true
@@ -3201,7 +3203,8 @@ repo_status_json() { # owner/repo
     st="$(state_read "$r" "$id")" || continue
     [ "$(jq -r .status <<<"$st")" = open ] && continue
     last="$(jq -c '{id, status, merge, cars: [(.cars // [])[].number], when: (.shipped_at // .merged_at // .updated),
-      merge_only: (.settings.deploy.none == true)}' <<<"$st")"
+      merge_only: (.settings.deploy.none == true),
+      cause: (if .status == "abandoned" then .abandoned_for else null end)}' <<<"$st")"
   done
   if [ -n "$s" ] && jq -e .windows.timezone >/dev/null 2>&1 <<<"$s"; then
     today="$(trains_today "$r" "$s")"
@@ -3237,7 +3240,7 @@ cmd_train_report() {
 }
 
 cmd_train_abandon() {
-  local repo="${1:-}" id="${2:-}" st
+  local repo="${1:-}" id="${2:-}" st cause
   [ $# -eq 2 ] || usage_error "usage: hopper train abandon OWNER/REPO ID"
   valid_repo "$repo" || usage_error "train abandon takes owner/repo: $repo"
   [[ "$id" =~ ^[0-9]{8}-[0-9]+$ ]] || usage_error "a train ID looks like 20261210-1: $id"
@@ -3246,7 +3249,13 @@ cmd_train_abandon() {
   [ "$(jq -r .status <<<"$st")" = open ] || nothing "train $id of $repo is already $(jq -r .status <<<"$st")."
   [ -z "$(jq -r '.merge // empty' <<<"$st")" ] && [ "$(jq -r .phase <<<"$st")" != merge ] ||
     die "train $id has merged (or is merging); only hopper train depart $repo can finish it."
-  abandon_train "$repo" "$id" "abandoned by the conductor"
+  # The review sent it back when one of its own cars was bumped before CI. Those bumped while it was
+  # assembled never were its cars.
+  cause="$(jq -r '[.cars[].pr] as $cars
+    | if (.phase as $p | ["assembled", "gate", "review"] | index($p) != null)
+        and any(.bumped[]?; .pr as $b | $cars | index($b) != null)
+      then "review" else "conductor" end' <<<"$st")" || die "can't read the cars of train $id of $repo."
+  abandon_train "$repo" "$id" "abandoned by the conductor" "$cause"
   say "abandoned train $id of $repo"
 }
 
