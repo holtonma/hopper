@@ -714,9 +714,9 @@ ANSWERED='[{"id": "I2", "ref": "o/app#2", "title": "Two", "status": "Todo"}]'
 
 @test "desk: an answer whose queueing was refused is finished after a restart, and posted once (#154)" {
   local lock="$XDG_STATE_HOME/hopper/board.lock"
-  run "$HOPPER" desk note 'Answer to o/app#2, not applied yet: use v2'
-  assert_output 'note 1: Answer to o/app#2, not applied yet: use v2'
-  run "$HOPPER" status o/app#2 todo --comment 'Owner answer: use v2'
+  run "$HOPPER" desk note 'Answer to o/app#2, not applied yet: "use v2"'
+  assert_output 'note 1: Answer to o/app#2, not applied yet: "use v2"'
+  run "$HOPPER" status o/app#2 todo --comment 'Owner answer: use v2 (desk note 1)'
   assert_success
   with_project "$ANSWERED"
   # Another command, such as a train's bump, is changing the queue. Without a board lock (#179), the
@@ -731,7 +731,7 @@ ANSWERED='[{"id": "I2", "ref": "o/app#2", "title": "Two", "status": "Todo"}]'
   brief --json
   assert_success
   assert_equal "$(pick '[.repos[].needs_you[]]')" '[]'
-  assert_equal "$(pick '[.machines[0].notes[].text]')" '["Answer to o/app#2, not applied yet: use v2"]'
+  assert_equal "$(pick '[.machines[0].notes[].text]')" '["Answer to o/app#2, not applied yet: \"use v2\""]'
   # It does only what is left.
   rm -r "$lock"
   rm -f "$MOCK_GH_DIR/HopperSetNumber.exit"
@@ -741,25 +741,48 @@ ANSWERED='[{"id": "I2", "ref": "o/app#2", "title": "Two", "status": "Todo"}]'
   "$HOPPER" desk note --done 1
   brief --json
   assert_equal "$(pick '[.machines[0].notes[]]')" '[]'
-  assert_equal "$(grep -c '^arg=Owner answer: use v2$' "$MOCK_GH_LOG")" 1
+  assert_equal "$(grep -c '^arg=Owner answer: use v2 (desk note 1)$' "$MOCK_GH_LOG")" 1
 }
 
 @test "desk: an answer cut off between the status and the comment is still in its note (#154)" {
-  "$HOPPER" desk note 'Answer to o/app#2, not applied yet: use v2'
+  # As the skill writes it: a JSON string, so that line breaks, tabs and what a shell would read stay.
+  local answer=$'use v2:\n\n\tport: "$PORT" `x` \\n' text
+  "$HOPPER" desk note "Answer to o/app#2, not applied yet: $(jq -n --arg a "$answer" '$a')"
   answer_exit issue-comment 1
-  run --separate-stderr "$HOPPER" status o/app#2 todo --comment 'Owner answer: use v2'
+  run --separate-stderr "$HOPPER" status o/app#2 todo --comment "Owner answer: $answer (desk note 1)"
   assert_failure 1
   [[ "$stderr" == *"set o/app#2 to Todo, but couldn't post the comment."* ]] || fail "$stderr"
   with_project "$ANSWERED"
   comments '[["o/app#2"]]'
   brief --json
   assert_equal "$(pick '[.repos[].needs_you[]]')" '[]'
-  assert_equal "$(pick '[.machines[0].notes[].text]')" '["Answer to o/app#2, not applied yet: use v2"]'
+  # A fresh desk reads the answer as it was given, from the plain brief too.
+  brief
+  text="$(sed -n 's/^    1\. Answer to o\/app#2, not applied yet: \(.*\) ([^()]*)$/\1/p' <<<"$output")"
+  assert_equal "$(jq -r . <<<"$text")" "$answer"
   # Setting Todo again is no error, and posts the answer.
   rm "$MOCK_GH_DIR/issue-comment.exit"
-  run "$HOPPER" status o/app#2 todo --comment 'Owner answer: use v2'
+  run "$HOPPER" status o/app#2 todo --comment "Owner answer: $answer (desk note 1)"
   assert_success
   assert_output 'o/app#2: Todo (commented)'
+}
+
+@test "desk: two machines can have a note of the same number, and --done drops only this one's (#154)" {
+  use_ssh
+  write_config owner=o project=1 machine=me@mini
+  mkdir -p "$HOME/mini/.local/bin"
+  ln -s "$HOPPER" "$HOME/mini/.local/bin/hopper"
+  # shellcheck disable=SC2016 # for the script to expand
+  printf 'export HOME=%q XDG_STATE_HOME=%q\neval "$1"\n' "$HOME/mini" "$HOME/mini/state" >"$HOME/hosts/me@mini"
+  XDG_STATE_HOME="$HOME/mini/state" "$HOPPER" desk note 'Answer to o/app#2, not applied yet: "yes"'
+  "$HOPPER" desk note 'ship #3 first'
+  # The plain brief says whose notes they are: the desk finishes only this machine's.
+  brief
+  assert_success
+  [[ "$output" == *'(this machine)'*'1. ship #3 first'*$'\nme@mini\n'*'1. Answer to o/app#2'* ]] || fail "$output"
+  "$HOPPER" desk note --done 1
+  brief --json
+  assert_equal "$(pick '[.machines[] | [.notes[].text]]')" '[[],["Answer to o/app#2, not applied yet: \"yes\""]]'
 }
 
 @test "claim: the record names the pane that claimed for itself, and not for another lane (#154)" {

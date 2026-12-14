@@ -169,13 +169,21 @@ enable_app() {
   start="$(sed -n '/^## Start/,/^## The loop/p' "$skill" | tr -s ' \n' ' ')"
   loop="$(sed -n '/^## The loop/,/^## When the owner/p' "$skill" | tr -s ' \n' ' ')"
   # shellcheck disable=SC2016 # Markdown backticks, not expansions
-  [[ "$answer" == *'1. `hopper desk note "Answer to REF, not applied yet: '*'2. `hopper status REF todo --comment '*'3. `hopper queue add REF`'*'4. Only when step 3 exited 0: `hopper desk note --done N`'* ]] || false
+  [[ "$answer" == *'1. Write the answer down'*'hopper desk note "Answer to REF, not applied yet: $(jq -n '*'2. `hopper status REF todo --comment '*'3. `hopper queue add REF`'*'4. Only when step 3 exited 0: `hopper desk note --done N`'* ]] || false
   [[ "$answer" == *'try only step 3 again'* ]] || false
   grep -q '^| Todo or Waiting | no | steps 2 to 4' <<<"$cut"
   grep -q '^| Todo or Waiting | yes | only steps 3 and 4: never post the answer again |$' <<<"$cut"
   grep -q '^| In progress | no | .*Only when that exits 0' <<<"$cut"
   # shellcheck disable=SC2016
-  [[ "$start" == *'finish each `Answer to REF, not applied yet` first, as under "An answer that was cut off"'* ]] || false
+  [[ "$start" == *'Of the notes of `(this machine)`, finish each `Answer to REF, not applied yet` first'* ]] || false
+  # The same words twice are two answers: the note's number tells them apart.
+  # shellcheck disable=SC2016
+  [[ "$answer" == *'--comment "Owner answer: $ANSWER (desk note N)"'* ]] || false
+  # shellcheck disable=SC2016
+  [[ "$(tr -s ' \n' ' ' <<<"$cut")" == *'only when a comment starts with `Owner answer:` and ends with this note'"'"'s `(desk note N)`'* ]] || false
+  # A board that wasn't read settles nothing.
+  # shellcheck disable=SC2016
+  [[ "$start" == *'counts only when the board was read: when the brief has a line `The board: ...`'* ]] || false
   # shellcheck disable=SC2016
   [[ "$start" == *'an open `Answer to REF` note counts as settled when the event is older than the note'* ]] || false
   # shellcheck disable=SC2016

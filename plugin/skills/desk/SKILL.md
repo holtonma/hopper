@@ -40,8 +40,9 @@ restart it at any time: `/clear`, then `/desk`, is a full refresh.
 4. Sum the brief up in a few lines: what is in flight, what is stopped or looks stuck (a lane or
    conductor whose pane is gone or waiting), what waits on the owner with its links, and the open
    notes. A machine that can't be reached is one line. Then carry on with what the notes promise.
-   Of the notes, finish each `Answer to REF, not applied yet` first, as under "An answer that was cut off"
-   below, also when the brief doesn't show REF under Needs you.
+   Of the notes of `(this machine)`, finish each `Answer to REF, not applied yet` first, as under "An answer
+   that was cut off" below, also when the brief doesn't show REF under Needs you. Leave another machine's
+   notes alone: each machine numbers its own, so `--done N` here would drop a different note.
    Before all that, if a repo is stopped and its newest train is `revert-failed`, push it at once, even if
    an earlier desk may have. The brief marks two kinds: with `(pushes off)`, that repo wants no pushes,
    so only say it here; with `(merge-only)`, there is no production, and the default branch still holds the
@@ -60,7 +61,9 @@ restart it at any time: `/clear`, then `/desk`, is a full refresh.
    train that has shipped since). Handle every other event as in the loop: one at or after `BRIEF_TIME`,
    which the brief can't know, a `revert-failed` that isn't shown as settled, and any you doubt. A parked
    item with an open `Answer to REF` note counts as settled when the event is older than the note: the
-   owner has answered it, and step 4 and the loop finish the note. Then set
+   owner has answered it, and step 4 and the loop finish the note. Without such a note, "no longer under
+   Needs you" counts only when the board was read: when the brief has a line `The board: ...` and lists
+   no repo's items, handle each parked event as in the loop. Then set
    CURSOR to the `end` it printed (also on exit 3, nothing to catch up on) and save it.
 
 ## The loop
@@ -81,7 +84,7 @@ which means the hour passed with nothing new), handle each event, save the curso
 that is cut off in between then repeats a push instead of losing one.
 
 After each wait, also when it brought nothing, finish what an `Answer to REF, not applied yet` note still
-holds open, as under "An answer that was cut off".
+of this machine holds open, as under "An answer that was cut off".
 
 Every event the loop brings is news, also in its first wait after a start: the brief is older, so never
 take one for history because the brief doesn't show it. Only step 5 above sums up history.
@@ -113,10 +116,22 @@ Several events at once: one push per `revert-failed`, `reverted`, `push-refused`
 
 The owner may answer a parked item here, from the phone through Remote Control. Then:
 
-1. `hopper desk note "Answer to REF, not applied yet: <the answer, as given>"`, and keep the number N it
-   prints. A note holds 500 characters: put a longer answer in several notes, marked 1/2, 2/2, and write
-   them all before step 2.
-2. `hopper status REF todo --comment "Owner answer: <the answer, as given>"`.
+1. Write the answer down, as a JSON string, which keeps its line breaks and tabs in one line. The quoted
+   `END_OF_ANSWER` keeps the shell from reading anything in it:
+
+   ```sh
+   ANSWER=$(cat <<'END_OF_ANSWER'
+   <the answer, as given>
+   END_OF_ANSWER
+   )
+   hopper desk note "Answer to REF, not applied yet: $(jq -n --arg a "$ANSWER" '$a')"
+   ```
+
+   (Without the indentation shown here.) Keep the number N it prints. A note holds 500 characters: put a
+   longer answer in several notes, marked 1/2, 2/2, each with a JSON string of its part, and write them all
+   before step 2. N is then the first one's number.
+2. `hopper status REF todo --comment "Owner answer: $ANSWER (desk note N)"`, with `ANSWER` set as in step 1
+   if this is another shell. The note's number tells this answer from an earlier one with the same words.
 3. `hopper queue add REF`. `already queued` is fine too.
 4. Only when step 3 exited 0: `hopper desk note --done N`, for each of the answer's notes.
 
@@ -126,24 +141,34 @@ in one line. If the answer is unclear, ask before recording it.
 When a step fails, the note stays, and it is what a fresh desk goes on from. Step 3 exits 1 while another
 command is changing the queue, such as a train that sends a car back: try only step 3 again in a minute, and
 if it still fails, after each wait of the loop until it works. Tell the owner that the answer is recorded but
-the item isn't queued yet. When step 2 fails, it may have done half: go on as below. A hopper too old for
+the item isn't queued yet. When step 1 itself fails, tell the owner why, and do steps 2 and 3 without a note.
+When step 2 fails, it may have done half: go on as below. A hopper too old for
 `hopper desk note` has no notes: do only steps 2 and 3.
 
 ### An answer that was cut off
 
-For a step 2 that failed, and for each `Answer to REF, not applied yet` note that a desk finds. Look before you
-write: `hopper brief REF` shows the item's status and its comments. The answer is there when a comment
-`Owner answer:` has the note's text (line breaks may differ), and its time is at most 2 minutes before the
-note's, which the brief shows beside the note. (The two times come from two clocks. An older comment answers an
-earlier park.)
+For a step 2 that failed, and for each `Answer to REF, not applied yet` note of this machine that a desk
+finds. Look before you write: `hopper brief REF` shows the item's status and its comments. The answer is there
+only when a comment starts with `Owner answer:` and ends with this note's `(desk note N)`. The same words with
+another number, or none, answer an earlier park. (Numbers start again only when the notes file was moved away: a
+comment more than 2 minutes older than the note, by the time the brief shows beside it, isn't this answer.)
+
+To post it, get the answer back from the note as it was given, and use the note's own number again:
+
+```sh
+ANSWER=$(jq -r . <<'END_OF_NOTE'
+<the JSON string from the note>
+END_OF_NOTE
+)
+```
 
 | status | answer there | do |
 |---|---|---|
-| Needs you | no | steps 2 to 4 |
+| Needs you | no | steps 2 to 4; never a second note |
 | Needs you | yes | it was parked again after the answer: drop the note. The new question waits on the owner |
 | Todo or Waiting | no | steps 2 to 4; setting Todo again changes nothing |
 | Todo or Waiting | yes | only steps 3 and 4: never post the answer again |
-| In progress | no | `hopper status REF in-progress --comment "Owner answer: ..."`. Only when that exits 0, tell the owner that its lane may have started without the answer, and drop the note |
+| In progress | no | `hopper status REF in-progress --comment "Owner answer: $ANSWER (desk note N)"`. Only when that exits 0, tell the owner that its lane may have started without the answer, and drop the note |
 | In progress | yes | nothing to queue: drop the note |
 | anything else | either | nothing to queue: drop the note. If the answer isn't there, tell the owner |
 
