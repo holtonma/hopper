@@ -1,0 +1,60 @@
+package gh
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"regexp"
+	"strconv"
+	"time"
+
+	"github.com/holtonma/hopper/cli/internal/proc"
+)
+
+// tries is how often a read is sent before it fails. gh_read in lib/hopper/gh.sh has the same rules.
+const tries = 3
+
+var (
+	// refused is an answer about the request itself, which would be the same again.
+	refused = regexp.MustCompile(`HTTP 4\d\d|Could not resolve to a`)
+	// lost is what gh says when GitHub couldn't be reached, or couldn't answer now.
+	lost = regexp.MustCompile(`(?i)HTTP 5\d\d|timeout|timed out|deadline exceeded|connection (reset|refused)|` +
+		`connection lost|broken pipe|no such host|name resolution|network is unreachable|no route to host|` +
+		`error connecting to|\bEOF\b|something went wrong while executing your query`)
+	wholeNumber = regexp.MustCompile(`^(0|[1-9]\d*)$`)
+)
+
+// unreachable says whether a read that failed with these words of gh can work a moment later.
+func unreachable(said string) bool {
+	return !refused.MatchString(said) && lost.MatchString(said)
+}
+
+// pause is the wait before the second try: $HOPPER_RETRY_SECONDS, or else 2 seconds.
+func (c *Client) pause() time.Duration {
+	if text := c.env.Getenv("HOPPER_RETRY_SECONDS"); wholeNumber.MatchString(text) {
+		if n, err := strconv.ParseInt(text, 10, 32); err == nil {
+			return time.Duration(n) * time.Second
+		}
+	}
+	return 2 * time.Second
+}
+
+// call runs gh for a read, again after a short wait when GitHub couldn't be reached. A write must
+// use once: when its answer is lost, nobody knows whether GitHub made the change. Only the last
+// try's words go to stderr.
+func (c *Client) call(ctx context.Context, limit time.Duration, stderr io.Writer, args ...string) (string, error) {
+	for try := 1; ; try++ {
+		var said bytes.Buffer
+		out, err := c.once(ctx, limit, &said, args...)
+		again := err != nil && try < tries && !errors.Is(err, proc.ErrTimeout) && unreachable(said.String())
+		if again && c.env.Clock.Sleep(ctx, time.Duration(try)*c.pause()) == nil {
+			continue
+		}
+		if stderr != nil {
+			// There is nowhere left to say that this failed.
+			_, _ = stderr.Write(said.Bytes())
+		}
+		return out, err
+	}
+}
