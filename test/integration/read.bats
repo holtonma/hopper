@@ -144,6 +144,32 @@ High  o/app#5  Old scheme  [Security, feature]  (Todo)'
   assert_failure 2
 }
 
+@test "a board without its fields is an error, not an empty one (audit, #95)" {
+  local change
+  for change in '.fields = null' 'del(.fields)' '.fields.nodes = null'; do
+    answer HopperProject "$(project_page '[]' | jq ".data.repositoryOwner.projectV2 |= ($change)")"
+    run "$HOPPER" next --all
+    assert_failure 1
+    assert_output --partial "can't read all of project 1 of o"
+    run "$HOPPER" list --all --json
+    assert_failure 1
+  done
+}
+
+@test "next --label: labels that GitHub left out are an error, not nothing to do (train audit, #95)" {
+  local page labels
+  page="$(project_page '[{"id": "I1", "ref": "o/app#1", "labels": ["bug"]}]')"
+  for labels in null '{"totalCount": 1, "nodes": null}' '{"totalCount": 1, "nodes": [null]}'; do
+    answer HopperProject "$(jq --argjson l "$labels" '.data.repositoryOwner.projectV2.items.nodes[0].content.labels = $l' <<<"$page")"
+    run "$HOPPER" next --all --label bug
+    assert_failure 1
+    assert_output --partial "can't read all of project 1 of o"
+  done
+  with_project '[{"id": "I1", "ref": "o/app#1"}]'
+  run "$HOPPER" next --all --label bug
+  assert_failure 3
+}
+
 @test "brief: issue, Hopper fields and comments as plain text" {
   with_project "$ITEMS"
   answer issue-view '{"number": 2, "title": "Urgent", "url": "https://github.com/o/app/issues/2",

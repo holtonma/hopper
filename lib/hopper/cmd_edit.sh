@@ -630,7 +630,6 @@ release_waiting() { # ITEM-JSON
 cmd_queue() {
   local sub="${1:-}"
   case "$sub" in
-    '' | --json) cmd_queue_show "$@" ;;
     add | rm | clear) shift ;;
     --help | -h) cmd_help queue ;;
     *) usage_error "unknown queue command: $sub (show, add, rm, clear)" ;;

@@ -228,24 +228,19 @@ main() {
       return 0
       ;;
     review-id) cmd_review_id "$@" ;; # for the skill; not in --help
-    where) cmd_where "$@" ;;
     install-skill) cmd_install_skill "$@" ;;
     train) cmd_train "$@" ;; # before need_basics: the guard must never fail open
     wake) cmd_wake "$@" ;;   # local only, and run by a timer: never needs gh
     desk) cmd_desk "$@" ;;   # only the board's part of the brief needs gh
   esac
   case "$cmd" in
-    review-id | where | install-skill | train | wake | desk) return 0 ;;
+    review-id | install-skill | train | wake | desk) return 0 ;;
   esac
   need_basics
   case "$cmd" in
     init) cmd_init "$@" ;;
     doctor) cmd_doctor "$@" ;;
-    list) cmd_list "$@" ;;
-    next) cmd_next "$@" ;;
     queue) cmd_queue "$@" ;;
-    brief) cmd_brief "$@" ;;
-    name) cmd_name "$@" ;;
     checkout-state) cmd_checkout_state "$@" ;;
     worktree) cmd_worktree "$@" ;;
     add) cmd_add "$@" ;;

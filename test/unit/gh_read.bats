@@ -14,11 +14,11 @@ setup() {
 
 tries() { grep -c '^--- call' "$MOCK_GH_LOG" || true; }
 
-# Ask for an issue's title while gh fails with this error: sets status, and TRIES.
+# Ask for an issue's state while gh fails with this error: sets status, and TRIES.
 fail_with() { # STDERR
   : >"$MOCK_GH_LOG"
   answer_exit issue-view 1 "$1"
-  run --separate-stderr gh_issue_title o/app 1
+  run --separate-stderr gh_issue_state o/app 1
   TRIES="$(tries)"
 }
 
@@ -80,22 +80,22 @@ EOS
 }
 
 @test "an answer that can't be passed on whole is a failure" {
-  answer issue-view '{"title":"T"}'
+  answer issue-view '{"state":"OPEN"}'
   # stdout is open for reading only, so every write to it fails.
-  run gh_issue_title o/app 1
-  assert_output T
+  run gh_issue_state o/app 1
+  assert_output OPEN
   local rc=0
-  gh_issue_title o/app 1 1</dev/null 2>/dev/null || rc=$?
+  gh_issue_state o/app 1 1</dev/null 2>/dev/null || rc=$?
   assert_equal "$rc" 1
   rc=0
   answer_exit issue-view 1 'gh: HTTP 502'
-  gh_issue_title o/app 1 1</dev/null 2>/dev/null || rc=$?
+  gh_issue_state o/app 1 1</dev/null 2>/dev/null || rc=$?
   assert_equal "$rc" 75
   assert_equal "$(ls -A "$TMPDIR")" ''
 }
 
 @test "no temporary folder: an error that says so, without asking GitHub" {
-  TMPDIR="$BATS_TEST_TMPDIR/none" run gh_issue_title o/app 1
+  TMPDIR="$BATS_TEST_TMPDIR/none" run gh_issue_state o/app 1
   assert_failure 1
   assert_output --partial "can't make a temporary folder in $BATS_TEST_TMPDIR/none"
   assert_equal "$(tries)" 0
