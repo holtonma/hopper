@@ -272,7 +272,7 @@ with_train_settings() {
   assert_failure 1
   assert_equal "$(jq -c '[.ok, .problems[-1]]' <<<"$output")" \
     "[false,\"can't look for the local checkout: hopper's Go program can't run; hopper where o/app says why\"]"
-  [[ "$stderr" == *'hopper: hopper needs Go for this: install it'* ]] || false
+  assert_equal "$stderr" ''
   mkdir -p "$BUILD"
   # shellcheck disable=SC2016 # for the program to expand
   printf '#!/bin/bash\n[ "$1" != where ] || printf "%%s\\n" "$HOME/git/app"\n' >"$BUILD/hopper-cli"

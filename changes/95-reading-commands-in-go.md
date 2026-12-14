@@ -7,3 +7,5 @@
   errors instead of a shorter list or an empty answer. When the program can't run, or the
   checkout set in the config is gone, `train check`, `train enable` and `train worktree` say so instead of "no
   local checkout", and `train check` counts it as a problem, so no train departs.
+- `hopper worktree` and the train commands refuse a checkout with a line end in its path (#95). Cut short, it
+  could be the folder of another repo.

@@ -620,9 +620,14 @@ train_gate() { # owner/repo
 
   # Per-car checks that need files, git or other API calls.
   local co="" looked fetch_env=() full="[]" car n head reasons extra excl path renamed exclude mig forbid diff why
-  look_for_checkout "$repo"
-  looked=$?
-  co="$CHECKOUT"
+  # A program that can't be built is only a problem here, and nothing on stderr: without settings,
+  # nothing before this has needed it.
+  looked=3
+  if (cli_ready) 2>/dev/null; then
+    look_for_checkout "$repo"
+    looked=$?
+    co="$CHECKOUT"
+  fi
   # stderr has the reason, which can name folders of this machine; problems can end up on GitHub.
   case "$looked" in
     2) addp "couldn't look for the local checkout; hopper where $repo says why" ;;

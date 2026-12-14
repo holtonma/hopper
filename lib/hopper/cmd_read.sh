@@ -10,8 +10,31 @@ cli_answer() { # COMMAND ARGS...
   "$CLI" "$@" </dev/null
 }
 
-# The absolute path of the local checkout of REPO, or exit 3: hopper where.
-find_checkout() { cli_answer where "$1"; } # owner/repo
+# The absolute path of the local checkout of REPO, or exit 3: hopper where. One with a line end in it
+# is refused: $() drops those at the end, and what is left can be the folder of another repo.
+find_checkout() { # owner/repo
+  local out status=0
+  out="$(
+    cli_answer where "$1"
+    status=$?
+    printf x # keeps the line ends before it
+    exit "$status"
+  )" || status=$?
+  [ "$status" -eq 0 ] || return "$status"
+  out="${out%x}"
+  out="${out%$'\n'}"
+  case "$out" in
+    *$'\n'*)
+      printf "hopper: the checkout of %s has a line end in its path, which hopper can't use; rename the folder.\n" "$1" >&2
+      return 1
+      ;;
+    /*) printf '%s\n' "$out" ;;
+    *)
+      printf "hopper: hopper where %s didn't give the path of a checkout.\n" "$1" >&2
+      return 1
+      ;;
+  esac
+}
 
 # Set CHECKOUT to the local checkout of REPO, for the train commands, which say in their own words
 # that there is none. 1: there is none. 2: looking for it failed, or the one in the config is gone.
@@ -21,7 +44,7 @@ look_for_checkout() { # owner/repo
   local CLI="" out status=0
   CHECKOUT=""
   cli_ready || return 3
-  # A folder's name can have line ends, so what it says never mixes with the path.
+  # What it says never mixes with the path.
   out="$(
     { err="$(find_checkout "$1" 2>&1 >&3)"; } 3>&1
     status=$?
@@ -32,17 +55,10 @@ look_for_checkout() { # owner/repo
     exit "$status"
   )" || status=$?
   case "$status" in
-    0) ;;
+    0) CHECKOUT="$out" ;;
     3) return 1 ;;
     126 | 127) return 3 ;;
     *) return 2 ;;
-  esac
-  case "$out" in
-    /*) CHECKOUT="$out" ;;
-    *)
-      printf "hopper: hopper where %s didn't give the path of a checkout.\n" "$1" >&2
-      return 2
-      ;;
   esac
 }
 

@@ -36,21 +36,33 @@ couldn't look for the local checkout: fix what hopper where o/app says, before i
   [[ "$stderr" == *"doesn't exist: $HOME/gone"* ]] || false
 }
 
-# The last line of the folder's name is also a folder here, of another repo.
-@test "enable: a checkout with a line end in its name is never cut short (#95)" {
+# Cut short, each of these names is the folder of another repo.
+@test "a checkout with a line end in its path is refused, never cut short (#95)" {
   answer api-rest "$(cat "$EXAMPLE")"
-  local odd="$HOME/git/prefix"$'\n'other
-  git init -q "$odd"
-  git -C "$odd" remote add origin git@github.com:o/app.git
+  git init -q "$HOME/git/app"
+  git -C "$HOME/git/app" remote add origin git@github.com:o/web.git
   git init -q "$HOME/other"
   git -C "$HOME/other" remote add origin git@github.com:o/web.git
   cd "$HOME"
-  run --separate-stderr "$HOPPER" train enable o/app
-  assert_success
-  odd="$(cd -P "$odd" && pwd -P)"
-  assert_output "enabled o/app (default branch main)
-checkout: $odd
-release folder: $odd-train"
+  local odd why="hopper: the checkout of o/app has a line end in its path, which hopper can't use; rename the folder."
+  for odd in $'app\n' $'app\n\n' $'prefix\nother'; do
+    git init -q "$HOME/git/$odd"
+    git -C "$HOME/git/$odd" remote add origin git@github.com:o/app.git
+    run --separate-stderr "$HOPPER" train worktree o/app
+    assert_failure 1
+    assert_output ''
+    assert_equal "$stderr" "$why"
+    run --separate-stderr "$HOPPER" worktree o/app#1
+    assert_failure 1
+    assert_output ''
+    assert_equal "$stderr" "$why"
+    run --separate-stderr "$HOPPER" train enable o/app
+    assert_success
+    assert_line --index 1 --partial "couldn't look for the local checkout"
+    rm -rf "$HOME/git/$odd"
+  done
+  [ ! -e "$HOME/git/app-train" ]
+  [ ! -e "$HOME/other-train" ]
 }
 
 @test "enable: prints the checkout and the release folder, and warns about another one (#28)" {
