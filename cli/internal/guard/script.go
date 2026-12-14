@@ -21,6 +21,8 @@ type script struct {
 	compound bool
 	// texts are its here-documents and <<< texts, whichever command and descriptor they are for.
 	texts []word
+	// fed says that something in it reads another command, through a | or a <(...).
+	fed bool
 	// assigned are the variables that stay set for later commands.
 	assigned map[string]bool
 }
@@ -32,7 +34,8 @@ type command struct {
 	assigns []assign
 	words   []word
 	writes  []redirect
-	piped   bool // it reads another command
+	// stdin is the text that it reads, when that is its only input redirection.
+	stdin *word
 }
 
 type assign struct {
@@ -65,7 +68,7 @@ func parse(text, home, state string, assigned map[string]bool) []*script {
 		}
 		f.findAssigned(file)
 		f.collect(file)
-		f.stmts(file.Stmts, "", false)
+		f.stmts(file.Stmts, "")
 		if f.err == nil {
 			scripts = append(scripts, f.script)
 		}
@@ -151,7 +154,7 @@ func (f *flattener) inside(node syntax.Node, backquotes bool) string {
 	return text[2 : len(text)-1]
 }
 
-func (f *flattener) stmts(stmts []*syntax.Stmt, before string, piped bool) {
+func (f *flattener) stmts(stmts []*syntax.Stmt, before string) {
 	for i, stmt := range stmts {
 		if i > 0 {
 			before = ";"
@@ -159,28 +162,32 @@ func (f *flattener) stmts(stmts []*syntax.Stmt, before string, piped bool) {
 				before = "&"
 			}
 		}
-		f.stmt(stmt, before, piped)
+		f.stmt(stmt, before)
 	}
 }
 
-func (f *flattener) inner(lists ...[]*syntax.Stmt) func(piped bool) {
-	return func(piped bool) {
-		f.compound = true
-		for _, list := range lists {
-			f.stmts(list, "(", piped)
-		}
+func (f *flattener) inner(lists ...[]*syntax.Stmt) {
+	f.compound = true
+	for _, list := range lists {
+		f.stmts(list, "(")
 	}
 }
 
 var errNewSyntax = errors.New("a kind of command that the guard doesn't know")
 
-func (f *flattener) stmt(stmt *syntax.Stmt, before string, piped bool) {
+func (f *flattener) stmt(stmt *syntax.Stmt, before string) {
 	if stmt == nil {
 		return
 	}
-	out := command{before: before, negated: stmt.Negated, piped: piped}
+	out := command{before: before, negated: stmt.Negated}
+	inputs := 0
 	for _, r := range stmt.Redirs {
-		f.redirect(&out, r)
+		if f.redirect(&out, r) {
+			inputs++
+		}
+	}
+	if inputs > 1 {
+		out.stdin = nil
 	}
 	switch cmd := stmt.Cmd.(type) {
 	case nil:
@@ -205,38 +212,38 @@ func (f *flattener) stmt(stmt *syntax.Stmt, before string, piped bool) {
 	case *syntax.TestClause, *syntax.ArithmCmd, *syntax.LetClause:
 		// They run nothing but the substitutions in them, which collect found.
 	case *syntax.BinaryCmd:
-		f.stmt(cmd.X, before, piped)
+		f.stmt(cmd.X, before)
 		joint := map[syntax.BinCmdOperator]string{syntax.AndStmt: "&&", syntax.OrStmt: "||"}[cmd.Op]
 		if joint == "" {
-			joint, piped = "|", true
+			joint, f.fed = "|", true
 		}
-		f.stmt(cmd.Y, joint, piped)
+		f.stmt(cmd.Y, joint)
 	case *syntax.TimeClause:
-		f.stmt(cmd.Stmt, before, piped)
+		f.stmt(cmd.Stmt, before)
 	case *syntax.CoprocClause:
-		f.inner([]*syntax.Stmt{cmd.Stmt})(piped)
+		f.inner([]*syntax.Stmt{cmd.Stmt})
 	case *syntax.Subshell:
-		f.inner(cmd.Stmts)(piped)
+		f.inner(cmd.Stmts)
 	case *syntax.Block:
-		f.inner(cmd.Stmts)(piped)
+		f.inner(cmd.Stmts)
 	case *syntax.TryClause:
-		f.inner(cmd.Try.Stmts, cmd.Always.Stmts)(piped)
+		f.inner(cmd.Try.Stmts, cmd.Always.Stmts)
 	case *syntax.IfClause:
 		for part := cmd; part != nil; part = part.Else {
-			f.inner(part.Cond, part.Then)(piped)
+			f.inner(part.Cond, part.Then)
 		}
 	case *syntax.WhileClause:
-		f.inner(cmd.Cond, cmd.Do)(piped)
+		f.inner(cmd.Cond, cmd.Do)
 	case *syntax.ForClause:
-		f.inner(cmd.Do)(piped)
+		f.inner(cmd.Do)
 	case *syntax.RepeatClause:
-		f.inner(cmd.Do)(piped)
+		f.inner(cmd.Do)
 	case *syntax.CaseClause:
 		for _, item := range cmd.Items {
-			f.inner(item.Stmts)(piped)
+			f.inner(item.Stmts)
 		}
 	case *syntax.FuncDecl:
-		f.inner([]*syntax.Stmt{cmd.Body})(piped)
+		f.inner([]*syntax.Stmt{cmd.Body})
 	default:
 		f.err = errNewSyntax
 	}
@@ -251,23 +258,31 @@ func (f *flattener) assign(out *command, a *syntax.Assign) {
 	}
 }
 
-func (f *flattener) redirect(out *command, r *syntax.Redirect) {
+// redirect notes what a redirection reads or writes, and says whether it is about input.
+func (f *flattener) redirect(out *command, r *syntax.Redirect) bool {
+	toStdin := r.N == nil || r.N.Value == "0"
 	switch r.Op {
 	case syntax.RdrIn, syntax.DplIn:
-	case syntax.Hdoc, syntax.DashHdoc:
+		f.fed = f.fed || f.read.word(r.Word).output
+	case syntax.Hdoc, syntax.DashHdoc, syntax.WordHdoc:
 		var text word
-		if r.Hdoc != nil {
+		if r.Op == syntax.WordHdoc {
+			text = f.read.word(r.Word)
+		} else if r.Hdoc != nil {
 			f.read.parts(&text, r.Hdoc.Parts, true)
 			for _, p := range text.pieces {
 				text.text += p.text
 			}
 		}
 		f.texts = append(f.texts, text)
-	case syntax.WordHdoc:
-		f.texts = append(f.texts, f.read.word(r.Word))
+		if toStdin {
+			out.stdin = &text
+		}
 	default:
 		target := f.read.word(r.Word)
 		fd := r.Op == syntax.DplOut && target.known() && strings.Trim(target.text, "0123456789-") == ""
 		out.writes = append(out.writes, redirect{target: target, toFD: fd})
+		return r.N != nil && toStdin || r.Op == syntax.RdrInOut
 	}
+	return true
 }

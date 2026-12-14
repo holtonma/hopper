@@ -47,10 +47,12 @@ type scope struct {
 	captured bool   // inside $(...) or the like, so not on its own
 	depth    int
 	assigned map[string]bool
-	// What a shell here may read. A text reaches a shell through a block, a function, exec, another
-	// descriptor or another shell, so every one in the command counts for every shell in it.
+	// What a shell here may read: stdin when that is certain. Otherwise a text can reach it through a
+	// block, a function, exec, another descriptor or another shell, so all texts in the command count,
+	// and fed says that another command's output may reach it too.
+	stdin *word
 	texts []word
-	piped bool // another command's output
+	fed   bool
 }
 
 // check returns why a command line is refused, or "".
@@ -89,7 +91,7 @@ type step struct {
 
 func (c *checker) checkScript(s *script, text string, trainsCommand bool, sc scope) string {
 	sc.assigned = merged(sc.assigned, s.assigned)
-	sc.texts = slices.Concat(sc.texts, s.texts)
+	sc.texts, sc.fed = slices.Concat(sc.texts, s.texts), sc.fed || s.fed
 	steps := make([]step, len(s.commands))
 	for i, cmd := range s.commands {
 		steps[i] = step{command: cmd, calls: resolveCalls(cmd.words, cmd.assigns)}
@@ -114,11 +116,9 @@ func (c *checker) checkScript(s *script, text string, trainsCommand bool, sc sco
 	}) {
 		return sayRefs
 	}
-	anyPiped := sc.piped
 	for _, st := range steps {
 		there := sc
-		there.piped = sc.piped || st.piped
-		anyPiped = anyPiped || st.piped
+		there.stdin = st.stdin
 		for _, one := range st.calls {
 			if why := c.checkCall(one, text, there); why != "" {
 				return why
@@ -127,7 +127,7 @@ func (c *checker) checkScript(s *script, text string, trainsCommand bool, sc sco
 	}
 	for _, sub := range s.subs {
 		inner := sc
-		inner.captured, inner.piped = true, anyPiped
+		inner.captured = true
 		if why := c.check(sub, inner); why != "" {
 			return why
 		}
@@ -339,14 +339,19 @@ func (c *checker) checkInner(one call, sc scope) string {
 		return c.check(w.text, sc)
 	}
 	stdin := func() string {
+		if sc.stdin != nil { // what it runs may still read the others
+			others := sc
+			others.texts = slices.DeleteFunc(slices.Clone(sc.texts), func(w word) bool { return w.text == sc.stdin.text })
+			return text(*sc.stdin, others)
+		}
 		alone := sc // each text is checked here, so a shell in one needs no other
-		alone.texts, alone.piped = nil, false
+		alone.texts, alone.fed = nil, false
 		for _, w := range sc.texts {
 			if why := text(w, alone); why != "" {
 				return why
 			}
 		}
-		if sc.piped {
+		if sc.fed {
 			return unsure
 		}
 		return ""
@@ -369,6 +374,7 @@ func (c *checker) checkInner(one call, sc scope) string {
 	case !one.is("su") && !slices.Contains(shells, one.name):
 		return ""
 	}
+	reads := false // -s: it reads its input, and the other words are only arguments
 	for i := 0; i < len(one.args); i++ {
 		w := one.args[i]
 		switch {
@@ -381,7 +387,10 @@ func (c *checker) checkInner(one call, sc scope) string {
 			}
 			return ""
 		case w.isFlag(), strings.HasPrefix(w.text, "+"):
+			reads = reads || w.isFlag() && strings.Contains(w.text, "s")
 		case one.name == "su": // the user; -c may follow
+		case reads && !one.guess:
+			return stdin()
 		case w.output:
 			return unsure
 		case strings.HasPrefix(w.text, "/dev/"):
