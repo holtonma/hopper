@@ -66,11 +66,16 @@ const (
 	closedBlocker = `{"id":"B2","number":9,"state":"CLOSED","repository":{"nameWithOwner":"o/app"}}`
 )
 
-// manyLabels are the labels of an item that has count of them, when names of them came.
+// manyLabels are the labels of an item that has count of them, when names of them came. The first two
+// are a and B, so that a change of case shows, whichever way it goes (#200).
 func manyLabels(count, names int) string {
 	var nodes []string
 	for i := range names {
-		nodes = append(nodes, fmt.Sprintf(`{"name":"L%d"}`, i+1))
+		name := fmt.Sprintf("L%d", i+1)
+		if i < 2 {
+			name = []string{"a", "B"}[i]
+		}
+		nodes = append(nodes, fmt.Sprintf(`{"name":%q}`, name))
 	}
 	return fmt.Sprintf(`{"totalCount":%d,"nodes":[%s]}`, count, strings.Join(nodes, ","))
 }
