@@ -23,7 +23,7 @@ unset _p _t
 . "$LIB_DIR/go.sh"
 
 # A command that has moved to Go needs nothing below, except its help.
-if go_command "${1:-}"; then
+if go_command "${1:-}" "${2:-}"; then
   case " $* " in *' --help '* | *' -h '*) ;; *) cli_exec "$@" ;; esac
 fi
 

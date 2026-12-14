@@ -120,16 +120,16 @@ finish_by_rule() { # DIR RULES MESSAGE LOG
 
 finish_by_rule_in() { # TMP DIR RULES MESSAGE LOG
   local tmp="$1" dir="$2" mode file rule path oid left
-  git -C "$dir" -c core.quotePath=false ls-files -u >"$tmp/unmerged" 2>>"$5" || return 1
+  train_git "$dir" -c core.quotePath=false ls-files -u >"$tmp/unmerged" 2>>"$5" || return 1
   resolve_by_rule "$dir" "$3" "$tmp" <"$tmp/unmerged" >"$tmp/merged" || return 1
   while IFS=$'\t' read -r mode file rule path; do
     # Through the index, so nothing is ever written through a symlink.
-    oid="$(git -C "$dir" hash-object -w --no-filters "$file" 2>>"$5" </dev/null)" || return 1
+    oid="$(train_git "$dir" hash-object -w --no-filters "$file" 2>>"$5" </dev/null)" || return 1
     train_git "$dir" update-index --cacheinfo "$mode,$oid,$path" >>"$5" 2>&1 </dev/null || return 1
     train_git "$dir" checkout-index -f -- "$path" >>"$5" 2>&1 </dev/null || return 1
     MERGED_BY_RULE="$(jq -c --arg p "$path" --arg r "$rule" '. + [{path: $p, rule: $r}]' <<<"$MERGED_BY_RULE")" || return 1
   done <"$tmp/merged"
-  left="$(git -C "$dir" ls-files -u 2>>"$5")" && [ -z "$left" ] || return 1
+  left="$(train_git "$dir" ls-files -u 2>>"$5")" && [ -z "$left" ] || return 1
   # No pre-commit hook: a clean merge runs none, and one that edits files would change the result.
   train_git "$dir" commit -q --no-verify -m "$4" \
     -m "Merged by rule: $(jq -r 'map("\(.path) (\(.rule))") | join(", ")' <<<"$MERGED_BY_RULE")" >>"$5" 2>&1 </dev/null

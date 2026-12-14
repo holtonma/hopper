@@ -124,6 +124,7 @@ CASES
 {"set": {"MY_SECRET": "hunter2"}}|MY_SECRET looks like a secret
 {"set": {"HOME": "/x"}}|HOME is reserved
 {"set": {"HOPPER_X": "1"}}|HOPPER_X is reserved
+{"set": {"HOPPER_SLOT": "1"}}|HOPPER_SLOT is reserved
 {"set": {"GH_HOST": "x"}}|GH_HOST is reserved
 {"set": {"GIT_DIR": "/x"}}|GIT_DIR is reserved
 {"set": {"XDG_STATE_HOME": "/x"}}|XDG_STATE_HOME is reserved
