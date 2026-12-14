@@ -744,13 +744,147 @@ THREE='[{"id": "I1", "ref": "O/App#1", "priority": "P1", "queue": 1},
   [ -e "$lock/pid.$$" ]
 }
 
-@test "claim: a state folder that can't be written never fails it" {
+@test "claim and the queue commands: without a state folder there is no lock, so nothing is written; a missing log is only a note" {
   : >"$HOME/state-is-a-file"
   with_project "$THREE"
-  XDG_STATE_HOME="$HOME/state-is-a-file" run --separate-stderr "$HOPPER" claim 1 --lane lane-1
+  XDG_STATE_HOME="$HOME/state-is-a-file" run "$HOPPER" claim 1 --lane lane-1
+  assert_failure 1
+  assert_output --partial "can't create"
+  local cmd
+  for cmd in "queue add 3" "queue rm 1" "queue clear" "move 3 --top"; do
+    # shellcheck disable=SC2086 # separate words
+    XDG_STATE_HOME="$HOME/state-is-a-file" run "$HOPPER" $cmd
+    assert_failure 1
+    assert_output --partial "can't create"
+  done
+  no_writes
+  mkdir -p "$XDG_STATE_HOME/hopper/events.jsonl" # a folder where the log should be
+  run --separate-stderr "$HOPPER" claim 1 --lane lane-1
   assert_success
   assert_output 'O/App#1: In progress, assigned to you'
-  [[ "$stderr" == *"couldn't record which lane has"*"couldn't record the claimed event"* ]] || false
+  [[ "$stderr" == *"couldn't record the claimed event"* ]] || false
+}
+
+# ---- locks of claim and the queue commands (#179) ----------------------------------------
+
+# Nothing was changed on GitHub.
+no_writes() {
+  local op
+  for op in HopperSetOption HopperSetNumber HopperClear HopperMove; do
+    assert_equal "$op $(count_op "$op")" "$op 0"
+  done
+  refute grep -q '^arg=--add-assignee$' "$MOCK_GH_LOG"
+}
+
+claimed_by() { # LANE-JSON: the record of o/app#1
+  mkdir -p "$(dirname "$(record o/app/1)")"
+  printf '{"lane": %s, "ref": "o/app#1", "claimed_at": "2026-12-12T15:04:05Z"}\n' "$1" >"$(record o/app/1)"
+}
+
+@test "claim: an item another lane has In progress is refused; --force takes it over (#179)" {
+  local status
+  for status in "In Progress" "In progress"; do
+    with_project '[{"id": "I1", "ref": "o/app#1", "status": "'"$status"'"}]'
+    claimed_by '"lane-2"'
+    for lane in lane-1 ""; do
+      run "$HOPPER" claim 1 ${lane:+--lane "$lane"}
+      assert_failure 1
+      assert_output 'hopper: o/app#1 is In progress for lane-2; pick another item, or take it over with hopper claim o/app#1 --force.'
+    done
+  done
+  no_writes
+  assert_equal "$(map_events)" ""
+  assert_equal "$(jq -r .lane "$(record o/app/1)")" lane-2
+  [ ! -e "$XDG_STATE_HOME/hopper/lanes/o/app.lock" ]
+
+  run "$HOPPER" claim 1 --force --lane lane-1
+  assert_success
+  assert_equal "$(writes HopperSetOption)" 'item=I1 field=F_ST option=o_prog'
+  assert_equal "$(jq -r .lane "$(record o/app/1)")" lane-1
+  # Now it is lane-1's own.
+  run "$HOPPER" claim 1 --lane lane-1
+  assert_success
+  assert_equal "$(count_op HopperSetOption)" 2
+}
+
+@test "claim: with no lane known to have the item now, it is claimed (#179)" {
+  local rec
+  with_project '[{"id": "I1", "ref": "o/app#1", "status": "In Progress"}]'
+  run "$HOPPER" claim 1 --lane lane-1 # no record
+  assert_success
+  for rec in null 123 '["x"]' '"a b"' '"lane-2\n"' '"cut'; do
+    claimed_by "$rec"
+    run "$HOPPER" claim 1 --lane lane-1
+    assert_success
+    assert_equal "$(jq -r .lane "$(record o/app/1)")" lane-1
+  done
+  # A record can outlive its claim: the board decides.
+  for rec in '"status": "Todo"' '"status": "In Progress", "state": "CLOSED"'; do
+    with_project '[{"id": "I1", "ref": "o/app#1", '"$rec"'}]'
+    claimed_by '"lane-2"'
+    run "$HOPPER" claim 1 --lane lane-1
+    assert_success
+  done
+}
+
+@test "claim: it waits for the lane lock before it reads the board; a dead lane's is taken over (#179)" {
+  local lock="$XDG_STATE_HOME/hopper/lanes/o/app.lock"
+  with_project "$THREE"
+  mkdir -p "$lock"
+  : >"$lock/pid.$$"
+  HOPPER_LANE_LOCK_WAIT=1 run "$HOPPER" claim 1
+  assert_failure 1
+  assert_output --partial 'another lane is holding the lock for o/app'
+  assert_equal "$(count_op HopperProject)" 0
+  no_writes
+  [ -e "$lock/pid.$$" ]
+  dead_pid
+  mv "$lock/pid.$$" "$lock/pid.$DEAD_PID"
+  run "$HOPPER" claim 1
+  assert_success
+  [ ! -e "$lock" ]
+}
+
+@test "two queue changes at once give two different places (#179)" {
+  local front a b
+  for front in "" --front; do
+    rm -rf "$BATS_TEST_TMPDIR/live"
+    with_live_queue '[{"id": "I1", "ref": "o/app#1"}, {"id": "I2", "ref": "o/app#2"}]' 0.5
+    "$HOPPER" queue add ${front:+"$front"} 1 &
+    a=$!
+    "$HOPPER" queue add ${front:+"$front"} 2 &
+    b=$!
+    wait "$a"
+    wait "$b"
+    assert_equal "$(printf '%s\n' "$(live_queue I1)" "$(live_queue I2)" | sort | paste -sd, -)" 1,2
+  done
+  [ ! -e "$XDG_STATE_HOME/hopper/board.lock" ]
+}
+
+@test "the queue commands wait for the board lock; a dead process's is taken over (#179)" {
+  local cmd lock="$XDG_STATE_HOME/hopper/board.lock"
+  with_project "$THREE"
+  dead_pid
+  for cmd in "queue add 3" "queue add --front 3" "queue rm 1" "queue clear" "move 3 --top"; do
+    : >"$MOCK_GH_LOG"
+    mkdir -p "$lock"
+    : >"$lock/pid.$$"
+    # shellcheck disable=SC2086 # separate words
+    HOPPER_LANE_LOCK_WAIT=0 run "$HOPPER" $cmd
+    assert_failure 1
+    assert_output --partial 'another hopper command is changing the queue'
+    assert_equal "$(count_op HopperProject)" 0
+    no_writes
+    mv "$lock/pid.$$" "$lock/pid.$DEAD_PID"
+    # shellcheck disable=SC2086
+    run "$HOPPER" $cmd
+    assert_success
+    [ ! -e "$lock" ]
+  done
+  answer_exit HopperSetNumber 1
+  run "$HOPPER" queue add 3
+  assert_failure 1
+  [ ! -e "$lock" ]
 }
 
 @test "queued events: add, one per ref that changed" {

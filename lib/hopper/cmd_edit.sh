@@ -176,7 +176,7 @@ cmd_move() {
     other="$REF"
     [ "$(lower "$ref")" != "$(lower "$other")" ] || usage_error "can't move $ref relative to itself."
   fi
-  load_project
+  lock_and_load_board
   pid="$(project_id)" || exit
   item="$(need_item "$ref")" || exit
   iid="$(jget .item_id "$item")"
@@ -263,7 +263,7 @@ unqueue() { # ITEM-JSON
 }
 
 cmd_claim() {
-  local ref="" lane="" item
+  local ref="" lane="" force=false item has
   while [ $# -gt 0 ]; do
     case "$1" in
       --lane)
@@ -271,6 +271,10 @@ cmd_claim() {
         valid_lane "$2" || usage_error "--lane takes 1 to 64 letters, digits, dots, colons, - or _: $2"
         lane="$2"
         shift 2
+        ;;
+      --force)
+        force=true
+        shift
         ;;
       -*) usage_error "unknown option for claim: $1 (see hopper claim --help)" ;;
       *)
@@ -282,9 +286,21 @@ cmd_claim() {
   done
   [ -n "$ref" ] || usage_error "claim takes one issue ref (see hopper claim --help)"
   parse_ref "$ref"
+  lane="$(lane_name "$lane")"
+  # As in lane next: the Go program is built before the lock, and the board is read inside it.
+  events_ready
+  lane_lock "$REF_REPO"
+  reload_project
   load_project
   item="$(need_item "$REF")" || exit
-  claim_item "$item" "$(lane_name "$lane")"
+  has="$(lane_record_lane "$REF")"
+  # .status, not .board_status: a closed issue is Done, whatever column it was left in.
+  if [ "$force" = false ] && [ -n "$has" ] && [ "$has" != "$lane" ] &&
+    [ "$(jget '.status // "" | ascii_downcase' "$item")" = "in progress" ]; then
+    die "$REF is In progress for $has; pick another item, or take it over with hopper claim $REF --force."
+  fi
+  claim_item "$item" "$lane"
+  lane_unlock
   say "$REF: In progress, assigned to you${NOTES:+ ($NOTES)}"
 }
 
@@ -637,7 +653,7 @@ cmd_queue() {
     rm) queue_rm "$@" ;;
     clear)
       [ $# -eq 0 ] || usage_error "queue clear takes no arguments."
-      load_project
+      lock_and_load_board
       local ids id n=0
       ids="$(pj '.items | queue_order | .[].item_id' -r)"
       for id in $ids; do
@@ -662,7 +678,7 @@ queue_add() {
     parse_ref "$r"
     refs+=("$REF")
   done
-  load_project
+  lock_and_load_board
   # Check all before writing any.
   for r in "${refs[@]}"; do need_item "$r" >/dev/null || exit; done
   if [ "$front" = true ]; then
@@ -716,7 +732,7 @@ queue_rm() {
     parse_ref "$r"
     refs+=("$REF")
   done
-  load_project
+  lock_and_load_board
   for r in "${refs[@]}"; do
     item="$(need_item "$r")" || exit
     if [ "$(jget .queue "$item")" = "" ]; then
