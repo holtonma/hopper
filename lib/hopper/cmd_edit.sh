@@ -355,7 +355,11 @@ parked_event() { # STATUS-NAME COMMENT
 STATUS_TO_FD3=false
 # true: cmd_status leaves an item that somebody has (In progress or Needs you) as it is, and only posts
 # the comment; on fd 3 that counts as written. For revert_car (cmd_depart.sh), which may come late.
+# Then fd 3 says "reopened" too, before the Status is written, when the issue had to be reopened: a
+# workflow of the project can make it In progress for that. With STATUS_REOPENED=true, for the next try,
+# In progress is somebody's only with the record that every claim leaves.
 STATUS_KEEP_TAKEN=false
+STATUS_REOPENED=false
 
 cmd_status() {
   local ref="" slug="" comment="" no_close=false name item state
@@ -400,17 +404,22 @@ cmd_status() {
   if [ "$STATUS_KEEP_TAKEN" = true ]; then
     case "$(lower "$state")" in
       "in progress" | "needs you")
-        [ "$STATUS_TO_FD3" = false ] || printf true >&3
-        [ -z "$comment" ] || comment_on "$item" "$comment" ||
-          die "left $REF as it is ($state), but couldn't post the comment."
-        lane_unlock
-        say "$REF: left as it is ($state)"
-        return 0
+        if [ "$STATUS_REOPENED" = false ] || [ "$(lower "$state")" = "needs you" ] || lane_has_record "$REF"; then
+          [ "$STATUS_TO_FD3" = false ] || printf true >&3
+          [ -z "$comment" ] || comment_on "$item" "$comment" ||
+            die "left $REF as it is ($state), but couldn't post the comment."
+          lane_unlock
+          say "$REF: left as it is ($state)"
+          return 0
+        fi
         ;;
     esac
   fi
   state="$(jget .state "$item")"
-  if wants_open "$name" && ! is_pr "$item"; then reopen_if_closed "$state"; fi
+  if wants_open "$name" && ! is_pr "$item"; then
+    reopen_if_closed "$state"
+    [ "$STATUS_KEEP_TAKEN" = false ] || [ "$state" != CLOSED ] || printf 'reopened ' >&3
+  fi
   set_status "$(jget .item_id "$item")" "$name"
   [ "$STATUS_TO_FD3" = false ] || printf true >&3
   [ "$name" = "In progress" ] || lane_record_clear "$REF"

@@ -649,6 +649,9 @@ park_failed_lately() { # owner/repo
 # WHAT-HAPPENED is for a merge-only train: one or more sentences that start after "Train ID".
 # 1: the car didn't go back, for example as another command held the lane lock for too long. What fails
 # after the Status is written doesn't count: to do it again could take the item from a lane.
+# CAR_REOPENED is true when a try has reopened the issue and got no further: set it from what is known,
+# and read it after a failure. See STATUS_KEEP_TAKEN in cmd_edit.sh.
+CAR_REOPENED=false
 revert_car() { # owner/repo TRAIN CAR-JSON NOTIFY [WHAT-HAPPENED]
   local train="$2" car="$3" item kind text set rc=0 keep=false to="done" name=Done
   item="$(jq -r .item <<<"$car")"
@@ -669,27 +672,32 @@ Train $train $5 $(jq -r .pr <<<"$car") is merged, so it can't be reused"
   set="$(
     exec 3>&1
     # shellcheck disable=SC2034 # read by cmd_status (cmd_edit.sh)
-    STATUS_TO_FD3=true STATUS_KEEP_TAKEN="$keep"
+    STATUS_TO_FD3=true STATUS_KEEP_TAKEN="$keep" STATUS_REOPENED="$CAR_REOPENED"
     reload_project # so that cmd_status reads the board inside the lock
     cmd_status "$item" "$to" --comment "$text" >/dev/null
   )" || rc=$?
   stop_if_interrupted "$rc"
-  [ "$set" != true ] || return 0
+  case "$set" in
+    *true) return 0 ;;
+    reopened*) CAR_REOPENED=true ;;
+  esac
   printf "hopper: couldn't set %s to %s; hopper train depart %s tries again.\n" "$item" "$name" "$1" >&2
   return 1
 }
 
 # revert_car, and a note of it in the train's state: .returned has the numbers of the cars that went
-# back, .unreturned the ones still owed, as {number, told}, where told is WHAT-HAPPENED.
+# back, .unreturned the ones still owed, as {number, told, reopened}: told is WHAT-HAPPENED, and
+# reopened is CAR_REOPENED.
 return_car() { # owner/repo TRAIN CAR-JSON NOTIFY [WHAT-HAPPENED]
   local n
   n="$(jq .number <<<"$3")"
+  CAR_REOPENED="$(state_read "$1" "$2" | jq --argjson n "$n" 'any((.unreturned // [])[]; .number == $n and .reopened == true)')"
   if revert_car "$@"; then
     state_edit "$1" "$2" '.returned = ((.returned // []) + [$n] | unique)
       | .unreturned = [(.unreturned // [])[] | select(.number != $n)]' --argjson n "$n"
   else
-    state_edit "$1" "$2" '.unreturned = [(.unreturned // [])[] | select(.number != $n)] + [{number: $n, told: $t}]' \
-      --argjson n "$n" --arg t "${5:-}"
+    state_edit "$1" "$2" '.unreturned = [(.unreturned // [])[] | select(.number != $n)] + [{number: $n, told: $t, reopened: $r}]' \
+      --argjson n "$n" --arg t "${5:-}" --argjson r "$CAR_REOPENED"
   fi
 }
 
@@ -713,6 +721,7 @@ drop_shipped_left_cars() { # owner/repo TRAIN CARS-JSON
       | .unreturned |= map(select(.number | IN($n[]) | not))
       | if .unreturned == [] then del(.return_tries) | (if .cars_returned == false then .cars_returned = true else . end)
         else . end' --argjson shipped "$3"
+    refresh_report "$1" "$id"
   done < <(trains_with_left_cars "$1")
 }
 
@@ -749,7 +758,7 @@ return_left_cars() { # owner/repo
     done < <(jq '.unreturned[].number' <<<"$st")
     state_edit "$repo" "$id" 'if .unreturned == [] then del(.return_tries) | (if .cars_returned == false then .cars_returned = true else . end)
       else .return_tries = {n: ((.return_tries.n // 0) + 1), at: $now} end' --argjson now "$(now)"
-    write_report "$repo" "$id"
+    refresh_report "$repo" "$id"
   done < <(trains_with_left_cars "$repo")
 }
 
@@ -3148,7 +3157,35 @@ write_report() { # owner/repo ID
   st="$(state_read "$repo" "$id")"
   f="$(runs_dir "$repo")/$id/report.md"
   {
-    jq -r '
+    report_head <<<"$st"
+    printf '\n## Your verification steps\n'
+    while IFS= read -r car; do
+      body="$(gh_pull_state "$repo" "$(jq -r .number <<<"$car")" 2>/dev/null | jq -r '.body // ""' 2>/dev/null)" || body=""
+      printf '\n### %s\n\n' "$(jq -r .pr <<<"$car")"
+      printf '%s\n' "$body" | awk '
+        /^#+ / { if (on) exit; if (tolower($0) ~ /verif/) { on = 1; next } }
+        on { print }' | sed '/./,$!d'
+    done < <(jq -c '.cars[]' <<<"$st")
+    followups_section "$st"
+  } | publish "$f" 2>/dev/null || printf "hopper: couldn't write the report %s.\n" "$f" >&2
+}
+
+# The report again after the train's state changed, without asking GitHub: the verification steps and
+# what follows them stay as they are. Nothing when there is no report.
+refresh_report() { # owner/repo ID
+  local f
+  f="$(runs_dir "$1")/$2/report.md"
+  grep -qx '## Your verification steps' "$f" 2>/dev/null || return 0
+  {
+    state_read "$1" "$2" | report_head
+    printf '\n'
+    sed -n '/^## Your verification steps$/,$p' "$f"
+  } | publish "$f" 2>/dev/null || printf "hopper: couldn't write the report %s.\n" "$f" >&2
+}
+
+# The report up to the verification steps, from the train's state on stdin.
+report_head() {
+  jq -r '
       def took: if . < 60 then "\(.)s" elif . < 3600 then "\(. / 60 | floor)m \(. % 60)s"
         else "\(. / 3600 | floor)h \(. % 3600 / 60 | floor)m" end;
       # Stops are in the order the train came to them. Each lasts until the next one, the last
@@ -3209,17 +3246,7 @@ write_report() { # owner/repo ID
              else "; how that ended isn\u0027t known." end) end)),
       "", "## Cars", "",
       (.cars[] | "- \(.pr) (item \(.item)): \(.title)"),
-      (if (.bumped | length) > 0 then "", "## Bumped", "", (.bumped[] | "- \(.pr): \(.reason | split("\n")[0])") else empty end)' <<<"$st"
-    printf '\n## Your verification steps\n'
-    while IFS= read -r car; do
-      body="$(gh_pull_state "$repo" "$(jq -r .number <<<"$car")" 2>/dev/null | jq -r '.body // ""' 2>/dev/null)" || body=""
-      printf '\n### %s\n\n' "$(jq -r .pr <<<"$car")"
-      printf '%s\n' "$body" | awk '
-        /^#+ / { if (on) exit; if (tolower($0) ~ /verif/) { on = 1; next } }
-        on { print }' | sed '/./,$!d'
-    done < <(jq -c '.cars[]' <<<"$st")
-    followups_section "$st"
-  } | publish "$f" 2>/dev/null || printf "hopper: couldn't write the report %s.\n" "$f" >&2
+      (if (.bumped | length) > 0 then "", "## Bumped", "", (.bumped[] | "- \(.pr): \(.reason | split("\n")[0])") else empty end)'
 }
 
 # ---- next ---------------------------------------------------------------------------------

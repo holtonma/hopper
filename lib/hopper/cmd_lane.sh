@@ -230,6 +230,9 @@ lane_record_lane() { # REF
   if valid_lane "$lane"; then printf '%s' "$lane"; fi
 }
 
+# Has REF a record, with a name in it or not?
+lane_has_record() { [ -e "$(lane_records_dir "${1%#*}")/${1##*#}.json" ]; } # REF
+
 # No lane has REF any more. Call it with the lane lock held, since before the Status was written: else
 # the record can be that of a lane that has claimed REF in between.
 lane_record_clear() { # REF

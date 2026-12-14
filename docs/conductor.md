@@ -923,7 +923,8 @@ These are the contract with rex-pair lanes (holtonma/rex-pair#42):
   When that fails (another command held the repo's lane lock for too long, say), the train is reverted
   all the same and keeps the car under `unreturned` in its `state.json`; its report names it. The next
   `hopper train depart`, with no train open, sends back only those cars: it deploys, rolls back and
-  merges nothing for them. An issue that is In progress or Needs you by then only gets the comment.
+  merges nothing for them. An issue that a lane or you have by then (In progress or
+  Needs you) only gets the comment.
 - **Excluded** (assemble): a comment whose first line starts `Train exclusion:`; the item is Needs
   you. Nothing comes back to a lane unless the owner makes the item Todo, and then it is parked again
   once it is In review, as long as the PR is excluded.
