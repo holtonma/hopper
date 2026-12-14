@@ -271,10 +271,12 @@ main_gets() { # FILE TEXT
   git -C "$m" rev-parse HEAD
 }
 
-# Time passes only when hopper sleeps: sleep N moves `date +%s` on by N seconds at once.
+# Time passes only when hopper sleeps: sleep N moves `date +%s` on by N seconds at once. The real
+# clock is read once, here, so a busy machine's slow polls don't use up a wait.
 fake_clock() {
   export HOPPER_POLL_SECONDS=30
   echo 0 >"$HOME/slept"
+  /bin/date +%s >"$HOME/clock-start"
   cat >"$HOME/bin/sleep" <<'EOF'
 #!/bin/bash
 echo $(($(cat "$HOME/slept") + $1)) >"$HOME/slept"
@@ -282,9 +284,19 @@ EOF
   cat >"$HOME/bin/date" <<'EOF'
 #!/bin/bash
 [ "$*" = +%s ] || exec /bin/date "$@"
-echo $(($(/bin/date +%s) + $(cat "$HOME/slept")))
+echo $(($(cat "$HOME/clock-start") + $(cat "$HOME/slept")))
 EOF
   chmod +x "$HOME/bin/sleep" "$HOME/bin/date"
+}
+
+@test "fake_clock: real time doesn't move it, only sleep does (regression: slow polls used up a wait)" {
+  fake_clock
+  local t
+  t="$(date +%s)"
+  /bin/sleep 1.1
+  assert_equal "$(date +%s)" "$t"
+  sleep 30
+  assert_equal "$(date +%s)" "$((t + 30))"
 }
 
 # A deploy that steps aside, as golfmajors' does, when main has moved past its commit. The
@@ -679,6 +691,82 @@ EOF
   grep -qx 'arg=number=1' "$MOCK_GH_LOG"
   assert_equal "$(kinds)" bumped,bumped,assembled # the queue change adds no queued event
   assert_equal "$(jq -r 'select(.kind == "bumped") | .ref' "$XDG_STATE_HOME/hopper/events.jsonl" | paste -sd, -)" o/app#1,o/app#3
+}
+
+@test "assemble: two bumped cars get two places at the front of the queue (#179)" {
+  cars_ab
+  car 303 3 car-c "$HEAD_car_c" b.txt
+  main_gets a.txt 'a from main'
+  with_live_queue '[{"id": "I1", "ref": "o/app#1", "status": "In review"},
+    {"id": "I2", "ref": "o/app#2", "status": "In review"},
+    {"id": "I3", "ref": "o/app#3", "status": "In review"},
+    {"id": "I4", "ref": "o/app#4", "queue": 1}]'
+  assemble
+  assert_success
+  assert_equal "$(jq -c '.bumped | map(.pr)' <<<"$output")" '["o/app#301","o/app#303"]'
+  [[ "$stderr" != *"first in the queue"* ]] || false
+  # Each bump goes first, and reads what the one before it wrote.
+  assert_equal "$(live_queue I3) $(live_queue I1) $(live_queue I4)" '1 2 3'
+  [ ! -e "$XDG_STATE_HOME/hopper/board.lock" ]
+}
+
+@test "bump: Ctrl-C while it waits for the board lock stops the train, not only that step (#179)" {
+  local rc
+  for rc in 130 143 1; do
+    # shellcheck disable=SC2016 # the code's own variables
+    run env RC="$rc" bash -uc '
+      . "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_depart.sh"
+      cmd_status() { :; }
+      queue_add() { exit "$RC"; }
+      events_append() { echo "recorded $1"; }
+      bump_car o/app 20261214-1 "{\"item\": \"o/app#1\", \"pr\": \"o/app#301\"}" why true
+      echo went on' _ "$REPO_ROOT"
+    if [ "$rc" = 1 ]; then
+      assert_success
+      assert_output "hopper: couldn't put o/app#1 first in the queue.
+recorded bumped
+went on"
+    else
+      assert_failure "$rc"
+      assert_output ""
+    fi
+  done
+}
+
+@test "bump, revert and park: Ctrl-C while the status change waits for its lock stops the train (#179)" {
+  local rc call
+  for call in bump revert-issue revert-pr park; do
+    for rc in 130 143 1; do
+      # shellcheck disable=SC2016 # the code's own variables
+      run env RC="$rc" CALL="$call" bash -uc '
+        . "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_depart.sh"
+        cmd_status() { exit "$RC"; }
+        queue_add() { :; }
+        events_append() { :; }
+        repo_dir() { printf "%s" "$HOME"; }
+        now() { echo 1; }
+        car() {
+          jq -nc --arg kind "$1" "{item: \"o/app#1\", pr: \"o/app#301\", kind: \$kind, reasons: [\"x\"], exclusions: [\"x\"]}"
+        }
+        case "$CALL" in
+          bump) bump_car o/app 20261214-1 "$(car issue)" why true ;;
+          revert-*) revert_car o/app 20261214-1 "$(car "${CALL#revert-}")" true ;;
+          park)
+            GATE_CARS="[$(car issue)]"
+            parked="$(park_excluded o/app)" || exit
+            ;;
+        esac
+        echo went on' _ "$REPO_ROOT"
+      if [ "$rc" = 1 ]; then
+        assert_success
+        assert_output --partial "hopper: couldn't "
+        assert_output --partial 'went on'
+      else
+        assert_failure "$rc"
+        assert_output ""
+      fi
+    done
+  done
 }
 
 @test "assemble: when the tests fail, the last car is dropped and bumped, and the rest rebuilt" {
