@@ -155,7 +155,7 @@ without_go() { # COMMAND...
   use_mock_gh
   with_project '[{"id": "I1", "ref": "o/app#1", "status": "Todo"}]'
   answer HopperLaneItems '{"data":{"nodes":[]}}'
-  export LOCK="$XDG_STATE_HOME/hopper/lanes/o/app.lock"
+  export LOCK="$XDG_STATE_HOME/hopper/lane-locks/o/app.lock"
   run --separate-stderr "$COPY/bin/hopper" lane next o/app --claim --json
   assert_success
   assert_equal "$(builds)" 1
@@ -199,7 +199,8 @@ without_go() { # COMMAND...
   echo 'touch -t 203001010000 "$SOURCE"; cat "$PAGE"' >"$MOCK_GH_DIR/HopperProject.sh"
   events # the program is there
   local args
-  for args in 'claim o/app#1' 'lane next o/app --claim --json' 'queue add --front o/app#1'; do
+  for args in 'claim o/app#1' 'lane next o/app --claim --json' 'queue add --front o/app#1' \
+    'done o/app#1' 'status o/app#1 needs-you'; do
     touch -t 202601010000 "$SOURCE"
     : >"$LOG"
     # shellcheck disable=SC2086 # one word per argument
@@ -207,6 +208,32 @@ without_go() { # COMMAND...
     assert_success
     assert_equal "$args $(builds) $stderr" "$args 0 "
     [ "$SOURCE" -nt "$BUILD/hopper-cli" ] || false
+  done
+}
+
+@test "done and status needs-you build the program before the lock; a status without an event needs no Go (#179)" {
+  write_config owner=o project=1
+  use_mock_gh
+  with_project '[{"id": "I1", "ref": "o/app#1", "status": "In Progress"}, {"id": "I2", "ref": "o/app#2"}]'
+  answer issue-view '{"state": "OPEN", "comments": []}'
+  export LOCK="$XDG_STATE_HOME/hopper/lane-locks/o/app.lock"
+  local args
+  for args in 'done o/app#1' 'status o/app#1 needs-you'; do
+    rm -rf "$BUILD"
+    : >"$LOG"
+    # shellcheck disable=SC2086 # one word per argument
+    run --separate-stderr "$COPY/bin/hopper" $args
+    assert_success
+    assert_equal "$args $(builds)" "$args 1"
+    run grep 'under the lock' "$LOG"
+    assert_failure 1
+  done
+  rm -rf "$BUILD"
+  for args in 'status o/app#1 todo' 'shipped o/app#1' 'hold o/app#1 --until o/app#2'; do
+    # shellcheck disable=SC2086 # one word per argument
+    without_go "$COPY/bin/hopper" $args
+    assert_success
+    assert_equal "$args: $stderr" "$args: "
   done
 }
 

@@ -733,6 +733,42 @@ went on"
   done
 }
 
+@test "bump, revert and park: Ctrl-C while the status change waits for its lock stops the train (#179)" {
+  local rc call
+  for call in bump revert-issue revert-pr park; do
+    for rc in 130 143 1; do
+      # shellcheck disable=SC2016 # the code's own variables
+      run env RC="$rc" CALL="$call" bash -uc '
+        . "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_depart.sh"
+        cmd_status() { exit "$RC"; }
+        queue_add() { :; }
+        events_append() { :; }
+        repo_dir() { printf "%s" "$HOME"; }
+        now() { echo 1; }
+        car() {
+          jq -nc --arg kind "$1" "{item: \"o/app#1\", pr: \"o/app#301\", kind: \$kind, reasons: [\"x\"], exclusions: [\"x\"]}"
+        }
+        case "$CALL" in
+          bump) bump_car o/app 20261214-1 "$(car issue)" why true ;;
+          revert-*) revert_car o/app 20261214-1 "$(car "${CALL#revert-}")" true ;;
+          park)
+            GATE_CARS="[$(car issue)]"
+            parked="$(park_excluded o/app)" || exit
+            ;;
+        esac
+        echo went on' _ "$REPO_ROOT"
+      if [ "$rc" = 1 ]; then
+        assert_success
+        assert_output --partial "hopper: couldn't "
+        assert_output --partial 'went on'
+      else
+        assert_failure "$rc"
+        assert_output ""
+      fi
+    done
+  done
+}
+
 @test "assemble: when the tests fail, the last car is dropped and bumped, and the rest rebuilt" {
   cars_ab
   # The tests fail whenever b.txt was changed (car-b is in the train). Two commands, in order.

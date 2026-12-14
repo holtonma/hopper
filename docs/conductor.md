@@ -278,7 +278,7 @@ A lane that can't go on only because another issue must ship first runs `hopper 
 REF2 [REF3...]`, not `hopper status REF needs-you`: the owner has nothing to answer. The item is
 Todo again by itself when the last of them ships, and `shipped` or the train comments on it.
 
-`--claim` takes a lock in `~/.local/state/hopper/lanes/` (or `$XDG_STATE_HOME`), reads the
+`--claim` takes the repo's lock in `~/.local/state/hopper/lane-locks/` (or `$XDG_STATE_HOME`), reads the
 board inside it, claims the item (In progress, assigned to you, as `hopper claim`) and lets
 go. A second lane waits for the first (up to `HOPPER_LANE_LOCK_WAIT` seconds, default 60),
 then sees its claim and takes another item. A lock whose holder has died is taken over. The
@@ -298,13 +298,18 @@ A claim (here or with `hopper claim`) also records who has the item, in
 `{"lane": "lane-2", "ref": "o/app#12", "claimed_at": "2026-12-12T15:04:05Z"}`. The lane's name
 is the first of `--lane`, `lane-N` from `REX_PAIR_LANE`, `REX_BLOCK` and `HOPPER_LANE` that is
 1 to 64 letters, digits, `.`, `_`, `:` or `-`; with none, `lane` is null. A lane's next claim in
-the same repo replaces its record, and `done`, `shipped` and `status` with anything but
+the same repo replaces its record, and `done`, `shipped`, `hold --until` and `status` with anything but
 `in-progress` remove it. An item finished outside hopper can leave its record behind, so
 `hopper map` lists a record under `lanes` only while the board says In progress.
 
 `hopper claim` takes the same lock as `lane next --claim`. It refuses an item that the board has In
 progress and whose record names another lane, and says which; `--force` takes it over. With no
 record, or one without a name, no lane is known to have the item, and it is claimed.
+
+`status`, `done`, `shipped` and `hold --until` take that lock too, from before they write the Status
+until the record is gone and the comment is posted. So a claim sees all of such a change or none of
+it: a train's bump can't remove the record of a lane that claims the item right after it. The lock
+was in `lanes/` before. For a hopper that was started then, its holder leaves a mark there as well.
 
 `queue add`, `queue rm`, `queue clear` and `move` take a lock too, `~/.local/state/hopper/board.lock`,
 and read the board inside it, so two of them at once (a train's bump and you, say) never give two

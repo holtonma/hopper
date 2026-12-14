@@ -536,20 +536,25 @@ run_commands() { # DIR LOG COMMANDS-JSON [SHA]
 
 # ---- items: bump and revert -----------------------------------------------------------------
 
+# For the exit code of a command run in a subshell that takes a lock. The lock's trap turns Ctrl-C into
+# an exit code, so bash wouldn't stop this process by itself.
+stop_if_interrupted() { # EXIT-CODE
+  case "$1" in 130 | 143) exit "$1" ;; esac
+}
+
 # A car back to its lane: comment, Todo, front of the queue, event. Never fails the caller.
 bump_car() { # owner/repo TRAIN CAR-JSON REASON NOTIFY
   local repo="$1" train="$2" car="$3" reason="$4" item pr rc=0
   item="$(jq -r .item <<<"$car")"
   pr="$(jq -r .pr <<<"$car")"
   (cmd_status "$item" todo --comment "Train bump: $train
-$reason") >/dev/null || printf "hopper: couldn't send %s back to Todo; do it by hand.\n" "$item" >&2
+$reason") >/dev/null || rc=$?
+  stop_if_interrupted "$rc"
+  [ "$rc" -eq 0 ] || printf "hopper: couldn't send %s back to Todo; do it by hand.\n" "$item" >&2
+  rc=0
   (QUEUED_EVENT=false queue_add --front "$item") >/dev/null || rc=$?
-  # The board lock's trap turns Ctrl-C into an exit code, so bash wouldn't stop this process.
-  case "$rc" in
-    0) ;;
-    130 | 143) exit "$rc" ;;
-    *) printf "hopper: couldn't put %s first in the queue.\n" "$item" >&2 ;;
-  esac
+  stop_if_interrupted "$rc"
+  [ "$rc" -eq 0 ] || printf "hopper: couldn't put %s first in the queue.\n" "$item" >&2
   events_append bumped "$repo" "$item" "$pr bumped from train $train: $reason" "$train" "$5"
 }
 
@@ -598,7 +603,7 @@ JQ_EXCLUDED='[[.[] | select(.item != null)] | group_by(.item)[]
 # waits PARK_RETRY seconds before it asks for another try.
 PARK_RETRY=1800
 park_excluded() { # owner/repo
-  local group text set parked="[]" failed=false f
+  local group text set parked="[]" failed=false f rc
   f="$(repo_dir "$1")/park-failed"
   while IFS= read -r group; do
     [ -n "$group" ] || continue
@@ -608,14 +613,15 @@ park_excluded() { # owner/repo
       + "This repo'"'"'s exclusions keep \(if $many then "them" else "it" end) off every train:\n"
       + ([.cars[] | .pr as $pr | .why[] | "- \(if $many then "\($pr): " else "" end)`\(gsub("`"; "?"))`"] | join("\n"))
       + "\n\nReview and merge \(if $many then "them yourself, or close them" else "it yourself, or close it" end)."' <<<"$group")"
-    # cmd_status exits on an error. The trap says whether the status was set by then, on the
-    # real stdout: in the trap, cmd_status's own redirect may still hold.
+    # cmd_status can fail after it has set the status: fd 3 says whether it has.
+    rc=0
     set="$(
-      STATUS_SET=false
       exec 3>&1
-      trap 'printf "%s" "$STATUS_SET" >&3' EXIT
+      # shellcheck disable=SC2034 # read by cmd_status (cmd_edit.sh)
+      STATUS_TO_FD3=true
       cmd_status "$(jq -r .item <<<"$group")" needs-you --comment "$text" >/dev/null
-    )"
+    )" || rc=$?
+    stop_if_interrupted "$rc"
     if [ "$set" = true ]; then
       parked="$(jq -c --argjson g "$group" '. + $g.prs' <<<"$parked")"
     else
@@ -642,7 +648,7 @@ park_failed_lately() { # owner/repo
 # reverted) are Done, and Dependabot or the owner makes a new one.
 # WHAT-HAPPENED is for a merge-only train: one or more sentences that start after "Train ID".
 revert_car() { # owner/repo TRAIN CAR-JSON NOTIFY [WHAT-HAPPENED]
-  local train="$2" car="$3" item kind text
+  local train="$2" car="$3" item kind text rc=0
   item="$(jq -r .item <<<"$car")"
   kind="$(jq -r .kind <<<"$car")"
   text="Train revert: $train
@@ -651,11 +657,13 @@ not be this car's fault. $(jq -r .pr <<<"$car") is merged and reverted, so it ca
   [ -z "${5:-}" ] || text="Train revert: $train
 Train $train $5 $(jq -r .pr <<<"$car") is merged, so it can't be reused"
   if [ "$kind" = issue ]; then
-    (cmd_status "$item" todo --comment "$text: bring the change back on a new branch from the default branch and open a new PR.") >/dev/null ||
-      printf "hopper: couldn't send %s back to Todo; do it by hand.\n" "$item" >&2
+    (cmd_status "$item" todo --comment "$text: bring the change back on a new branch from the default branch and open a new PR.") >/dev/null || rc=$?
+    stop_if_interrupted "$rc"
+    [ "$rc" -eq 0 ] || printf "hopper: couldn't send %s back to Todo; do it by hand.\n" "$item" >&2
   else
-    (cmd_status "$item" "done" --comment "$text. Dependabot or the owner makes a new PR.") >/dev/null ||
-      printf "hopper: couldn't set %s to Done; do it by hand.\n" "$item" >&2
+    (cmd_status "$item" "done" --comment "$text. Dependabot or the owner makes a new PR.") >/dev/null || rc=$?
+    stop_if_interrupted "$rc"
+    [ "$rc" -eq 0 ] || printf "hopper: couldn't set %s to Done; do it by hand.\n" "$item" >&2
   fi
 }
 
@@ -1967,7 +1975,7 @@ cmd_train_assemble() {
   jq -r '(.ci_failed | select(length > 0) | "sent back to their lanes (CI failed): \(join(", "))"),
     (.conflicts | select(length > 0) | "sent back to their lanes (conflict with the default branch): \(join(", "))")' <<<"$back" >&2
   local parked
-  parked="$(park_excluded "$repo")"
+  parked="$(park_excluded "$repo")" || exit
   [ "$parked" = "[]" ] || jq -r '"parked for the owner (excluded from trains): \(join(", "))"' <<<"$parked" >&2
   # Every ready car, in check order: the first cars_per_train that fit together make the train.
   cars="$(jq -c --arg skip "$skip" '
@@ -2942,7 +2950,7 @@ depart_recover() { # owner/repo ID check|revert|redeploy
 }
 
 depart_finish() { # owner/repo ID
-  local repo="$1" id="$2" st s m def wt notify car item live rpr fresh only=false out by went how args
+  local repo="$1" id="$2" st s m def wt notify car item live rpr only=false out by went how args rc
   st="$(state_read "$repo" "$id")"
   s="$(jq -c .settings <<<"$st")"
   m="$(jq -r .merge <<<"$st")"
@@ -2956,12 +2964,7 @@ depart_finish() { # owner/repo ID
   if [ "$(jq -r '.items_shipped // false' <<<"$st")" != true ]; then
     # The loaded board can be from before CI and the deploy: read it again, so cmd_shipped sees
     # the holds made since. The old one will do if that fails.
-    if fresh="$(
-      exec 2>>"$DLOG"
-      reload_project
-      load_project >&2
-      printf '%s' "$PROJECT"
-    )" && [ -n "$fresh" ]; then PROJECT="$fresh"; fi
+    refresh_project 2>>"$DLOG" || true
     while IFS= read -r car; do
       item="$(jq -r .item <<<"$car")"
       by="$(jq -r --argjson c "$car" '.[] | select(.number == $c.number) | .by' <<<"$out")"
@@ -2974,7 +2977,10 @@ depart_finish() { # owner/repo ID
       fi
       args=(--commit "$m")
       [ "$only" != true ] || args+=(--merged)
-      (cmd_shipped "$item" "${args[@]}") >>"$DLOG" 2>&1 ||
+      rc=0
+      (cmd_shipped "$item" "${args[@]}") >>"$DLOG" 2>&1 || rc=$?
+      stop_if_interrupted "$rc"
+      [ "$rc" -eq 0 ] ||
         printf "hopper: couldn't mark %s shipped; run hopper shipped %s %s.\n" "$item" "$item" "${args[*]}" >&2
     done < <(jq -c '.cars[]' <<<"$st")
     state_edit "$repo" "$id" '.items_shipped = true'

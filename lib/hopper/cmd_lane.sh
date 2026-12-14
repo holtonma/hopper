@@ -28,7 +28,9 @@ cmd_lane() {
 # ---- the locks ---------------------------------------------------------------------------
 # lock_take and lock_drop are in common.sh. Two locks guard what hopper decides from the board,
 # and whoever takes one reads the board only after that:
-#   the lane lock, one per repo: who claims which item (lane next --claim, claim);
+#   the lane lock, one per repo: who has which item (lane next --claim, claim), and every change of
+#   an item's Status that can end a claim (status, done, shipped, hold --until), so that the lane
+#   record they remove is never one that a claim has just written;
 #   the board lock, one for the machine, as the queue is the whole board: the order of the items
 #   (queue add, rm and clear, move).
 # A command that needs both takes the lane lock first, then the board lock, so that two commands
@@ -39,6 +41,7 @@ cmd_lane() {
 # to see which lane held it when and how it got it.
 
 LANE_LOCK_DIR=""
+LANE_LOCK_OLD_DIR=""
 LANE_LOCK_HELD=0
 BOARD_LOCK_DIR=""
 
@@ -54,7 +57,10 @@ lane_trace() { # EVENT
 lane_unlock() {
   if [ "$LANE_LOCK_HELD" = 1 ]; then lane_trace release; fi
   LANE_LOCK_HELD=0
+  lock_drop "$LANE_LOCK_OLD_DIR"
+  LANE_LOCK_OLD_DIR=""
   lock_drop "$LANE_LOCK_DIR"
+  LANE_LOCK_DIR=""
 }
 
 board_unlock() {
@@ -82,22 +88,60 @@ lock_wait() {
   LOCK_TRIES=$((wait * 5))
 }
 
+# The lane locks have a folder of their own. In lanes_dir, the lock of o/app would be the folder of
+# the records of a repo named o/app.lock.
+lane_locks_dir() { printf '%s/hopper/lane-locks' "${XDG_STATE_HOME:-$HOME/.local/state}"; }
+
+# The lane lock's old folder, <lanes_dir>/<owner>/<repo>.lock, for a hopper that was started before
+# the lock moved: it looks only there. So the lock's holder has its mark there too. This can go once
+# no such hopper can be running any more. As in lock_take, a process writes its mark and then looks
+# for others. But the folder may hold a repo's records, so this needs no empty folder and leaves
+# everything but marks alone.
+# Call it after lock_take, which sets LOCK_PID.
+# 0: taken. 1: still held after TRIES polls. 2: can't make DIR or write in it.
+lane_lock_old() { # DIR TRIES
+  local polls=0 failed=0 others
+  while :; do
+    if ! mkdir -p "$1" 2>/dev/null; then
+      failed=$((failed + 1))
+    elif { : >"$1/pid.$LOCK_PID"; } 2>/dev/null; then
+      failed=0
+      others=0
+      lock_others "$1" || others=$?
+      case "$others" in 0 | 2) return 0 ;; esac
+      lock_drop "$1"
+      [ "$others" -ne 3 ] || return 2
+    elif [ -d "$1" ]; then
+      failed=$((failed + 1))
+    fi # else its holder let go after our mkdir, and took the folder with it: try again
+    [ "$failed" -lt 5 ] || return 2
+    polls=$((polls + 1))
+    [ "$polls" -le "$2" ] || return 1
+    sleep "0.$((RANDOM % 4 + 1))" # not in step with another that backs off
+  done
+}
+
 lane_lock() { # owner/repo
-  local repo parent
+  local repo parent rc=0
   [ -z "$BOARD_LOCK_DIR" ] || die "hopper took the board lock before the lane lock; please report this."
   repo="$(lower "$1")"
   lock_wait
-  parent="$(lanes_dir)/${repo%%/*}"
+  parent="$(lane_locks_dir)/${repo%%/*}"
   mkdir -p "$parent" || die "can't create $parent"
   LANE_LOCK_DIR="$parent/${repo#*/}.lock"
   locks_trap
-  lock_take "$LANE_LOCK_DIR" "$LOCK_TRIES"
-  case $? in
+  lock_take "$LANE_LOCK_DIR" "$LOCK_TRIES" || rc=$?
+  [ "$rc" -ne 2 ] || die "can't write in $LANE_LOCK_DIR"
+  if [ "$rc" -eq 0 ]; then
+    LANE_LOCK_OLD_DIR="$(lanes_dir)/$repo.lock"
+    lane_lock_old "$LANE_LOCK_OLD_DIR" "$LOCK_TRIES" || rc=$?
+    [ "$rc" -ne 2 ] || die "can't write in $LANE_LOCK_OLD_DIR"
+  fi
+  case "$rc" in
     0) LANE_LOCK_HELD=1 ;;
-    2) die "can't write in $LANE_LOCK_DIR" ;;
     *)
       lane_trace gave-up
-      try_later "another lane is holding the lock for $1; try again in a minute."
+      try_later "another hopper command is holding the lock for $1; try again in a minute."
       ;;
   esac
   lane_trace "lock $LOCK_HOW"
@@ -185,7 +229,8 @@ lane_record_lane() { # REF
   if valid_lane "$lane"; then printf '%s' "$lane"; fi
 }
 
-# No lane has REF any more. Needs no lock: it touches no other record.
+# No lane has REF any more. Call it with the lane lock held, since before the Status was written: else
+# the record can be that of a lane that has claimed REF in between.
 lane_record_clear() { # REF
   local f
   f="$(lane_records_dir "${1%#*}")/${1##*#}.json"

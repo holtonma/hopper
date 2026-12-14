@@ -332,6 +332,10 @@ parked_event() { # STATUS-NAME COMMENT
   events_append parked "$(lower "$REF_REPO")" "$REF" "$(event_text "${2:-$REF needs you}")"
 }
 
+# true: cmd_status says on fd 3, with "true", that it has written the status. For park_excluded
+# (cmd_depart.sh), which has to know that even when the command fails after it.
+STATUS_TO_FD3=false
+
 cmd_status() {
   local ref="" slug="" comment="" no_close=false name item state
   while [ $# -gt 0 ]; do
@@ -363,14 +367,17 @@ cmd_status() {
   [ "$name" != Waiting ] || usage_error "an item waits for other items: use hopper hold REF --until REF2."
   [ "$no_close" = false ] || [ "$name" = Done ] || usage_error "--no-close only goes with done."
   parse_ref "$ref"
+  # The lane lock, until the comment is there: a claim then sees all of this change or none of it.
+  # Only Needs you has an event, so only that needs the Go program built before the lock.
+  [ "$name" != "Needs you" ] || events_ready
+  lane_lock "$REF_REPO"
   load_project
   item="$(need_item "$REF")" || exit
   need_option Status "$name" >/dev/null || exit
   state="$(jget .state "$item")"
   if wants_open "$name" && ! is_pr "$item"; then reopen_if_closed "$state"; fi
   set_status "$(jget .item_id "$item")" "$name"
-  # shellcheck disable=SC2034 # read by park_excluded (cmd_depart.sh)
-  STATUS_SET=true
+  [ "$STATUS_TO_FD3" = false ] || printf true >&3
   [ "$name" = "In progress" ] || lane_record_clear "$REF"
   if [ -n "$comment" ]; then
     if ! comment_on "$item" "$comment"; then
@@ -387,6 +394,7 @@ cmd_status() {
     [ -z "$state" ] || note "still waiting for $state; hopper hold $REF --clear ends that"
   fi
   parked_event "$name" "$comment"
+  lane_unlock
   say "$REF: $name${NOTES:+ ($NOTES)}"
 }
 
@@ -419,6 +427,8 @@ cmd_done() {
     esac
     case "$note" in *[[:space:]]*) usage_error "--pr takes a PR number or URL: $pr" ;; esac
   fi
+  events_ready
+  lane_lock "$REF_REPO" # as in cmd_status
   load_project
   item="$(need_item "$REF")" || exit
   set_status "$(jget .item_id "$item")" "In review"
@@ -428,6 +438,7 @@ cmd_done() {
     comment_on "$item" "Implemented in $note." || die "set $REF to In review, but couldn't post the PR note."
   fi
   events_append in-review "$(lower "$REF_REPO")" "$REF" "$REF is In review${note:+: $note}"
+  lane_unlock
   if [ -n "$note" ]; then
     say "$REF: In review, PR $note (the issue stays open until the PR merges or you run hopper shipped $REF)"
   else
@@ -439,7 +450,7 @@ cmd_done() {
 # is already true, so running it again after a failure finishes the job, and running it on
 # a shipped issue changes nothing.
 cmd_shipped() {
-  local ref="" sha="" comment="" merged=false verb=shipped item view state line body found
+  local ref="" sha="" comment="" merged=false stale=false verb=shipped item view state line body found
   while [ $# -gt 0 ]; do
     case "$1" in
       --commit | --comment)
@@ -470,7 +481,14 @@ cmd_shipped() {
     verb=merged
   fi
   parse_ref "$ref"
-  load_project
+  lane_lock "$REF_REPO" # as in cmd_status; this writes no event
+  # A train has loaded the board long before. A lane can have claimed the item since, even a Done one,
+  # so without a new answer the Status is written whatever the old one says.
+  if [ -z "$PROJECT" ]; then
+    load_project
+  else
+    refresh_project || stale=true
+  fi
   item="$(need_item "$REF")" || exit
   need_option Status Done >/dev/null || exit
   # Read before any write: the comments say whether shipping was already noted, and the
@@ -489,7 +507,7 @@ cmd_shipped() {
               else . == "shipped." or test("^(shipped|merged) in [0-9a-f]{7,40}\\.$") end)]
     | length > 0' <<<"$view")" || die "can't read $REF's comments on GitHub. Nothing was changed."
 
-  if [ "$(jget '.board_status // "" | ascii_downcase' "$item")" != "done" ]; then
+  if [ "$stale" = true ] || [ "$(jget '.board_status // "" | ascii_downcase' "$item")" != "done" ]; then
     set_status "$(jget .item_id "$item")" Done
     note Done
   fi
@@ -503,6 +521,7 @@ cmd_shipped() {
     if [ -n "$sha" ]; then note "$verb in $sha"; else note "shipping noted"; fi
   fi
   is_pr "$item" || close_if_open "$state" "$REF is Done and its shipping is noted"
+  lane_unlock # what follows only comments on other items
   if [ -z "$NOTES" ]; then
     if is_pr "$item"; then
       say "$REF: already shipped (Done, shipping comment found)"
@@ -544,6 +563,7 @@ cmd_hold() {
   fi
   for r in ${deps[@]+"${deps[@]}"}; do parse_ref "$r"; done
   parse_ref "$ref"
+  [ "$clear" = true ] || lane_lock "$REF_REPO" # it can set Todo: as in cmd_status
   load_project
   item="$(need_item "$REF")" || exit
   REF="$(jget .ref "$item")"
@@ -578,8 +598,10 @@ cmd_hold() {
       die "couldn't link $REF to $r on GitHub, so its Status wasn't changed. Run hopper hold again to finish."
   done < <(jq -r '.[] | "\(.id) \(.ref)"' <<<"$new")
   [ "$(jget '.board_status // "" | ascii_downcase' "$item")" = todo ] || set_status "$(jget .item_id "$item")" Todo
+  lane_record_clear "$REF"
   left="$(jq -r "$WAITING_JQ"'.repo as $r | [open_blockers[].ref] + ($new | map(.ref)) | short_refs($r)' \
     --argjson new "$new" <<<"$item")"
+  lane_unlock
   say "$REF: Waiting for $left (back to Todo by itself after that)"
 }
 
