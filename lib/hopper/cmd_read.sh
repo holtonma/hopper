@@ -45,13 +45,13 @@ look_for_checkout() { # owner/repo
   CHECKOUT=""
   cli_ready || return 3
   # What it says never mixes with the path.
+  # An if and no case in there: bash 3.2 takes the ) of a pattern for the end of $(.
   out="$(
     { err="$(find_checkout "$1" 2>&1 >&3)"; } 3>&1
     status=$?
-    case "$status" in
-      0 | 3) ;;
-      *) printf '%s\n' "${err:-hopper: hopper where $1 stopped with exit code $status and said nothing.}" >&2 ;;
-    esac
+    if [ "$status" -ne 0 ] && [ "$status" -ne 3 ]; then
+      printf '%s\n' "${err:-hopper: hopper where $1 stopped with exit code $status and said nothing.}" >&2
+    fi
     exit "$status"
   )" || status=$?
   case "$status" in
