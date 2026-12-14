@@ -520,3 +520,149 @@ problems() { jq -r '.problems | join("; ")' <<<"$output"; }
   assert_success
   run ! grep -q HopperBranchChecks "$MOCK_GH_LOG"
 }
+
+# ---- what GitHub requires (#106) -------------------------------------------------------------
+
+# GitHub's REST answers: the settings as before, and what it requires on the branch. "fails" is a
+# read that is refused.
+protection() { # RULES-JSON BRANCH-JSON
+  rm -f "$HOME/rules" "$HOME/branch"
+  [ "$1" = fails ] || printf '%s' "$1" >"$HOME/rules"
+  [ "$2" = fails ] || printf '%s' "$2" >"$HOME/branch"
+  cat >"$MOCK_GH_DIR/api-rest.sh" <<'EOF'
+case "$*" in
+  */rules/branches/*) f="$HOME/rules" ;;
+  */branches/*) f="$HOME/branch" ;;
+  *) f="$MOCK_GH_DIR/api-rest.out" ;;
+esac
+[ -e "$f" ] || { echo 'gh: Upgrade to GitHub Pro (HTTP 403)' >&2; exit 1; }
+cat "$f"
+EOF
+}
+
+rules() { # CHECK...
+  jq -nc '[{type: "deletion"}, {type: "required_status_checks",
+    parameters: {required_status_checks: [$ARGS.positional[] | {context: .}]}}]' --args "$@"
+}
+
+classic() { # CHECK...
+  jq -nc '{protected: true, protection: {enabled: true, required_status_checks:
+    {enforcement_level: "non_admins", contexts: $ARGS.positional, checks: [$ARGS.positional[] | {context: .}]}}}' --args "$@"
+}
+
+NO_PROTECTION='{"protection": {"enabled": false, "required_status_checks": {"enforcement_level": "off", "contexts": [], "checks": []}}}'
+warnings() { jq -r '.warnings | join("; ")' <<<"$output"; }
+no_warnings() { assert_equal "$(jq -c .warnings <<<"$output")" '[]'; }
+
+@test "check: warns about required checks that GitHub doesn't require, and stays ok (#106)" {
+  local want off
+  ready_pair
+  assert_equal "$(jq -c '.ci.required | sort' "$EXAMPLE")" '["lint","test"]'
+  want="GitHub doesn't require lint on main, so a PR can be merged without it; add it to the branch protection of main"
+  protection '[]' "$(classic test)"
+  check
+  assert_success
+  assert_equal "$(jq -c '[.ok, .problems, .ready]' <<<"$output")" '[true,[],2]'
+  assert_equal "$(warnings)" "$want"
+  assert_equal "$stderr" ''
+  run "$HOPPER" train check o/app
+  assert_success
+  assert_line "warning: $want"
+
+  # Protection that is off counts for nothing.
+  for off in "$NO_PROTECTION" "$(classic test lint | jq -c '.protection.enabled = false')" \
+    "$(classic test lint | jq -c '.protection.required_status_checks.enforcement_level = "off"')" \
+    '{"protection": {"enabled": true}}'; do
+    protection '[]' "$off"
+    check
+    assert_success
+    [[ "$(warnings)" == "GitHub doesn't require "*" on main, so a PR can be merged without them; add them to the branch protection of main" ]] || fail "$output"
+    [[ "$(warnings)" == *test* && "$(warnings)" == *lint* ]] || fail "$output"
+  done
+}
+
+@test "check: no warning when rulesets and classic protection require them all between them (#106)" {
+  ready_pair
+  protection "$(rules test lint)" "$NO_PROTECTION"
+  check
+  no_warnings
+  protection "$(rules test)$(rules lint)" "$NO_PROTECTION" # two pages
+  check
+  no_warnings
+  protection '[]' "$(classic lint test other)"
+  check
+  no_warnings
+  protection "$(rules lint)" "$(classic test)"
+  check
+  no_warnings
+  protection fails "$(classic lint test)" # the one that could be read is enough
+  check
+  no_warnings
+  run "$HOPPER" train check o/app
+  assert_success
+  refute_output --partial warning
+}
+
+@test "check: says so when GitHub's rules can't be read (#106)" {
+  local bad want="couldn't read all of GitHub's rules for main, so not checked whether it requires lint"
+  ready_pair
+  for bad in fails '' '{"message": "x"}' 'not json'; do
+    protection "$bad" "$(classic test)"
+    check
+    assert_success
+    assert_equal "$(warnings)" "$want"
+    assert_equal "$stderr" ''
+    protection "$(rules test)" "$bad"
+    check
+    assert_success
+    assert_equal "$(warnings)" "$want"
+  done
+}
+
+@test "check: an answer that is wrong further in counts as not read, also after a good part (#106)" {
+  local bad good want="couldn't read all of GitHub's rules for main, so not checked whether it requires lint"
+  ready_pair
+  good="$(rules lint)"
+  for bad in '[{}]' '["x"]' '[{"type": "required_status_checks"}]' \
+    '[{"type": "required_status_checks", "parameters": {"required_status_checks": "lint"}}]' \
+    '[{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": 1}]}}]'; do
+    protection "$bad" "$(classic test)"
+    check
+    assert_success
+    assert_equal "$(warnings)" "$want"
+    protection "$(jq -c --argjson b "$bad" '. + $b' <<<"$good")" "$(classic test)" # lint comes first
+    check
+    assert_equal "$(warnings)" "$want"
+  done
+  for bad in '.contexts = "lint"' '.checks = {"context": "lint"}' '.checks += [{}]' '.contexts += [null]' 'del(.contexts, .checks)' \
+    '{contexts: [{context: "lint"}]}' '{checks: ["lint"]}' '.contexts = false' '.enforcement_level = true'; do
+    protection "$(rules test)" "$(classic lint | jq -c ".protection.required_status_checks |= ($bad)")"
+    check
+    assert_success
+    assert_equal "$(warnings)" "$want"
+  done
+  protection "$(rules test)" "$(classic lint | jq -c 'del(.protection.enabled)')"
+  check
+  assert_equal "$(warnings)" "$want"
+  for bad in contexts checks; do # one of the two is enough
+    protection "$(rules test)" "$(classic lint | jq -c "del(.protection.required_status_checks.$bad)")"
+    check
+    no_warnings
+  done
+}
+
+@test "check: no warnings without valid settings, and a branch name is encoded (#106)" {
+  ready_pair
+  settings '.version = 2'
+  check
+  assert_failure 1
+  no_warnings
+  protection '[]' "$NO_PROTECTION"
+  : >"$MOCK_GH_LOG"
+  run bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/gh.sh"; . "$1/lib/hopper/cmd_train.sh"
+    protection_warnings o/app "release/1#x" "$2"' _ "$REPO_ROOT" '{"ci": {"required": ["test"]}}'
+  assert_success
+  assert_output --partial 'on release/1#x'
+  grep -qx 'arg=repos/o/app/branches/release%2F1%23x' "$MOCK_GH_LOG"
+  grep -qxF 'arg=repos/o/app/rules/branches/release%2F1%23x?per_page=100' "$MOCK_GH_LOG"
+}
