@@ -1871,11 +1871,13 @@ waits() { # SECONDS
   run "$HOPPER" train bump o/app 999 --train "$(train_id)" --reason x
   assert_failure 1
   assert_output --partial "o/app#999 isn't a car of train"
+  released
   run "$HOPPER" train bump o/app 302 --train "$(train_id)" --reason "review HOLD: races with 301"
   assert_success
   grep -q '^arg=Train bump: .*' "$MOCK_GH_LOG"
   grep -q '^review HOLD: races with 301' "$MOCK_GH_LOG"
   assert_equal "$(state | jq -r '.bumped[0].pr')" o/app#302
+  released
 }
 
 @test "abandon: closes an open train; a merged one can't be abandoned" {
@@ -5955,6 +5957,48 @@ look_at_holder() {
   released
 }
 
+@test "lock: while a train departs, a bump of its car changes nothing, so the merge stays recorded (#193)" {
+  local id before calls
+  cars_ab
+  assemble
+  assert_success
+  depart_to_gate
+  id="$(train_id)"
+  before="$(state)"
+  calls="$(gh_calls)"
+  run "$HOPPER" train bump o/app 302 --train "$id" --reason "races with 301"
+  assert_failure 1
+  assert_output "hopper: train $id of o/app is departing in process $FIRST; wait until it ends."
+  assert_equal "$(gh_calls)" "$calls"
+  assert_equal "$(state)" "$before"
+  : >"$HOME/go"
+  wait "$FIRST"
+  assert_equal "$(state | jq -r '"\(.status) \(.merge != null) \(.bumped | length)"')" 'shipped true 0'
+  released
+}
+
+@test "lock: while a car is bumped, a depart changes nothing (#193)" {
+  local id before first
+  cars_ab
+  assemble
+  assert_success
+  id="$(train_id)"
+  before="$(state)"
+  gate_command
+  echo '"$HOME/bin/gate"' >"$MOCK_GH_DIR/issue-comment.sh"
+  "$HOPPER" train bump o/app 302 --train "$id" --reason "races with 301" >"$HOME/first" 2>&1 &
+  first=$!
+  wait_for_file "$HOME/at-gate"
+  depart
+  assert_failure 1
+  assert_equal "$stderr" "hopper: train $id of o/app is having a car bumped by process $first; wait until it ends."
+  assert_equal "$(state)" "$before"
+  : >"$HOME/go"
+  wait "$first"
+  assert_equal "$(state | jq -r '"\(.status) \(.bumped | map(.pr) | join(" "))"')" 'open o/app#302'
+  released
+}
+
 @test "lock: let go after success, a refusal and nothing to do; a killed holder's is taken over (#106)" {
   cars_ab
   depart
@@ -6093,6 +6137,9 @@ look_at_holder() {
   run "$HOPPER" train depart o/other
   assert_failure 3
   run "$HOPPER" train abandon o/other 20261214-1
+  assert_failure 1
+  assert_output 'hopper: no train 20261214-1 for o/other.'
+  run "$HOPPER" train bump o/other 301 --train 20261214-1 --reason x
   assert_failure 1
   assert_output 'hopper: no train 20261214-1 for o/other.'
   [ ! -e "$STATE/o/other" ]
