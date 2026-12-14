@@ -47,6 +47,10 @@ type scope struct {
 	captured bool   // inside $(...) or the like, so not on its own
 	depth    int
 	assigned map[string]bool
+	// What a shell here may read. A text reaches a shell through a block, a function, exec, another
+	// descriptor or another shell, so every one in the command counts for every shell in it.
+	texts []word
+	piped bool // another command's output
 }
 
 // check returns why a command line is refused, or "".
@@ -85,6 +89,7 @@ type step struct {
 
 func (c *checker) checkScript(s *script, text string, trainsCommand bool, sc scope) string {
 	sc.assigned = merged(sc.assigned, s.assigned)
+	sc.texts = slices.Concat(sc.texts, s.texts)
 	steps := make([]step, len(s.commands))
 	for i, cmd := range s.commands {
 		steps[i] = step{command: cmd, calls: resolveCalls(cmd.words, cmd.assigns)}
@@ -109,16 +114,20 @@ func (c *checker) checkScript(s *script, text string, trainsCommand bool, sc sco
 	}) {
 		return sayRefs
 	}
+	anyPiped := sc.piped
 	for _, st := range steps {
+		there := sc
+		there.piped = sc.piped || st.piped
+		anyPiped = anyPiped || st.piped
 		for _, one := range st.calls {
-			if why := c.checkCall(one, st.command, text, sc); why != "" {
+			if why := c.checkCall(one, text, there); why != "" {
 				return why
 			}
 		}
 	}
 	for _, sub := range s.subs {
 		inner := sc
-		inner.captured = true
+		inner.captured, inner.piped = true, anyPiped
 		if why := c.check(sub, inner); why != "" {
 			return why
 		}
@@ -265,14 +274,14 @@ func writesRecords(st step) bool {
 }
 
 // checkCall checks one program with its arguments.
-func (c *checker) checkCall(one call, cmd command, text string, sc scope) string {
+func (c *checker) checkCall(one call, text string, sc scope) string {
 	if one.moved {
 		sc.dir = ""
 	}
 	if one.is(removers...) && c.removesTrains(one, sc.dir) {
 		return sayTrains
 	}
-	if why := c.checkInner(one, cmd, sc); why != "" {
+	if why := c.checkInner(one, sc); why != "" {
 		return why
 	}
 	if c.any() && one.is("gh") {
@@ -318,22 +327,26 @@ func (c *checker) removesTrains(one call, dir string) bool {
 }
 
 // checkInner checks the command text that a shell or eval runs.
-func (c *checker) checkInner(one call, cmd command, sc scope) string {
+func (c *checker) checkInner(one call, sc scope) string {
 	unsure := ""
 	if c.suspect && !one.guess {
 		unsure = sayText
 	}
-	text := func(w word) string {
+	text := func(w word, sc scope) string {
 		if w.onlyUnknown() && unsure != "" {
 			return unsure
 		}
 		return c.check(w.text, sc)
 	}
 	stdin := func() string {
-		if cmd.stdin != nil {
-			return text(*cmd.stdin)
+		alone := sc // each text is checked here, so a shell in one needs no other
+		alone.texts, alone.piped = nil, false
+		for _, w := range sc.texts {
+			if why := text(w, alone); why != "" {
+				return why
+			}
 		}
-		if cmd.piped {
+		if sc.piped {
 			return unsure
 		}
 		return ""
@@ -344,7 +357,7 @@ func (c *checker) checkInner(one call, cmd command, sc scope) string {
 		for _, w := range one.args {
 			line.pieces = append(line.pieces, w.pieces...)
 		}
-		return text(line)
+		return text(line, sc)
 	case one.name == "." || one.name == "source":
 		if len(one.args) > 0 && one.args[0].output {
 			return unsure
@@ -364,7 +377,7 @@ func (c *checker) checkInner(one call, cmd command, sc scope) string {
 			i++
 		case w.isFlag() && strings.Contains(w.text, "c"):
 			if i+1 < len(one.args) {
-				return text(one.args[i+1])
+				return text(one.args[i+1], sc)
 			}
 			return ""
 		case w.isFlag(), strings.HasPrefix(w.text, "+"):
@@ -396,7 +409,7 @@ func (c *checker) checkWords(words []word, sc scope) string {
 		return why
 	}
 	for _, one := range st.calls {
-		if why := c.checkCall(one, st.command, join(words), sc); why != "" {
+		if why := c.checkCall(one, join(words), sc); why != "" {
 			return why
 		}
 	}

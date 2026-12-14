@@ -377,6 +377,8 @@ with hopper's **absolute path**, so a session with a different `PATH` can't skip
 It allows (exit 0) or blocks (exit 2, with one sentence for Claude). It is part of hopper's Go
 program, and reads each command with a shell parser, as bash and as zsh: what runs inside `if`,
 `for`, `{ }`, functions, `$(...)` or a here-document is checked like any other command.
+A shell that reads its input is checked against every here-document and `<<<` text in the command,
+whichever of them it would get.
 
 **It never fails open.** Claude Code goes ahead on every exit code but 2, so whatever goes wrong ends
 in 2: no Go, a failed build, a crash, a check that takes too long, state in the trains folder that
