@@ -20,13 +20,26 @@ state_read() { # owner/repo ID
   cat "$(state_file "$1" "$2")" 2>/dev/null
 }
 
-# Apply a jq edit to a train's state, with jq args after it.
+# Apply a jq edit to a train's state, with jq args after it. From the read to the write it has the
+# state's lock: another depart of the train can't write back what it read before this edit.
 state_edit() { # owner/repo ID JQ [jq args...]
-  local f prog="$3" new
+  local f prog="$3" new locked=0
   f="$(state_file "$1" "$2")"
   shift 3
-  new="$(jq -c "$@" "$prog" "$f")" || die "couldn't update the train's state in $f."
-  printf '%s\n' "$new" | publish "$f" || die "couldn't write $f."
+  lock_take "$f.lock" 150 || locked=$?
+  case "$locked" in
+    1) die "another hopper command has held $f.lock for 30 seconds; wait until it is done, then try again." ;;
+    2) die "couldn't write $f." ;;
+  esac
+  if ! new="$(jq -c "$@" "$prog" "$f")"; then
+    lock_drop "$f.lock"
+    die "couldn't update the train's state in $f."
+  fi
+  if ! printf '%s\n' "$new" | publish "$f"; then
+    lock_drop "$f.lock"
+    die "couldn't write $f."
+  fi
+  lock_drop "$f.lock"
 }
 
 # Move a train to a stop. The first time there, `stops` keeps when, and a quiet event says so;
@@ -900,23 +913,12 @@ ci_starts_deploy() { # owner/repo ID
   return 1
 }
 
-# The claim on the one request for this workflow and commit: a file that only one process can make.
-rerun_claim() { printf '%s/%s/rerun.%s.%s' "$(runs_dir "$1")" "$2" "$3" "$4"; } # owner/repo ID SHA WORKFLOW
-
-# How often GitHub refused the request of CLAIM. Each refusal turns the claim into a file of its own:
-# a count in the state could be undone by another depart that writes back what it read before.
-rerun_refusals() { # CLAIM
-  local f n=0
-  for f in "$1".refused.*; do [ ! -e "$f" ] || n=$((n + 1)); done
-  printf '%s' "$n"
-}
-
 # May CI be asked to re-run for this workflow and commit? One request, whichever run it was for. One
 # whose answer is still unknown (pending) counts; only those that GitHub refused, up to 3 in all, may
 # be followed by another.
 may_rerun() { # owner/repo ID SHA WORKFLOW
-  [ "$(rerun_refusals "$(rerun_claim "$@")")" -lt 3 ] || return 1
-  ! rerun_noted "$@"
+  state_read "$1" "$2" | jq -e --arg sha "$3" --arg wf "$4" '[(.ci_reruns // [])[] | select(.sha == $sha and .workflow == $wf)]
+    | all(.[]; (.started or .pending) | not) and (map(.refused) | add // 0) < 3' >/dev/null
 }
 
 # Does the train's state have a request for this workflow and commit that GitHub didn't refuse?
@@ -951,8 +953,8 @@ rerun_failed_ci() { # owner/repo ID SHA rerun|look
     # A request that is cut off stays pending for good, so leave it time.
     [ "$(gh_left)" -ge 15 ] || return 0
     # Another depart of this train may have come this far too: only the one that makes this file asks.
-    # It stays, unless GitHub refused: then it becomes the record of that.
-    claim="$(rerun_claim "$repo" "$id" "$sha" "$wf")"
+    # It stays, unless GitHub refused.
+    claim="$(runs_dir "$repo")/$id/rerun.$sha.$wf"
     if ! (set -C && : >"$claim") 2>>"$DLOG"; then
       [ ! -e "$claim" ] || rerun_noted "$repo" "$id" "$sha" "$wf" ||
         printf "hopper: CI of %s (%s) isn't re-run: another depart is asking for it now, or was cut off before it noted that, so it isn't known whether it asked (%s)\n" \
@@ -984,7 +986,7 @@ rerun_failed_ci() { # owner/repo ID SHA rerun|look
       refused)
         state_edit "$repo" "$id" "$this"'.refused += 1 | .pending = false else . end)' \
           --arg sha "$sha" --arg wf "$wf" --argjson run "$run"
-        mv "$claim" "$claim.refused.$(($(rerun_refusals "$claim") + 1))" 2>>"$DLOG" || true # still claimed: no more requests
+        rm -f "$claim"
         ;;
     esac
   done < <(jq -r --argjson req "$(train_ci "$st" | jq -c .required)" "$JQ_BRANCH_CHECKS"'

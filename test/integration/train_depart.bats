@@ -269,6 +269,7 @@ fake_clock() {
   echo 0 >"$HOME/slept"
   cat >"$HOME/bin/sleep" <<'EOF'
 #!/bin/bash
+case "$1" in *.*) exec /bin/sleep "$1" ;; esac # a lock's short pause
 echo $(($(cat "$HOME/slept") + $1)) >"$HOME/slept"
 EOF
   cat >"$HOME/bin/date" <<'EOF'
@@ -4546,24 +4547,58 @@ EOF
   depart
   assert_equal "$(reruns)" 3
   assert_equal "$(state | jq -c '[.ci_reruns[] | [.refused, .pending]]')" '[[3,false]]'
-  assert_equal "$(find "$STATE" -name 'rerun.*' | sed 's/.*[.]yml//' | sort | paste -sd, -)" .refused.1,.refused.2,.refused.3
+  [ -z "$(find "$STATE" -name 'rerun.*')" ] || false
 }
 
-@test "ci re-run: a refusal that another depart's older state undoes still counts (#110)" {
+@test "ci re-run: refusals in a resumed train's state count (#110)" {
   ci_waits
   echo 'HTTP/2.0 403 Forbidden' >"$HOME/rerun-status"
   assemble
   local f
   f="$STATE/o/app/runs/$(train_id)/state.json"
-  # After the third refusal, the state goes back to what it was after the second.
+  # Two refusals, from before depart was started again.
   cat >"$HOME/on-poll" <<EOF
-[ "\$(cat "\$HOME/reruns" 2>/dev/null | wc -l)" -eq 3 ] && [ ! -f "\$HOME/undone" ] || exit 0
-jq -c '.ci_reruns[0].refused = 2' "$f" >"\$HOME/undone" && cp "\$HOME/undone" "$f"
+[ ! -f "\$HOME/resumed" ] || exit 0
+jq -c --arg sha "\$(cat "\$HOME/prs/900.merged")" '.ci_reruns = [{sha: \$sha, workflow: "ci.yml", run: 10, checks: ["test"],
+  url: "https://github.com/o/app/actions/runs/10", refused: 2, started: false, pending: false}]' "$f" >"\$HOME/resumed" &&
+  cp "\$HOME/resumed" "$f"
 EOF
   depart
   assert_failure 1
-  [ -f "$HOME/undone" ] || false
-  assert_equal "$(reruns)" 3
+  assert_equal "$(reruns)" 1
+  assert_equal "$(state | jq -c '[.ci_reruns[] | .refused]')" '[3]'
+}
+
+# Another process reads the state before the request is noted, and writes after it, if it can.
+@test "ci re-run: another command's edit of the state at the same time loses nothing (#110)" {
+  ci_waits
+  echo 'ci_is SUCCESS; ci_run 10 completed success 2' >"$HOME/on-rerun"
+  assemble
+  cat >"$HOME/other-edit" <<EOF
+. "$REPO_ROOT/lib/hopper/common.sh"; . "$REPO_ROOT/lib/hopper/cmd_depart.sh"
+repo_dir() { echo "$STATE/o/app"; }
+jq() {
+  command jq "\$@"
+  touch "\$HOME/other-read"
+  # Until the request is out, or for 3 seconds: with the lock it has to wait.
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do [ -f "\$HOME/reruns" ] || /bin/sleep 0.2; done
+}
+state_edit o/app "$(train_id)" '.other = true'
+EOF
+  cat >"$HOME/api-hook" <<'EOF'
+case "$*" in *contents/.github/workflows/*) ;; *) exit 0 ;; esac
+[ ! -f "$HOME/other-read" ] || exit 0
+# In a group of its own: gh's is ended with gh.
+perl -e 'setpgrp(0, 0); exec @ARGV' bash "$HOME/other-edit" >"$HOME/other-out" 2>&1 3>&- &
+for i in $(seq 100); do [ -f "$HOME/other-read" ] || /bin/sleep 0.1; done
+EOF
+  depart
+  assert_success
+  assert_equal "$(reruns)" 1
+  assert_equal "$(cat "$HOME/other-out")" ""
+  assert_equal "$(state | jq -c '[.other, (.ci_reruns | length), .ci_reruns[0].result]')" '[true,1,"success"]'
+  assert_equal "$(report_reruns)" "$(first_failed) The failed jobs were re-run once and passed. $UNRELIABLE"
+  [ -z "$(find "$STATE" -name '*.lock')" ] || false
 }
 
 @test "ci re-run: a claim that a killed depart left without a record is explained in the log (#110)" {
