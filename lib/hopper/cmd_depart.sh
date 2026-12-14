@@ -73,9 +73,10 @@ train_busy() { # owner/repo ID assemble|depart TEXT [TESTING-JSON]
     BUSY_FILE="$(repo_dir "$1")/busy.$$.json"
     BUSY_SINCE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     BUSY_REPO="$1"
-    BUSY_ID="$2"
-    trap busy_end EXIT
+    trap train_exit EXIT
   fi
+  BUSY_ID="$2" # assemble may have to give its train another number
+  train_lock_note "$2"
   jq -cn --arg id "$2" --arg doing "$3" --arg since "$BUSY_SINCE" --argjson testing "${5:-[]}" \
     --argjson pid "$$" --arg started "$(process_started "$$")" '
     {train: $id, doing: $doing, since: $since, testing: $testing, pid: $pid, started: $started}' |
@@ -83,7 +84,7 @@ train_busy() { # owner/repo ID assemble|depart TEXT [TESTING-JSON]
   events_append busy "$1" "" "$4" "$2" false
 }
 
-# The exit trap of a process that called train_busy. It keeps the exit status.
+# For train_exit, in a process that called train_busy.
 busy_end() {
   rm -f "$BUSY_FILE" 2>/dev/null
   events_append idle "$BUSY_REPO" "" "train $BUSY_ID: hopper stopped working on it" "$BUSY_ID" false
@@ -101,6 +102,132 @@ train_busy_json() { # owner/repo
       | select((.testing | type) == "array" and all(.testing[]; type == "number"))
       | {train, doing, since, testing}' "$f" 2>/dev/null
   done | jq -cs 'sort_by(.since)'
+}
+
+# ---- the train lock ----------------------------------------------------------------------
+# One process at a time makes, departs or abandons a train of a repo, or bumps a car of one: assemble,
+# depart, abandon and bump hold <repo dir>/train.lock (lock_take, in common.sh) from before they read any train's
+# state until they end. Two departs of one train would deploy twice, and a bump beside a departure could
+# put back a state from before its merge. The holder's mark in it has a note that says
+# who it is, {pid, proc, doing, train, command}, for whoever comes second. Per machine, as the train records are.
+# A command from the train's settings (a deploy, say) has a mark of its own while it runs: it goes on
+# when hopper is killed, and the lock is held until it ends.
+TRAIN_LOCK_DIR=""
+TRAIN_LOCK_DOING=""
+TRAIN_LOCK_ID=""
+
+# Which process has this pid now: another one that gets the pid later gives another answer. Not ps on
+# Linux, where the start time it prints can shift when the clock is corrected. The first word says which
+# kind of answer it is, as only two of one kind can be compared. Fails when it can't tell.
+proc_id() { # PID
+  local os boot stat ticks started
+  os="$(uname -s)" && [ -n "$os" ] || return 1
+  if [ "$os" != Linux ]; then
+    started="$(process_started "$1")" && [ -n "$started" ] || return 1
+    printf 'ps %s' "$started"
+    return 0
+  fi
+  boot="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" && [ -n "$boot" ] || return 1
+  stat="$(cat "/proc/$1/stat" 2>/dev/null)" || return 1
+  # After the program's name, which can hold spaces and brackets.
+  ticks="$(cut -d' ' -f20 <<<"${stat##*) }")"
+  [[ "$ticks" =~ ^[0-9]+$ ]] || return 1
+  printf 'linux %s %s' "$boot" "$ticks"
+}
+
+# Sets TRAIN_HOLDER to the note of the live process that has the train lock, or to nothing: nobody has
+# it, or it can't be told who. This lock is held for hours, so after a crash another program can have
+# the holder's pid. Such a mark is cleared here; lock_take only sees that its pid lives. It is cleared
+# only when two whole answers of one kind differ: whatever can't be read or compared is held.
+TRAIN_HOLDER=""
+train_holder() {
+  local f pid note proc now
+  TRAIN_HOLDER=""
+  for f in "$TRAIN_LOCK_DIR"/pid.*; do
+    pid="${f##*/pid.}"
+    if [ ! -f "$f" ] || [ "$pid" = "$$" ] || ! kill -0 "$pid" 2>/dev/null; then continue; fi
+    note="$(jq -c 'select(type == "object" and (.proc | type) == "string")' "$f" 2>/dev/null)" && [ -n "$note" ] || continue
+    proc="$(jq -r .proc <<<"$note" 2>/dev/null)" && [ -n "$proc" ] || continue
+    now="$(proc_id "$pid")" && [ -n "$now" ] || continue
+    if [ "$proc" = "$now" ]; then
+      # Hopper itself, rather than the command it runs: that one is named only when it is alone.
+      [ -n "$TRAIN_HOLDER" ] && jq -e .command >/dev/null 2>&1 <<<"$note" || TRAIN_HOLDER="$note"
+    elif [ "${proc%% *}" = "${now%% *}" ]; then
+      rm -f "$f" 2>/dev/null
+      rmdir "$TRAIN_LOCK_DIR" 2>/dev/null || true
+    fi
+  done
+}
+
+# Write the holder's note. Moved onto the mark from outside the lock's folder, where any other name
+# counts as a mark. It never fails a train.
+train_lock_note() { # [ID [PID]]
+  local tmp pid="${2:-$$}"
+  TRAIN_LOCK_ID="${1:-}"
+  [ -n "$TRAIN_LOCK_DIR" ] && [ -e "$TRAIN_LOCK_DIR/pid.$pid" ] || return 0
+  tmp="${TRAIN_LOCK_DIR%/*}/train-lock.$pid.tmp"
+  { jq -cn --argjson pid "$pid" --arg proc "$(proc_id "$pid")" --arg doing "$TRAIN_LOCK_DOING" --arg id "$TRAIN_LOCK_ID" \
+    --argjson hopper "$$" '{pid: $pid, proc: $proc, doing: $doing, train: (if $id == "" then null else $id end),
+      command: ($pid != $hopper)}' >"$tmp" &&
+    mv -f "$tmp" "$TRAIN_LOCK_DIR/pid.$pid"; } 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
+}
+
+# In a subshell that is about to run a command from the train's settings: put this process's own mark
+# in the lock. Fails when hopper has died, as another process may have the lock by now. The mark comes
+# first, so whoever takes the lock after that look sees it. A mark that can't be written fails no train.
+train_lock_child() {
+  local pid
+  [ -n "$TRAIN_LOCK_DIR" ] || return 0
+  pid="$(exec /bin/sh -c 'echo "$PPID"')" # $$ is hopper's here, and bash 3.2 has no BASHPID
+  { : >"$TRAIN_LOCK_DIR/pid.$pid"; } 2>/dev/null || true
+  if ! kill -0 "$$" 2>/dev/null; then
+    rm -f "$TRAIN_LOCK_DIR/pid.$pid" 2>/dev/null
+    rmdir "$TRAIN_LOCK_DIR" 2>/dev/null
+    return 1
+  fi
+  train_lock_note "$TRAIN_LOCK_ID" "$pid"
+}
+
+# Why the train lock can't be had, from TRAIN_HOLDER.
+train_held() { # owner/repo
+  if [ -z "$TRAIN_HOLDER" ]; then
+    printf 'another hopper command is working on a train of %s; try again in a minute.' "$1"
+    return 0
+  fi
+  jq -r --arg r "$1" '
+    (if .train then "train \(.train) of \($r)" else "a train of \($r)" end) + " is "
+    + ({assemble: "being assembled by", depart: "departing in", abandon: "being abandoned by",
+        bump: "having a car bumped by"}[.doing] // "held by")
+    + " process \(.pid); wait until it ends."' <<<"$TRAIN_HOLDER"
+}
+
+# Take the train lock for the rest of this process, or die saying who has it. A repo without a folder
+# was never enabled and has no train: there is nothing to lock, and nothing is written.
+train_lock() { # owner/repo assemble|depart|abandon|bump
+  [ -d "$(repo_dir "$1")" ] || return 0
+  TRAIN_LOCK_DIR="$(repo_dir "$1")/train.lock"
+  TRAIN_LOCK_DOING="$2"
+  trap train_exit EXIT
+  train_holder
+  [ -z "$TRAIN_HOLDER" ] || die "$(train_held "$1")"
+  # 7 s: two that start together both back off, and a folder that a crash left empty is cleared after 5.
+  lock_take "$TRAIN_LOCK_DIR" 35
+  case $? in
+    0) ;;
+    2) die "can't write in $TRAIN_LOCK_DIR; check its permissions." ;;
+    *)
+      train_holder
+      die "$(train_held "$1")"
+      ;;
+  esac
+  train_lock_note
+}
+
+# The exit trap of assemble, depart, abandon and bump. It keeps the exit status. The lock goes last, so that
+# the next holder's busy event comes after our idle one.
+train_exit() {
+  [ -z "$BUSY_FILE" ] || busy_end
+  [ -z "$TRAIN_LOCK_DIR" ] || lock_drop "$TRAIN_LOCK_DIR"
 }
 
 # Train IDs of REPO, oldest first.
@@ -138,9 +265,12 @@ now() { date +%s; }
 # ---- waiting -----------------------------------------------------------------------------
 
 # Every wait counts awake time: wait_start, then wait_tick between polls, and WAITED holds the
-# seconds so far. A gap much longer than the pause means the machine slept (or its clock was
-# set), and then only the pause counts. `wait_tick unread` is for a poll that got no answer:
-# the pause doubles, up to 4 times POLL_SECONDS, until a poll is answered again.
+# seconds so far. The time the poll itself took counts too, since reads that are tried again can
+# take minutes, but at most POLL_MAX of it: more means the machine slept. A pause that took much
+# longer than it should means the same (or the clock was set), and then only the pause counts.
+# `wait_tick unread` is for a poll that got no answer: the pause doubles, up to 4 times
+# POLL_SECONDS, until a poll is answered again.
+POLL_MAX=300
 WAITED=0
 WAIT_AT=0
 WAIT_DELAY=0
@@ -151,21 +281,42 @@ wait_start() {
 }
 
 wait_tick() { # [unread]
-  local t gap
+  local t poll pause
   [ "${1:-}" = unread ] || WAIT_DELAY="$POLL_SECONDS"
-  sleep "$WAIT_DELAY"
   t="$(now)"
-  gap=$((t - WAIT_AT))
-  WAIT_AT="$t"
-  if [ "$gap" -gt $((WAIT_DELAY + 60)) ]; then
-    printf 'hopper: %s seconds passed between two checks; this machine probably slept, so they do not count\n' "$gap" >>"${DLOG:-/dev/null}"
-    gap="$WAIT_DELAY"
+  poll=$((t - WAIT_AT))
+  sleep "$WAIT_DELAY"
+  WAIT_AT="$(now)"
+  pause=$((WAIT_AT - t))
+  if [ "$poll" -gt "$POLL_MAX" ]; then
+    wait_slept "a check" "$poll" "$POLL_MAX"
+    poll="$POLL_MAX"
   fi
-  [ "$gap" -ge "$WAIT_DELAY" ] || gap="$WAIT_DELAY"
-  WAITED=$((WAITED + gap))
+  if [ "$pause" -gt $((WAIT_DELAY + 60)) ]; then
+    wait_slept "the pause between two checks" "$pause" "$WAIT_DELAY"
+    pause="$WAIT_DELAY"
+  fi
+  [ "$poll" -ge 0 ] || poll=0
+  [ "$pause" -ge "$WAIT_DELAY" ] || pause="$WAIT_DELAY"
+  WAITED=$((WAITED + poll + pause))
   if [ "${1:-}" = unread ] && [ "$WAIT_DELAY" -lt $((POLL_SECONDS * 4)) ]; then
     WAIT_DELAY=$((WAIT_DELAY * 2))
   fi
+}
+
+# ANSWERED: the seconds waited up to now, so with what this poll has taken so far, which WAITED
+# gets only at the next tick. For a limit that runs from what a poll found out, such as a grace.
+ANSWERED=0
+wait_answered() {
+  local poll
+  poll=$(($(now) - WAIT_AT))
+  [ "$poll" -le "$POLL_MAX" ] || poll="$POLL_MAX"
+  [ "$poll" -ge 0 ] || poll=0
+  ANSWERED=$((WAITED + poll))
+}
+
+wait_slept() { # WHAT SECONDS COUNTED
+  printf 'hopper: %s took %s seconds; this machine probably slept, so only %s of them count\n' "$1" "$2" "$3" >>"${DLOG:-/dev/null}"
 }
 
 # Run a command that needs the network up to 4 times, with growing pauses.
@@ -292,11 +443,16 @@ train_review_id() { # owner/repo ID
 
 # ---- a train's environment ------------------------------------------------------------------
 # The settings' `env`: what the repo's commands and git hooks need. Only the commands that run in
-# the release folder get it, never hopper's own process. With no settings read, it is empty.
+# the release folder get it, never hopper's own process. With no settings read, it is only
+# HOPPER_SLOT, which says who runs them: a repo can give its train and each lane their own test
+# database or port.
 
 TRAIN_PATH=""
 TRAIN_SET=()
 TRAIN_GIT=git
+# Only run_tests sets these, while the repo's tests run.
+FAILED_TESTS=""
+RETRY_TESTS=""
 
 use_train_env() { # SETTINGS
   local line
@@ -312,10 +468,21 @@ use_train_env() { # SETTINGS
   done < <(jq -r '(.env.set // {}) | to_entries[] | "\(.key)=\(.value)"' <<<"$1")
 }
 
-in_train_env() ( # CMD...
+# For a subshell: it changes this process's environment.
+export_train_env() {
+  # Kept where no setting can change them: one may be called FAILED_TESTS too.
+  set -- "$FAILED_TESTS" "$RETRY_TESTS"
   # PATH first: a setting may be called TRAIN_PATH too.
   [ -z "$TRAIN_PATH" ] || export PATH="$TRAIN_PATH$PATH"
   [ "${#TRAIN_SET[@]}" -eq 0 ] || export "${TRAIN_SET[@]}"
+  unset HOPPER_FAILED_TESTS HOPPER_RETRY_TESTS # another run's, when hopper itself is being tested
+  [ -z "$1" ] || export HOPPER_FAILED_TESTS="$1"
+  [ -z "$2" ] || export HOPPER_RETRY_TESTS="$2"
+  export HOPPER_SLOT=train # last: also over a lane's, when assemble runs in its pane
+}
+
+in_train_env() ( # CMD...
+  export_train_env
   "$@"
 )
 
@@ -345,15 +512,24 @@ repo_or_current() { # WHAT [REPO]
 }
 
 # Run COMMAND words with {sha} replaced and a leading ~ expanded, in DIR, with the train's
-# environment.
+# environment, and with a mark of its own in the train lock.
 run_argv() { # DIR SHA WORD...
-  local dir="$1" sha="$2" w words=()
+  local dir="$1" sha="$2" w rc=0 words=()
   shift 2
   for w in "$@"; do
     w="${w//\{sha\}/$sha}"
     words+=("$(expand_tilde "$w")")
   done
-  (cd "$dir" && in_train_env "${words[@]}")
+  (
+    cd "$dir" && train_lock_child || exit 1
+    export_train_env
+    # exec, so that the process with the mark is the command itself. A shell builtin can't have it.
+    ! type -P -- "${words[0]}" >/dev/null || exec "${words[@]}"
+    "${words[@]}"
+  ) || rc=$?
+  # Its mark is a dead process's now.
+  [ -z "$TRAIN_LOCK_DIR" ] || lock_others "$TRAIN_LOCK_DIR" || true
+  return "$rc"
 }
 
 # Run each command of a JSON list of argv lists in DIR, appending output to LOG.
@@ -366,6 +542,48 @@ run_commands() { # DIR LOG COMMANDS-JSON [SHA]
     printf '$ %s\n' "${words[*]}" >>"$log"
     run_argv "$dir" "$sha" "${words[@]}" >>"$log" 2>&1 || return 1
   done
+}
+
+# The settings' `tests`, in DIR with the cars SET. A test can fail because the machine is slow, so when
+# a command fails and its runner listed at most RETRY_MAX failed tests in HOPPER_FAILED_TESTS, it runs
+# once more with that list in HOPPER_RETRY_TESTS, to run only those. The whole command, because
+# what comes after the tests in it hasn't run yet. What passes then is added to FLAKY.
+RETRY_MAX=20
+FLAKY="[]"
+run_tests() { # DIR LOG COMMANDS-JSON SET RUN-FOLDER
+  local dir="$1" log="$2" set="$4" list="$5/failed-tests" n i cmd count ok flaky
+  n="$(jq length <<<"$3")"
+  for ((i = 0; i < n; i++)); do
+    cmd="$(jq -c ".[$i]" <<<"$3")"
+    : >"$list" || die "can't write $list; check the disk and its permissions, then run hopper train assemble again."
+    ok=true
+    FAILED_TESTS="$list"
+    run_commands "$dir" "$log" "[$cmd]" || ok=false
+    FAILED_TESTS=""
+    [ "$ok" = false ] || continue
+    count="$(jq -Rs '[split("\n")[] | select(test("[^[:space:]]"))] | length' "$list")" || return 1
+    [ "$count" -ge 1 ] && [ "$count" -le "$RETRY_MAX" ] || return 1
+    # For the report, and now, because the runner may change the list. On stdin, since a line of it
+    # can be too long for an argument.
+    flaky="$(jq -Rsc '[split("\n")[] | select(test("[^[:space:]]"))
+        | .[:1000] | gsub("\t"; ": ") | gsub("[[:cntrl:]]"; "") | .[:300]]' "$list")" &&
+      flaky="$(printf '%s\n' "$FLAKY" "$cmd" "$flaky" | jq -nc --arg w "$set" '
+        input as $all | input as $c | input as $t | $all + [{command: ($c | join(" ")), with: $w, tests: $t}]')" ||
+      flaky=""
+    printf -- '--- %s failed test(s) once more\n' "$count" >>"$log"
+    ok=true
+    RETRY_TESTS="$list"
+    run_commands "$dir" "$log" "[$cmd]" || ok=false
+    RETRY_TESTS=""
+    [ "$ok" = true ] || return 1
+    # The tests passed, whatever happened to the note of them.
+    if [ -n "$flaky" ]; then
+      FLAKY="$flaky"
+    else
+      printf "hopper: couldn't note the flaky tests for the train's report; see %s.\n" "$log" >&2
+    fi
+  done
+  rm -f "$list"
 }
 
 # ---- items: bump and revert -----------------------------------------------------------------
@@ -595,8 +813,8 @@ migrate_release_folder() { # CHECKOUT WT
     rm -rf "$tmp"
     die "couldn't move the release folder $wt to origin/$def; nothing in it changed. If git switch --no-overwrite-ignore --detach ${h:0:12} there names an ignored file, move that file away, then try again."
   fi
-  if ! git -C "$tmp/clone" update-ref --no-deref HEAD "$h" >/dev/null 2>&1 ||
-    ! git -C "$tmp/clone" read-tree "$h" >/dev/null 2>&1 ||
+  if ! train_git "$tmp/clone" update-ref --no-deref HEAD "$h" >/dev/null 2>&1 ||
+    ! train_git "$tmp/clone" read-tree "$h" >/dev/null 2>&1 ||
     ! dirty="$(in_train_env "$TRAIN_GIT" --git-dir="$tmp/clone/.git" --work-tree="$wt" status --porcelain 2>/dev/null)"; then
     rm -rf "$tmp"
     die "couldn't turn the worktree $wt into a clone; it is still a worktree. Try again."
@@ -628,7 +846,7 @@ release_folder_ok() { # WT
   [ "$(common_dir "$1")" = "$(cd -P "$1" && pwd -P)/.git" ] &&
     [ ! -e "$1/.git/objects/info/alternates" ] &&
     train_git "$1" status --porcelain >/dev/null 2>&1 &&
-    git -C "$1" fsck --connectivity-only --no-dangling >/dev/null 2>&1
+    train_git "$1" fsck --connectivity-only --no-dangling >/dev/null 2>&1
 }
 
 release_folder_clean() { # WT
@@ -674,7 +892,7 @@ release_folder() { # owner/repo CHECKOUT
 }
 
 cmd_train_worktree() {
-  local repo="" co
+  local repo=""
   while [ $# -gt 0 ]; do
     case "$1" in
       -*) usage_error "unknown option for train worktree: $1" ;;
@@ -686,8 +904,13 @@ cmd_train_worktree() {
     esac
   done
   repo_or_current worktree "$repo"
-  co="$(find_checkout "$REPO_ARG" 2>/dev/null)" || die "no local checkout of $REPO_ARG; clone it first."
-  release_folder "$REPO_ARG" "$co" || exit
+  look_for_checkout "$REPO_ARG"
+  case $? in
+    0) ;;
+    1) die "no local checkout of $REPO_ARG; clone it first." ;;
+    *) exit 1 ;; # it said why
+  esac
+  release_folder "$REPO_ARG" "$CHECKOUT" || exit
 }
 
 # ---- CI -----------------------------------------------------------------------------------
@@ -808,15 +1031,15 @@ probe_live() { # URL SHA DEFAULT DIR
 }
 
 # Is production off SHA? 0 when it answers and shows neither SHA nor a newer commit that contains
-# it; 1 when it shows one; 2 when that can't be known after 4 tries: no answer, or no fetch to
+# it; 1 when it shows one; 2 when that can't be known after TRIES (4): no answer, or no fetch to
 # look the answer up in.
-off_commit() { # URL SHA DEFAULT DIR
-  local i
-  for i in 1 2 3 4; do
+off_commit() { # URL SHA DEFAULT DIR [TRIES]
+  local i tries="${5:-4}"
+  for ((i = 1; i <= tries; i++)); do
     LIVE_SEEN=""
-    ! probe_live "$@" || return 1
+    ! probe_live "$1" "$2" "$3" "$4" || return 1
     [ -z "$VERSION_BODY" ] || [ "$LIVE_SEEN" != "$VERSION_BODY" ] || return 0
-    [ "$i" -eq 4 ] || sleep $((POLL_SECONDS * i))
+    [ "$i" -eq "$tries" ] || sleep $((POLL_SECONDS * i))
   done
   return 2
 }
@@ -831,6 +1054,13 @@ wait_live() { # URL SHA TIMEOUT-MINUTES DEFAULT DIR
   done
 }
 
+# What a failed deploy leaves behind for deploy_retry: DEPLOY_OVER is true when it certainly failed
+# (other workflows may still be running), FAILED_RUN is the on-merge run that failed, and SETTLE_LAST is the
+# newest workflow run settle_deploy saw.
+DEPLOY_OVER=false
+FAILED_RUN=""
+SETTLE_LAST=0
+
 # Wait for the on-merge deploy workflow's run of SHA to succeed.
 wait_workflow() { # owner/repo WORKFLOW SHA TIMEOUT-MINUTES
   local none_since="" runs st
@@ -838,6 +1068,7 @@ wait_workflow() { # owner/repo WORKFLOW SHA TIMEOUT-MINUTES
   wait_start
   while :; do
     runs="$(gh_workflow_runs "$1" "$2" "$3" 2>/dev/null)" || runs=""
+    wait_answered
     st="$(jq -r 'if length == 0 then "none"
       elif any(.[]; .status != "completed") then "running"
       elif any(.[]; .conclusion == "success") then "success"
@@ -846,11 +1077,16 @@ wait_workflow() { # owner/repo WORKFLOW SHA TIMEOUT-MINUTES
       success) return 0 ;;
       failed:*)
         WHY_FAILED="the $2 run ${st#failed: }"
+        case "${st#failed: }" in failure | timed_out)
+          DEPLOY_OVER=true
+          FAILED_RUN="$(jq -r '.[0].databaseId // empty' <<<"$runs")"
+          ;;
+        esac
         return 1
         ;;
       none) # 5 minutes for it to appear, from the first answer that had none
-        [ -n "$none_since" ] || none_since="$WAITED"
-        if [ $((WAITED - none_since)) -ge 300 ]; then
+        [ -n "$none_since" ] || none_since="$ANSWERED"
+        if [ $((ANSWERED - none_since)) -ge 300 ]; then
           WHY_FAILED="no $2 run started for ${3:0:7}"
           return 1
         fi
@@ -900,11 +1136,14 @@ JQ_DEPLOY_RUNS='map(select(.event as $e | ["schedule", "pull_request", "pull_req
 # proves nothing either. SETTLE_NEED then says what would: a run of the command's own workflow
 # newer than run SETTLE_AFTER that succeeded (own), or nothing (none). Production that changed to
 # SHA since proves it as well; for a command whose run can't be matched, only that does (change).
+# SETTLE_IDLE is true after a 1 that found no sign of a deploy: nothing is running, and no run of the
+# command's workflow succeeded or failed (a script's runs can't be told from others).
 SETTLE_NEED=""
 SETTLE_AFTER=0
 SETTLE_STALE=false
+SETTLE_IDLE=false
 settle_deploy() { # owner/repo SETTINGS SHA COMMIT SINCE DEFAULT MODE COMMAND-JSON DIR
-  local s="$2" sha="$3" mode="$7" why="$WHY_FAILED" url tmo grace wf runs st mark=0
+  local s="$2" sha="$3" mode="$7" why="$WHY_FAILED" url tmo grace wf runs st quiet_since=""
   local need="" after=0 proven=true none_since=""
   url="$(jq -r .deploy.verify.version_url <<<"$s")"
   tmo="$(jq -r '.deploy.timeout_minutes // 30' <<<"$s")"
@@ -916,6 +1155,7 @@ settle_deploy() { # owner/repo SETTINGS SHA COMMIT SINCE DEFAULT MODE COMMAND-JS
     after="$SETTLE_AFTER"
   fi
   [ -z "$need" ] || proven=false
+  SETTLE_IDLE=false
   printf 'hopper: checking on GitHub and %s what really happened\n' "$url" >>"$DLOG"
   settled() {
     if [ "$mode" = deploy ]; then probe_live "$url" "$sha" "$6" "$9"; else probe_version "$url" "$sha"; fi
@@ -935,40 +1175,48 @@ settle_deploy() { # owner/repo SETTINGS SHA COMMIT SINCE DEFAULT MODE COMMAND-JS
           elif any($all[]; .status != "completed") then "running \($proven)"
           elif $proven then "quiet true"
           else "missing false" end' <<<"$runs" 2>>"$DLOG")" && [ -n "$st" ] || st=unread
+      SETTLE_LAST="$(jq -r --argjson last "$SETTLE_LAST" '[$last, .[].id] | max' <<<"$runs" 2>>"$DLOG")" &&
+        [ -n "$SETTLE_LAST" ] || SETTLE_LAST=0
       case "$st" in running* | quiet* | missing*)
         proven="${st#* }"
         st="${st%% *}"
         ;;
       esac
     fi
+    wait_answered
     case "$st" in
       failed:*)
         WHY_FAILED="the $wf run ended as ${st#failed: }"
+        case "${st#failed: }" in failure | timed_out) DEPLOY_OVER=true ;; esac
         return 1
         ;;
-      quiet)
+      quiet) # the grace runs from the first answer that had every run finished
+        [ -n "$quiet_since" ] || quiet_since="$ANSWERED"
         ! settled "$@" || return 0
-        if [ $((WAITED - mark)) -ge $((grace * 60)) ]; then
+        if [ $((ANSWERED - quiet_since)) -ge $((grace * 60)) ]; then
           WHY_FAILED="${why:-$url did not show ${sha:0:7} within $grace minutes of the deploy finishing}"
+          DEPLOY_OVER=true
+          [ -n "$wf" ] || SETTLE_IDLE=true
           return 1
         fi
         ;;
       missing) # 5 minutes for the run to appear, from the first answer without it
         [ "$SETTLE_STALE" = true ] || ! settled "$@" || return 0
-        mark="$WAITED"
-        [ -n "$none_since" ] || none_since="$WAITED"
+        quiet_since=""
+        [ -n "$none_since" ] || none_since="$ANSWERED"
         # A run that can't be matched may be going on unseen, so only the timeout ends that wait.
-        if [ "$need" != change ] && [ $((WAITED - none_since)) -ge 300 ]; then
+        if [ "$need" != change ] && [ $((ANSWERED - none_since)) -ge 300 ]; then
           if [ "$need" = none ]; then
             WHY_FAILED="${why:+$why; }production may already have shown ${sha:0:7} before the command, so nothing proves it was deployed again"
           else
             WHY_FAILED="${why:+$why; }no new $wf run of ${sha:0:7} succeeded"
           fi
+          SETTLE_IDLE=true
           return 1
         fi
         ;;
       *)
-        mark="$WAITED"
+        quiet_since=""
         [ "$st" = unread ] || none_since=""
         ;;
     esac
@@ -1067,17 +1315,195 @@ before_redeploy() { # owner/repo ID SETTINGS SHA DIR DEFAULT
   ! off_commit "$url" "$4" "$6" "$5" || SETTLE_STALE=false
 }
 
+# Wait for the re-run of a failed workflow run. The list of runs can still show the old failure for
+# a while, so only a second attempt counts. A refused re-run and one whose answer got lost look
+# alike at first: either has 5 minutes to start. 1 when it failed, 2 when no second attempt
+# showed up, 3 when no answer said whether one did.
+wait_rerun() { # owner/repo RUN WORKFLOW TIMEOUT-MINUTES
+  local none_since="" last="" r st
+  wait_start
+  while :; do
+    r="$(gh_run "$1" "$2" 2>>"$DLOG")" || r=""
+    st="$(jq -r 'if (.run_attempt // 1) < 2 then "none"
+      elif .status != "completed" then "running"
+      else "ended: \(.conclusion)" end' <<<"$r" 2>/dev/null)" && [ -n "$st" ] || st=unread
+    case "$st" in
+      "ended: success") return 0 ;;
+      ended:*)
+        WHY_FAILED="the $3 run ${st#ended: }"
+        return 1
+        ;;
+      none)
+        [ -n "$none_since" ] || none_since="$WAITED"
+        if [ $((WAITED - none_since)) -ge 300 ]; then
+          WHY_FAILED="the $3 run failed and couldn't be re-run"
+          return 2
+        fi
+        ;;
+    esac
+    [ "$st" = unread ] || last="$st"
+    if [ "$WAITED" -ge $(($4 * 60)) ]; then
+      if [ "$last" = none ]; then
+        WHY_FAILED="the $3 run failed and couldn't be re-run"
+        return 2
+      elif [ -z "$last" ]; then
+        WHY_FAILED="the $3 run failed, and GitHub didn't say within $4 minutes whether its re-run started"
+        return 3
+      fi
+      WHY_FAILED="the re-run of the $3 run didn't finish within $4 minutes"
+      return 1
+    fi
+    if [ "$st" = unread ]; then wait_tick unread; else wait_tick; fi
+  done
+}
+
+# Note how the train's deploy retry ended, for the report and for a depart that goes on after a cut.
+retry_ended() { # owner/repo ID success|failure|not-started|unknown
+  [ "$3" != failure ] || WHY_FAILED="$WHY_FAILED, after one more try"
+  state_edit "$1" "$2" '.deploy_retry += {result: $r, failure: (if $r == "success" then null else $why end)}' \
+    --arg r "$3" --arg why "${WHY_FAILED:-}"
+}
+
+# Wait for the re-run that the train's state has, and note how it ended.
+finish_rerun() { # owner/repo ID SETTINGS
+  local rc=0
+  wait_rerun "$1" "$(state_read "$1" "$2" | jq -r .deploy_retry.run)" \
+    "$(jq -r .deploy.on_merge <<<"$3")" "$(jq -r '.deploy.timeout_minutes // 30' <<<"$3")" || rc=$?
+  case "$rc" in
+    0) retry_ended "$1" "$2" success ;;
+    2) retry_ended "$1" "$2" not-started ;;
+    3) retry_ended "$1" "$2" unknown ;;
+    *) retry_ended "$1" "$2" failure ;;
+  esac
+  [ "$rc" -eq 0 ]
+}
+
+# Wait until no workflow run that could be deploying is unfinished, by the same runs as settle_deploy.
+# 1 when that isn't so within the timeout. Keeps SETTLE_LAST up to date.
+wait_runs_over() { # owner/repo DEFAULT SINCE COMMIT TIMEOUT-MINUTES
+  local runs st
+  wait_start
+  while :; do
+    st=unread
+    if runs="$(gh_runs_since "$1" "$2" $(($3 - 60)) "$4" 2>>"$DLOG")"; then
+      st="$(jq -r --argjson last "$SETTLE_LAST" '([$last, .[].id] | max) as $max | '"$JQ_DEPLOY_RUNS"'
+        | "\(if any(.[]; .status != "completed") then "running" else "over" end) \($max)"' <<<"$runs" 2>>"$DLOG")" &&
+        [ -n "$st" ] || st=unread
+    fi
+    [ "$st" = unread ] || SETTLE_LAST="${st#* }"
+    case "$st" in over*) return 0 ;; esac
+    [ "$WAITED" -lt $(($5 * 60)) ] || return 1
+    if [ "$st" = unread ]; then wait_tick unread; else wait_tick; fi
+  done
+}
+
+# Does production still show BEFORE, the commit from before the train, and not SHA? Asked only once.
+shows_before() { # SETTINGS SHA DIR DEFAULT BEFORE
+  off_commit "$(jq -r .deploy.verify.version_url <<<"$1")" "$2" "$4" "$3" 1 || return 1
+  case "$VERSION_BODY" in *"$5"* | *"${5:0:7}"*) ;; *) return 1 ;; esac
+}
+
+# A deploy of SHA, begun at SINCE, failed. Try it once more when that is safe: it is over, the train had
+# no retry yet, and production still shows the commit from before the train. 0 only when the second try
+# worked. Not for a redeploy, nor when the train is being reverted.
+deploy_retry() { # owner/repo ID SETTINGS SHA DIR DEFAULT SINCE
+  local st before run="$FAILED_RUN" r=null jobs=null since what
+  [ "$DEPLOY_OVER" = true ] && [ "$REDEPLOY" != true ] || return 1
+  st="$(state_read "$1" "$2")"
+  [ "$(jq -r '.reverting == true or has("deploy_retry")' <<<"$st")" = false ] || return 1
+  before="$(jq -r '.before // empty' <<<"$st")"
+  [ -n "$before" ] || return 1
+  what="running the deploy command"
+  if [ "$(jq -r '.deploy | has("on_merge")' <<<"$3")" = true ]; then
+    [ -n "$run" ] && r="$(gh_run "$1" "$run" 2>>"$DLOG")" || return 1
+    # One that was re-run already, by hand or by hopper, isn't re-run again.
+    [ "$(jq -r '"\(.status) \(.run_attempt // 1)"' <<<"$r")" = "completed 1" ] || return 1
+    jobs="$(gh_run_failed_jobs "$1" "$run" 2>>"$DLOG")" && [ -n "$jobs" ] || jobs=null
+    what="re-running the failed jobs$(jq -r 'if . == null or . == [] then "" else " (\(join(", ")))" end' <<<"$jobs")"
+  fi
+  shows_before "$3" "$4" "$5" "$6" "$before" || return 1
+  if [ "$r" = null ]; then
+    # Another workflow may still be deploying: two at once could go live in any order. The site is
+    # looked at again after the wait, right before the retry. If the branch moved on meanwhile, the
+    # caller deploys the newer head instead.
+    wait_runs_over "$1" "$6" "$7" "$4" "$(jq -r '.deploy.timeout_minutes // 30' <<<"$3")" &&
+      ! newer_head "$1" "$6" "$4" "$5" >/dev/null &&
+      shows_before "$3" "$4" "$5" "$6" "$before" || return 1
+  fi
+  # Noted first, so that an interrupted depart starts no other retry: the next one waits for the
+  # re-run, or looks what came of the command (resume_command).
+  state_edit "$1" "$2" '.deploy_retry = {sha: $sha, why: $why, at: $t, run: $r.id, url: $r.html_url, jobs: $jobs, after: $after, result: null}' \
+    --argjson after "$SETTLE_LAST" \
+    --arg sha "$4" --arg why "$WHY_FAILED" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson r "$r" --argjson jobs "$jobs"
+  say "deploying ${4:0:7} failed ($WHY_FAILED), and production still shows ${before:0:7}; $what once more"
+  printf 'hopper: deploying %s failed (%s); %s once more\n' "$4" "$WHY_FAILED" "$what" >>"$DLOG"
+  if [ "$r" != null ]; then
+    gh_run_rerun "$1" "$run" >>"$DLOG" 2>&1 ||
+      printf "hopper: GitHub didn't confirm the re-run of run %s; looking whether it started\n" "$run" >>"$DLOG"
+    finish_rerun "$1" "$2" "$3"
+    return
+  fi
+  SETTLE_AFTER="$SETTLE_LAST" # the first try's run proves nothing about this one
+  since="$(now)"
+  if deploy_sha "$1" "$3" "$4" "$5" "$DLOG" ||
+    settle_deploy "$1" "$3" "$4" "$4" "$since" "$6" deploy "$(jq -c .deploy.command <<<"$3")" "$5"; then
+    retry_ended "$1" "$2" success
+  else
+    retry_ended "$1" "$2" failure
+    return 1
+  fi
+}
+
+# How the second try of SHA ended, if an interrupted depart got as far as noting it: {result, failure}.
+retry_noted() { # owner/repo ID SHA
+  [ "$REDEPLOY" = true ] || state_read "$1" "$2" | jq -c --arg sha "$3" 'select(.reverting != true)
+    | .deploy_retry // empty | select(.sha == $sha and .result != null) | {result, failure}'
+}
+
+# Did an interrupted depart start a second try of SHA whose end isn't known yet?
+retry_pending() { # owner/repo ID SHA
+  [ "$REDEPLOY" != true ] && state_read "$1" "$2" | jq -e --arg sha "$3" '.reverting != true
+    and (.deploy_retry // {} | .sha == $sha and .result == null)' >/dev/null
+}
+
+# Is that second try a re-run of SHA's on-merge run?
+rerun_pending() { # owner/repo ID SHA
+  retry_pending "$@" && state_read "$1" "$2" | jq -e '.deploy_retry.run != null' >/dev/null
+}
+
+# An interrupted depart ran the deploy command a second time. Find out what came of it before running
+# it again, since its deploy may still be going. 0 when SHA is live, 1 when the second try failed or
+# running it again isn't safe, 2 when nothing was started and the command can run again.
+resume_command() { # owner/repo ID SETTINGS SHA DIR DEFAULT
+  local retry cmd before
+  retry="$(state_read "$1" "$2" | jq -c '.deploy_retry + {before: (.before // "")}')"
+  cmd="$(jq -c .deploy.command <<<"$3")"
+  before="$(jq -r .before <<<"$retry")"
+  SETTLE_AFTER="$(jq -r '.after // 0' <<<"$retry")" # the first try's run proves nothing about the second
+  [ -z "$(command_workflow "$1" "$cmd" "$6")" ] || SETTLE_NEED=own
+  WHY_FAILED=""
+  say "an interrupted depart ran the deploy command a second time; checking what came of it"
+  ! settle_deploy "$1" "$3" "$4" "$4" "$(jq -r '.at | fromdateiso8601' <<<"$retry")" "$6" deploy "$cmd" "$5" || return 0
+  SETTLE_NEED=""
+  [ "$SETTLE_IDLE" = true ] || return 1
+  ! newer_head "$1" "$6" "$4" "$5" >/dev/null || return 1
+  [ -n "$before" ] && shows_before "$3" "$4" "$5" "$6" "$before" || return 1
+  return 2
+}
+
 # Deploy SHA. When that fails but the default branch has moved on and still contains SHA, the
 # deploy was most likely superseded by the newer push's: deploy (or wait for) the newer head
 # instead. Tries again only while the branch keeps moving. A failed deploy.command is believed
-# only after settle_deploy has looked. Sets DEPLOYED_SHA.
+# only after settle_deploy has looked. A deploy that failed with the branch unmoved may get one more
+# try (deploy_retry). Sets DEPLOYED_SHA.
 DEPLOYED_SHA=""
 deploy_current() { # owner/repo ID SETTINGS SHA DIR DEFAULT
-  local s="$3" target="$4" head since cmd commit ok
+  local s="$3" target="$4" head since cmd commit ok resumed noted
   cmd="$(jq -c .deploy.command <<<"$s")"
   while :; do
     state_edit "$1" "$2" '.deploying = $h' --arg h "$target"
     SETTLE_NEED="" SETTLE_AFTER=0 SETTLE_STALE=false
+    DEPLOY_OVER=false FAILED_RUN="" SETTLE_LAST=0
     if [ "$REDEPLOY" = true ]; then
       before_redeploy "$1" "$2" "$s" "$target" "$5" "$6"
       if [ -n "$(command_workflow "$1" "$cmd" "$6")" ]; then
@@ -1089,9 +1515,25 @@ deploy_current() { # owner/repo ID SETTINGS SHA DIR DEFAULT
         [ "$(state_read "$1" "$2" | jq -r '.redeploy_off // false')" != true ] || SETTLE_STALE=false
       fi
     fi
-    since="$(now)"
     ok=false
-    if deploy_sha "$1" "$s" "$target" "$5" "$DLOG"; then
+    resumed=2
+    noted="$(retry_noted "$1" "$2" "$target")"
+    if [ -n "$noted" ]; then # never a third try: go on to the check, or to the revert
+      resumed=0
+      if [ "$(jq -r .result <<<"$noted")" != success ]; then
+        resumed=1
+        WHY_FAILED="$(jq -r '.failure // "the second try failed too"' <<<"$noted")"
+      fi
+    elif retry_pending "$1" "$2" "$target" && ! rerun_pending "$1" "$2" "$target"; then
+      resumed=0
+      resume_command "$1" "$2" "$s" "$target" "$5" "$6" || resumed=$?
+    fi
+    since="$(now)"
+    if rerun_pending "$1" "$2" "$target"; then
+      ! finish_rerun "$1" "$2" "$s" || ok=true
+    elif [ "$resumed" -ne 2 ]; then
+      [ "$resumed" -ne 0 ] || ok=true
+    elif deploy_sha "$1" "$s" "$target" "$5" "$DLOG"; then
       ok=true
       # A redeploy has no on-merge run to wait for, and its command may only start one.
       if [ "$REDEPLOY" = true ]; then
@@ -1111,7 +1553,16 @@ deploy_current() { # owner/repo ID SETTINGS SHA DIR DEFAULT
       DEPLOYED_SHA="$target"
       return 0
     fi
-    head="$(newer_head "$1" "$6" "$target" "$5")" || return 1
+    # An interrupted second try of the command has failed.
+    ! retry_pending "$1" "$2" "$target" || retry_ended "$1" "$2" failure
+    if ! head="$(newer_head "$1" "$6" "$target" "$5")"; then
+      if deploy_retry "$1" "$2" "$s" "$target" "$5" "$6" "$since"; then
+        DEPLOYED_SHA="$target"
+        return 0
+      fi
+      # The branch may have moved during the second try, or the wait for it.
+      head="$(newer_head "$1" "$6" "$target" "$5")" || return 1
+    fi
     say "deploying ${target:0:7} failed ($WHY_FAILED), but $6 has moved on to ${head:0:7}; deploying that"
     target="$head"
   done
@@ -1159,7 +1610,7 @@ train_ci() { jq -c '.ci_now // .settings.ci' <<<"$1"; } # STATE
 # committed ci settings, when they can be read and are valid.
 refresh_ci() { # owner/repo ID DEFAULT
   fetch_settings "$1" "$3"
-  [ "$SETTINGS_FETCH" = ok ] && [ -z "$(settings_errors "$SETTINGS_TEXT")" ] || return 0
+  [ "$SETTINGS_FETCH" = ok ] && [ -z "$SETTINGS_ERRORS" ] || return 0
   state_edit "$1" "$2" '.ci_now = $c' --argjson c "$(jq -c .ci <<<"$SETTINGS_TEXT")"
 }
 
@@ -1427,12 +1878,22 @@ checks_unproven() { # owner/repo ID COMMIT
 
 # ---- assemble -----------------------------------------------------------------------------
 
-# Merge HEAD into DIR's current branch. On a conflict, undo it, set CONFLICT_PATHS, fail.
+# A list of texts cut short: the first 5, each at most 200 characters, and how many more there are.
+# For messages, which go to gh and jq as arguments: 100 long paths don't fit.
+JQ_BRIEF='def brief: (.[:5] | map(if length > 200 then .[:200] + "..." else . end))
+  + (if length > 5 then ["and \(length - 5) more"] else [] end);'
+
+# Merge HEAD into DIR's current branch. On a conflict, undo it, set CONFLICT_LIST (the paths, a
+# JSON array) and CONFLICT_PATHS (the same for a message, cut short), fail.
+CONFLICT_LIST="[]"
 CONFLICT_PATHS=""
 merge_car() { # DIR HEAD MESSAGE LOG
+  CONFLICT_LIST="[]"
   CONFLICT_PATHS=""
   train_git "$1" merge -q --no-ff --no-edit -m "$3" "$2" >>"$4" 2>&1 && return 0
-  CONFLICT_PATHS="$(git -C "$1" diff --name-only --diff-filter=U 2>/dev/null | paste -sd, - | sed 's/,/, /g')"
+  CONFLICT_LIST="$(train_git "$1" diff --name-only --diff-filter=U -z 2>/dev/null |
+    jq -Rsc 'split("\u0000") | map(select(. != ""))')"
+  CONFLICT_PATHS="$(jq -r "$JQ_BRIEF"'map(gsub("[[:cntrl:]]"; "?")) | brief | join(", ")' <<<"$CONFLICT_LIST")"
   train_git "$1" merge --abort >/dev/null 2>&1 || train_git "$1" reset -q --hard >/dev/null 2>&1
   return 1
 }
@@ -1446,6 +1907,68 @@ conflicts_alone() { # DIR DEFAULT HEAD BRANCH LOG
   merge_car "$1" "$3" "Trial merge" "$5" || rc=0
   train_git "$1" switch -q --discard-changes "$4" >>"$5" 2>&1 || die "couldn't go back to $4 in $1; see $5."
   return "$rc"
+}
+
+# Sets TRAIN_N to the first number above every train of DAY that this machine or GitHub knows:
+# the records here, the release branches on origin, and the release PRs, whose branches may be
+# gone; every one opened after SINCE counts. Fails when origin or GitHub doesn't answer. A number has
+# at most 6 digits; a longer one isn't a train's.
+TRAIN_N=""
+free_train_number() { # owner/repo DIR DAY SINCE LOG
+  local here refs prs name n
+  here="$(train_ids "$1")" || return 1
+  refs="$(git_origin "$2" ls-remote origin "refs/heads/release/$3-*" 2>>"$5")" || return 1
+  prs="$(gh_release_branches "$1" "$4" 2>>"$5")" || return 1
+  TRAIN_N=0
+  while IFS= read -r name; do
+    n="${name##*-}"
+    [[ "$n" =~ ^[1-9][0-9]{0,5}$ ]] || continue
+    case "$name" in
+      "${3//-/}-$n" | "release/$3-$n" | *[[:space:]]"refs/heads/release/$3-$n") ;;
+      *) continue ;;
+    esac
+    [ "$n" -le "$TRAIN_N" ] || TRAIN_N="$n"
+  done <<<"$here
+$refs
+$prs"
+  [ "$TRAIN_N" -lt 999999 ] ||
+    die "$1 has no train numbers left for $3: the highest is 999999, and a train has it. Run hopper train assemble $1 again tomorrow."
+  TRAIN_N=$((TRAIN_N + 1))
+}
+
+# Another train took the number of the one that assemble has built and tested: give ours the next
+# one. The branch is built again from the same commits, so that its merge messages name the right
+# train; its files are the tested ones, so the tests needn't run again. Reads and changes
+# cmd_train_assemble's own variables.
+renumber_train() {
+  local old="$id" old_branch="$branch" old_d="$d" tested car
+  tested="$(git -C "$wt" rev-parse "HEAD^{tree}")" || die "couldn't read $branch in $wt."
+  free_train_number "$repo" "$wt" "$day" "$since" "$log" ||
+    die "another train took the number $old, and origin or GitHub didn't say which is free. Check your network and access, then run hopper train assemble $repo again."
+  id="${day//-/}-$TRAIN_N"
+  branch="release/$day-$TRAIN_N"
+  d="$(runs_dir "$repo")/$id"
+  { [ ! -e "$d" ] && mv "$old_d" "$d"; } || die "couldn't rename $old_d to $d; run hopper train assemble $repo again."
+  log="$d/train.log"
+  printf 'hopper: another train took the number %s; this one is now %s.\n' "$old" "$id" | tee -a "$log" >&2
+  train_busy "$repo" "$id" assemble "train $id: assembling"
+  train_git "$wt" switch -q --discard-changes -C "$branch" "$base" >>"$log" 2>&1 ||
+    die "couldn't start $branch from ${base:0:7} in $wt; see $log."
+  while IFS= read -r car; do
+    merge_car "$wt" "$(jq -r .head <<<"$car")" "$(car_message "$id" "$car" "$mark")" "$log" ||
+      die "couldn't merge $(jq -r .pr <<<"$car") again for train $id; see $log."
+  done < <(jq -c '.[]' <<<"$merged")
+  [ "$(git -C "$wt" rev-parse "HEAD^{tree}")" = "$tested" ] ||
+    die "train $id came out different from the files that were tested as $old; run hopper train assemble $repo again."
+  train_git "$wt" branch -q -D "$old_branch" >>"$log" 2>&1 || true
+  rhead="$(git -C "$wt" rev-parse HEAD)"
+  was="${was:+$was, }$old"
+}
+
+# The message of a car's merge commit. MARK is random, so that no other machine can build the same
+# commits from the same cars: a release branch on origin with our head is always ours.
+car_message() { # ID CAR-JSON MARK
+  printf 'Train %s: %s\n\nAssembly: %s' "$1" "$(jq -r '"\(.pr) \(.title)"' <<<"$2")" "$3"
 }
 
 cmd_train_assemble() {
@@ -1468,6 +1991,9 @@ cmd_train_assemble() {
   done
   repo_or_current assemble "$repo"
   repo="$REPO_ARG"
+  # A repo without a folder has no train lock either, so it stops here.
+  [ -d "$(repo_dir "$repo")" ] || die "$repo can't depart: not enabled: the owner runs hopper train enable $repo"
+  train_lock "$repo" assemble
   local open
   open="$(open_train "$repo")"
   [ -z "$open" ] || die "train $open of $repo is still open; depart or abandon it first (hopper train abandon $repo $open)."
@@ -1482,7 +2008,9 @@ cmd_train_assemble() {
   [ -z "$why" ] || die "$why"
   notify="$(jq -r '.notify.push != false' <<<"$s")"
   per="$(jq -r .trains.cars_per_train <<<"$s")"
-  local back
+  local back reviewed
+  reviewed="$(jq -r '.trains.review != false' <<<"$s")" ||
+    die "couldn't read whether $repo reviews its trains; run hopper train assemble $repo again."
   back="$(bump_send_back "$repo" "$s")"
   jq -r '(.ci_failed | select(length > 0) | "sent back to their lanes (CI failed): \(join(", "))"),
     (.conflicts | select(length > 0) | "sent back to their lanes (conflict with the default branch): \(join(", "))")' <<<"$back" >&2
@@ -1500,15 +2028,23 @@ cmd_train_assemble() {
   release_folder "$repo" "$co" >/dev/null || exit
 
   # The train's ID and records.
-  local tz day n id branch d log
+  local tz started day since id branch d log mark
+  mark="$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+  [ "${#mark}" -eq 16 ] || die "couldn't read random bytes from /dev/urandom; run hopper train assemble $repo again."
   tz="$(jq -r .windows.timezone <<<"$s")"
-  day="$(local_day "$(now)" "$tz")"
-  n=1
-  while [ -d "$(runs_dir "$repo")/${day//-/}-$n" ]; do n=$((n + 1)); done
-  id="${day//-/}-$n"
-  branch="release/$day-$n"
+  started="$(now)"
+  day="$(local_day "$started" "$tz")"
+  # Every look at the day's release PRs goes back to the same time, however long this takes (a Mac
+  # may sleep for days). 3 days: a date lasts 50 hours from the first time zone to the last, and
+  # windows.timezone can change between two trains of the same date.
+  since="$(jq -nr --argjson t "$((started - 259200))" '$t | todate')" || die "couldn't work out the time; run hopper train assemble $repo again."
+  free_train_number "$repo" "$wt" "$day" "$since" /dev/null ||
+    die "couldn't see on GitHub which trains $repo had today; check your network and access, then run hopper train assemble $repo again."
+  id="${day//-/}-$TRAIN_N"
+  branch="release/$day-$TRAIN_N"
   d="$(runs_dir "$repo")/$id"
-  mkdir -p "$d" || die "can't create $d"
+  # Plain mkdir: a folder that is there already is another train's.
+  { mkdir -p "$(runs_dir "$repo")" && mkdir "$d"; } || die "can't create $d; run hopper train assemble $repo again."
   log="$d/train.log"
   : >"$log"
   train_busy "$repo" "$id" assemble "train $id: assembling"
@@ -1535,6 +2071,7 @@ cmd_train_assemble() {
   # - When the tests fail, the last car merged is bumped, and the rest must pass on their own
   #   (a lower LIMIT) before the train is filled again. Adding a new car straight away would
   #   blame it for an older car's fault.
+  FLAKY="[]"
   local merged bumped="[]" left_out with reason tail limit="$per" passed="" set n_merged
   while :; do
     train_git "$wt" switch -q --discard-changes -C "$branch" "origin/$def" >>"$log" 2>&1 ||
@@ -1545,24 +2082,27 @@ cmd_train_assemble() {
       [ -n "$car" ] || continue
       [ "$(jq length <<<"$merged")" -lt "$limit" ] || break
       head="$(jq -r .head <<<"$car")"
-      if merge_car "$wt" "$head" "Train $id: $(jq -r '"\(.pr) \(.title)"' <<<"$car")" "$log"; then
+      if merge_car "$wt" "$head" "$(car_message "$id" "$car" "$mark")" "$log"; then
         merged="$(jq -c --argjson c "$car" '. + [$c]' <<<"$merged")"
         continue
       fi
       if [ "$merged" != "[]" ]; then
-        with="$(jq -r --arg p "$CONFLICT_PATHS" '
-          ($p | split(", ")) as $ps
-          | [.[] | select(any(.files[]?; .path as $f | $ps | index($f))) | .pr] | join(", ")' <<<"$merged")"
+        # git may give a renamed file's new name, whichever of the two renamed it.
+        with="$(printf '%s\n' "$CONFLICT_LIST" "$car" "$merged" | jq -rn '
+          input as $new | input as $car | input
+          | ($new + [$car.files[]? | select(.path as $f | $new | index($f)) | .previous // empty]) as $ps
+          | [.[] | select(any(.files[]? | .path, (.previous // empty); . as $f | $ps | index($f))) | .pr]
+          | join(", ")')" || die "couldn't work out which car $(jq -r .pr <<<"$car") conflicts with; run hopper train assemble $repo again."
         reason="conflicts with ${with:-the cars before it}${CONFLICT_PATHS:+ in $CONFLICT_PATHS}; it waits for a later train"
         if ! conflicts_alone "$wt" "$def" "$head" "$branch" "$log"; then
           printf 'left out %s: %s\n' "$(jq -r .pr <<<"$car")" "$reason" >>"$log"
-          left_out="$(jq -c --argjson c "$car" --arg r "$reason" '. + [$c + {reason: $r}]' <<<"$left_out")"
+          left_out="$(jq -c --argjson c "$car" --arg r "$reason" '. + [$c | {pr, item, reason: $r}]' <<<"$left_out")"
           continue
         fi
       fi
       reason="$(jq -r .pr <<<"$car") conflicts with the default branch${CONFLICT_PATHS:+ in $CONFLICT_PATHS}. Bring the branch up to date with the default branch (merge it in; never rebase or force-push), resolve the conflict, run the diff audit again at the new head, and mark it In review again."
       bump_car "$repo" "$id" "$car" "$reason" "$notify"
-      bumped="$(jq -c --argjson c "$car" --arg r "$reason" '. + [$c + {reason: $r}]' <<<"$bumped")"
+      bumped="$(jq -c --argjson c "$car" --arg r "$reason" '. + [$c | {pr, item, reason: $r}]' <<<"$bumped")"
       cars="$(jq -c --arg pr "$(jq -r .pr <<<"$car")" 'map(select(.pr != $pr))' <<<"$cars")"
     done < <(jq -c '.[]' <<<"$cars")
     if [ "$(jq length <<<"$merged")" -eq 0 ]; then
@@ -1579,7 +2119,7 @@ cmd_train_assemble() {
       printf -- '--- tests with %s\n' "$set" >>"$log"
       : >"$tlog"
       train_busy "$repo" "$id" assemble "train $id: testing $set" "$(jq -c 'map(.number)' <<<"$merged")"
-      run_commands "$wt" "$tlog" "$(jq -c .tests <<<"$s")" || ok=false
+      run_tests "$wt" "$tlog" "$(jq -c .tests <<<"$s")" "$set" "$d" || ok=false
       train_busy "$repo" "$id" assemble "train $id: assembling"
       cat "$tlog" >>"$log"
     fi
@@ -1598,73 +2138,100 @@ cmd_train_assemble() {
 $tail
 \`\`\`"
     bump_car "$repo" "$id" "$car" "$reason" "$notify"
-    bumped="$(jq -c --argjson c "$car" --arg r "The train's tests failed with it." '. + [$c + {reason: $r}]' <<<"$bumped")"
+    bumped="$(jq -c --argjson c "$car" --arg r "The train's tests failed with it." '. + [$c | {pr, item, reason: $r}]' <<<"$bumped")"
     cars="$(jq -c --arg pr "$(jq -r .pr <<<"$car")" 'map(select(.pr != $pr))' <<<"$cars")"
     limit=$((n_merged - 1))
     [ "$limit" -gt 0 ] || limit="$per"
   done
   [ "$left_out" = "[]" ] || jq -r '.[] | "left out: \(.pr) \(.reason)"' <<<"$left_out" >&2
+  [ "$FLAKY" = "[]" ] || jq -r '.[] | .with as $w | .tests[] | "flaky test: \(.) (failed once with \($w), then passed)"' <<<"$FLAKY" >&2
 
   # Push the release branch and open its PR.
-  local rhead base manifest url pr plan="" review_id=""
+  local rhead base manifest url pr st plan="" review_id="" was="" tries=0 theirs used
   rhead="$(git -C "$wt" rev-parse HEAD)"
   base="$(git -C "$wt" rev-parse "origin/$def")"
-  manifest="$(train_manifest "$repo" "$id" "$def" "$base" "$merged" "$bumped" "$left_out")"
-  git_origin "$wt" push -q -u origin "$branch" >>"$log" 2>&1 ||
-    die "couldn't push $branch to $repo; see $log."
+  # The empty lease makes the push create the branch or fail: without it, git would move another
+  # train's branch that points at a commit ours contains.
+  until git_origin "$wt" push -q -u --force-with-lease="refs/heads/$branch:" origin "$branch" >>"$log" 2>&1; do
+    theirs="$(git_origin "$wt" ls-remote origin "refs/heads/$branch" 2>>"$log")" || theirs=""
+    theirs="${theirs%%[[:space:]]*}"
+    [ -n "$theirs" ] || die "couldn't push $branch to $repo; see $log."
+    [ "$theirs" != "$rhead" ] || break # it got there, only the answer was lost
+    [ "$tries" -lt 5 ] ||
+      die "couldn't push a release branch to $repo: other trains took $((tries + 1)) numbers in a row. Is another machine running its trains? Stop one of them, then run hopper train assemble $repo again."
+    tries=$((tries + 1))
+    renumber_train
+  done
+  # Another train may have had this number and be gone again, branch and all, since it was picked.
+  # Its PR still shows, and ours isn't open yet.
+  used="$(gh_release_branches "$repo" "$since" 2>>"$log")" ||
+    die "pushed $branch, but GitHub didn't say whether another train had used the number $id, so no PR was opened. Check your network and access, then run hopper train assemble $repo again; you can delete the branch."
+  ! grep -Fxq -- "$branch" <<<"$used" ||
+    die "another train already used the number $id, so no PR was opened. Run hopper train assemble $repo again; you can delete the new branch $branch."
+  manifest="$(train_manifest "$repo" "$id" "$def" "$base" "$merged" "$bumped" "$left_out" "$was")"
   url="$(gh_pr_create "$repo" "$def" "$branch" "Train $id" "$manifest")" ||
     die "pushed $branch, but couldn't open its PR; open it by hand or run hopper train abandon $repo $id."
   pr="${url##*/}"
   [[ "$pr" =~ ^[0-9]+$ ]] || die "couldn't read the release PR's number from: $url"
 
-  if [ "$(jq -r '.trains.review != false' <<<"$s")" = true ]; then
+  if [ "$reviewed" = true ]; then
     review_id="$(train_review_id "$repo" "$id")"
     plan="${REX_PAIR_PLANS:-$HOME/.claude/plans}/train-$(slug_part "${repo%%/*}")-$(slug_part "${repo##*/}")-$id.md"
     mkdir -p "$(dirname "$plan")" || die "can't create $(dirname "$plan")"
-    train_plan "$repo" "$id" "$def" "$base" "$merged" "$manifest" | publish "$plan" || die "couldn't write the train's plan $plan."
+    train_plan "$repo" "$id" "$def" "$base" "$merged" "$manifest" "$s" | publish "$plan" || die "couldn't write the train's plan $plan."
   fi
 
-  jq -n --arg id "$id" --arg repo "$repo" --arg def "$def" --arg base "$base" --arg head "$rhead" \
+  # The cars come on stdin: together, their files can be too long for an argument.
+  st="$(printf '%s\n' "$merged" "$bumped" "$left_out" "$FLAKY" | jq -n --arg id "$id" --arg repo "$repo" --arg def "$def" --arg base "$base" --arg head "$rhead" \
     --arg branch "$branch" --argjson pr "$pr" --arg url "$url" --arg wt "$wt" --arg plan "$plan" \
-    --arg rid "$review_id" --argjson cars "$merged" --argjson bumped "$bumped" --argjson s "$s" \
-    --argjson left "$left_out" \
+    --arg rid "$review_id" --argjson s "$s" \
     --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
-    {id: $id, repo: $repo, status: "open", phase: "assembled", created: $t, updated: $t,
+    input as $cars | input as $bumped | input as $left | input as $flaky
+    | {id: $id, repo: $repo, status: "open", phase: "assembled", created: $t, updated: $t,
      default_branch: $def, base: $base, release: {branch: $branch, pr: $pr, url: $url, head: $head},
      worktree: $wt, review_id: (if $rid == "" then null else $rid end),
      plan: (if $plan == "" then null else $plan end),
      cars: [$cars[] | {pr, number, url, title, head, head_branch, kind, item, files}],
-     bumped: [$bumped[] | {pr, item, reason}], left_out: [$left[] | {pr, reason}], settings: $s}' | publish "$d/state.json" ||
-    die "couldn't write $d/state.json."
+     bumped: [$bumped[] | {pr, item, reason}], left_out: [$left[] | {pr, reason}], settings: $s}
+     + (if $flaky == [] then {} else {flaky_tests: $flaky} end)')" || die "couldn't put together the state of train $id for $d/state.json."
+  printf '%s\n' "$st" | publish "$d/state.json" || die "couldn't write $d/state.json."
   events_append assembled "$repo" "$repo#$pr" "train $id: $(jq -r 'map(.pr) | join(", ")' <<<"$merged")" "$id" "$notify"
-  jq -n --arg id "$id" --argjson pr "$pr" --arg url "$url" --arg wt "$wt" --arg rid "$review_id" \
-    --arg plan "$plan" --arg base "$base" --argjson cars "$merged" --argjson bumped "$bumped" \
-    --argjson left "$left_out" --argjson back "$back" --argjson parked "$parked" '
-    {train: $id, release_pr: $pr, url: $url, worktree: $wt, base: $base,
+  printf '%s\n' "$merged" "$bumped" "$left_out" "$FLAKY" | jq -n --arg id "$id" --argjson pr "$pr" --arg url "$url" --arg wt "$wt" --arg rid "$review_id" \
+    --arg plan "$plan" --arg base "$base" \
+    --argjson back "$back" --argjson parked "$parked" '
+    input as $cars | input as $bumped | input as $left | input as $flaky
+    | {train: $id, release_pr: $pr, url: $url, worktree: $wt, base: $base,
      review_id: (if $rid == "" then null else $rid end), plan: (if $plan == "" then null else $plan end),
      cars: [$cars[].pr], bumped: [$bumped[] | {pr, reason}],
      left_out: [$left[] | {pr, reason}], ci_failed: $back.ci_failed, conflicts: $back.conflicts,
-     parked: $parked}'
+     parked: $parked, flaky_tests: $flaky}'
 }
 
 # The release PR's body: its cars and what each touches.
-train_manifest() { # owner/repo ID DEFAULT BASE CARS BUMPED LEFT-OUT
-  jq -rn --arg repo "$1" --arg id "$2" --arg def "$3" --arg base "$4" --argjson cars "$5" --argjson bumped "$6" --argjson left "$7" '
+# WAS is the numbers it had before, when other trains took them.
+train_manifest() { # owner/repo ID DEFAULT BASE CARS BUMPED LEFT-OUT WAS
+  printf '%s\n' "$5" "$6" "$7" | jq -rn --arg repo "$1" --arg id "$2" --arg def "$3" --arg base "$4" --arg was "$8" '
+    input as $cars | input as $bumped | input as $left |
     "Release train \($id) for \($repo): \($cars | length) car(s) on \($def) at \($base[:7]).",
     "",
     "| Car | Item | Title | Head |", "|---|---|---|---|",
     ($cars[] | "| \(.pr) | \(.item) | \(.title | gsub("\\|"; "/")) | \(.head[:7]) |"),
     "",
     (if ($bumped | length) > 0 then "Bumped: \($bumped | map(.pr) | join(", "))", "" else empty end),
-    (if ($left | length) > 0 then "Left for a later train:", ($left[] | "- \(.pr) \(.reason)"), "" else empty end),
+    (if ($left | length) > 0 then "Left for a later train:", ($left[:20][] | "- \(.pr) \(.reason)"),
+       (if ($left | length) > 20 then "- and \(($left | length) - 20) more" else empty end), "" else empty end),
+    (if $was != "" then "Built as \($was), until another train took that number. Bump comments from then still name it.", "" else empty end),
     "Built and departed by `hopper train depart`. Each car keeps its own PR; GitHub marks them merged when this merges."'
 }
 
-# The train's plan for rex-pair: the cars, the files each touches, the overlaps, and each
-# car's own reviewed plan.
+# The train's plan for rex-pair: the cars, the files each touches (a renamed one under both
+# names), the overlaps, and each car's own reviewed plan. File names are JSON, so that one with a
+# comma in it can't be read as two.
 train_plan() { # owner/repo ID DEFAULT BASE CARS MANIFEST
   local car rid f
-  jq -rn --arg repo "$1" --arg id "$2" --arg def "$3" --arg base "$4" --argjson cars "$5" '
+  jq -r --arg repo "$1" --arg id "$2" --arg def "$3" --arg base "$4" '
+    . as $cars |
+    def names: [.files[]? | .path, (.previous // empty)] | unique;
     "# Release train \($id) for \($repo)",
     "",
     "## What to review",
@@ -1681,14 +2248,15 @@ train_plan() { # owner/repo ID DEFAULT BASE CARS MANIFEST
     "",
     "## Files each car touches",
     "",
-    ($cars[] | "- \(.pr): \([.files[]?.path] | join(", "))"),
+    ($cars[] | "- \(.pr): \([.files[]? | if .previous then {path, renamed_from: .previous} else .path end] | tojson)"),
     "",
     "## Overlaps",
     "",
     ([$cars[] as $a | $cars[] as $b | select($a.pr < $b.pr)
-      | ([$a.files[]?.path] - ([$a.files[]?.path] - [$b.files[]?.path])) as $both
-      | select($both | length > 0) | "- \($a.pr) and \($b.pr): \($both | join(", "))"]
-     | if length == 0 then "None by file." else .[] end)'
+      | (($a | names) - (($a | names) - ($b | names))) as $both
+      | select($both | length > 0) | "- \($a.pr) and \($b.pr): \($both | tojson)"]
+     | if length == 0 then "None by file." else .[] end)' <<<"$5"
+  train_hold_rule "$7" # SETTINGS, after the manifest
   printf '\n## Each car'"'"'s plan\n'
   while IFS= read -r car; do
     rid="$(jq -r '.review // empty' <<<"$car")"
@@ -1733,6 +2301,7 @@ cmd_train_depart() {
   repo_or_current depart "$repo"
   repo="$REPO_ARG"
   [ -z "$recover" ] || [ -n "$id" ] || usage_error "--$recover needs the train: --train ID."
+  train_lock "$repo" depart
   [ -n "$id" ] || id="$(open_train "$repo")"
   [ -n "$id" ] || id="$(last_departed "$repo" | jq -r 'select(.status == "revert-failed") | .id')"
   [ -n "$id" ] || nothing "$repo has no open train; run hopper train assemble $repo first."
@@ -1817,14 +2386,15 @@ depart_gate() { # owner/repo ID
   [ "$(trains_today "$repo" "$s")" -lt "$(budget_today "$repo" "$s")" ] ||
     die "train $id can't depart: today's budget of $(budget_today "$repo" "$s") trains is spent. It stays open."
   st="$(state_read "$repo" "$id")"
-  stale="$(jq -r --argjson cars "$GATE_CARS" '
-    [.cars[] as $c | ($cars | map(select(.pr == $c.pr)) | .[0]) as $now
+  stale="$(printf '%s\n' "$GATE_CARS" "$st" | jq -rn "$JQ_BRIEF"'
+    input as $cars | input
+    | [.cars[] as $c | ($cars | map(select(.pr == $c.pr)) | .[0]) as $now
      | if $now == null then "\($c.pr) is no longer a car"
        elif $now.head != $c.head then "\($c.pr) moved to \($now.head[:7])"
-       elif ($now.ready | not) then "\($c.pr) is no longer ready: \($now.reasons | join("; "))"
-       else empty end] | join("; ")' <<<"$st")"
+       elif ($now.ready | not) then "\($c.pr) is no longer ready: \($now.reasons | brief | join("; "))"
+       else empty end] | join("; ")')" || die "couldn't check the cars of train $id; run hopper train depart $repo again. It stays open."
   if [ -n "$stale" ]; then
-    abandon_train "$repo" "$id" "a car changed: $stale"
+    abandon_train "$repo" "$id" "a car changed: $stale" car-changed
     die "train $id abandoned: $stale. Assemble a new one."
   fi
 }
@@ -1903,16 +2473,23 @@ depart_push_check() { # owner/repo ID
 
 depart_review() { # owner/repo ID
   local repo="$1" id="$2" st rid plans dir why="" first=""
-  st="$(state_read "$repo" "$id")"
-  rid="$(jq -r '.review_id // empty' <<<"$st")"
+  # No review ID means no review, so a failed read must not look like one.
+  local unread="couldn't read whether train $id needs a review; run hopper train depart $repo again."
+  st="$(state_read "$repo" "$id")" || die "$unread"
+  rid="$(jq -rs 'if length == 1 and (.[0] | type) == "object" then .[0].review_id // empty
+    else error("not a state") end' <<<"$st" 2>/dev/null)" || die "$unread"
   [ -n "$rid" ] || return 0
   state_phase "$repo" "$id" review
   plans="${REX_PAIR_PLANS:-$HOME/.claude/plans}/rex-pair-reviews"
   for dir in "$plans"/*/runs/"$rid"; do
     [ -d "$dir" ] || continue
     # The release head is only in the release folder.
-    why="$(run_problem "$dir" "$repo" "$(jq -r .release.head <<<"$st")" "$(jq -r .default_branch <<<"$st")" "$(jq -r .worktree <<<"$st")")"
-    [ -n "$why" ] || return 0
+    why="$(run_problem "$dir" "$repo" "$(jq -r .release.head <<<"$st")" "$(jq -r .default_branch <<<"$st")" "$(jq -r .worktree <<<"$st")")" ||
+      [ -n "$why" ] || why="couldn't check the review"
+    if [ -z "$why" ]; then
+      keep_findings "$repo" "$id" "$dir"
+      return 0
+    fi
     [ -n "$first" ] || first="$why"
   done
   die "review train $id first (rex-pair review ID $rid): ${first:-no review found}."
@@ -1946,7 +2523,7 @@ depart_ci() { # owner/repo ID
       { awk -v p="$c" '$1 != p' "$f"; } | publish "$f"
     fi
   done < <(jq -c '.cars[]' <<<"$st")
-  abandon_train "$repo" "$id" "$why"
+  abandon_train "$repo" "$id" "$why" ci
   die "train $id abandoned: $why."
 }
 
@@ -1964,7 +2541,7 @@ depart_merge() { # owner/repo ID
     die "can't read $repo's default branch head; train $id stays open."
   # The default branch must not have moved since assembly: the release branch was tested on it.
   [ "$before" = "$(jq -r .base <<<"$st")" ] || {
-    abandon_train "$repo" "$id" "the default branch moved since assembly"
+    abandon_train "$repo" "$id" "the default branch moved since assembly" base-moved
     die "train $id abandoned: the default branch moved since it was assembled. Assemble a new one."
   }
   state_edit "$repo" "$id" '.before = $b' --arg b "$before"
@@ -1990,6 +2567,12 @@ depart_merge() { # owner/repo ID
   say "merged train $id into $(jq -r .default_branch <<<"$st") as ${m:0:7}"
 }
 
+# SHA is deployed. So a second try of it whose end an interrupted depart missed has worked.
+deploy_done() { # owner/repo ID SHA
+  state_edit "$1" "$2" '.deployed = true
+    | if .deploy_retry.sha == $sha and .deploy_retry.result == null then .deploy_retry.result = "success" else . end' --arg sha "$3"
+}
+
 depart_deploy_verify() { # owner/repo ID
   local repo="$1" id="$2" st s m def wt target deployed head
   st="$(state_read "$repo" "$id")"
@@ -2004,7 +2587,7 @@ depart_deploy_verify() { # owner/repo ID
   if [ "$deployed" != true ] && [ "$REDEPLOY" != true ] && [ "$(jq -r .phase <<<"$st")" = deploy ] &&
     wait_live "$(jq -r .deploy.verify.version_url <<<"$s")" "$target" 0 "$def" "$wt"; then
     deployed=true # an interrupted deploy that finished
-    state_edit "$repo" "$id" '.deployed = true'
+    deploy_done "$repo" "$id" "$target"
   fi
   while :; do
     if [ "$deployed" != true ]; then
@@ -2012,7 +2595,7 @@ depart_deploy_verify() { # owner/repo ID
       deploy_current "$repo" "$id" "$s" "$target" "$wt" "$def" ||
         depart_revert "$repo" "$id" "deploy failed: $WHY_FAILED"
       target="$DEPLOYED_SHA"
-      state_edit "$repo" "$id" '.deployed = true'
+      deploy_done "$repo" "$id" "$target"
     fi
     state_phase "$repo" "$id" verify
     ! verify_sha "$s" "$target" "$def" "$wt" || break # the commit deployed, not the merge
@@ -2486,14 +3069,16 @@ depart_finish() { # owner/repo ID
   if [ "$only" = true ]; then say "$how"; else say "train $id shipped: $went"; fi
 }
 
-abandon_train() { # owner/repo ID WHY
+# CAUSE is for hopper map: car-changed, ci, base-moved, review or conductor.
+abandon_train() { # owner/repo ID WHY CAUSE
   local st notify
   st="$(state_read "$1" "$2")"
   use_train_env "$(jq -c .settings <<<"$st")"
   notify="$(jq -r '.settings.notify.push != false' <<<"$st")"
   gh_pr_close "$1" "$(jq -r .release.pr <<<"$st")" "Train $2 abandoned: $3" 2>/dev/null ||
     printf "hopper: couldn't close train %s's PR #%s; close it by hand.\n" "$2" "$(jq -r .release.pr <<<"$st")" >&2
-  state_edit "$1" "$2" '.status = "abandoned" | .abandoned = $w' --arg w "$3"
+  state_edit "$1" "$2" '.status = "abandoned" | .abandoned = $w | .abandoned_for = $c | .updated = $t' \
+    --arg w "$3" --arg c "$4" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   local wt
   wt="$(jq -r .worktree <<<"$st")"
   train_git "$wt" checkout -q --detach >/dev/null 2>&1 || true
@@ -2552,6 +3137,19 @@ write_report() { # owner/repo ID
         "- put it back: `hopper train start \(.repo)`, then `hopper train depart \(.repo) --train \(.id) --redeploy`"
        else empty end),
       (if (.stops // {} | length) > 0 then "", "## Stops", "", stop_lines else empty end),
+      (.before as $before | .deploy_retry // empty | "", "## Deploy retry", "",
+        "- Deploying \(.sha[:7]) failed (\(.why)), and production still showed \($before[:7]), from before the train.",
+        (if .run then "- Failed jobs: \(if (.jobs // []) == [] then "not known" else .jobs | join(", ") end) (\(.url)/attempts/1)" else empty end),
+        "- " + (if .result == "not-started" then "The failed jobs couldn\u0027t be re-run."
+          elif .run and .result != "success" and .result != "failure" then
+            "A re-run of the failed jobs was asked for once; whether it started and how it ended isn\u0027t known."
+          else (if .run then "The failed jobs were re-run once" else "The deploy command was run once more" end)
+          + (if .result == "success" then " and that worked."
+             elif .result == "failure" then ", and the deploy failed again."
+             else "; how that ended isn\u0027t known." end) end)),
+      (if (.flaky_tests // [] | length) > 0 then "", "## Flaky tests", "",
+        "These failed once in the train\u0027s tests and passed when they ran again on their own. Fix them.", "",
+        (.flaky_tests[] | .with as $w | .tests[] | "- \(.) (with \($w))") else empty end),
       "", "## Cars", "",
       (.cars[] | "- \(.pr) (item \(.item)): \(.title)"),
       (if (.bumped | length) > 0 then "", "## Bumped", "", (.bumped[] | "- \(.pr): \(.reason | split("\n")[0])") else empty end)' <<<"$st"
@@ -2563,6 +3161,7 @@ write_report() { # owner/repo ID
         /^#+ / { if (on) exit; if (tolower($0) ~ /verif/) { on = 1; next } }
         on { print }' | sed '/./,$!d'
     done < <(jq -c '.cars[]' <<<"$st")
+    followups_section "$st"
   } | publish "$f" 2>/dev/null || printf "hopper: couldn't write the report %s.\n" "$f" >&2
 }
 
@@ -2736,12 +3335,14 @@ active_items() { # owner/repo
 }
 
 review_done() { # owner/repo STATE
-  local rid plans dir
+  local rid plans dir why
   rid="$(jq -r .review_id <<<"$2")"
   plans="${REX_PAIR_PLANS:-$HOME/.claude/plans}/rex-pair-reviews"
   for dir in "$plans"/*/runs/"$rid"; do
     [ -d "$dir" ] || continue
-    [ -n "$(run_problem "$dir" "$1" "$(jq -r .release.head <<<"$2")" "$(jq -r .default_branch <<<"$2")" "$(jq -r .worktree <<<"$2")")" ] || return 0
+    # Nothing and a failure means that nobody looked, as in depart_review.
+    why="$(run_problem "$dir" "$1" "$(jq -r .release.head <<<"$2")" "$(jq -r .default_branch <<<"$2")" "$(jq -r .worktree <<<"$2")")" || continue
+    [ -n "$why" ] || return 0
   done
   return 1
 }
@@ -2751,8 +3352,9 @@ decision() { # ACTION REASON UNTIL TRAIN STATE
   [ -z "${GATE_SETTINGS:-}" ] || tz="$(jq -r .windows.timezone <<<"$GATE_SETTINGS")"
   [ -n "$5" ] && tz="$(jq -r '.settings.windows.timezone // "UTC"' <<<"$5")"
   [ -z "$3" ] || ul="$(date_at "$3" "$tz" '%a %H:%M %Z')"
-  jq -n --arg a "$1" --arg r "$2" --arg u "$3" --arg ul "$ul" --arg t "$4" --argjson st "${5:-null}" '
-    {action: $a, reason: $r}
+  jq -n --arg a "$1" --arg r "$2" --arg u "$3" --arg ul "$ul" --arg t "$4" --slurpfile state <(printf '%s\n' "${5:-null}") '
+    $state[0] as $st # with the findings it can be too long for an argument
+    | {action: $a, reason: $r}
     + (if $u == "" then {} else {until: ($u | tonumber), until_local: $ul} end)
     + (if $t == "" then {} else {train: $t} end)
     + (if $st == null then {} else {release_pr: $st.release.pr, worktree: $st.worktree, base: $st.base,
@@ -2829,7 +3431,8 @@ repo_status_json() { # owner/repo
   d="$(repo_dir "$r")"
   stopped="$(stop_json "$r")"
   check="$(cat "$d/last-check.json" 2>/dev/null)" || check=null
-  jq -e 'type == "object"' >/dev/null 2>&1 <<<"$check" || check=null
+  # Without its cars: their reasons can be too long for an argument.
+  check="$(jq -ce 'select(type == "object") | del(.cars)' 2>/dev/null <<<"$check")" || check=null
   window="$(jq -c 'if . then .window else null end' <<<"$check")"
   s="$(cat "$d/settings.json" 2>/dev/null)" || s=""
   id="$(open_train "$r")"
@@ -2843,7 +3446,8 @@ repo_status_json() { # owner/repo
     st="$(state_read "$r" "$id")" || continue
     [ "$(jq -r .status <<<"$st")" = open ] && continue
     last="$(jq -c '{id, status, merge, cars: [(.cars // [])[].number], when: (.shipped_at // .merged_at // .updated),
-      merge_only: (.settings.deploy.none == true)}' <<<"$st")"
+      merge_only: (.settings.deploy.none == true),
+      cause: (if .status == "abandoned" then .abandoned_for else null end)}' <<<"$st")"
   done
   if [ -n "$s" ] && jq -e .windows.timezone >/dev/null 2>&1 <<<"$s"; then
     today="$(trains_today "$r" "$s")"
@@ -2879,16 +3483,24 @@ cmd_train_report() {
 }
 
 cmd_train_abandon() {
-  local repo="${1:-}" id="${2:-}" st
+  local repo="${1:-}" id="${2:-}" st cause
   [ $# -eq 2 ] || usage_error "usage: hopper train abandon OWNER/REPO ID"
   valid_repo "$repo" || usage_error "train abandon takes owner/repo: $repo"
   [[ "$id" =~ ^[0-9]{8}-[0-9]+$ ]] || usage_error "a train ID looks like 20261210-1: $id"
   repo="$(lower "$repo")"
+  train_lock "$repo" abandon
+  train_lock_note "$id"
   st="$(state_read "$repo" "$id")" || die "no train $id for $repo."
   [ "$(jq -r .status <<<"$st")" = open ] || nothing "train $id of $repo is already $(jq -r .status <<<"$st")."
   [ -z "$(jq -r '.merge // empty' <<<"$st")" ] && [ "$(jq -r .phase <<<"$st")" != merge ] ||
     die "train $id has merged (or is merging); only hopper train depart $repo can finish it."
-  abandon_train "$repo" "$id" "abandoned by the conductor"
+  # The review sent it back when one of its own cars was bumped before CI. Those bumped while it was
+  # assembled never were its cars.
+  cause="$(jq -r '[.cars[].pr] as $cars
+    | if (.phase as $p | ["assembled", "gate", "review"] | index($p) != null)
+        and any(.bumped[]?; .pr as $b | $cars | index($b) != null)
+      then "review" else "conductor" end' <<<"$st")" || die "can't read the cars of train $id of $repo."
+  abandon_train "$repo" "$id" "abandoned by the conductor" "$cause"
   say "abandoned train $id of $repo"
 }
 
@@ -2956,6 +3568,8 @@ cmd_train_bump() {
   [[ "$pr" =~ ^[0-9]+$ ]] || usage_error "PR is a number: $pr"
   [[ "$id" =~ ^[0-9]{8}-[0-9]+$ ]] || usage_error "a train ID looks like 20261210-1: $id"
   repo="$(lower "$repo")"
+  train_lock "$repo" bump
+  train_lock_note "$id"
   st="$(state_read "$repo" "$id")" || die "no train $id for $repo."
   car="$(jq -c --argjson n "$pr" '.cars[] | select(.number == $n)' <<<"$st")"
   [ -n "$car" ] || die "$repo#$pr isn't a car of train $id."

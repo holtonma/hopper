@@ -89,7 +89,7 @@ cmd_worktree_prune() {
 
   while IFS= read -r i; do clones+=("$i"); done < <(prune_clones "$repo" "$all")
   if [ "${#clones[@]}" -eq 0 ] && [ -n "$repo" ]; then
-    nothing "no local checkout of $repo found under: $(config_roots | paste -sd, -)."
+    nothing "no local checkout of $repo found under: $(prune_roots | paste -sd, -)."
   fi
   # Only a list to approve later, and a removal, compare fingerprints.
   if [ "$json" = true ] || [ "$yes" = true ]; then PRUNE_SUMS=true; fi
@@ -122,6 +122,19 @@ checkout_repo() { # DIR
     origin_repo "$(git -C "$1" config --get remote.origin.url 2>/dev/null)"
 }
 
+# The folders that hopper looks for checkouts in, one per line. The same as Roots in
+# cli/internal/config, until this command has moved to Go.
+prune_roots() {
+  local f line any=false
+  f="$(config_file)"
+  if [ -f "$f" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in root=?*) expand_tilde "${line#root=}" && printf '\n' && any=true ;; esac
+    done <"$f"
+  fi
+  [ "$any" = true ] || printf '%s/git\n' "$HOME"
+}
+
 # A folder of each local clone of REPO (of every repo when ALL is true), one per line: those
 # under the roots, those set in the config, and the one we are in. Never a release folder.
 prune_clones() { # REPO ALL
@@ -135,7 +148,7 @@ prune_clones() { # REPO ALL
     fi
     while IFS= read -r root; do
       for d in "$root"/*/; do printf '%s\n' "${d%/}"; done
-    done < <(config_roots)
+    done < <(prune_roots)
   } | while IFS= read -r d; do
     [ -e "$d/.git" ] || continue
     common="$(common_dir "$d")" || continue

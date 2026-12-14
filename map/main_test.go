@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,8 +20,14 @@ import (
 )
 
 // The test binary stands in for hopper when STANDIN_PID names a file: it writes its process
-// id there and hangs. Otherwise it runs the tests.
+// id there and hangs. When STANDIN_SNAPSHOT is set, it prints that instead. Otherwise it runs the tests.
 func TestMain(m *testing.M) {
+	if text := os.Getenv("STANDIN_SNAPSHOT"); text != "" && len(os.Args) > 1 && os.Args[1] == "map" {
+		if _, err := fmt.Println(text); err != nil {
+			os.Exit(99)
+		}
+		os.Exit(0)
+	}
 	file := os.Getenv("STANDIN_PID")
 	if file == "" || len(os.Args) < 2 || os.Args[1] != "map" {
 		os.Exit(m.Run())
@@ -63,7 +70,11 @@ func TestBadStarts(t *testing.T) {
 		{"a relative hopper", "--hopper bin/hopper --events /e", "needs --hopper"},
 		{"no events log", "--hopper /h", "--events with a file"},
 		{"an extra word", "--hopper /h --events /e x", "nothing after the options"},
-		{"an unknown option", "--lan", "start the map with hopper map"},
+		{"an unknown option", "--wan", "start the map with hopper map"},
+		{"--lan without a token file", "--hopper /h --events /e --lan", "need --token-file"},
+		{"--link without a token file", "--link", "need --token-file"},
+		{"--lan without a token", "--hopper /h --events /e --lan --token-file /nope/token", "run hopper map --new-token"},
+		{"--link without a token", "--link --token-file /nope/token", "run hopper map --new-token"},
 		{"a port in use", "--hopper /h --events /e --port " + taken, "port " + taken + " is in use"},
 		{"a bad port", "--hopper /h --events /e --port 99999", "couldn't listen"},
 	}
@@ -148,6 +159,50 @@ func TestStopKillsARefreshNobodyWaitsFor(t *testing.T) {
 	}
 	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
 		t.Errorf("hopper is still running (%v)", err)
+	}
+}
+
+// The page names the zone on this machine after it.
+func TestTheSnapshotNamesThisMachine(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.Hostname()
+	if err != nil {
+		t.Skip("this machine has no name: ", err)
+	}
+	t.Setenv("STANDIN_SNAPSHOT", `{"v": 2, "repos": []}`)
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	reader, writer := io.Pipe()
+	ended := make(chan error, 1)
+	go func() {
+		ended <- run(ctx, []string{"--hopper", self, "--events", filepath.Join(t.TempDir(), "events.jsonl"), "--port", "0"}, writer)
+	}()
+	said, err := bufio.NewReader(reader).ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet,
+		regexp.MustCompile(`http://127\.0\.0\.1:\d+/`).FindString(said)+"snapshot.json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct{ Machine *string }
+	if err := errors.Join(json.NewDecoder(res.Body).Decode(&got), res.Body.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if got.Machine == nil || *got.Machine != want {
+		t.Errorf("machine = %v, want %q", got.Machine, want)
+	}
+	stop()
+	if err := <-ended; err != nil {
+		t.Error(err)
 	}
 }
 

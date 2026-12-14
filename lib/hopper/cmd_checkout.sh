@@ -165,7 +165,7 @@ branch_worktree() { # BASE PATH BRANCH PR-REF ISSUE-REF
 # for an issue that already has one.
 issue_open_prs() {
   local out
-  if ! out="$(gh_issue_prs "$REF_REPO" "$REF_NUM" 2>/dev/null)" ||
+  if ! out="$(gh_issue_prs "$REF_REPO" "$REF_NUM")" ||
     ! jq -e '.data.repository.issue | type == "object"' >/dev/null 2>&1 <<<"$out"; then
     die "can't tell whether $REF has an open PR; check gh auth status and try again."
   fi
@@ -201,16 +201,16 @@ cmd_worktree() {
   done
   [ -n "$ref" ] || usage_error "usage: hopper worktree REF [--dir DIR]"
   parse_ref "$ref"
-  if [ -n "$dir" ]; then
-    base="$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)" && [ -n "$base" ] ||
-      die "not a git checkout: $dir"
-    base="$(cd -P "$base" && pwd -P)"
-  else
-    dir="$(find_checkout "$REF_REPO")" || exit $?
-    base="$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)" && [ -n "$base" ] ||
-      die "not a git checkout: $dir"
-    base="$(cd -P "$base" && pwd -P)"
-  fi
+  [ -n "$dir" ] || dir="$(find_checkout "$REF_REPO")" || exit $?
+  # The x keeps line ends at the end, which $() drops: what is left can be another repo's folder.
+  base="$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null && printf x)" || die "not a git checkout: $dir"
+  base="${base%x}"
+  base="${base%$'\n'}"
+  [ -n "$base" ] || die "not a git checkout: $dir"
+  case "$base" in
+    *$'\n'*) die "the checkout of $REF_REPO has a line end in its path, which hopper can't use; rename the folder." ;;
+  esac
+  base="$(cd -P "$base" && pwd -P)"
   local kind
   kind="$(gh_item_kind "$REF_REPO" "$REF_NUM" 2>/dev/null)" || kind=issue
   name="$(issue_name "$REF_REPO" "$REF_NUM")" || exit $?

@@ -1,7 +1,7 @@
 # hopper map
 
 `hopper map` is a live, read-only picture of every repo's hopper and release trains, on this
-machine, drawn as a transit map.
+machine or [your other devices](#on-your-phone), drawn as a transit map.
 
 ```sh
 hopper map                       # build and start it, and open http://127.0.0.1:7811/
@@ -12,13 +12,45 @@ It runs until Ctrl-C. It needs Go the first time, and again after `map/` changed
 server into hopper's state folder (`~/.local/state/hopper/map/`). `hopper doctor` says whether it
 can run. The server is described in [map/README.md](../map/README.md).
 
+## On your phone
+
+```sh
+hopper map --lan       # serve the map to this network, and print its private link
+hopper map --link      # print the link again
+hopper map --new-token # make a new link, and shut out the old one and every device that used it
+```
+
+Open the printed link on the phone or the other laptop. It lets that browser in for 90 days; after that,
+open the link again. Anyone with the link can read the map, private issue titles included, but change
+nothing. This machine needs the link too while `--lan` runs. With `--port N`, give `--link` the same port.
+
+- Use it only on a network you trust: it is plain HTTP, so whoever can watch the traffic can read it.
+  Where the network gives machines public IPv6 addresses and filters nothing, the port can be reached from
+  the internet too, though nothing answers there without the link.
+- Other web programs on the same hostname can receive the map's cookie, since browsers send it to every port
+  of a host. Whoever has it can read the map until its 90 days are over or you make a new link. If the
+  machine runs web programs that shouldn't see the map, use a hostname only the map has: add one to your
+  network's DNS, and put it in the link in place of the name there.
+- `--lan` prints the link only on a terminal. Don't run `--link` where the output is kept, such as in a
+  log or a Claude session.
+- `.local` names need Bonjour, which macOS has and Linux gets from Avahi. If the name isn't found, use the
+  second link, with the address.
+- macOS may ask whether the map may accept connections, again after each build. Allow it.
+- If you follow the link from another website, such as web mail, the first page may say the map is
+  private. Choose "Go to the map" there.
+- A map added to the phone's home screen can have its own cookies, and then starts at that page too.
+
 ## The page
 
-- **The map**: your desk in the middle and one line per repo, dashed when its trains are off. A line
-  runs from the hopper (its queued items) past the platform, review, CI, merge, deploy and verify to
-  the live site. Trains slide to their station the moment hopper moves them. Ready cars wait at the
+- **The map**: your desk in the middle and one line per repo that has something going on, dashed when its
+  trains are off. A line runs from the hopper (its queued items) past the platform, review, CI, merge, deploy and verify to
+  the live site. The grey zones say where that happens: on GitHub, or on the machine the map runs on, by its name.
+  Trains slide to their station the moment hopper moves them. Ready cars wait at the
   platform; parked ones stand on the siding. "N need you" in red
   counts the items whose status is Needs you. A car bumped while you watch rolls back to the hopper.
+- **Under a repo's name**: what is live and where, `Live: 3ea3f82 at you.github.io/hopper`, and how its last
+  train ended, `Last train: sent back in review, 17:47. Nothing merged.` A train that was called off before its
+  merge is grey: production is as it was, and nothing needs you. Red means it was reverted, or the revert failed.
 - **What a car is**: point at a car, or go to it with Tab, for its title, its PR and issue, and its state:
   ready, parked and why, being tested, or on which train and where. Escape closes it. A click opens the PR.
 - **What moves**: only what a hopper process works on now. While `train depart` runs, the track towards the
@@ -30,10 +62,36 @@ can run. The server is described in [map/README.md](../map/README.md).
   worked on, so nothing moves. With reduced motion set in your system nothing moves at all; the words
   say the same.
 - **The selected line**: click a line or its button. The card shows its next items, what waits for
-  you (counts only: the snapshot doesn't list those items), its train, the titles of all its travelling, ready and parked cars, and what is live.
+  you (counts only: the snapshot doesn't list those items), its train, the titles of all its travelling,
+  ready and parked cars, and what is live. Each parked car shows its first reason in plain words; tap it for the rest. After five cars, the others are
+  behind one more tap.
 - **Departures**: the open train or the ready cars, and the last train, of every repo with trains on.
 - **Events**: the newest 8. The frequent kinds that are never pushed (`stop`, `ready`, `claimed`,
   `queued`, `started`, `in-review`, `busy`, `idle`) are left out.
+
+### Which repos come first
+
+The busiest repo is first: nearest the desk, and first among the buttons and departures.
+
+1. A train is out, or being put together.
+2. Work is moving: ready cars, or items in progress or in review. The repo with more ready cars is first;
+   at the same number, the one with more of those items; then it goes by name. The two are never added
+   up. A ready car counts for the repo whose PR it is, also when its issue is in another repo.
+3. Something is queued, or needs you: an item with the status Needs you, a Todo item labelled
+   `needs-owner` or `owner-task`, a parked car, or a revert that failed.
+4. Nothing is going on. Todo items that aren't queued don't count, even if a lane could take them.
+
+Within the other groups the repo with the newest event is first, then it goes by name. Only the
+newest 50 events from when the page opened, and those since, count.
+
+Repos in group 4 get no line, only a button in the row "Quiet". Stopped departures don't change a
+repo's place, but its button says so. The first six lines always have colours of their own.
+
+The order changes only when a repo changes group, or when you reload the page. A line you clicked
+holds it: nothing moves until you click that line again or press Escape. (While a car's tooltip is open,
+the first Escape only closes that.) A new order also waits until a shipped train has reached the terminus.
+
+### Links and the light
 
 Item, pull request and train numbers link to GitHub. The page loads nothing from outside.
 
@@ -82,7 +140,7 @@ It reads the board once and otherwise only local train state and lane records (s
              "cars": [{"pr": 255, "title": "...", "item": "o/app#166", "url": "..."}], "release_pr": 290},
    "assembling": null,
    "last_train": {"id": "20261211-7", "status": "shipped", "when": "2026-12-11T22:10:00Z", "merge_only": false,
-                  "cars": [250, 251]},
+                  "cars": [250, 251], "cause": null},
    "merge_only": false,
    "destination": {"host": "app.example.com", "version_url": "https://app.example.com/version",
                    "commit": null}}]}
@@ -111,7 +169,7 @@ gives one entry, even for a repo hopper knows nothing about.
 | `platform` | the cars at the last `train check`, made at `checked_at` (null: never): `ready` to depart, or `parked` with the reasons. `title` is the PR's, null when unknown, and `item` its hopper item, null when it has none. Empty when off. A car that has since boarded or shipped stays listed until the next check |
 | `train` | the open train: its phase, `since` when it is there (null: unknown), its cars and its release PR. `working`: a `train depart` process works on it now, on this machine. Null when there is none |
 | `assembling` | the train that a `train assemble` process puts together now: `{id, since, testing}`, where `testing` has the numbers of the PRs whose tests run at this moment. Null when there is none, or a train is open |
-| `last_train` | the latest finished train: `shipped`, `reverted`, `abandoned`, or `revert-failed` (production may be broken, and the owner must act). `merge_only`: it deployed nothing. `cars`: the numbers of its PRs. Null when there is none |
+| `last_train` | the latest finished train: `shipped`, `reverted`, `abandoned`, or `revert-failed` (production may be broken, and the owner must act). `merge_only`: it deployed nothing. `when`: when it shipped or was called off; for a `reverted` or `revert-failed` train, when it merged. `cars`: the numbers of its PRs. `cause`: why an abandoned train was called off: `review` (a car of it was bumped before CI), `ci`, `car-changed`, `base-moved` (the default branch moved) or `conductor` (by hand); null for other trains, and for those abandoned before hopper kept it. `last_train` is null when there is none |
 | `merge_only` | the repo has nowhere to deploy (`deploy.none`), so its trains end when they merge |
 | `destination` | where the repo deploys, from its settings. `host` is null when the URL has none, and `commit` is always null here. Null when no settings are known, and for a merge-only repo |
 
@@ -135,6 +193,7 @@ the last read failed. With no good board yet, the command fails.
   has both letters and digits and no `-` beside it, so a date or a part of a UUID isn't taken for
   one (nor is the short commit in `main-abc1234`). Null when there is none or the site doesn't
   answer within 5 seconds.
+- `machine`: the name of the machine the server runs on, empty when it has none.
 - `age_seconds`, `stale` and `error`: how old the snapshot is, and whether and why the last refresh
   failed. The last good one is served until a refresh works.
 
