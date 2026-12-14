@@ -428,6 +428,10 @@ plain flags: no variables, no `;`, `&&`, pipes, redirections or substitutions.
 session's folder. Any other change of folder (`cd` later on, `pushd`, `(`, `;`, a block or a loop) makes it
 unknown, and an unknown target is treated as an enabled repo.
 
+**What the command itself changes first** counts too. After `git checkout main &&`, a bare `git push` or one of
+`HEAD` is checked for `main` as well as for the branch that is checked out now; after a change of a remote or of
+git's push settings, the target is unknown. Name the branch (`git push origin feature`) when it gets in the way.
+
 **Merges.** `gh pr merge` (and `--auto`), a `gh api` write to a pull's `merge` endpoint or
 the `merges` endpoint, and any `gh api graphql` mutation that mentions `merge`. Read-only
 calls (reading `mergeable`, say) are fine.

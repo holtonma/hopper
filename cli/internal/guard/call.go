@@ -64,6 +64,9 @@ func resolveCalls(words []word, env []assign) []call {
 		if !ok || !starts {
 			return programCalls(words, env, moved)
 		}
+		if (name == "sudo" || name == "doas") && onlyShell(wrap, words[1:]) {
+			return []call{{name: "sh", env: env, moved: true}}
+		}
 		o := readOptions(name, wrap, words[1:])
 		moved = moved || o.moved
 		words = o.rest
@@ -139,6 +142,43 @@ func readOptions(name string, wrap wrapper, words []word) options {
 	}
 	o.rest = words
 	return o
+}
+
+// onlyShell says that sudo -i or -s has no program after its options, so it starts a shell.
+func onlyShell(wrap wrapper, words []word) bool {
+	shell := false
+	for len(words) > 0 && words[0].isFlag() {
+		text := words[0].text
+		words = words[1:]
+		if text == "--" {
+			break
+		}
+		values := 0
+		if option, _, attached := strings.Cut(text, "="); strings.HasPrefix(text, "--") {
+			shell = shell || shortened(option, "--shell") || shortened(option, "--login")
+			if !attached && strings.Contains(wrap.values, " "+option+" ") {
+				values = 1
+			}
+		} else {
+			for i := 1; i < len(text); i++ {
+				if strings.Contains(wrap.values, " -"+text[i:i+1]+" ") {
+					if i+1 == len(text) {
+						values = 1
+					}
+					break
+				}
+				shell = shell || text[i] == 's' || text[i] == 'i'
+			}
+		}
+		words = words[min(values, len(words)):]
+	}
+	for len(words) > 0 {
+		if _, _, ok := assignment(words[0]); !ok {
+			return false
+		}
+		words = words[1:]
+	}
+	return shell
 }
 
 // part is a piece of a word's text, known only when the whole word is.

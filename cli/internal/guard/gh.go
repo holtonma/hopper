@@ -101,6 +101,7 @@ func (c *checker) checkGh(one call, text string, sc scope) string {
 	if !args[0].known() && !one.guess {
 		return sayGhWhat
 	}
+	defer c.changed.noteGh(args)
 	switch args[0].text {
 	case "alias":
 		if len(args) > 1 && (args[1].text == "set" || args[1].text == "import") && c.aliasDangerous(join(args)) {
@@ -175,7 +176,7 @@ func (c *checker) ghTarget(one call, sc scope) string {
 			return repoName(a.value)
 		}
 	}
-	if sc.assigned["GH_REPO"] || sc.dir == "" {
+	if sc.assigned["GH_REPO"] || sc.dir == "" || c.changed.settings || c.changed.gh {
 		return unknownRepo
 	}
 	if line, ok := c.git(sc.dir, "config", "--get-regexp", `^remote\..*\.gh-resolved$`); ok {

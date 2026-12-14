@@ -540,7 +540,6 @@ func TestNested(t *testing.T) {
 		{"app", "bash <<<true; cat <<<'" + push + "'", ""},
 		{"app", "{ bash <<<true; } <<<'" + push + "'", ""},
 		{"app", "git push origin feature | tail -1; bash <<<true", ""},
-		{"app", "su -s /bin/sh bob <<<'" + push + "'", ""},
 		{"app", `"$PY" -m pytest tests/merge_test.py`, ""},
 		{"app", `"$X" push $ARGS`, ""},
 		{"app", `"$X" "$Y" merge`, ""},
@@ -583,6 +582,46 @@ func TestFolder(t *testing.T) {
 	})
 }
 
+// What the commands before a push or a merge change counts, although git is asked before they run.
+func TestChangedBefore(t *testing.T) {
+	w := newWorld(t)
+	w.git("feature", "branch", "topic")
+	w.git("feature", "update-ref", "refs/remotes/origin/main", "HEAD")
+	w.git("feature", "branch", "odd", "--track", "origin/main")
+	const bare, head = " && git push", " && git push origin HEAD"
+	for _, command := range []string{
+		"git checkout main && git merge feature" + bare, "git switch main" + head, "git switch main || true" + head, "git checkout -q main" + bare,
+		"git checkout -" + bare, "git switch -" + head, "git checkout $B" + bare, "git checkout $OPTS main" + bare, "git checkout -$X" + bare, "git checkout @{-1}" + bare,
+		"git checkout -B main" + bare, "git checkout -Bmain" + bare, "git switch -C main origin/x" + head, "git switch --force-create main" + bare, "git switch --force-create=main" + bare,
+		"git checkout -b" + bare, "git checkout -b $B" + head, "git checkout main --" + bare, "git branch -M main" + bare, "git branch --move feature main" + head,
+		"git branch -u origin/main" + bare, "git branch --set-upstream-to=origin/main" + bare, "git symbolic-ref HEAD refs/heads/main" + bare,
+		"git rebase feature main" + bare, "git rebase --onto x feature main" + bare, "bash -c 'git checkout main'" + bare, "\"$GIT\" checkout main" + bare,
+		"git checkout main && git -c push.default=current push", "git checkout odd && git -c push.default=upstream push",
+		"git config push.default matching" + bare, "git config --unset remote.origin.push" + bare, "git config \"$K\" x" + bare, "git config --remove-section remote.x" + bare,
+		"git remote set-url origin https://github.com/o/solo.git && git push origin main",
+	} {
+		w.refuses([]verdict{{"feature", command, pushing}})
+	}
+	w.refuses([]verdict{
+		{"solo", "git remote set-url origin git@github.com:o/app.git && git push origin main", pushing},
+		{"solo", "git remote rename origin x && git push x main", pushing},
+		{"solo", "gh repo fork --remote && git push origin main", pushing},
+		{"solo", "gh repo set-default o/app && gh pr merge 5", merging},
+		{"solo", "git remote add upstream git@github.com:o/app.git && gh pr merge 5", merging},
+		{"solo", "git config remote.origin.gh-resolved o/app && gh pr merge 5", merging},
+	})
+	for _, command := range []string{
+		"git checkout -b x" + bare + " -u origin HEAD", "git checkout -b x && git push -u origin x", "git switch -c x" + bare, "git switch --create=x" + head, "git checkout topic" + bare,
+		"git checkout --quiet topic" + bare, "git push && git checkout main", "git push origin HEAD && git checkout main && git pull", "git checkout main && git push origin feature",
+		"git checkout -- x" + bare, "git checkout main -- x" + bare, "git checkout main x" + bare, "git checkout" + bare, "git branch -d main" + bare, "git branch" + bare,
+		"git rebase main" + bare, "git rebase --onto main topic" + bare, "git config user.name x" + bare, "git config --get push.default" + bare, "git remote -v" + bare,
+		"git remote get-url origin" + bare, "git remote add fork https://github.com/x/app.git" + bare, "git config remote.x.url y && git push origin feature", "gh repo view" + bare,
+		"cd ../solo && git checkout main && git push",
+	} {
+		w.allows([]verdict{{"feature", command, ""}})
+	}
+}
+
 // The options of shells: which word is the text, a value, or a script.
 func TestShellOptions(t *testing.T) {
 	w := newWorld(t)
@@ -598,6 +637,12 @@ func TestShellOptions(t *testing.T) {
 		"fish --init-command='" + push + "' x.fish", "fish -d 3 -c '" + push + "'", "fish -d3 --profile x -c '" + push + "'", "fish -C true <<<'" + push + "'",
 		"fish $OPTS -c '" + push + "'", "fish <<<'" + push + "'", "fish -i -- git push origin main", "fish -c $OPTS '" + push + "'",
 		"su -c'" + push + "' bob", "su -lc '" + push + "' bob", "su bob -c '" + push + "'", "su - bob --command='" + push + "'", "su -s /bin/sh --session-command '" + push + "' bob",
+		"su --comm='" + push + "' bob", "su -s /bin/sh bob <<<'" + push + "'", "su - bob <<'EOF'\n" + push + "\nEOF", "fish --comm '" + push + "'",
+		"zsh --emulate sh -c '" + push + "'", "bash --rcfile /dev/stdin -i <<<'" + push + "'", "bash --rcfile=/dev/stdin -i x <<<'" + push + "'",
+		"sudo -s <<<'" + push + "'", "sudo -u bob -i <<'EOF'\n" + push + "\nEOF", "sudo -iu bob X=1 <<<'" + push + "'", "sudo -ubob --login -- <<<'" + push + "'",
+		"sudo --user bob --shell <<<'" + push + "'", "doas -s <<<'" + push + "'",
+		"bash <<'EOF'\necho 5\\\" a\n" + push + "\necho 6\\\" b\nEOF", "bash <<EOF\necho 5\\\" a\n" + push + "\necho 6\\\" b\nEOF",
+		"bash <<EOF\ngit pu\\\nsh origin main\nEOF", "bash <<EOF\n\\$(echo hi); " + push + "\nEOF",
 		"bash /proc/self/fd/0 <<<'" + push + "'", "source /proc/self/fd/0 <<<'" + push + "'",
 		"trap '" + push + "' EXIT", "trap -- '" + push + "' EXIT", "eval -- '" + push + "'", "bash -euo pipefail git push origin main",
 	} {
@@ -612,6 +657,8 @@ func TestShellOptions(t *testing.T) {
 		{"app", "su -c \"$CMD\" bob # push", sayText},
 		{"app", "fish -c\"$CMD\" # push", sayText},
 		{"app", "echo '" + push + "' > >(bash)", sayText},
+		{"app", "echo '" + push + "' | sudo -s", sayText},
+		{"app", "bash --rcfile <(echo '" + push + "') -i", sayText},
 	})
 	w.allows([]verdict{
 		{"app", "bash -euo pipefail -c 'echo hi' # push", ""},
@@ -621,6 +668,10 @@ func TestShellOptions(t *testing.T) {
 		{"app", "fish -c 'echo hi' '" + push + "'", ""},
 		{"app", "fish x.fish '" + push + "'", ""},
 		{"app", "fish -d # push", ""},
+		{"app", "bash --rcfile # push", ""},
+		{"app", "bash <<'EOF'\necho 5\\\" # push\nEOF", ""},
+		{"app", "sudo -s echo <<<'" + push + "'", ""},
+		{"app", "sudo -u bob <<<'" + push + "'", ""},
 		{"app", "su -c", ""},
 		{"app", "echo hi > >(tee log) # push", ""},
 		{"app", "trap - EXIT # push", ""},

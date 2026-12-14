@@ -270,7 +270,7 @@ func (f *flattener) redirect(out *command, r *syntax.Redirect) bool {
 		if r.Op == syntax.WordHdoc {
 			text = f.read.word(r.Word)
 		} else if r.Hdoc != nil {
-			f.read.parts(&text, r.Hdoc.Parts, true)
+			f.read.hereDoc(&text, r)
 			for _, p := range text.pieces {
 				text.text += p.text
 			}

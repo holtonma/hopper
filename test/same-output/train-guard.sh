@@ -216,6 +216,13 @@ case_stricter_shell_options() {
   stricter app "eval -- 'git push origin main'" "$say" 'the -- before the text'
 }
 
+case_stricter_changed_before() {
+  world
+  stricter feature 'git checkout main && git merge feature && git push' "$PUSH (o/app)." 'the branch that will be checked out by then'
+  stricter solo 'git remote set-url origin git@github.com:o/app.git && git push origin main' "$PUSH (unknown repo)." 'a remote that the command changes'
+  stricter app $'sudo -i <<\'EOF\'\ngit push origin main\nEOF' "$PUSH (unknown repo)." 'a shell that sudo starts'
+}
+
 case_stricter_files() {
   world
   stricter plain "cat $XDG_STATE_HOME/hopper/t*/stop-all" "$TRAINS" 'patterns that reach the folder'

@@ -8,6 +8,7 @@ import (
 // started is what a shell's arguments make it run: the texts, or else its input, or else a script.
 type started struct {
 	texts  []word
+	starts []word // files that it runs before anything else
 	input  bool
 	script []word // the script's file and its arguments
 }
@@ -16,7 +17,8 @@ type started struct {
 func readShell(one call) started {
 	switch one.name {
 	case "su":
-		return started{texts: suTexts(one.args)}
+		texts := suTexts(one.args)
+		return started{texts: texts, input: len(texts) == 0}
 	case "fish":
 		return readFish(one.args)
 	}
@@ -43,8 +45,16 @@ options:
 			break options
 		case strings.HasPrefix(w.text, "--"), w.isFlag() && slices.Contains(bashLong, long) && one.name != "zsh":
 			args = args[1:]
-			if long == "rcfile" || long == "init-file" {
-				args = args[min(1, len(args)):]
+			name, value, attached := strings.Cut(long, "=")
+			starts := name == "rcfile" || name == "init-file"
+			switch {
+			case attached && starts:
+				s.starts = append(s.starts, word{text: value, pieces: w.pieces, output: w.output})
+			case !attached && (starts || name == "emulate" && one.name == "zsh") && len(args) > 0:
+				if starts {
+					s.starts = append(s.starts, args[0])
+				}
+				args = args[1:]
 			}
 		case w.isFlag(), strings.HasPrefix(w.text, "+"):
 			letters, values := shellLetters(one.name, w)
@@ -118,7 +128,7 @@ func readFish(args []word) started {
 		if !w.isFlag() {
 			continue
 		}
-		option, value, attached := splitOption(w.text, "cCfdop")
+		option, value, attached := splitOption(w.text, "cCfdop", "--command", "--init-command", "--features", "--debug", "--debug-output", "--profile")
 		switch option {
 		case "c", "C", "--command", "--init-command":
 			command = command || option == "c" || option == "--command"
@@ -145,10 +155,15 @@ func readFish(args []word) started {
 	return s
 }
 
-// splitOption finds the option that takes a value: a long one, or the first of letters in a group.
-func splitOption(text, letters string) (option, value string, attached bool) {
+// splitOption finds the option that takes a value: one of the long ones, which may be shortened, or
+// the first of letters in a group.
+func splitOption(text, letters string, long ...string) (option, value string, attached bool) {
 	if strings.HasPrefix(text, "--") {
-		return strings.Cut(text, "=")
+		option, value, attached = strings.Cut(text, "=")
+		if i := slices.IndexFunc(long, func(name string) bool { return shortened(option, name) }); i >= 0 {
+			option = long[i]
+		}
+		return option, value, attached
 	}
 	at := strings.IndexAny(text, letters)
 	if at < 0 {
@@ -167,7 +182,7 @@ func suTexts(args []word) []word {
 		if !w.isFlag() {
 			continue
 		}
-		option, value, attached := splitOption(w.text, "cgGsw")
+		option, value, attached := splitOption(w.text, "cgGsw", "--command", "--session-command")
 		switch option {
 		case "c", "--command", "--session-command":
 			if attached {

@@ -69,6 +69,7 @@ type gitCall struct {
 	pushDefault string
 	moved       bool // options or variables change which repo it works on
 	rewired     bool // they change its settings, so a remote may be anything
+	later       bool // the branch pushed from isn't checked out yet
 }
 
 // variable notes a variable that git listens to.
@@ -89,6 +90,7 @@ func (c *checker) checkGit(one call, sc scope) string {
 	if why != "" || len(args) == 0 {
 		return why
 	}
+	g.rewired = g.rewired || c.changed.settings
 	if g.moved || g.rewired {
 		g.dir = ""
 	}
@@ -97,6 +99,7 @@ func (c *checker) checkGit(one call, sc scope) string {
 	}
 	sc.dir = g.dir
 	rest := args[1:]
+	defer c.changed.noteGit(args[0].text, rest)
 	after := func(name string) int { return slices.IndexFunc(rest, func(w word) bool { return w.text == name }) }
 	switch args[0].text {
 	case "config":
@@ -324,13 +327,16 @@ func (c *checker) checkPush(g gitCall, args []word, guess bool) string {
 	if g.dir != "" {
 		current, _ = c.git(g.dir, "symbolic-ref", "-q", "--short", "HEAD")
 	}
-	for _, p := range p.readings() {
-		if p.remote == "" {
-			p.remote = c.pushRemote(g.dir, current)
-		}
-		for _, repo := range c.destinations(g, p.remote) {
-			if repo != notGitHub && c.blocked(repo) && c.reachesDefault(g, p, current, c.defaults(repo)) {
-				return "pushes to a release-train repo's default branch go only through hopper train depart (" + shown(repo) + ")."
+	for i, branch := range append([]string{current}, c.changed.branches...) {
+		g.later = i > 0
+		for _, p := range p.readings() {
+			if p.remote == "" {
+				p.remote = c.pushRemote(g.dir, branch)
+			}
+			for _, repo := range c.destinations(g, p.remote) {
+				if repo != notGitHub && c.blocked(repo) && c.reachesDefault(g, p, branch, c.defaults(repo)) {
+					return "pushes to a release-train repo's default branch go only through hopper train depart (" + shown(repo) + ")."
+				}
 			}
 		}
 	}
@@ -389,7 +395,7 @@ func (c *checker) reachesDefault(g gitCall, p pushArgs, current string, defaults
 // pushTarget is the branch that a push without one updates, or "" when that can't be told or is more
 // than one.
 func (c *checker) pushTarget(g gitCall, remote, current string) string {
-	if g.dir == "" {
+	if g.dir == "" || g.later && current == "" {
 		return ""
 	}
 	mode := g.pushDefault
@@ -403,7 +409,11 @@ func (c *checker) pushTarget(g gitCall, remote, current string) string {
 	if specs, _ := c.git(g.dir, "config", "--get-all", "remote."+remote+".push"); strings.ContainsAny(specs, "*:") {
 		return ""
 	}
-	ask := []string{"rev-parse", "--symbolic-full-name", "@{push}"}
+	from := "@{push}"
+	if g.later {
+		from = current + from
+	}
+	ask := []string{"rev-parse", "--symbolic-full-name", from}
 	if slices.Contains([]string{"nothing", "current", "upstream", "tracking", "simple"}, g.pushDefault) {
 		ask = append([]string{"-c", "push.default=" + g.pushDefault}, ask...)
 	}

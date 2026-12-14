@@ -36,6 +36,8 @@ type checker struct {
 	// suspect says that the text mentions something the rules are about. What can't be read is then
 	// refused; otherwise it is left alone.
 	suspect bool
+	// changed is what the commands checked so far change for the ones after them.
+	changed changes
 	// failed is the first thing that went wrong while asking git. It refuses the command.
 	failed error
 }
@@ -71,11 +73,15 @@ func (c *checker) check(text string, sc scope) string {
 	if len(scripts) == 0 && c.suspect {
 		return sayQuoting
 	}
+	before, after := c.changed, c.changed
 	for _, s := range scripts {
+		c.changed = before
 		if why := c.checkScript(s, text, trainsFine.MatchString(trimmed), sc); why != "" {
 			return why
 		}
+		after = after.and(c.changed)
 	}
+	c.changed = after
 	return ""
 }
 
@@ -384,6 +390,17 @@ func (c *checker) checkInner(one call, sc scope) string {
 	run := readShell(one)
 	for _, w := range run.texts {
 		if why := text(w, sc); why != "" {
+			return why
+		}
+	}
+	for _, file := range run.starts {
+		why := ""
+		if file.output {
+			why = unsure
+		} else if file.isInput() {
+			why = stdin()
+		}
+		if why != "" {
 			return why
 		}
 	}

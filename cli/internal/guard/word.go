@@ -230,8 +230,35 @@ func (r reader) source(node syntax.Node) string {
 	return r.src[from:to]
 }
 
-// literal adds text with its backslashes resolved, as pieces: an escaped character is quoted.
+// hereDoc reads a here-document. A backslash is only special before another, $, ` and a line end, and
+// nowhere when a part of the delimiter is quoted.
+func (r reader) hereDoc(out *word, redirect *syntax.Redirect) {
+	raw := strings.ContainsAny(r.source(redirect.Word), "'\"\\")
+	for _, part := range redirect.Hdoc.Parts {
+		lit, ok := part.(*syntax.Lit)
+		switch {
+		case !ok:
+			r.parts(out, []syntax.WordPart{part}, true)
+		case raw:
+			out.pieces = append(out.pieces, piece{text: lit.Value, quoted: true})
+		default:
+			r.escaped(out, lit.Value, true, "\\$`\n")
+		}
+	}
+}
+
+// literal adds the text of a word, or of a part of it in double quotes.
 func (r reader) literal(out *word, text string, quoted bool) {
+	special := ""
+	if quoted {
+		special = "\"\\$`\n"
+	}
+	r.escaped(out, text, quoted, special)
+}
+
+// escaped adds text with its backslashes resolved, as pieces: an escaped character is quoted. special
+// are the characters that a backslash works on; "" is all of them.
+func (r reader) escaped(out *word, text string, quoted bool, special string) {
 	start := 0
 	add := func(text string, quoted bool) {
 		if text != "" {
@@ -239,7 +266,7 @@ func (r reader) literal(out *word, text string, quoted bool) {
 		}
 	}
 	for i := 0; i+1 < len(text); i++ {
-		if text[i] != '\\' || (quoted && !strings.ContainsRune("\"\\$`\n", rune(text[i+1]))) {
+		if text[i] != '\\' || special != "" && strings.IndexByte(special, text[i+1]) < 0 {
 			continue
 		}
 		add(text[start:i], quoted)
