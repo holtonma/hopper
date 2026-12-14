@@ -70,7 +70,8 @@ new events (below), then run `train next` again.
   poll and don't sleep in the foreground.
 - **`assemble`**: `hopper train assemble OWNER/REPO`. It prints JSON: the train, its release
   PR, `cars`, `bumped` (conflicts, failing tests), `left_out` (cars that conflict with one
-  in this train; they wait for a later one), `ci_failed` and `conflicts` (cars sent back
+  in this train; they wait for a later one), `flaky_tests` (tests that failed once and passed when run
+  again; no car was bumped for them, so name them to the owner once), `ci_failed` and `conflicts` (cars sent back
   because their CI failed or they conflict with the default branch), and `parked` (cars the repo's
   exclusions keep off every train; they are the owner's to merge or close). Exit 3 means no train
   was made, and there is no JSON: stderr says what was sent back or parked. Go on. When stderr says
