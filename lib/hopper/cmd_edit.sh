@@ -357,7 +357,7 @@ STATUS_TO_FD3=false
 # the comment; on fd 3 that counts as written. For revert_car (cmd_depart.sh), which may come late.
 # Then fd 3 says "reopened" too, before the Status is written, when the issue had to be reopened: a
 # workflow of the project can make it In progress for that. With STATUS_REOPENED=true, for the next try,
-# In progress is somebody's only with the record that every claim leaves.
+# In progress with no lane's record may be that or somebody's own doing: it stays, and the comment says so.
 STATUS_KEEP_TAKEN=false
 STATUS_REOPENED=false
 
@@ -404,14 +404,18 @@ cmd_status() {
   if [ "$STATUS_KEEP_TAKEN" = true ]; then
     case "$(lower "$state")" in
       "in progress" | "needs you")
-        if [ "$STATUS_REOPENED" = false ] || [ "$(lower "$state")" = "needs you" ] || lane_has_record "$REF"; then
-          [ "$STATUS_TO_FD3" = false ] || printf true >&3
-          [ -z "$comment" ] || comment_on "$item" "$comment" ||
-            die "left $REF as it is ($state), but couldn't post the comment."
-          lane_unlock
-          say "$REF: left as it is ($state)"
-          return 0
+        [ "$STATUS_TO_FD3" = false ] || printf true >&3
+        if [ "$STATUS_REOPENED" = true ] && [ "$(lower "$state")" = "in progress" ] && ! lane_has_record "$REF"; then
+          printf "hopper: %s is In progress, but no lane is known to have it; if nobody does, run hopper status %s todo.\n" "$REF" "$REF" >&2
+          [ -z "$comment" ] || comment="$comment
+
+This issue is In progress, but no lane is known to have it: a workflow of the project may have set that when the issue was reopened. If nobody has it, run \`hopper status $REF todo\`."
         fi
+        [ -z "$comment" ] || comment_on "$item" "$comment" ||
+          die "left $REF as it is ($state), but couldn't post the comment."
+        lane_unlock
+        say "$REF: left as it is ($state)"
+        return 0
         ;;
     esac
   fi

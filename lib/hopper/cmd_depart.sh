@@ -3197,7 +3197,7 @@ report_head() {
         | "- \($stop.key): " + (if $end then
             "\([($end | fromdateiso8601) - ($stop.value | fromdateiso8601), 0] | max | took) (from \($stop.value))"
           else "from \($stop.value)" end);
-      (.settings.deploy.none == true) as $only | (.unreturned // []) as $owed | .repo as $repo
+      (.settings.deploy.none == true) as $only | (.unreturned // []) as $owed | .repo as $repo | . as $st
       | "# Train \(.id) of \(.repo): \(.status)", "",
       (if $only then "- Merge-only: nothing is deployed. Shipped means merged, with green checks on \(.default_branch)" else empty end),
       "- Release PR: \(.release.url)",
@@ -3214,7 +3214,8 @@ report_head() {
         | "- Reverted by hand: \(.pr), in \($r.by[:7]); "
           + (if .kind != "issue" then "a new PR has to bring it back"
              elif any($owed[]; .number == $r.number) then "it goes back to its lane"
-             else "it is back in its lane" end)),
+             elif any(($st.returned // [])[]; . == $r.number) then "it is back in its lane"
+             else "a later train shipped its item" end)),
       ($owed[] as $o | .cars[] | select(.number == $o.number)
         | "- Not back in its lane yet: \(.item) (\(.pr)). `hopper train depart \($repo)` tries again"),
       (if .unchecked then "- Checks: \(.unchecked)", "", "## What next", "",

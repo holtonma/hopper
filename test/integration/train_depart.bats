@@ -2695,23 +2695,27 @@ item=I2 field=F_ST option=o_todo'
   [[ "$stderr" == *"left o/app#1 as it is (In Progress), but couldn't post the comment"* ]] || false
 }
 
-@test "revert: In progress from a workflow for reopened issues is no lane's claim, unless one follows (#179)" {
+@test "revert: In progress that may come from a workflow for reopened issues stays, and the comment says so (#179)" {
   local record="$XDG_STATE_HOME/hopper/lanes/o/app/1.json"
   closing_train
   refusing I1
   depart
   assert_equal "$(state | jq -c '.unreturned | map([.number, .reopened])')" '[[301,true]]'
   state >"$HOME/owed.json"
-  project_page '[{"id": "I1", "ref": "o/app#1", "status": "In Progress"}, {"id": "I2", "ref": "o/app#2"}]' >"$MOCK_GH_DIR/closed.json"
-  # Another try that fails still knows it.
+  # Another try that fails, with the issue open now, still knows it.
+  project_page '[{"id": "I1", "ref": "o/app#1", "status": "In review"}, {"id": "I2", "ref": "o/app#2"}]' >"$MOCK_GH_DIR/closed.json"
   depart
   assert_failure 1
   assert_equal "$(state | jq -c '.unreturned | map([.number, .reopened])')" '[[301,true]]'
+  project_page '[{"id": "I1", "ref": "o/app#1", "status": "In Progress"}, {"id": "I2", "ref": "o/app#2"}]' >"$MOCK_GH_DIR/closed.json"
   rm "$HOME/refuse"
   : >"$MOCK_GH_LOG"
   depart
   assert_success
-  assert_equal "$(writes HopperSetOption) $(owed)" 'item=I1 field=F_ST option=o_todo []'
+  # It may be the owner's own doing, so it isn't overwritten.
+  assert_equal "$(writes HopperSetOption) $(owed) $(notes)" ' [] 1'
+  [[ "$stderr" == *"o/app#1 is In progress, but no lane is known to have it; if nobody does, run hopper status o/app#1 todo."* ]] || false
+  grep -q 'If nobody has it, run `hopper status o/app#1 todo`' "$MOCK_GH_LOG"
   # A claim leaves a record, also one without a lane's name.
   cp "$HOME/owed.json" "$STATE/o/app/runs/$(train_id)/state.json"
   mkdir -p "${record%/*}"
@@ -2720,6 +2724,7 @@ item=I2 field=F_ST option=o_todo'
   depart
   assert_success
   assert_equal "$(writes HopperSetOption) $(owed) $(notes)" ' [] 1'
+  run ! grep -q 'If nobody has it' "$MOCK_GH_LOG"
 }
 
 @test "revert: after 3 tries a car no longer holds up the trains, nor hides another train's (#179)" {
@@ -5032,7 +5037,8 @@ This reverts commit $(merge_sha)."
   mkdir "$old"
   jq '.id = "20260101-1" | .status = "reverted" | .cars_returned = false | .return_tries = {n: 3, at: 1}
     | .cars += [.cars[0] | .number = 250 | .item = "o/app#3"]
-    | .unreturned = [{number: 301, told: ""}, {number: 250, told: ""}]' \
+    | .unreturned = [{number: 301, told: ""}, {number: 250, told: ""}]
+    | .reverted_cars = [{number: 301, by: "abcdef1234"}]' \
     "$STATE/o/app/runs/$(train_id)/state.json" >"$old/state.json"
   printf '%s\n' '- Not back in its lane yet: o/app#1' '' '## Your verification steps' '' 'Look.' >"$old/report.md"
   depart
@@ -5041,6 +5047,7 @@ This reverts commit $(merge_sha)."
   run cat "$old/report.md"
   refute_output --partial 'Not back in its lane yet: o/app#1'
   assert_output --partial 'Not back in its lane yet: o/app#3'
+  assert_line "- Reverted by hand: o/app#301, in abcdef1; a later train shipped its item"
   assert_equal "${lines[${#lines[@]} - 1]}" 'Look.'
   jq '.unreturned = [{number: 301, told: ""}]' "$old/state.json" >"$HOME/x" && mv "$HOME/x" "$old/state.json"
   edit_state '.status = "open"'
