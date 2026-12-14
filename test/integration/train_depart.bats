@@ -1143,6 +1143,12 @@ review_on() { # [JQ-EDIT]
 reviewed_train() { # ROUND-TEXT AUDIT-TEXT
   cars_ab
   review_on
+  ride "$@"
+}
+
+# The next train of the cars there are, reviewed.
+ride() { # ROUND-TEXT AUDIT-TEXT
+  rm -f "$HOME/prs/900"* # the release PR of the last one
   assemble
   assert_success
   local rid
@@ -1427,6 +1433,340 @@ The review found these and let the train ship.
     echo "$body"
     false
   }
+}
+
+# ---- a train that was held (#184) ----------------------------------------------------------
+
+# The audit of the train that ride or reviewed_train made says HOLD.
+hold_it() { jq '.verdict = "HOLD"' "$REVIEWS/diff-1.status.json" >"$HOME/x" && mv "$HOME/x" "$REVIEWS/diff-1.status.json"; }
+bump() { run --separate-stderr "$HOPPER" train bump o/app "$1" --train "$(train_id)" --reason "$2"; }
+abandon() { run --separate-stderr "$HOPPER" train abandon o/app "$(train_id)"; }
+train_findings() { "$HOPPER" train findings o/app "$(train_id)" --json | jq -r "$1"; }
+board_status() { jq -r --arg r "o/app#$1" '.[] | select(.ref == $r) | .status' "$HOME/board.json"; }
+# The car of ITEM is fixed and In review again.
+back_in_review() { jq --arg r "o/app#$1" 'map(if .ref == $r then .status = "In review" | .queue = null else . end)' "$HOME/board.json" >"$HOME/x" && mv "$HOME/x" "$HOME/board.json"; }
+# Only this car is open from here on.
+only_car() { # a|b
+  CARS='[]'
+  if [ "$1" = a ]; then car 301 1 car-a "$HEAD_car_a" a.txt; else car 302 2 car-b "$HEAD_car_b" b.txt; fi
+}
+
+HOLD_A='1. **Medium — a.txt loses data (o/app#301)**
+   Holds the train: yes
+   `a.txt:1`: an empty one is dropped.'
+NOTE_B='2. **Low — the docs lag**
+   Holds the train: no
+   o/app#302, `b.txt:1`: a reader gets it wrong.'
+
+@test "held: only the car with a finding that holds the train goes back; the other rides at the same head (#184)" {
+  issue_fakes
+  reviewed_train '' "$HOLD_A
+$NOTE_B"
+  hold_it
+  local id
+  id="$(train_id)"
+  assert_equal "$(train_findings '[.verdict, (.findings[] | "\(.key) \(.holds) \(.send_back)")] | join("|")')" \
+    'HOLD|diff-1.1 true o/app#301|diff-1.2 false null'
+  run "$HOPPER" train findings o/app "$id"
+  assert_output "train $id: HOLD
+sends back o/app#301 (Medium, o/app#301): a.txt loses data (o/app#301)
+follow-up (Low, o/app#302): the docs lag"
+  : >"$MOCK_GH_LOG"
+  bump 301 'a.txt loses data'
+  assert_success
+  # Its comment has only the reason: the follow-up isn't its own.
+  run ! grep -q 'the docs lag' "$MOCK_GH_LOG"
+  abandon
+  assert_success
+  assert_equal "$(cause)" review
+  assert_equal "$(board_status 1) $(board_status 2)" 'Todo In review'
+  assert_equal "$(grep -c 'arg=query=HopperSetOption' "$MOCK_GH_LOG")" 1
+  assert_equal "$(state | jq -c '[(.held_followups[] | .origins, .match), .bumped[].listed]')" \
+    "[[\"$id diff-1.2\"],[\"o/app#2\",\"o/app#302\"],[\"$id diff-1.1\"]]"
+  ride '' ''
+  assert_equal "$(state | jq -c --arg h "$HEAD_car_b" '[.cars[] | [.pr, .head == $h]]')" '[["o/app#302",true]]'
+  # Its plan says what is known already, as quoted data.
+  assert_equal "$(plan_section "$(state | jq -r .plan)" 'Follow-ups already kept' | tail -n 3)" '```text
+- Low, o/app#302: the docs lag [b.txt:1]
+```'
+}
+
+@test "held: a follow-up is filed once, with the train its car ships on (#184)" {
+  issue_fakes
+  reviewed_train '' "$HOLD_A
+$NOTE_B"
+  hold_it
+  local held
+  held="$(train_id)"
+  bump 301 'a.txt loses data'
+  abandon
+  # A train that is abandoned for another reason in between changes nothing.
+  ride '' ''
+  abandon
+  assert_success
+  # The fixed car ships alone first: the follow-up isn't its own.
+  only_car a
+  back_in_review 1
+  ride '' ''
+  run ! grep -q 'already kept' "$(state | jq -r .plan)"
+  depart
+  assert_success
+  followups
+  assert_failure 3
+  only_car b
+  # The review lists it again all the same, under the same headline.
+  ride '' '1. **Low — The docs lag (#302)**
+   o/app#302: still.
+2. **Low — another one**
+   o/app#302'
+  depart
+  assert_success
+  followups
+  assert_success
+  assert_equal "$(filed)" 50.json,51.json
+  assert_equal "$(jq -r .title "$HOME"/issues/*.json | paste -sd, -)" 'The docs lag (#302),another one'
+  assert_equal "$(state | jq -c --arg h "$held" '.findings[0].origins | [length, index([$h + " diff-1.2"]) != null]')" '[2,true]'
+  followups
+  assert_failure 3
+}
+
+@test "held: the issue of a kept follow-up names both trains, and the report the held one (#184)" {
+  issue_fakes
+  reviewed_train '' "$HOLD_A
+$NOTE_B"
+  hold_it
+  local held
+  held="$(train_id)"
+  bump 301 x
+  abandon
+  only_car b
+  ride '' 'No findings.'
+  depart
+  assert_success
+  [[ "$("$HOPPER" train report o/app)" == *"- not filed yet (Low, o/app#302): the docs lag (from train $held, which was held)"* ]] || false
+  followups
+  assert_success
+  assert_equal "$(filed)" 50.json
+  local body
+  body="$(jq -r .body "$HOME/issues/50.json")"
+  [[ "$body" == "The review of release train $held ("*"Something else held that train, and the car shipped with it in train $(train_id) ("* ]] || false
+  [[ "$body" == *'a reader gets it wrong.'*"<!-- hopper follow-up: o/app $(train_id) $held.diff-1.2 -->" ]] || false
+}
+
+@test "held: a car with both kinds goes back with both, and its follow-up is never filed (#184)" {
+  issue_fakes
+  reviewed_train '1. **Low — from the plan round**
+   o/app#301' "$HOLD_A
+2. **Low — \`\`\`\` @someone, closes #3**
+   Holds the train: no
+   o/app#301: \$(touch $HOME/pwned)
+$NOTE_B"
+  hold_it
+  local id
+  id="$(train_id)"
+  bump 301 'a.txt loses data'
+  assert_success
+  [ ! -e "$HOME/pwned" ]
+  # The whole text, in a fence that nothing in it ends; the event has only the reason.
+  local log
+  log="$(cat "$MOCK_GH_LOG")"
+  [[ "$log" == *"Train bump: $id
+a.txt loses data
+
+The review also found"*'`````text
+2. **Low — ```` @someone, closes #3**
+   Holds the train: no
+   o/app#301: $(touch ~/pwned)
+`````'* && "$log" == *'from the plan round'* && "$log" != *'a reader gets it wrong'* ]] || {
+    echo "$log" | tail -n 40
+    false
+  }
+  assert_equal "$(jq -r 'select(.kind == "bumped") | .text' "$XDG_STATE_HOME/hopper/events.jsonl")" \
+    "o/app#301 bumped from train $id: a.txt loses data"
+  assert_equal "$(state | jq -c '.bumped[0] | [.reason, (.listed | sort)]')" "[\"a.txt loses data\",[\"$id diff-1.1\",\"$id diff-1.2\",\"$id round-1.1\"]]"
+  abandon
+  only_car a
+  back_in_review 1
+  ride '' ''
+  depart
+  assert_success
+  followups
+  assert_failure 3
+}
+
+@test "held: a finding without a mark sends its car back (#184)" {
+  reviewed_train '' '1. **Low — unmarked**
+   o/app#302
+2. **Low — for both, o/app#301 and o/app#302**
+   Holds the train: yes
+3. **Low — about nothing here**'
+  hold_it
+  assert_equal "$(train_findings '.findings[] | "\(.holds) \(.send_back)"')" 'true o/app#302
+true o/app#302
+true null'
+}
+
+@test "held: a follow-up about two cars is filed once when they ship apart; one that names none isn't lost (#184)" {
+  issue_fakes
+  reviewed_train '' "$HOLD_A
+2. **Low — for both**
+   Holds the train: no
+   o/app#301 and o/app#302
+3. **Low — for none**
+   Holds the train: no"
+  hold_it
+  abandon # held, and no car was bumped
+  only_car b
+  ride '' ''
+  depart
+  assert_success
+  followups
+  assert_success
+  assert_equal "$(jq -r .title "$HOME"/issues/*.json | paste -sd, -)" 'for both,for none'
+  only_car a
+  ride '' ''
+  depart
+  assert_success
+  followups
+  assert_failure 3
+}
+
+@test "held: follow-ups stay kept when the bump's comment can't be posted, or is full (#184)" {
+  issue_fakes
+  reviewed_train '' "$HOLD_A
+2. **Low — small**
+   Holds the train: no
+   o/app#301"
+  hold_it
+  answer_exit issue-comment 1
+  bump 301 x
+  assert_equal "$(state | jq -c '.bumped')" '[{"pr":"o/app#301","item":"o/app#1","reason":"x"}]'
+  rm "$MOCK_GH_DIR/issue-comment.exit"
+  # A reason that leaves no room.
+  bump 301 "$(printf 'x%.0s' {1..39900})"
+  assert_success
+  assert_equal "$(state | jq -c '.bumped[1].listed')" "[\"$(train_id) diff-1.1\"]"
+  abandon
+  only_car a
+  back_in_review 1
+  ride '' ''
+  depart
+  assert_success
+  followups
+  assert_success
+  assert_equal "$(jq -r .title "$HOME"/issues/*.json)" small
+}
+
+@test "held: a kept follow-up that holds the next train goes back with its car, and isn't filed after (#184)" {
+  issue_fakes
+  reviewed_train '' "$HOLD_A
+$NOTE_B"
+  hold_it
+  local first
+  first="$(train_id)"
+  bump 301 x
+  abandon
+  only_car b
+  ride '' '1. **Medium — The docs lag**
+   Holds the train: yes
+   o/app#302'
+  hold_it
+  : >"$MOCK_GH_LOG"
+  bump 302 'the docs lag'
+  assert_success
+  run ! grep -q 'The review also found' "$MOCK_GH_LOG"
+  assert_equal "$(state | jq -c '.bumped[0].listed')" "[\"$first diff-1.2\",\"$(train_id) diff-1.1\"]"
+  abandon
+  back_in_review 2
+  ride '' ''
+  depart
+  assert_success
+  followups
+  assert_failure 3
+}
+
+@test "held: without train reviews, and after a refused depart, a kept follow-up is still filed once (#184)" {
+  issue_fakes
+  reviewed_train '' "$HOLD_A
+$NOTE_B"
+  hold_it
+  bump 301 x
+  abandon
+  only_car b
+  review_on '.trains.review = false'
+  rm -f "$HOME/prs/900"
+  assemble
+  assert_success
+  assert_equal "$(state | jq -c .review_id)" null
+  # As if an earlier depart had stopped after this step.
+  edit_state '.findings = [{key: "x.1", severity: "Low", title: "left over", text: "x", where: [], cars: [], origins: []}]'
+  depart
+  assert_success
+  followups
+  assert_success
+  assert_equal "$(jq -r .title "$HOME"/issues/*.json)" 'the docs lag'
+}
+
+@test "held: the follow-ups of a train that was reverted stay kept, and find the issue's new PR (#184)" {
+  issue_fakes
+  reviewed_train '' "$HOLD_A
+$NOTE_B"
+  hold_it
+  bump 301 x
+  abandon
+  only_car b
+  ride '' ''
+  depart
+  assert_success
+  edit_state '.status = "reverted"'
+  followups
+  assert_failure 3
+  back_in_review 2
+  CARS='[]'
+  car 304 2 car-d "$HEAD_car_d" d.txt
+  ride '' ''
+  depart
+  assert_success
+  followups
+  assert_success
+  assert_equal "$(jq -r .title "$HOME"/issues/*.json)" 'the docs lag'
+}
+
+@test "held: a train that its review let go adds nothing to a bump and keeps nothing (#184)" {
+  reviewed_train "$TWO_ROUND" "$TWO_AUDIT"
+  bump 302 'another reason'
+  assert_success
+  run ! grep -q 'The review also found' "$MOCK_GH_LOG"
+  abandon
+  assert_success
+  assert_equal "$(state | jq -c '[(.bumped[0] | has("listed")), has("held_followups")]')" '[false,false]'
+}
+
+@test "train findings: no review yet, one that didn't finish, and wrong arguments (#184)" {
+  cars_ab
+  review_on
+  assemble
+  findings_of() { run --separate-stderr "$HOPPER" train findings "$@"; }
+  local id
+  id="$(train_id)"
+  : >"$MOCK_GH_LOG"
+  findings_of o/app "$id"
+  assert_failure 3
+  review "$(state | jq -r .review_id)" x
+  REVIEWS="$(find "$REX_PAIR_PLANS" -type d -name "$(state | jq -r .review_id)")"
+  rm "$REVIEWS/diff-1.status.json"
+  echo '{"outcome": "timeout"}' >"$REVIEWS/round-1.status.json"
+  findings_of o/app "$id"
+  assert_failure 3
+  findings_of o/app 20200101-1
+  assert_failure 1
+  findings_of o/app
+  assert_failure 2
+  findings_of app "$id"
+  assert_failure 2
+  findings_of o/app "$id" --all
+  assert_failure 2
+  assert_equal "$(calls)" ''
 }
 
 @test "depart: CI failure abandons the train; a car in two failed trains is bumped" {

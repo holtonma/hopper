@@ -536,13 +536,20 @@ run_commands() { # DIR LOG COMMANDS-JSON [SHA]
 
 # ---- items: bump and revert -----------------------------------------------------------------
 
-# A car back to its lane: comment, Todo, front of the queue, event. Never fails the caller.
-bump_car() { # owner/repo TRAIN CAR-JSON REASON NOTIFY
+# A car back to its lane: comment, Todo, front of the queue, event. Never fails the caller;
+# BUMP_POSTED says whether the comment got there. MORE is for the comment only.
+BUMP_POSTED=false
+bump_car() { # owner/repo TRAIN CAR-JSON REASON NOTIFY [MORE]
   local repo="$1" train="$2" car="$3" reason="$4" item pr
   item="$(jq -r .item <<<"$car")"
   pr="$(jq -r .pr <<<"$car")"
-  (cmd_status "$item" todo --comment "Train bump: $train
-$reason") >/dev/null || printf "hopper: couldn't send %s back to Todo; do it by hand.\n" "$item" >&2
+  BUMP_POSTED=false
+  if (cmd_status "$item" todo --comment "Train bump: $train
+$reason${6:-}") >/dev/null; then
+    BUMP_POSTED=true
+  else
+    printf "hopper: couldn't send %s back to Todo; do it by hand.\n" "$item" >&2
+  fi
   (QUEUED_EVENT=false queue_add --front "$item") >/dev/null || printf "hopper: couldn't put %s first in the queue.\n" "$item" >&2
   events_append bumped "$repo" "$item" "$pr bumped from train $train: $reason" "$train" "$5"
 }
@@ -2170,8 +2177,8 @@ train_manifest() { # owner/repo ID DEFAULT BASE CARS BUMPED LEFT-OUT WAS
 # The train's plan for rex-pair: the cars, the files each touches (a renamed one under both
 # names), the overlaps, and each car's own reviewed plan. File names are JSON, so that one with a
 # comma in it can't be read as two.
-train_plan() { # owner/repo ID DEFAULT BASE CARS MANIFEST
-  local car rid f
+train_plan() { # owner/repo ID DEFAULT BASE CARS MANIFEST SETTINGS
+  local car rid f kept
   jq -r --arg repo "$1" --arg id "$2" --arg def "$3" --arg base "$4" '
     . as $cars |
     def names: [.files[]? | .path, (.previous // empty)] | unique;
@@ -2199,7 +2206,9 @@ train_plan() { # owner/repo ID DEFAULT BASE CARS MANIFEST
       | (($a | names) - (($a | names) - ($b | names))) as $both
       | select($both | length > 0) | "- \($a.pr) and \($b.pr): \($both | tojson)"]
      | if length == 0 then "None by file." else .[] end)' <<<"$5"
-  train_hold_rule "$7" # SETTINGS, after the manifest
+  kept="$(kept_followups "$1" "$2" "$(jq -c 'map({pr, item})' <<<"$5")")" || kept="[]"
+  kept_section "$kept"
+  train_hold_rule "$7"
   printf '\n## Each car'"'"'s plan\n'
   while IFS= read -r car; do
     rid="$(jq -r '.review // empty' <<<"$car")"
@@ -2418,7 +2427,10 @@ depart_review() { # owner/repo ID
   local repo="$1" id="$2" st rid plans dir why="" first=""
   st="$(state_read "$repo" "$id")"
   rid="$(jq -r '.review_id // empty' <<<"$st")"
-  [ -n "$rid" ] || return 0
+  if [ -z "$rid" ]; then
+    keep_findings "$repo" "$id" ""
+    return 0
+  fi
   state_phase "$repo" "$id" review
   plans="${REX_PAIR_PLANS:-$HOME/.claude/plans}/rex-pair-reviews"
   for dir in "$plans"/*/runs/"$rid"; do
@@ -3016,6 +3028,7 @@ abandon_train() { # owner/repo ID WHY CAUSE
   notify="$(jq -r '.settings.notify.push != false' <<<"$st")"
   gh_pr_close "$1" "$(jq -r .release.pr <<<"$st")" "Train $2 abandoned: $3" 2>/dev/null ||
     printf "hopper: couldn't close train %s's PR #%s; close it by hand.\n" "$2" "$(jq -r .release.pr <<<"$st")" >&2
+  hold_followups "$1" "$2"
   state_edit "$1" "$2" '.status = "abandoned" | .abandoned = $w | .abandoned_for = $c | .updated = $t' \
     --arg w "$3" --arg c "$4" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   local wt
@@ -3478,7 +3491,7 @@ cmd_train_budget() {
 }
 
 cmd_train_bump() {
-  local repo="" pr="" id="" reason="" st car notify
+  local repo="" pr="" id="" reason="" st car notify more
   while [ $# -gt 0 ]; do
     case "$1" in
       --train | --reason)
@@ -3506,8 +3519,13 @@ cmd_train_bump() {
   car="$(jq -c --argjson n "$pr" '.cars[] | select(.number == $n)' <<<"$st")"
   [ -n "$car" ] || die "$repo#$pr isn't a car of train $id."
   notify="$(jq -r '.settings.notify.push != false' <<<"$st")"
-  bump_car "$repo" "$id" "$car" "$reason" "$notify"
-  state_edit "$repo" "$id" '.bumped += [{pr: $c.pr, item: $c.item, reason: $r}]' --argjson c "$car" --arg r "$reason"
+  # The follow-ups in the comment are the lane's now. Without the comment they stay kept (#184).
+  more="$(bump_followups "$repo" "$id" "$st" "$car" "$reason")"
+  bump_car "$repo" "$id" "$car" "$reason" "$notify" "$(jq -r .text <<<"$more")"
+  [ "$BUMP_POSTED" = true ] || more='{"listed": []}'
+  state_edit "$repo" "$id" '.bumped += [($c[0] | {pr, item}) + {reason: $r}
+      + (if $more[0].listed == [] then {} else {listed: $more[0].listed} end)]' \
+    --slurpfile c <(printf '%s\n' "$car") --arg r "$reason" --slurpfile more <(printf '%s\n' "$more")
   say "bumped $repo#$pr from train $id"
 }
 

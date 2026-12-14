@@ -1,8 +1,10 @@
 #!/usr/bin/env bats
 # What hopper reads out of a train's reviews (#171): review_findings in lib/hopper/cmd_followups.sh.
-# shellcheck disable=SC2016 # Markdown backticks, not expansions
+# Each test edits its own copy of ST.
+# shellcheck disable=SC2016,SC2030,SC2031 # SC2016: Markdown backticks, not expansions
 
 load '../helpers'
+bats_require_minimum_version 1.5.0
 
 setup() {
   use_temp_home
@@ -176,4 +178,119 @@ EOF2
   assert_output '200
 10033
 [cut here: the review says more]'
+}
+
+@test "findings: whether one holds the train is a whole line outside code fences; yes wins over no (#184)" {
+  run findings '.[] | "\(.title): \(.mark)"' <<'EOF2'
+1. **Medium — plain**
+   Holds the train: no
+   the details
+2. **Low — bold, as a list item**
+   - **Holds the train:** Yes.
+3. **Low — with a reason**
+   holds the train: no — only a note
+4. **Low — unindented**
+
+Holds the train: no
+
+Files: `b.txt:1`
+
+5. **Low — in a sentence**
+   It says Holds the train: no
+6. **Low — no idea**
+   Holds the train: no idea
+7. **Low — not said**
+   Holds the train:
+8. **Low — in a fence**
+   ```
+   Holds the train: no
+   ```
+9. **Low — both**
+   Holds the train: no
+   Holds the train: yes
+10. **Low — unmarked**
+EOF2
+  assert_success
+  assert_output 'plain: no
+bold, as a list item: yes
+with a reason: no
+unindented: no
+in a sentence: null
+no idea: null
+not said: null
+in a fence: null
+both: yes
+unmarked: null'
+}
+
+# What the reviews that says() wrote say together.
+reads() { # JQ [STATE-JQ]
+  local st
+  st="$(jq -c "${2:-.}" <<<"$ST")"
+  bash -c '. "$1/lib/hopper/cmd_train.sh"; . "$1/lib/hopper/cmd_followups.sh"; train_findings "$2" "$3"' _ \
+    "$REPO_ROOT" "$st" "$BATS_TEST_TMPDIR" | jq -r "$1"
+}
+says() { # KIND-N VERDICT TEXT
+  jq -n --arg v "$2" '{outcome: "ok", verdict: $v}' >"$BATS_TEST_TMPDIR/$1.status.json"
+  printf '%s\n' "$3" >"$BATS_TEST_TMPDIR/$1.review.md"
+}
+
+MIXED='1. **High — one**
+   Holds the train: no
+2. **Medium — two**
+   Holds the train: no
+3. **Low — three**
+4. **Low — four**
+   Holds the train: yes'
+
+@test "findings: which hold the train, in a HOLD, in a SHIP and with hold_on any (#184)" {
+  local all='[.verdict, (.findings[] | "\(.title) \(.holds)")] | join(", ")'
+  says round-1 HOLD "$MIXED"
+  run --separate-stderr reads "$all"
+  assert_output 'HOLD, one true, two false, three true, four true'
+  assert_equal "$stderr" '' # no audit yet is nothing to speak of
+  run reads "$all" '.settings.trains.hold_on = "any"'
+  assert_output 'HOLD, one true, two true, three true, four true'
+  # What broke the rule for a SHIP makes it a HOLD.
+  says round-1 SHIP "$MIXED"
+  run reads "$all"
+  assert_output 'HOLD, one true, two false, three false, four true'
+  says round-1 SHIP '1. Low — five'
+  run reads "$all"
+  assert_output 'SHIP, five false'
+  # The newer review wins on the same headline, and only its own findings follow its HOLD.
+  says diff-1 HOLD '1. Medium — Five
+   Holds the train: yes
+2. Low — six
+   Holds the train: no'
+  run reads "$all"
+  assert_output 'HOLD, Five true, six false'
+}
+
+@test "findings: a HOLD that marks them all no holds for all of them (#184)" {
+  says round-1 SHIP '1. Low — five'
+  says diff-1 HOLD '1. Low — six
+   Holds the train: no
+2. Low — seven
+   Holds the train: no'
+  run reads '.findings[] | "\(.title) \(.holds)"'
+  assert_output 'five false
+six true
+seven true'
+}
+
+@test "findings: a failed review has no verdict, and a HOLD that can't be read stays one (#184)" {
+  says round-1 SHIP '1. Low — five'
+  says diff-1 HOLD x
+  rm "$BATS_TEST_TMPDIR/diff-1.review.md"
+  run --separate-stderr reads '[.verdict, .unreadable, (.findings | length)] | tojson'
+  assert_output '["HOLD",true,1]'
+  [[ "$stderr" == *"couldn't read the findings in"* ]] || false
+  echo '{"outcome": "timeout"}' >"$BATS_TEST_TMPDIR/diff-1.status.json"
+  run --separate-stderr reads '[.verdict, .unreadable] | tojson'
+  assert_output '["SHIP",false]'
+  [[ "$stderr" == *"diff-1.status.json didn't finish"* ]] || false
+  rm "$BATS_TEST_TMPDIR/round-1.status.json"
+  run --separate-stderr reads .verdict
+  assert_output null
 }

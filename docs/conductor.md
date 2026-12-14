@@ -494,8 +494,10 @@ in the background (pushing its `merging` warning meanwhile), and stops when depa
 nothing is left. It pushes its repo's train outcomes to the owner's phone only when no `/desk`
 session is running.
 
-A review HOLD sends each finding back to one car, with `hopper train bump`; the train is
-abandoned and the next one goes without the bumped cars:
+A review HOLD sends each finding that [holds the train](#what-holds-a-train) back to one car, with
+`hopper train bump`; the train is abandoned and the next one goes without the bumped cars. A car whose
+findings are all follow-ups isn't sent back: it stays In review and goes on the next train at the same
+head. `hopper train findings` says which findings hold. Of those:
 
 - With one car on the train, every finding is that car's, also when it names no car.
 - With several, a finding is the car's that it names. When it names two or more, only the one that
@@ -505,8 +507,8 @@ abandoned and the next one goes without the bumped cars:
   the next train. A car that renamed a file touched both its names, and the train's plan lists both.
   The plan writes file names as JSON, so a name with a comma in it is still one file.
 
-On a train with several cars, the conductor stops departures only when a finding is about the
-default branch itself, or when it names no car and no car touched a file it names (or it names no
+On a train with several cars, the conductor stops departures only when a holding finding is
+about the default branch itself, or when it names no car and no car touched a file it names (or it names no
 file). Any other finding that names a car goes back to a car, even when it names no file.
 
 For the status line, add to `~/.claude/settings.json`:
@@ -761,8 +763,15 @@ writes, so the plan round and the diff audit both judge by it. They say HOLD for
 Otherwise they say SHIP and still list every finding. When the reviewer can't tell which side a finding
 is on, it says HOLD. With `"hold_on": "any"` in `trains`, every finding holds the train.
 
+Under each finding's headline the reviewer writes `Holds the train: yes` or `Holds the train: no`, on a
+line of its own. `hopper train findings OWNER/REPO ID` reads that:
+
+- In a review that said HOLD, a finding without the line holds the train. A High one always does.
+- When a HOLD marks all its findings `no`, they all hold: it contradicts itself.
+- In a review that said SHIP, a finding holds only when it is High or marked `yes`.
+
 A conductor never overrules a HOLD, whatever the severity, and `train depart` still needs a SHIP of both
-at the exact head. A SHIP that lists a High finding broke the rule, so the conductor treats it as a HOLD.
+at the exact head. A SHIP with a finding that holds the train broke the rule, so the conductor treats it as a HOLD.
 
 **Follow-ups.** When depart accepts the reviews, it keeps their findings in the train's state. After the
 train has shipped, the conductor runs `hopper train followups OWNER/REPO [ID]`:
@@ -773,6 +782,17 @@ train has shipped, the conductor runs `hopper train followups OWNER/REPO [ID]`:
 - It is safe to run again. The state keeps what was filed, and an issue that an interrupted run filed is
   found by the mark at its end, when the account that `gh` uses wrote it. Without an ID it goes
   through every shipped train that has some left. Exit 3 means there was nothing to file.
+
+**Follow-ups of a train that was held.** They aren't lost with the train:
+
+- A car that is sent back gets its follow-ups in the bump's comment, below the reason, and its lane fixes
+  them too. They are never filed as issues. Those that don't fit in the comment, or whose comment couldn't be
+  posted, are kept as below.
+- The others are kept in the abandoned train's state. Each is filed once, with the train that its car
+  ships on. One about two cars is filed with the first of them, and one that names no car with
+  the first car of the held train that ships. When that train is reverted, they stay kept.
+- The plan of a train whose cars have some lists them under `## Follow-ups already kept`, so that its
+  review doesn't list them again. If it does, under the same headline, they are still one issue.
 - The text is quoted in a code block, so nothing in it notifies anyone, links to another issue or is
   an instruction. In a public repo the issue is public too, as the PR is.
 - The [report](#other-commands) lists them, also the ones not filed yet.
@@ -893,7 +913,7 @@ These are the contract with rex-pair lanes (holtonma/rex-pair#42):
 
 - **Bumped** (`hopper train bump`, also used by assemble and depart): a comment whose first
   line is `Train bump: <train id>` (`ci-<date>` or `conflict-<date>`
-  for a car sent back before any train), with the reason and what to do; the item goes to Todo
+  for a car sent back before any train), with the reason and what to do, and after a review HOLD also the car's follow-ups; the item goes to Todo
   and first in the queue (`hopper queue add --front`). The PR stays open: the lane brings
   its branch up to date by merging the default branch in (never a rebase or force-push),
   fixes it, audits again at the new head (an audit from the new merge base counts), and
@@ -914,6 +934,7 @@ These are the contract with rex-pair lanes (holtonma/rex-pair#42):
 |---|---|
 | `hopper train status [OWNER/REPO \| --all] [--json]` | each repo's state from local files only: stopped, the window now (by the settings last read), ready cars at the last check, the open train, the last train, trains today out of the budget |
 | `hopper train report OWNER/REPO [ID]` | a train's report, with how long each stop took and each car PR's verification steps |
+| `hopper train findings OWNER/REPO ID [--json]` | what a train's reviews found: which findings hold it, and the car each of those sends back (exit 3: no review has finished) |
 | `hopper train followups OWNER/REPO [ID]` | file the findings a shipped train left with as issues, first in the queue (see [What holds a train](#what-holds-a-train)) |
 | `hopper train abandon OWNER/REPO ID` | close a train that hasn't merged |
 | `hopper train worktree [OWNER/REPO]` | the release folder, `<checkout>-train` (a clone), made if needed; prints its path |

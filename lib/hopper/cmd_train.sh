@@ -56,7 +56,7 @@ cmd_train() {
       need_basics
       "cmd_train_$sub" "$@"
       ;;
-    status | report | budget | statusline)
+    status | report | findings | budget | statusline)
       command -v jq >/dev/null 2>&1 || die "jq is needed (brew install jq, or apt install jq)."
       "cmd_train_$sub" "$@"
       ;;

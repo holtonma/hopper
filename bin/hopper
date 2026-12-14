@@ -142,6 +142,8 @@ Usage:
   hopper train status [OWNER/REPO | --all] [--json]
                                                 each repo's trains, from local state only
   hopper train report OWNER/REPO [ID]           a train's report (default: the latest)
+  hopper train findings OWNER/REPO ID [--json]  what a train's reviews found: which findings hold
+                                                it, and the car each of those sends back
   hopper train followups OWNER/REPO [ID]        file what the review of a shipped train found as
                                                 issues, first in the queue (default: every
                                                 train that has some left; safe to run again)

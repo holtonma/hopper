@@ -128,6 +128,26 @@ enable_app() {
   [[ "$telling" == *'`Train exclusion:`'* ]] || false
 }
 
+@test "skills: only a finding that holds the train sends a car back, by the mark that the plan asks for (#184)" {
+  local review docs plan mark st
+  # shellcheck disable=SC2016 # Markdown backticks, not expansions
+  review="$(sed -n '/^- \*\*`review`\*\*/,/^- \*\*`depart`\*\*/p' "$REPO_ROOT/plugin/skills/conductor/SKILL.md" | tr -s ' \n' ' ')"
+  docs="$(tr -s ' \n' ' ' <"$REPO_ROOT/docs/conductor.md")"
+  [[ "$review" == *'hopper train findings OWNER/REPO <train> --json'*'never bump a car for it'*'stays In review'*'hopper train bump'* ]] || false
+  [[ "$docs" == *"A car whose findings are all follow-ups isn't sent back: it stays In review"* ]] || false
+  # Both forms in the plan's rule are ones that hopper reads.
+  plan="$(bash -c '. "$1/lib/hopper/cmd_followups.sh"; train_hold_rule "{}"' _ "$REPO_ROOT")"
+  st='{"repo": "o/app", "cars": []}'
+  for mark in yes no; do
+    [[ "$plan" == *"\`Holds the train: $mark\`"* && "$docs" == *"\`Holds the train: $mark\`"* ]] || false
+    run bash -c '. "$1/lib/hopper/cmd_followups.sh"; printf "1. **Low — x**\n   Holds the train: %s\n" "$3" | review_findings diff-1 "$2" | jq -r ".[0].mark"' _ "$REPO_ROOT" "$st" "$mark"
+    assert_output "$mark"
+  done
+  # With every finding holding, there is nothing to mark.
+  plan="$(bash -c '. "$1/lib/hopper/cmd_followups.sh"; train_hold_rule "{\"trains\": {\"hold_on\": \"any\"}}"' _ "$REPO_ROOT")"
+  [[ "$plan" == *'for every finding'* && "$plan" != *'Holds the train'* ]] || false
+}
+
 @test "skills: a review HOLD goes back to the car it is about, and stops the repo only when it is no car's (#137)" {
   local review stop plan docs
   # shellcheck disable=SC2016 # Markdown backticks, not expansions
@@ -143,17 +163,17 @@ enable_app() {
   # shellcheck disable=SC2016 # Markdown backticks, not expansions
   [[ "$review" == *'File names there are JSON'*'`{"path": "new", "renamed_from": "old"}`'*'Compare whole names'* ]] || false
   # The only stop is the one for a finding that is no car's.
-  stop="${review#*"**Only if a finding is no car's**"}"
+  stop="${review#*"**Only if a holding finding is no car's**"}"
   [ "$stop" != "$review" ] || false
   [[ "$stop" == *'hopper train stop OWNER/REPO'* ]] || false
-  [[ "${review%%"**Only if a finding is no car's**"*}" != *'hopper train stop'* ]] || false
+  [[ "${review%%"**Only if a holding finding is no car's**"*}" != *'hopper train stop'* ]] || false
   docs="$(tr -s ' \n' ' ' <"$REPO_ROOT/docs/conductor.md")"
   [[ "$docs" != *'stops departures if it names none'* ]] || false
   [[ "$docs" == *'With one car on the train, every finding is that car'* ]] || false
   # Files decide only for a finding that names no car, so a named car's finding never stops the repo.
   [[ "$docs" != *"or points at no car's files"* ]] || false
   [[ "$docs" == *'Only when a finding names no car do its files decide'* ]] || false
-  [[ "$docs" == *'stops departures only when a finding is about the default branch itself, or when it names no car and no car touched a file it names'* ]] || false
+  [[ "$docs" == *'stops departures only when a holding finding is about the default branch itself, or when it names no car and no car touched a file it names'* ]] || false
   [[ "$docs" == *'A car that renamed a file touched both its names'* ]] || false
   [[ "$docs" == *'The plan writes file names as JSON'* ]] || false
   # The headings the skill reads are the ones the train's plan has.
