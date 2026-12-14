@@ -946,6 +946,86 @@ SH
   [ ! -e "$lock" ]
 }
 
+@test "add: no lane gets the item between its insert and its first Status (#179)" {
+  local pid lane
+  answer HopperItemId '{"data":{"repository":{"issueOrPullRequest":{"__typename":"Issue","id":"ISS"}}}}'
+  with_live_status '[{"id": "I2", "ref": "o/app#2", "labels": ["wontfix"]}]' HopperAdd
+  # Once it is inserted, the board shows it, without a Status.
+  project_page '[{"id": "NEW", "ref": "o/app#1", "status": null}]' >"$LIVE/inserted"
+  {
+    # shellcheck disable=SC2016 # for the mock to expand
+    echo 'mv "$LIVE/inserted" "$LIVE/page"'
+    cat "$MOCK_GH_DIR/HopperAdd.sh"
+    echo "echo '{\"data\":{\"addProjectV2ItemById\":{\"item\":{\"id\":\"NEW\",\"fieldValueByName\":null}}}}'"
+  } >"$MOCK_GH_DIR/add.x"
+  mv "$MOCK_GH_DIR/add.x" "$MOCK_GH_DIR/HopperAdd.sh"
+  "$HOPPER" add 1 >"$BATS_TEST_TMPDIR/out" 2>&1 &
+  pid=$!
+  wait_for_file "$GATE/made"
+  HOPPER_LANE_LOCK_WAIT=0 run "$HOPPER" claim 1 --lane lane-1
+  assert_failure 1
+  assert_output --partial 'another hopper command is holding the lock for o/app'
+  HOPPER_LANE_LOCK_WAIT=0 run "$HOPPER" lane next o/app --claim --lane lane-1
+  assert_failure 4 # try again in a minute
+  : >"$GATE/go"
+  wait "$pid" || fail "$(cat "$BATS_TEST_TMPDIR/out")"
+  assert_equal "$(writes HopperSetOption)" 'item=NEW field=F_ST option=o_todo'
+  run "$HOPPER" claim 1 --lane lane-1
+  assert_success
+  run "$HOPPER" claim 1 --lane lane-2
+  assert_failure 1
+  assert_output --partial 'In progress for lane-1'
+}
+
+@test "add: an item that someone added since, and that moved on, keeps its Status (#179)" {
+  local status
+  answer HopperItemId '{"data":{"repository":{"issueOrPullRequest":{"__typename":"Issue","id":"ISS"}}}}'
+  with_project '[]'
+  for status in "In Progress" "Needs you" "In review" Done; do
+    : >"$MOCK_GH_LOG"
+    answer HopperAdd '{"data":{"addProjectV2ItemById":{"item":{"id":"NEW","fieldValueByName":{"name":"'"$status"'"}}}}}'
+    run "$HOPPER" add 1
+    assert_success
+    assert_output 'already present: o/app#1'
+    assert_equal "$(writes HopperSetOption)" ''
+  done
+  [ ! -e "$XDG_STATE_HOME/hopper/events.jsonl" ]
+  # One with a priority gets that, and isn't counted as added.
+  answer api-rest '[{"number":1}]'
+  run "$HOPPER" add --repo o/app --open --priority P1
+  assert_success
+  assert_output --partial '0 added from o/app.'
+  assert_equal "$(writes HopperSetOption)" 'item=NEW field=F_PRI option=o_p1'
+  # A Status that a workflow of the project gave it is no claim.
+  : >"$MOCK_GH_LOG"
+  answer HopperAdd '{"data":{"addProjectV2ItemById":{"item":{"id":"NEW","fieldValueByName":{"name":"Backlog"}}}}}'
+  run "$HOPPER" add 1
+  assert_output 'added: o/app#1'
+  assert_equal "$(writes HopperSetOption)" 'item=NEW field=F_ST option=o_todo'
+}
+
+@test "add waits for the lane lock; a dead process's is taken over (#179)" {
+  local lock="$XDG_STATE_HOME/hopper/lane-locks/o/app.lock"
+  with_project '[]'
+  answer HopperItemId '{"data":{"repository":{"issueOrPullRequest":{"__typename":"Issue","id":"ISS"}}}}'
+  answer HopperAdd '{"data":{"addProjectV2ItemById":{"item":{"id":"NEW"}}}}'
+  dead_pid
+  mkdir -p "$lock"
+  : >"$lock/pid.$$"
+  HOPPER_LANE_LOCK_WAIT=0 run "$HOPPER" add 1
+  assert_failure 1
+  assert_output --partial 'another hopper command is holding the lock for o/app'
+  assert_equal "$(count_op HopperAdd)" 0
+  mv "$lock/pid.$$" "$lock/pid.$DEAD_PID"
+  run "$HOPPER" add 1
+  assert_success
+  [ ! -e "$lock" ]
+  answer_exit HopperSetOption 1
+  run "$HOPPER" add 1
+  assert_failure 1
+  [ ! -e "$lock" ]
+}
+
 # As a train does it: the board was loaded before, when o/app#1 was Done.
 ship_with_old_board() {
   run bash -uc '

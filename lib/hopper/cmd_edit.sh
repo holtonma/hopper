@@ -70,7 +70,7 @@ cmd_add() {
     for n in $nums; do
       if ! item_json "$repo#$n" >/dev/null; then
         add_one "$repo#$n" "$priority"
-        added=$((added + 1))
+        [ "$ADDED_NEW" = false ] || added=$((added + 1))
       fi
     done
     [ "$added" -eq 0 ] || queued_event "$repo" "" "$added added from $repo"
@@ -84,14 +84,38 @@ cmd_add() {
   done
 }
 
-# Sets ADDED_WHAT to what it changed, for the event; empty when nothing.
+# Sets ADDED_WHAT to what it changed, for the event; empty when nothing. ADDED_NEW: was it added?
 ADDED_WHAT=""
+ADDED_NEW=false
 add_one() { # CANONICAL-REF PRIORITY|""
-  local ref="$1" item iid cid pid
+  local ref="$1" item iid cid pid added
   ADDED_WHAT=""
+  ADDED_NEW=false
   item="$(item_json "$ref")" || item=""
   if [ -n "$item" ]; then
     iid="$(jget .item_id "$item")"
+  else
+    pid="$(project_id)" || exit
+    cid="$(gh_item_id "${ref%#*}" "${ref##*#}")" && [ -n "$cid" ] ||
+      die "can't find issue or PR $ref. Check the ref and that gh can see the repo."
+    cid="${cid#* }"
+    need_option Status Todo >/dev/null || exit
+    # An item with no Status counts as Todo, so a lane could claim it before its first Status is
+    # written, and lose it to that Todo. Hence the lane lock around both, for this item only.
+    lane_lock "${ref%#*}"
+    added="$(gh_add_item "$pid" "$cid")" && [ -n "$added" ] || die "couldn't add $ref to the project."
+    iid="${added%% *}"
+    # Added by someone else since the board was read, and moved on: that Status stays.
+    case "$(lower "${added#* }")" in
+      "in progress" | "needs you" | "in review" | "done") ;;
+      *)
+        set_status "$iid" Todo
+        ADDED_NEW=true
+        ;;
+    esac
+    lane_unlock
+  fi
+  if [ "$ADDED_NEW" = false ]; then
     if [ -n "$2" ]; then
       set_priority "$iid" "$2"
       ADDED_WHAT="$ref: priority $2"
@@ -103,12 +127,6 @@ add_one() { # CANONICAL-REF PRIORITY|""
     fi
     return 0
   fi
-  pid="$(project_id)" || exit
-  cid="$(gh_item_id "${ref%#*}" "${ref##*#}")" && [ -n "$cid" ] ||
-    die "can't find issue or PR $ref. Check the ref and that gh can see the repo."
-  cid="${cid#* }"
-  iid="$(gh_add_item "$pid" "$cid")" && [ -n "$iid" ] || die "couldn't add $ref to the project."
-  set_status "$iid" Todo
   [ -z "$2" ] || set_priority "$iid" "$2"
   ADDED_WHAT="$ref added${2:+ (priority $2)}"
   say "added: $ref${2:+ (priority $2)}"
@@ -335,6 +353,9 @@ parked_event() { # STATUS-NAME COMMENT
 # true: cmd_status says on fd 3, with "true", that it has written the status. For park_excluded
 # (cmd_depart.sh), which has to know that even when the command fails after it.
 STATUS_TO_FD3=false
+# true: cmd_status leaves an item that somebody has (In progress or Needs you) as it is, and only posts
+# the comment; on fd 3 that counts as written. For revert_car (cmd_depart.sh), which may come late.
+STATUS_KEEP_TAKEN=false
 
 cmd_status() {
   local ref="" slug="" comment="" no_close=false name item state
@@ -374,6 +395,20 @@ cmd_status() {
   load_project
   item="$(need_item "$REF")" || exit
   need_option Status "$name" >/dev/null || exit
+  # .status, not .board_status: a closed issue is Done, whatever column it was left in.
+  state="$(jget .status "$item")"
+  if [ "$STATUS_KEEP_TAKEN" = true ]; then
+    case "$(lower "$state")" in
+      "in progress" | "needs you")
+        [ "$STATUS_TO_FD3" = false ] || printf true >&3
+        [ -z "$comment" ] || comment_on "$item" "$comment" ||
+          die "left $REF as it is ($state), but couldn't post the comment."
+        lane_unlock
+        say "$REF: left as it is ($state)"
+        return 0
+        ;;
+    esac
+  fi
   state="$(jget .state "$item")"
   if wants_open "$name" && ! is_pr "$item"; then reopen_if_closed "$state"; fi
   set_status "$(jget .item_id "$item")" "$name"

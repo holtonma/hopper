@@ -30,7 +30,8 @@ cmd_lane() {
 # and whoever takes one reads the board only after that:
 #   the lane lock, one per repo: who has which item (lane next --claim, claim), and every change of
 #   an item's Status that can end a claim (status, done, shipped, hold --until), so that the lane
-#   record they remove is never one that a claim has just written;
+#   record they remove is never one that a claim has just written; and add, from putting an item on the
+#   board until it has a Status;
 #   the board lock, one for the machine, as the queue is the whole board: the order of the items
 #   (queue add, rm and clear, move).
 # A command that needs both takes the lane lock first, then the board lock, so that two commands

@@ -308,8 +308,10 @@ record, or one without a name, no lane is known to have the item, and it is clai
 
 `status`, `done`, `shipped` and `hold --until` take that lock too, from before they write the Status
 until the record is gone and the comment is posted. So a claim sees all of such a change or none of
-it: a train's bump can't remove the record of a lane that claims the item right after it. The lock
-was in `lanes/` before. For a hopper that was started then, its holder leaves a mark there as well.
+it: a train's bump can't remove the record of a lane that claims the item right after it. `add` takes it
+for each new item, from putting it on the board until it has its first Status: without one it counts
+as Todo, so a lane could claim it and lose it again. The lock was in `lanes/` before. For a hopper
+that was started then, its holder leaves a mark there as well.
 
 `queue add`, `queue rm`, `queue clear` and `move` take a lock too, `~/.local/state/hopper/board.lock`,
 and read the board inside it, so two of them at once (a train's bump and you, say) never give two
@@ -616,10 +618,13 @@ One action, decided in this order:
 1. **depart** when a train has merged but not finished (deploying, verifying or reverting),
    whatever else is true, so a revert is never left half done. Only a merge-only train whose checks
    proved nothing is **stopped** instead, until the owner starts departures again;
-2. **stopped** when the repo is stopped, disabled or its settings are invalid;
-3. for an open train that hasn't merged: **review** until rex-pair has reviewed it, then
+2. with no open train, **depart** when cars of a reverted train aren't back in their lanes yet, or **wait**
+   until 2 minutes after the last try ([below](#handing-cars-back-to-lanes)). After 3 such tries they
+   hold nothing up any more;
+3. **stopped** when the repo is stopped, disabled or its settings are invalid;
+4. for an open train that hasn't merged: **review** until rex-pair has reviewed it, then
    **depart** when the window is open and today's budget isn't spent, else **wait**;
-4. with no open train: **wait** while the window is closed or the budget is spent;
+5. with no open train: **wait** while the window is closed or the budget is spent;
    **assemble** when `cars_per_train` cars are ready, or at least one is and `every_hours`
    has passed since the last train (or none left today), or a car must go back to its lane
    or be parked for the owner (below; a car that is ready then leaves with that train, before the
@@ -915,6 +920,10 @@ These are the contract with rex-pair lanes (holtonma/rex-pair#42):
 - **Reverted**: a comment whose first line is `Train revert: <train id>`. An issue car goes
   back to Todo, reopened if the merge closed it; its PR is merged and reverted, so the lane makes a new branch and a new PR.
   A PR car (Dependabot) is set Done, and Dependabot or the owner makes a new PR.
+  When that fails (another command held the repo's lane lock for too long, say), the train is reverted
+  all the same and keeps the car under `unreturned` in its `state.json`; its report names it. The next
+  `hopper train depart`, with no train open, sends back only those cars: it deploys, rolls back and
+  merges nothing for them. An issue that is In progress or Needs you by then only gets the comment.
 - **Excluded** (assemble): a comment whose first line starts `Train exclusion:`; the item is Needs
   you. Nothing comes back to a lane unless the owner makes the item Todo, and then it is parked again
   once it is In review, as long as the PR is excluded.
