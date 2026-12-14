@@ -395,6 +395,7 @@ mkissuepr() { # BRANCH
   answer_exit HopperIssuePrs 1 "HTTP 502"
   run "$HOPPER" worktree o/app#5
   assert_failure 1
+  assert_output --partial "HTTP 502"
   assert_output --partial "can't tell whether o/app#5 has an open PR"
   assert_equal "$(git -C "$HOME/git/app" worktree list | wc -l | tr -d ' ')" 1
 }

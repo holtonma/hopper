@@ -49,7 +49,7 @@ case_github_fails() {
   github .
   answer_exit api-rest 1 'gh: Not Found (HTTP 404)'
   hopper_run train settings o/app
-  answer_exit api-rest 1 'connection reset'
+  answer_exit api-rest 1 'gh: something broke'
   hopper_run train settings o/app --json
   answer HopperDefaultBranch '{"data":{"repository":{"defaultBranchRef":null}}}'
   hopper_run train settings o/app

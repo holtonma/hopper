@@ -198,8 +198,68 @@ pick() { jq -r "$1" <<<"$output"; }
   answer HopperLaneItems '{"data":{}}'
   run "$HOPPER" lane next o/app --claim --json
   assert_failure 1
-  assert_output --partial "can't read the comments of o/app's candidates"
+  assert_output --partial "GitHub's answer about the comments of o/app's candidates isn't what hopper expects"
   [ "$(count_op HopperSetOption)" = 0 ]
+  [ ! -e "$LOCK" ]
+}
+
+TLS_TIMEOUT='Post "https://api.github.com/graphql": net/http: TLS handshake timeout'
+
+@test "a read that fails once is tried again, and the claim goes on (#149)" {
+  with_project '[{"id": "I1", "ref": "o/app#1"}]'
+  answer_exit HopperProject.1 1 "$TLS_TIMEOUT"
+  answer_exit HopperLaneItems.1 1 'gh: HTTP 502'
+  run --separate-stderr "$HOPPER" lane next o/app --claim --json
+  assert_success
+  assert_equal "$(pick '[.ref, .claimed] | tostring')" '["o/app#1",true]'
+  assert_equal "$stderr" ''
+  assert_equal "$(count_op HopperProject)" 2
+  # The IDs go on stdin, so they must be sent again.
+  assert_equal "$(grep -c '^input=.*"ids":\["C_o/app#1"\]' "$MOCK_GH_LOG")" 2
+  assert_equal "$(count_op HopperSetOption)" 1
+}
+
+@test "GitHub can't be reached: exit 4 after 3 tries, with its own error, and nothing claimed (#149)" {
+  local op
+  with_project '[{"id": "I1", "ref": "o/app#1"}]'
+  for op in HopperLaneItems HopperProject; do
+    answer_exit "$op" 1 "$TLS_TIMEOUT"
+    : >"$MOCK_GH_LOG"
+    run --separate-stderr "$HOPPER" lane next o/app --claim --json
+    assert_failure 4
+    assert_output ''
+    [[ "$stderr" == "$TLS_TIMEOUT"$'\n'"hopper: can't reach GitHub to read "* ]] || false
+    assert_equal "$(grep -c '^--- call' "$MOCK_GH_LOG")" "$([ "$op" = HopperProject ] && echo 3 || echo 4)"
+    assert_equal "$(count_op HopperSetOption)" 0
+    [ ! -e "$LOCK" ]
+  done
+  # Only a lane has a use for the code.
+  run "$HOPPER" list --all
+  assert_failure 1
+  assert_output --partial "can't reach GitHub to read project 1 of o"
+}
+
+@test "GitHub refuses a read: one try, exit 1, and its own error (#149)" {
+  local code
+  with_project '[{"id": "I1", "ref": "o/app#1"}]'
+  for code in 401 403; do
+    answer_exit HopperLaneItems 1 "gh: no (HTTP $code)"
+    : >"$MOCK_GH_LOG"
+    run "$HOPPER" lane next o/app --claim --json
+    assert_failure 1
+    assert_output "gh: no (HTTP $code)
+hopper: can't read the comments of o/app's candidates; check gh auth status and try again."
+    assert_equal "$(grep -c '^--- call' "$MOCK_GH_LOG")" 2
+  done
+}
+
+@test "a claim's write whose answer is lost is sent once, and is exit 1 (#149)" {
+  with_project '[{"id": "I1", "ref": "o/app#1"}]'
+  answer_exit HopperSetOption 1 "$TLS_TIMEOUT"
+  run "$HOPPER" lane next o/app --claim --json
+  assert_failure 1
+  assert_output --partial "couldn't set Status to In progress."
+  assert_equal "$(count_op HopperSetOption)" 1
   [ ! -e "$LOCK" ]
 }
 
@@ -289,7 +349,7 @@ SH
   mkdir -p "$LOCK"
   : >"$LOCK/pid.$$"
   HOPPER_LANE_LOCK_WAIT=1 run "$HOPPER" lane next o/app --claim --json
-  assert_failure 1
+  assert_failure 4
   assert_output --partial "another lane is holding the lock for o/app"
   assert_equal "$(ls "$LOCK")" "pid.$$"
   [ "$(count_op HopperProject)" = 0 ]
@@ -309,7 +369,7 @@ SH
   : >"$LOCK/pid.$$"
   : >"$GATE/go"
   wait "$lane" || rc=$?
-  assert_equal "$rc" 1
+  assert_equal "$rc" 4
   assert_equal "$(ls "$LOCK")" "pid.$$"
   [ "$(count_op HopperProject)" = 0 ]
 }
@@ -326,7 +386,7 @@ SH
   mkdir -p "$LOCK"
   : >"$LOCK/pid.$$"
   HOPPER_LANE_LOCK_WAIT=1 run "$HOPPER" lane next o/app --claim --json
-  assert_failure 1
+  assert_failure 4
   assert_output --partial "another lane is holding the lock for o/app"
   [ -e "$LOCK/pid.$$" ]
   [ "$(count_op HopperProject)" = 0 ]
@@ -352,7 +412,7 @@ SH
   with_project '[{"id": "I1", "ref": "o/app#1"}]'
   mkdir -p "$LOCK"
   HOPPER_LANE_LOCK_WAIT=1 run "$HOPPER" lane next o/app --claim --json
-  assert_failure 1
+  assert_failure 4
   [ -d "$LOCK" ]
   HOPPER_LANE_LOCK_WAIT=8 run --separate-stderr "$HOPPER" lane next o/app --claim --json
   assert_success

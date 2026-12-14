@@ -64,7 +64,7 @@ lane_lock() { # owner/repo
     2) die "can't write in $LANE_LOCK_DIR" ;;
     *)
       lane_trace gave-up
-      die "another lane is holding the lock for $1; try again in a minute."
+      try_later "another lane is holding the lock for $1; try again in a minute."
       ;;
   esac
   lane_trace "lock $LOCK_HOW"
@@ -149,15 +149,18 @@ lane_candidate_ids() { # owner/repo
 
 # Comments and open PRs of the items in IDS-JSON, as one JSON list of nodes (100 per call).
 lane_item_info() { # IDS-JSON owner/repo
-  local ids="$1" n i chunk out all="[]"
+  local ids="$1" n i chunk out rc all="[]"
   n="$(jq 'length' <<<"$ids")" || return 1
   i=0
   while [ "$i" -lt "$n" ]; do
     chunk="$(jq -c --argjson i "$i" '.[$i:$i + 100]' <<<"$ids")" || return 1
-    if ! out="$(gh_lane_items "$chunk" 2>/dev/null)" ||
-      ! jq -e '.data.nodes | type == "array"' >/dev/null 2>&1 <<<"$out"; then
-      die "can't read the comments of $2's candidates; check gh auth status and try again."
-    fi
+    rc=0
+    out="$(gh_lane_items "$chunk")" || rc=$?
+    [ "$rc" -ne "$GH_UNREACHABLE" ] ||
+      try_later "can't reach GitHub to read the comments of $2's candidates; try again in a few minutes."
+    [ "$rc" -eq 0 ] || die "can't read the comments of $2's candidates; check gh auth status and try again."
+    jq -e '.data.nodes | type == "array"' >/dev/null 2>&1 <<<"$out" ||
+      die "GitHub's answer about the comments of $2's candidates isn't what hopper expects; try again, and report it if it stays."
     all="$(jq -c --argjson out "$out" '. + [$out.data.nodes[] | select(. != null)]' <<<"$all")" || return 1
     i=$((i + 100))
   done
@@ -249,6 +252,9 @@ cmd_lane_next() {
   [ -n "$repo" ] || usage_error "usage: hopper lane next OWNER/REPO [--claim [--lane NAME]] [--json]"
   [ -z "$lane" ] || [ "$claim" = true ] || usage_error "--lane only goes with --claim."
   valid_repo "$repo" || usage_error "lane next takes owner/repo: $repo"
+
+  # shellcheck disable=SC2034 # try_later (common.sh) reads it: a lane needn't stop for that
+  LATER_EXIT=4
 
   # The claim writes an event. Building the program for that can take minutes, so it is done
   # before the lock, or other lanes would give up waiting. Without it the claim still works.
