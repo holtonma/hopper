@@ -32,7 +32,7 @@ become() { # COMMAND...
   # One variable name per word; bats makes one of its own read-only, which does no harm.
   # shellcheck disable=SC2046
   unset $(compgen -v BATS_) 2>/dev/null || true
-  unset JOBS PART RESULTS MAKEFLAGS MFLAGS MAKEOVERRIDES MAKELEVEL HOPPER_TEST_SHARED
+  unset JOBS PART RESULTS HOPPER_FAILED_TESTS HOPPER_RETRY_TESTS MAKEFLAGS MFLAGS MAKEOVERRIDES MAKELEVEL HOPPER_TEST_SHARED
   cd "$REPO" && exec "$@" 3>&-
 }
 outside() { (become "$@"); }
@@ -378,6 +378,120 @@ results() { # LINES... "GROUP GROUPS FILE TESTS SECONDS", tab-separated in $BATS
   assert_equal "$(grep -o 'test/f.*' <<<"$output" | tr '\n' ' ')" \
     "$(printf 'test/f%s.bats ' 1 12 11 10 9 8 7 6 5 4)"
   assert_equal "$(grep 'test/f1.bats' <<<"$output" | tr -s ' ')" ' 150 7 test/f1.bats'
+}
+
+# ---- the failed tests, once more (#187) ------------------------------------------------------
+
+# Samples that pass and, until $RAN.fixed is there, two that fail.
+failing_suite() {
+  many a 8
+  # shellcheck disable=SC2016 # for the sample to expand
+  local body='echo x >>"$RAN"; echo start >>"$RAN.order"; sleep 0.3; echo end >>"$RAN.order"; [ -e "$RAN.fixed" ]'
+  # shellcheck disable=SC2016 # as a test file has it
+  sample a 'is $5 (or .*) [x] \"quoted\"' "$body"
+  sample b 'b fails' "$body"
+  many b 2
+  LIST="$BATS_TEST_TMPDIR/list"
+}
+
+@test "once more: the list has the failed tests, and only those run again, one at a time" {
+  failing_suite
+  run outside env JOBS=4 HOPPER_FAILED_TESTS="$LIST" scripts/test test
+  assert_failure 1
+  # shellcheck disable=SC2016 # as the test file has it
+  assert_equal "$(sort "$LIST")" "$(printf 'test/a.bats\t%s\ntest/b.bats\t%s' 'is $5 (or .*) [x] \"quoted\"' 'b fails')"
+  run outside env JOBS=4 HOPPER_RETRY_TESTS="$LIST" scripts/test test
+  assert_failure 1
+  assert_output --partial 'test: 2 tests, 2 failed, '
+  touch "$RAN.fixed"
+  : >"$RAN"
+  rm "$RAN.order"
+  run outside env JOBS=4 HOPPER_RETRY_TESTS="$LIST" scripts/test test
+  assert_success
+  assert_output --partial 'test: 2 tests, 0 failed, '
+  assert_output --partial ', 1 at a time'
+  assert_equal "$(paste -sd, - <"$RAN")" x,x
+  assert_equal "$(paste -sd, - <"$RAN.order")" start,end,start,end
+  assert_equal "$(leftovers)" ''
+}
+
+@test "once more: JOBS=1 writes the list too; a part, or a flag for the whole run, writes none" {
+  failing_suite
+  run outside env JOBS=1 HOPPER_FAILED_TESTS="$LIST" scripts/test test
+  assert_failure 1
+  assert_equal "$(wc -l <"$LIST" | tr -d ' ')" 2
+  rm "$LIST"
+  run outside env HOPPER_FAILED_TESTS="$LIST" scripts/test test --filter 'b fails'
+  assert_failure 1
+  assert_line --partial 'not ok 1 b fails'
+  [ ! -e "$LIST" ]
+  run outside env HOPPER_FAILED_TESTS="$LIST" PART=1/1 scripts/test test
+  assert_failure 1
+  [ ! -e "$LIST" ]
+}
+
+@test "once more: another problem beside the failed tests empties the list" {
+  failing_suite
+  many c 2
+  printf 'no_such_command\n' >>"$REPO/test/c.bats"
+  echo 'from before' >"$LIST"
+  run outside env JOBS=2 HOPPER_FAILED_TESTS="$LIST" scripts/test test
+  assert_failure 1
+  [ -e "$LIST" ]
+  [ ! -s "$LIST" ]
+}
+
+@test "once more: a folder that the list doesn't name runs whole" {
+  mkdir "$REPO/test/unit" "$REPO/test/unit_extra"
+  many unit/a 3
+  many unit_extra/a 2
+  LIST="$BATS_TEST_TMPDIR/list"
+  printf 'test/unit_extra/a.bats\tunit_extra/a 2\n' >"$LIST"
+  run outside env HOPPER_RETRY_TESTS="$LIST" scripts/test test/unit
+  assert_success
+  assert_equal "$(sort "$RAN" | paste -sd, -)" 'unit/a 1,unit/a 2,unit/a 3'
+}
+
+@test "once more: what can't work is refused before a test runs" {
+  many a 3
+  LIST="$BATS_TEST_TMPDIR/list"
+  again() { run outside env HOPPER_RETRY_TESTS="$LIST" "$@"; }
+  again scripts/test test
+  assert_failure 2
+  assert_output --partial "can't read HOPPER_RETRY_TESTS"
+  printf 'test/a.bats\ta 9\n' >"$LIST"
+  again scripts/test test
+  assert_failure 2
+  assert_output --partial "isn't in test/a.bats exactly once: a 9"
+  printf 'test/gone.bats\ta 1\n' >"$LIST"
+  again scripts/test test
+  assert_failure 2
+  assert_output --partial "a test file that isn't there: test/gone.bats"
+  printf 'test/a.bats\ta 1\n' >"$LIST"
+  again PART=1/1 scripts/test test
+  assert_failure 2
+  again RESULTS="$BATS_TEST_TMPDIR/results" scripts/test test
+  assert_failure 2
+  again scripts/test test --filter a
+  assert_failure 2
+  assert_output --partial "doesn't work with --filter"
+  [ ! -s "$RAN" ]
+  assert_equal "$(leftovers)" ''
+}
+
+@test "once more: relative paths are from the folder it was started in, and the tests see neither" {
+  many a 2
+  # shellcheck disable=SC2016 # for the sample to expand
+  sample a 'sees nothing' '[ -z "${HOPPER_FAILED_TESTS+x}${HOPPER_RETRY_TESTS+x}" ]'
+  sample a 'fails' 'false'
+  mkdir "$REPO/sub"
+  run outside bash -c 'cd sub && HOPPER_FAILED_TESTS=list ../scripts/test test'
+  assert_failure 1
+  assert_equal "$(cat "$REPO/sub/list")" $'test/a.bats\tfails'
+  printf 'test/a.bats\tsees nothing\n' >"$REPO/sub/list"
+  run outside bash -c 'cd sub && HOPPER_RETRY_TESTS=list ../scripts/test test'
+  assert_success
+  assert_output --partial 'test: 1 tests, 0 failed, '
 }
 
 @test "ci: the required Mac check needs every part, and the parts are 1 to N" {

@@ -448,6 +448,9 @@ train_review_id() { # owner/repo ID
 TRAIN_PATH=""
 TRAIN_SET=()
 TRAIN_GIT=git
+# Only run_tests sets these, while the repo's tests run.
+FAILED_TESTS=""
+RETRY_TESTS=""
 
 use_train_env() { # SETTINGS
   local line
@@ -468,6 +471,9 @@ export_train_env() {
   # PATH first: a setting may be called TRAIN_PATH too.
   [ -z "$TRAIN_PATH" ] || export PATH="$TRAIN_PATH$PATH"
   [ "${#TRAIN_SET[@]}" -eq 0 ] || export "${TRAIN_SET[@]}"
+  unset HOPPER_FAILED_TESTS HOPPER_RETRY_TESTS # another run's, when hopper itself is being tested
+  [ -z "$FAILED_TESTS" ] || export HOPPER_FAILED_TESTS="$FAILED_TESTS"
+  [ -z "$RETRY_TESTS" ] || export HOPPER_RETRY_TESTS="$RETRY_TESTS"
   export HOPPER_SLOT=train # last: also over a lane's, when assemble runs in its pane
 }
 
@@ -532,6 +538,37 @@ run_commands() { # DIR LOG COMMANDS-JSON [SHA]
     printf '$ %s\n' "${words[*]}" >>"$log"
     run_argv "$dir" "$sha" "${words[@]}" >>"$log" 2>&1 || return 1
   done
+}
+
+# The settings' `tests`, in DIR with the cars SET. A test can fail because the machine is slow, so when
+# a command fails and its runner listed at most RETRY_MAX failed tests in HOPPER_FAILED_TESTS, it runs
+# once more with that list in HOPPER_RETRY_TESTS, to run only those. The whole command, because
+# what comes after the tests in it hasn't run yet. What passes then is added to FLAKY.
+RETRY_MAX=20
+FLAKY="[]"
+run_tests() { # DIR LOG COMMANDS-JSON SET RUN-FOLDER
+  local dir="$1" log="$2" set="$4" list="$5/failed-tests" n i cmd tests count ok
+  n="$(jq length <<<"$3")"
+  for ((i = 0; i < n; i++)); do
+    cmd="$(jq -c ".[$i]" <<<"$3")"
+    : >"$list" || die "can't write $list; check the disk and its permissions, then run hopper train assemble again."
+    ok=true
+    FAILED_TESTS="$list"
+    run_commands "$dir" "$log" "[$cmd]" || ok=false
+    FAILED_TESTS=""
+    [ "$ok" = false ] || continue
+    tests="$(jq -Rsc 'split("\n") | map(select(test("[^[:space:]]")))' "$list")" && count="$(jq length <<<"$tests")" || return 1
+    [ "$count" -ge 1 ] && [ "$count" -le "$RETRY_MAX" ] || return 1
+    printf -- '--- %s failed test(s) once more\n' "$count" >>"$log"
+    ok=true
+    RETRY_TESTS="$list"
+    run_commands "$dir" "$log" "[$cmd]" || ok=false
+    RETRY_TESTS=""
+    [ "$ok" = true ] || return 1
+    FLAKY="$(jq -c --argjson c "$cmd" --arg w "$set" --argjson t "$tests" '. + [{command: ($c | join(" ")), with: $w,
+      tests: ($t | map(gsub("\t"; ": ") | gsub("[[:cntrl:]]"; "") | .[:300]))}]' <<<"$FLAKY")" || return 1
+  done
+  rm -f "$list"
 }
 
 # ---- items: bump and revert -----------------------------------------------------------------
@@ -2017,6 +2054,7 @@ cmd_train_assemble() {
   # - When the tests fail, the last car merged is bumped, and the rest must pass on their own
   #   (a lower LIMIT) before the train is filled again. Adding a new car straight away would
   #   blame it for an older car's fault.
+  FLAKY="[]"
   local merged bumped="[]" left_out with reason tail limit="$per" passed="" set n_merged
   while :; do
     train_git "$wt" switch -q --discard-changes -C "$branch" "origin/$def" >>"$log" 2>&1 ||
@@ -2064,7 +2102,7 @@ cmd_train_assemble() {
       printf -- '--- tests with %s\n' "$set" >>"$log"
       : >"$tlog"
       train_busy "$repo" "$id" assemble "train $id: testing $set" "$(jq -c 'map(.number)' <<<"$merged")"
-      run_commands "$wt" "$tlog" "$(jq -c .tests <<<"$s")" || ok=false
+      run_tests "$wt" "$tlog" "$(jq -c .tests <<<"$s")" "$set" "$d" || ok=false
       train_busy "$repo" "$id" assemble "train $id: assembling"
       cat "$tlog" >>"$log"
     fi
@@ -2089,6 +2127,7 @@ $tail
     [ "$limit" -gt 0 ] || limit="$per"
   done
   [ "$left_out" = "[]" ] || jq -r '.[] | "left out: \(.pr) \(.reason)"' <<<"$left_out" >&2
+  [ "$FLAKY" = "[]" ] || jq -r '.[] | .with as $w | .tests[] | "flaky test: \(.) (failed once with \($w), then passed)"' <<<"$FLAKY" >&2
 
   # Push the release branch and open its PR.
   local rhead base manifest url pr st plan="" review_id="" was="" tries=0 theirs used
@@ -2128,7 +2167,7 @@ $tail
   # The cars come on stdin: together, their files can be too long for an argument.
   st="$(printf '%s\n' "$merged" "$bumped" "$left_out" | jq -n --arg id "$id" --arg repo "$repo" --arg def "$def" --arg base "$base" --arg head "$rhead" \
     --arg branch "$branch" --argjson pr "$pr" --arg url "$url" --arg wt "$wt" --arg plan "$plan" \
-    --arg rid "$review_id" --argjson s "$s" \
+    --arg rid "$review_id" --argjson s "$s" --argjson flaky "$FLAKY" \
     --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
     input as $cars | input as $bumped | input as $left
     | {id: $id, repo: $repo, status: "open", phase: "assembled", created: $t, updated: $t,
@@ -2136,18 +2175,19 @@ $tail
      worktree: $wt, review_id: (if $rid == "" then null else $rid end),
      plan: (if $plan == "" then null else $plan end),
      cars: [$cars[] | {pr, number, url, title, head, head_branch, kind, item, files}],
-     bumped: [$bumped[] | {pr, item, reason}], left_out: [$left[] | {pr, reason}], settings: $s}')" || die "couldn't put together the state of train $id for $d/state.json."
+     bumped: [$bumped[] | {pr, item, reason}], left_out: [$left[] | {pr, reason}], settings: $s}
+     + (if $flaky == [] then {} else {flaky_tests: $flaky} end)')" || die "couldn't put together the state of train $id for $d/state.json."
   printf '%s\n' "$st" | publish "$d/state.json" || die "couldn't write $d/state.json."
   events_append assembled "$repo" "$repo#$pr" "train $id: $(jq -r 'map(.pr) | join(", ")' <<<"$merged")" "$id" "$notify"
   printf '%s\n' "$merged" "$bumped" "$left_out" | jq -n --arg id "$id" --argjson pr "$pr" --arg url "$url" --arg wt "$wt" --arg rid "$review_id" \
     --arg plan "$plan" --arg base "$base" \
-    --argjson back "$back" --argjson parked "$parked" '
+    --argjson back "$back" --argjson parked "$parked" --argjson flaky "$FLAKY" '
     input as $cars | input as $bumped | input as $left
     | {train: $id, release_pr: $pr, url: $url, worktree: $wt, base: $base,
      review_id: (if $rid == "" then null else $rid end), plan: (if $plan == "" then null else $plan end),
      cars: [$cars[].pr], bumped: [$bumped[] | {pr, reason}],
      left_out: [$left[] | {pr, reason}], ci_failed: $back.ci_failed, conflicts: $back.conflicts,
-     parked: $parked}'
+     parked: $parked, flaky_tests: $flaky}'
 }
 
 # The release PR's body: its cars and what each touches.
@@ -3086,6 +3126,9 @@ write_report() { # owner/repo ID
           + (if .result == "success" then " and that worked."
              elif .result == "failure" then ", and the deploy failed again."
              else "; how that ended isn\u0027t known." end) end)),
+      (if (.flaky_tests // [] | length) > 0 then "", "## Flaky tests", "",
+        "These failed once in the train\u0027s tests and passed when they ran again on their own. Fix them.", "",
+        (.flaky_tests[] | .with as $w | .tests[] | "- \(.) (with \($w))") else empty end),
       "", "## Cars", "",
       (.cars[] | "- \(.pr) (item \(.item)): \(.title)"),
       (if (.bumped | length) > 0 then "", "## Bumped", "", (.bumped[] | "- \(.pr): \(.reason | split("\n")[0])") else empty end)' <<<"$st"
