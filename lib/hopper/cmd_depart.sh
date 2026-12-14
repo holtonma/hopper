@@ -2421,7 +2421,8 @@ depart_review() { # owner/repo ID
   # No review ID means no review, so a failed read must not look like one.
   local unread="couldn't read whether train $id needs a review; run hopper train depart $repo again."
   st="$(state_read "$repo" "$id")" || die "$unread"
-  rid="$(jq -r '.review_id // empty' <<<"$st")" || die "$unread"
+  rid="$(jq -rs 'if length == 1 and (.[0] | type) == "object" then .[0].review_id // empty
+    else error("not a state") end' <<<"$st" 2>/dev/null)" || die "$unread"
   [ -n "$rid" ] || return 0
   state_phase "$repo" "$id" review
   plans="${REX_PAIR_PLANS:-$HOME/.claude/plans}/rex-pair-reviews"

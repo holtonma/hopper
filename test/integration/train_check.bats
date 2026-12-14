@@ -472,9 +472,11 @@ CASES
 @test "check: review records that can't be compared or read don't count (#199)" {
   ready_pair
   local d="$REX_PAIR_PLANS/rex-pair-reviews/abc/runs/hopper-app-215" f
-  printf '{"repo": ' >"$d/run.json"
-  check
-  assert_equal "$(reasons o/app#300)" 'review: unreadable review run record (hopper-app-215)'
+  for f in '{"repo": ' '' $' \n' '[]' '{}{}'; do # cut off, empty, blank, and not one object
+    printf '%s' "$f" >"$d/run.json"
+    check
+    assert_equal "$f: $(reasons o/app#300)" "$f: review: unreadable review run record (hopper-app-215)"
+  done
   rm "$d/run.json" # without one, the rest of the record still counts
   check
   assert_equal "$(reasons o/app#300)" ''

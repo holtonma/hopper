@@ -1126,6 +1126,9 @@ depart_review_with() { # STUBS
   depart_review_with 'state_read() { return 1; }'
   assert_failure 1
   assert_output --partial "$unread"
+  depart_review_with 'state_read() { :; }' # an empty file
+  assert_failure 1
+  assert_output --partial "$unread"
   mkdir -p "$REX_PAIR_PLANS/rex-pair-reviews/abc/runs/$rid"
   depart_review_with 'run_problem() { return 1; }'
   assert_failure 1

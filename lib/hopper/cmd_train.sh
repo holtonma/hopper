@@ -327,7 +327,9 @@ run_problem() { # DIR owner/repo HEAD DEFAULT CHECKOUT
   # Same repo, when the run's folder (often a removed worktree) is still there.
   local rdir=""
   if [ -e "$dir/run.json" ]; then
-    rdir="$(jq -r '.repo // empty' "$dir/run.json" 2>/dev/null)" || {
+    # jq has no complaint about an empty file, so one object is asked for.
+    rdir="$(jq -rs 'if length == 1 and (.[0] | type) == "object" then .[0].repo // empty
+      else error("not a run record") end' "$dir/run.json" 2>/dev/null)" || {
       printf 'unreadable review run record'; return
     }
   fi
