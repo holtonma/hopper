@@ -983,8 +983,9 @@ long_names() { # NUMBER COUNT LENGTH
 }
 
 @test "assemble: the release PR's text goes to gh on stdin, and names 20 of the cars left out (audit 2, #137)" {
+  sed -n '/^train_manifest()/,/^}/p' "$REPO_ROOT/lib/hopper/cmd_depart.sh" >"$BATS_TEST_TMPDIR/manifest.sh"
   # shellcheck source=/dev/null
-  source <(sed -n '/^train_manifest()/,/^}/p' "$REPO_ROOT/lib/hopper/cmd_depart.sh")
+  source "$BATS_TEST_TMPDIR/manifest.sh" # not source <(...): bash 3.2 reads nothing from it
   local left body
   left="$(jq -nc '[range(50) | {pr: "o/app#\(.)", reason: ("é" * 1000)}]')"
   body="$(train_manifest o/app 20261214-1 main abcdef0123 '[{"pr": "o/app#99", "item": "o/app#9", "title": "t", "head": "0123456789"}]' '[]' "$left" '')"
