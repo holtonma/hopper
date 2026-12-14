@@ -32,7 +32,8 @@ cmd_lane() {
 #   the board lock, one for the machine, as the queue is the whole board: the order of the items
 #   (queue add, rm and clear, move).
 # A command that needs both takes the lane lock first, then the board lock, so that two commands
-# never wait for each other. The locks of the lane records and the events log come after both.
+# never wait for each other. A train's own lock (cmd_depart.sh) comes before both, and the locks of
+# the lane records and the events log come after both.
 # Neither is reentrant: never call a command that takes a lock this process holds.
 # HOPPER_LANE_TRACE=<file> appends one line per step of the lane lock, "<epoch> <pid> <event>",
 # to see which lane held it when and how it got it.
