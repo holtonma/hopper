@@ -262,6 +262,60 @@ with_train_settings() {
   assert_equal "$(cat "$TRAINS/block")" bin/deploy
 }
 
+# With no settings on GitHub, nothing before the search for the checkout needs the program (#95).
+@test "train check without the Go program still answers, and says that it can't look for the checkout (#95)" {
+  with_train_settings
+  answer_exit api-rest 1 'HTTP 404'
+  git init -q "$HOME/git/app"
+  git -C "$HOME/git/app" remote add origin git@github.com:o/app.git
+  without_go "$COPY/bin/hopper" train check o/app --json
+  assert_failure 1
+  assert_equal "$(jq -c '[.ok, .problems[-1]]' <<<"$output")" \
+    "[false,\"can't look for the local checkout: hopper's Go program can't run; hopper where o/app says why\"]"
+  run --separate-stderr "$COPY/bin/hopper" train check o/app --json
+  assert_equal "$(jq -c '[.problems[] | select(test("local checkout"))]' <<<"$output")" '[]'
+}
+
+@test "the reading commands are handed over, and of queue only showing it (#95)" {
+  use_mock_gh
+  write_config owner=o project=1
+  with_project '[]'
+  local args
+  for args in 'list --all' 'next --json' 'brief 1' 'name o/app#1' 'where o/app' 'queue' 'queue --json' 'queue --json x'; do
+    # shellcheck disable=SC2086 # one word per argument
+    run "$COPY/bin/hopper" $args
+    assert_success
+    assert_line "built: $args"
+  done
+  rm -r "$BUILD"
+  without_go "$COPY/bin/hopper" queue clear
+  assert_success
+  assert_output 'queue cleared'
+  without_go "$COPY/bin/hopper" queue nope
+  assert_failure 2
+  assert_equal "$stderr" 'hopper: unknown queue command: nope (show, add, rm, clear)'
+  without_go "$COPY/bin/hopper" list --json --help
+  assert_success
+  assert_equal "$stderr" ''
+  without_go "$COPY/bin/hopper" list
+  assert_failure 1
+  assert_equal "$stderr" 'hopper: hopper needs Go for this: install it (brew install go, or https://go.dev/dl) and run the command again.'
+}
+
+@test "worktree and train worktree need the Go program, and say so (#95)" {
+  use_mock_gh
+  git init -q "$HOME/git/app"
+  git -C "$HOME/git/app" remote add origin git@github.com:o/app.git
+  local args
+  for args in 'worktree o/app#1' 'train worktree o/app'; do
+    # shellcheck disable=SC2086 # one word per argument
+    without_go "$COPY/bin/hopper" $args
+    assert_failure 1
+    assert_output ''
+    assert_equal "$stderr" 'hopper: hopper needs Go for this: install it (brew install go, or https://go.dev/dl) and run the command again.'
+  done
+}
+
 @test "train status, the status line and the map never build the program, nor need it (#93)" {
   with_train_settings
   printf '%s\n' "$SETTINGS" >"$TRAINS/settings.json"
@@ -295,7 +349,7 @@ with_train_settings() {
   assert_line 'ok       events and trains (built on first use)'
   without_go "$COPY/bin/hopper" doctor
   assert_success
-  assert_line 'note     hopper events, notifications and release trains need Go (brew install go, or https://go.dev/dl)'
+  assert_line 'note     hopper list, next, queue, brief, name, where, worktree, events, notifications and release trains need Go (brew install go, or https://go.dev/dl)'
   events
   run "$COPY/bin/hopper" doctor
   assert_line 'ok       events and trains (built)'

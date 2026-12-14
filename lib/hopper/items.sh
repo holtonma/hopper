@@ -77,8 +77,6 @@ WAITING_JQ='
   def waiting_for: if .status == "Waiting" then [open_blockers[].ref] else [] end;
   def short_refs($repo): map(split("#") as [$r, $n]
       | if ($r | ascii_downcase) == ($repo | ascii_downcase) then "#\($n)" else . end) | join(", ");
-  def status_text: if .status == "Waiting" then .repo as $r | "Waiting for \(waiting_for | short_refs($r))"
-    else .status // "Todo" end;
 '
 
 # jq over PROJECT with the shared definitions.
@@ -89,7 +87,6 @@ pj() { # JQ-PROGRAM [jq args...]
     def prank: {"P0": 0, "P1": 1, "P2": 2, "P3": 3}[.priority // "" | ascii_upcase] // 4;
     def isdone: ((.status // "") | ascii_downcase) == "done" or .state == "CLOSED" or .state == "MERGED";
     def statusname: (.status // "Todo") | ascii_downcase;
-    def hopper_order: sort_by([prank, .position]);
     def queue_order: map(select(.queue != null)) | sort_by(.queue);
     def find($ref): .items | map(select((.ref | ascii_downcase) == ($ref | ascii_downcase))) | .[0];
     def field($name): .fields | map(select(.name == $name)) | .[0];
@@ -97,25 +94,6 @@ pj() { # JQ-PROGRAM [jq args...]
       field($field).options // [] | map(select((.name | ascii_downcase) == ($name | ascii_downcase)))
       | .[0].id;
     '"$prog" <<<"$PROJECT"
-}
-
-# The items of a view, as JSON. MODE is list or queue. Filters come from the globals the
-# argument parser sets: F_LABELS (JSON array), F_REPO, F_STATUS (status name), F_DONE
-# (true/false), F_LIMIT (0 = all).
-view_items() { # MODE
-  pj '
-    .items
-    | map(select(.archived | not))
-    | map(select($with_done or (isdone | not)))
-    | map(select($repo == "" or ((.repo | ascii_downcase) == ($repo | ascii_downcase))))
-    | map(select(. as $it | all($labels[];
-        . as $l | ($it.labels | map(ascii_downcase) | index($l | ascii_downcase)) != null)))
-    | map(select($status == "" or statusname == ($status | ascii_downcase)))
-    | if $mode == "queue" then queue_order else hopper_order end
-    | if $limit > 0 then .[:$limit] else . end
-  ' --arg mode "$1" --argjson with_done "${F_DONE:-false}" --arg repo "${F_REPO:-}" \
-    --argjson labels "${F_LABELS:-[]}" --arg status "${F_STATUS:-}" \
-    --argjson limit "${F_LIMIT:-0}"
 }
 
 # Open PRs that would close an issue, from a closedByPullRequestsReferences connection: same
@@ -131,22 +109,6 @@ OPEN_PRS_JQ='
            head_branch: .headRefName, draft: (.isDraft // false)});
   def open_pr($repo): open_prs($repo) | .[0] // null;
 '
-
-# The public JSON shape for --json output.
-public_json() {
-  jq "$WAITING_JQ"'[.[] | {ref, kind, repo, number, title, url, state, labels, priority, status, queue, position,
-    waiting_for: waiting_for}]'
-}
-
-# One line per item: "P1  owner/repo#12  Title  [a, b]  (Todo)", with "3. " in front for
-# the queue.
-text_lines() { # MODE
-  jq -r --arg mode "$1" "$WAITING_JQ"'.[]
-    | (if $mode == "queue" then "\(.queue | floor). " else "" end)
-      + "\(.priority // "-")  \(if .kind == "pr" then "PR " else "" end)\(.ref)  \(.title)"
-      + (if (.labels | length) > 0 then "  [\(.labels | join(", "))]" else "" end)
-      + "  (\(status_text))"'
-}
 
 # The item for REF as JSON, or nothing (exit 1) when it isn't in the project. Archived
 # items count: they are still on the project, just hidden from the views.

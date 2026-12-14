@@ -65,6 +65,7 @@ type Item struct {
 	Status      *string   `json:"status"`
 	BoardStatus *string   `json:"board_status"` // what the board itself says
 	Queue       *float64  `json:"queue"`        // its place in the queue, or nil
+	QueueText   string    `json:"-"`            // the same as GitHub wrote it (2.0), for printing
 	Archived    bool      `json:"archived"`     // still on the project, but hidden
 	Position    int       `json:"position"`     // in the board's own order, counted before any filter
 	Blockers    []Blocker `json:"blockers"`
@@ -129,7 +130,7 @@ type node struct {
 		}
 	}
 	Priority, Status named
-	Queue            struct{ Number *float64 }
+	Queue            struct{ Number *json.Number }
 }
 
 type repository struct{ NameWithOwner string }
@@ -168,6 +169,11 @@ func Load(ctx context.Context, env run.Env, client *gh.Client, project config.Pr
 			}
 		}
 		for _, n := range read.Items.Nodes {
+			if number := n.Queue.Number; number != nil {
+				if _, err := number.Float64(); err != nil {
+					return nil, incomplete(project, "a Queue that isn't a number")
+				}
+			}
 			if item, ok := n.item(position); ok {
 				b.Items = append(b.Items, item)
 			}
@@ -206,11 +212,16 @@ func (n node) item(position int) (Item, bool) {
 		ItemID: n.ID, ContentID: c.ID, Kind: "issue", Repo: c.Repository.NameWithOwner, Number: c.Number,
 		Ref: ref(c.Repository, c.Number), Title: c.Title, URL: c.URL, State: c.State,
 		Labels: []string{}, LabelsCut: c.Labels.TotalCount > len(c.Labels.Nodes),
-		Priority: n.Priority.Name, Status: n.Status.Name, BoardStatus: n.Status.Name, Queue: n.Queue.Number,
+		Priority: n.Priority.Name, Status: n.Status.Name, BoardStatus: n.Status.Name,
 		Archived: n.IsArchived, Position: position, Blockers: []Blocker{},
 	}
 	if c.Typename == "PullRequest" {
 		item.Kind = "pr"
+	}
+	if number := n.Queue.Number; number != nil {
+		if place, err := number.Float64(); err == nil { // Load has checked it
+			item.Queue, item.QueueText = &place, number.String()
+		}
 	}
 	for _, label := range c.Labels.Nodes {
 		item.Labels = append(item.Labels, label.Name)

@@ -689,6 +689,7 @@ cmd_train_worktree() {
     esac
   done
   repo_or_current worktree "$repo"
+  cli_ready || exit 1 # says why; find_checkout is quiet here
   co="$(find_checkout "$REPO_ARG" 2>/dev/null)" || die "no local checkout of $REPO_ARG; clone it first."
   release_folder "$REPO_ARG" "$co" || exit
 }
