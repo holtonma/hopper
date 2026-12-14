@@ -702,6 +702,20 @@ note_left_cars() { # owner/repo TRAIN
     --argjson now "$(now)"
 }
 
+# A train that ships an item ends what older trains owe for it: a later try would reopen it. CARS-JSON is
+# what TRAIN ships.
+drop_shipped_left_cars() { # owner/repo TRAIN CARS-JSON
+  local id rest
+  while read -r id rest; do
+    [ -n "$id" ] && [ "$id" != "$2" ] || continue
+    state_edit "$1" "$id" '([$shipped[].item | ascii_downcase]) as $items
+      | [.cars[] | select(.item | ascii_downcase | IN($items[])) | .number] as $n
+      | .unreturned |= map(select(.number | IN($n[]) | not))
+      | if .unreturned == [] then del(.return_tries) | (if .cars_returned == false then .cars_returned = true else . end)
+        else . end' --argjson shipped "$3"
+  done < <(trains_with_left_cars "$1")
+}
+
 # The trains of REPO that still owe cars to their lanes, oldest first: "ID TRIES AT" lines.
 trains_with_left_cars() { # owner/repo
   local id
@@ -2829,7 +2843,7 @@ depart_revert() { # owner/repo ID WHY
   [ -z "$rpr" ] || how="revert PR #$rpr merged"
   if [ "$only" = true ]; then
     told="was merged, but $why. It is reverted in ${rm:0:7}. The failure may not be this car's fault."
-    [ -n "$rm" ] || told="was merged, but $why. Its revert${rpr:+ (PR #$rpr)} isn't merged yet and needs the owner, so $def still holds it. The failure may not be this car's fault."
+    [ -n "$rm" ] || told="was merged, but $why. When it failed, its revert${rpr:+ (PR #$rpr)} wasn't merged yet and needed the owner, so $def still held it. The failure may not be this car's fault."
   fi
   if [ "$(jq -r '.cars_returned // false' <<<"$st")" != true ]; then
     while IFS= read -r car; do return_car "$repo" "$id" "$car" "$notify" "$told"; done < <(
@@ -3075,6 +3089,7 @@ depart_finish() { # owner/repo ID
     state_edit "$repo" "$id" '.items_shipped = true'
     note_left_cars "$repo" "$id"
   fi
+  drop_shipped_left_cars "$repo" "$id" "$(jq -c --argjson out "$out" '[.cars[] | select(.number as $n | any($out[]; .number == $n) | not) | {item}]' <<<"$st")"
   if [ "$(jq 'has("post_deploy")' <<<"$s")" = true ] && [ "$(jq -r '.post_deployed // false' <<<"$st")" != true ]; then
     # From a checkout of the live (or checked) commit, which may be newer than the merge.
     live="$(jq -r '.live // .checked // .merge' <<<"$st")"

@@ -4461,7 +4461,7 @@ assert_unproven() {
   assert_failure 1
   [[ "$stderr" == *"could NOT be reverted (revert PR #901): main still holds it"* ]] || false
   assert_equal "$(state | jq -r .status)" revert-failed
-  grep -q "Its revert (PR #901) isn't merged yet and needs the owner" "$MOCK_GH_LOG"
+  grep -q "When it failed, its revert (PR #901) wasn't merged yet and needed the owner" "$MOCK_GH_LOG"
   depart
   assert_failure 1
   [[ "$stderr" == *"still revert-failed: main still holds it"* ]] || false
@@ -4986,6 +4986,25 @@ This reverts commit $(merge_sha)."
   assert_equal "$(writes HopperSetOption)" 'item=I1 field=F_ST option=o_todo'
   assert_equal "$(state | jq -r .status) $(owed)" 'shipped []'
   grep -q 'this car was reverted by hand in' "$MOCK_GH_LOG"
+}
+
+@test "depart: an item that ships isn't owed by an older train any more (#179)" {
+  local old="$STATE/o/app/runs/20260101-1"
+  cars_ab
+  assemble
+  mkdir "$old"
+  jq '.id = "20260101-1" | .status = "reverted" | .cars_returned = false | .return_tries = {n: 3, at: 1}
+    | .cars += [.cars[0] | .number = 250 | .item = "o/app#3"]
+    | .unreturned = [{number: 301, told: ""}, {number: 250, told: ""}]' \
+    "$STATE/o/app/runs/$(train_id)/state.json" >"$old/state.json"
+  depart
+  assert_success
+  assert_equal "$(jq -c '[.unreturned[].number, .cars_returned, .return_tries.n]' "$old/state.json")" '[250,false,3]'
+  jq '.unreturned = [{number: 301, told: ""}]' "$old/state.json" >"$HOME/x" && mv "$HOME/x" "$old/state.json"
+  edit_state '.status = "open"'
+  depart
+  assert_success
+  assert_equal "$(jq -c '[.unreturned, .cars_returned, .return_tries]' "$old/state.json")" '[[],true,null]'
 }
 
 @test "merge-only: a car that went back before the cut-off isn't sent back again (#86)" {
