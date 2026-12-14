@@ -708,6 +708,60 @@ sh -c '\''PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/local/go/
   assert_output --partial 'o/app#1  a [2Jb'
 }
 
+# ---- the owner's answer, cut off halfway (plugin/skills/desk/SKILL.md) -------------------
+
+ANSWERED='[{"id": "I2", "ref": "o/app#2", "title": "Two", "status": "Todo"}]'
+
+@test "desk: an answer whose queueing was refused is finished after a restart, and posted once (#154)" {
+  local lock="$XDG_STATE_HOME/hopper/board.lock"
+  run "$HOPPER" desk note 'Answer to o/app#2, not applied yet: use v2'
+  assert_output 'note 1: Answer to o/app#2, not applied yet: use v2'
+  run "$HOPPER" status o/app#2 todo --comment 'Owner answer: use v2'
+  assert_success
+  with_project "$ANSWERED"
+  # Another command, such as a train's bump, is changing the queue. Without a board lock (#179), the
+  # refusal is GitHub's.
+  mkdir -p "$lock"
+  : >"$lock/pid.$$"
+  grep -q '^board_lock()' "$REPO_ROOT"/lib/hopper/*.sh || answer_exit HopperSetNumber 1
+  HOPPER_LANE_LOCK_WAIT=0 run "$HOPPER" queue add o/app#2
+  assert_failure 1
+  # A fresh desk: nothing waits on the owner, and only the note says that something is left.
+  comments '[["o/app#2"]]'
+  brief --json
+  assert_success
+  assert_equal "$(pick '[.repos[].needs_you[]]')" '[]'
+  assert_equal "$(pick '[.machines[0].notes[].text]')" '["Answer to o/app#2, not applied yet: use v2"]'
+  # It does only what is left.
+  rm -r "$lock"
+  rm -f "$MOCK_GH_DIR/HopperSetNumber.exit"
+  run "$HOPPER" queue add o/app#2
+  assert_success
+  assert_output 'queued: o/app#2 (at 1)'
+  "$HOPPER" desk note --done 1
+  brief --json
+  assert_equal "$(pick '[.machines[0].notes[]]')" '[]'
+  assert_equal "$(grep -c '^arg=Owner answer: use v2$' "$MOCK_GH_LOG")" 1
+}
+
+@test "desk: an answer cut off between the status and the comment is still in its note (#154)" {
+  "$HOPPER" desk note 'Answer to o/app#2, not applied yet: use v2'
+  answer_exit issue-comment 1
+  run --separate-stderr "$HOPPER" status o/app#2 todo --comment 'Owner answer: use v2'
+  assert_failure 1
+  [[ "$stderr" == *"set o/app#2 to Todo, but couldn't post the comment."* ]] || fail "$stderr"
+  with_project "$ANSWERED"
+  comments '[["o/app#2"]]'
+  brief --json
+  assert_equal "$(pick '[.repos[].needs_you[]]')" '[]'
+  assert_equal "$(pick '[.machines[0].notes[].text]')" '["Answer to o/app#2, not applied yet: use v2"]'
+  # Setting Todo again is no error, and posts the answer.
+  rm "$MOCK_GH_DIR/issue-comment.exit"
+  run "$HOPPER" status o/app#2 todo --comment 'Owner answer: use v2'
+  assert_success
+  assert_output 'o/app#2: Todo (commented)'
+}
+
 @test "claim: the record names the pane that claimed for itself, and not for another lane (#154)" {
   local record="$XDG_STATE_HOME/hopper/lanes/o/app/3.json"
   REX_BLOCK=block:me REX_PAIR_LANE=2 run "$HOPPER" claim o/app#3

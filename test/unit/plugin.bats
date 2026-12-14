@@ -162,6 +162,26 @@ enable_app() {
   [[ "$flat" != *'first read after a start'* ]] || false
 }
 
+@test "skills: the desk notes an answer before it applies it, and finishes one that was cut off (#154)" {
+  local skill="$REPO_ROOT/plugin/skills/desk/SKILL.md" answer cut start loop
+  answer="$(sed -n '/^## When the owner answers/,/^### An answer that was cut off/p' "$skill" | tr -s ' \n' ' ')"
+  cut="$(sed -n '/^### An answer that was cut off/,/^### Parks that need/p' "$skill")"
+  start="$(sed -n '/^## Start/,/^## The loop/p' "$skill" | tr -s ' \n' ' ')"
+  loop="$(sed -n '/^## The loop/,/^## When the owner/p' "$skill" | tr -s ' \n' ' ')"
+  # shellcheck disable=SC2016 # Markdown backticks, not expansions
+  [[ "$answer" == *'1. `hopper desk note "Answer to REF, not applied yet: '*'2. `hopper status REF todo --comment '*'3. `hopper queue add REF`'*'4. Only when step 3 exited 0: `hopper desk note --done N`'* ]] || false
+  [[ "$answer" == *'try only step 3 again'* ]] || false
+  grep -q '^| Todo or Waiting | no | steps 2 to 4' <<<"$cut"
+  grep -q '^| Todo or Waiting | yes | only steps 3 and 4: never post the answer again |$' <<<"$cut"
+  grep -q '^| In progress | no | .*Only when that exits 0' <<<"$cut"
+  # shellcheck disable=SC2016
+  [[ "$start" == *'finish each `Answer to REF, not applied yet` first, as under "An answer that was cut off"'* ]] || false
+  # shellcheck disable=SC2016
+  [[ "$start" == *'an open `Answer to REF` note counts as settled when the event is older than the note'* ]] || false
+  # shellcheck disable=SC2016
+  [[ "$loop" == *'After each wait, also when it brought nothing, finish what an `Answer to REF, not applied yet` note'* ]] || false
+}
+
 @test "skills: a review HOLD goes back to the car it is about, and stops the repo only when it is no car's (#137)" {
   local review stop plan docs
   # shellcheck disable=SC2016 # Markdown backticks, not expansions

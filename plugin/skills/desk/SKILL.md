@@ -40,6 +40,8 @@ restart it at any time: `/clear`, then `/desk`, is a full refresh.
 4. Sum the brief up in a few lines: what is in flight, what is stopped or looks stuck (a lane or
    conductor whose pane is gone or waiting), what waits on the owner with its links, and the open
    notes. A machine that can't be reached is one line. Then carry on with what the notes promise.
+   Of the notes, finish each `Answer to REF, not applied yet` first, as under "An answer that was cut off"
+   below, also when the brief doesn't show REF under Needs you.
    Before all that, if a repo is stopped and its newest train is `revert-failed`, push it at once, even if
    an earlier desk may have. The brief marks two kinds: with `(pushes off)`, that repo wants no pushes,
    so only say it here; with `(merge-only)`, there is no production, and the default branch still holds the
@@ -56,7 +58,9 @@ restart it at any time: `/clear`, then `/desk`, is a full refresh.
    in one push only the events that are history: their `time` is before `BRIEF_TIME`, **and** the
    brief shows them settled (a parked item no longer under Needs you, a stopped repo that runs again, a
    train that has shipped since). Handle every other event as in the loop: one at or after `BRIEF_TIME`,
-   which the brief can't know, a `revert-failed` that isn't shown as settled, and any you doubt. Then set
+   which the brief can't know, a `revert-failed` that isn't shown as settled, and any you doubt. A parked
+   item with an open `Answer to REF` note counts as settled when the event is older than the note: the
+   owner has answered it, and step 4 and the loop finish the note. Then set
    CURSOR to the `end` it printed (also on exit 3, nothing to catch up on) and save it.
 
 ## The loop
@@ -75,6 +79,9 @@ least once an hour. When it finishes, set CURSOR to the `end` it printed (also o
 which means the hour passed with nothing new), handle each event, save the cursor with
 `hopper desk cursor <CURSOR>`, and start it again. Save it only after the pushes are sent: a desk
 that is cut off in between then repeats a push instead of losing one.
+
+After each wait, also when it brought nothing, finish what an `Answer to REF, not applied yet` note still
+holds open, as under "An answer that was cut off".
 
 Every event the loop brings is news, also in its first wait after a start: the brief is older, so never
 take one for history because the brief doesn't show it. Only step 5 above sums up history.
@@ -106,11 +113,45 @@ Several events at once: one push per `revert-failed`, `reverted`, `push-refused`
 
 The owner may answer a parked item here, from the phone through Remote Control. Then:
 
-1. `hopper status REF todo --comment "Owner answer: <the answer, as given>"`.
-2. `hopper queue add REF`.
+1. `hopper desk note "Answer to REF, not applied yet: <the answer, as given>"`, and keep the number N it
+   prints. A note holds 500 characters: put a longer answer in several notes, marked 1/2, 2/2, and write
+   them all before step 2.
+2. `hopper status REF todo --comment "Owner answer: <the answer, as given>"`.
+3. `hopper queue add REF`. `already queued` is fine too.
+4. Only when step 3 exited 0: `hopper desk note --done N`, for each of the answer's notes.
 
 The answer is now in the item's comments, and the next lane that takes it reads it. Confirm
 in one line. If the answer is unclear, ask before recording it.
+
+When a step fails, the note stays, and it is what a fresh desk goes on from. Step 3 exits 1 while another
+command is changing the queue, such as a train that sends a car back: try only step 3 again in a minute, and
+if it still fails, after each wait of the loop until it works. Tell the owner that the answer is recorded but
+the item isn't queued yet. When step 2 fails, it may have done half: go on as below. A hopper too old for
+`hopper desk note` has no notes: do only steps 2 and 3.
+
+### An answer that was cut off
+
+For a step 2 that failed, and for each `Answer to REF, not applied yet` note that a desk finds. Look before you
+write: `hopper brief REF` shows the item's status and its comments. The answer is there when a comment
+`Owner answer:` has the note's text (line breaks may differ), and its time is at most 2 minutes before the
+note's, which the brief shows beside the note. (The two times come from two clocks. An older comment answers an
+earlier park.)
+
+| status | answer there | do |
+|---|---|---|
+| Needs you | no | steps 2 to 4 |
+| Needs you | yes | it was parked again after the answer: drop the note. The new question waits on the owner |
+| Todo or Waiting | no | steps 2 to 4; setting Todo again changes nothing |
+| Todo or Waiting | yes | only steps 3 and 4: never post the answer again |
+| In progress | no | `hopper status REF in-progress --comment "Owner answer: ..."`. Only when that exits 0, tell the owner that its lane may have started without the answer, and drop the note |
+| In progress | yes | nothing to queue: drop the note |
+| anything else | either | nothing to queue: drop the note. If the answer isn't there, tell the owner |
+
+If a long answer's notes aren't all there (1/2 without 2/2) and the answer isn't in the comments, never post
+a part: ask the owner again, then drop those notes. If `hopper brief` fails, leave the note and try again after
+the next wait.
+
+### Parks that need no answer
 
 A `Train exclusion:` park asks for no answer: the repo's exclusions keep the PR off every train, so
 merging or closing it is the answer. Don't send it back to Todo unless the owner wants the PR changed;
