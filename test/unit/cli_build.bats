@@ -186,6 +186,30 @@ without_go() { # COMMAND...
   done
 }
 
+@test "cli/ changing after the lock is taken builds nothing under it, and the event is recorded (#179)" {
+  write_config owner=o project=1
+  use_mock_gh
+  with_project '[{"id": "I1", "ref": "o/app#1", "status": "Todo"}]'
+  answer HopperLaneItems '{"data":{"nodes":[]}}'
+  # The board is read under the lock: that is when the source changes.
+  export SOURCE="$COPY/cli/main.go"
+  cp "$MOCK_GH_DIR/HopperProject.out" "$BATS_TEST_TMPDIR/page"
+  export PAGE="$BATS_TEST_TMPDIR/page"
+  # shellcheck disable=SC2016 # for the mock to expand
+  echo 'touch -t 203001010000 "$SOURCE"; cat "$PAGE"' >"$MOCK_GH_DIR/HopperProject.sh"
+  events # the program is there
+  local args
+  for args in 'claim o/app#1' 'lane next o/app --claim --json' 'queue add --front o/app#1'; do
+    touch -t 202601010000 "$SOURCE"
+    : >"$LOG"
+    # shellcheck disable=SC2086 # one word per argument
+    run --separate-stderr "$COPY/bin/hopper" $args
+    assert_success
+    assert_equal "$args $(builds) $stderr" "$args 0 "
+    [ "$SOURCE" -nt "$BUILD/hopper-cli" ] || false
+  done
+}
+
 @test "shell commands hand their events to the Go program (#92)" {
   events
   # shellcheck disable=SC2016 # for the script to expand
