@@ -292,7 +292,9 @@ train_review_id() { # owner/repo ID
 
 # ---- a train's environment ------------------------------------------------------------------
 # The settings' `env`: what the repo's commands and git hooks need. Only the commands that run in
-# the release folder get it, never hopper's own process. With no settings read, it is empty.
+# the release folder get it, never hopper's own process. With no settings read, it is only
+# HOPPER_SLOT, which says who runs them: a repo can give its train and each lane their own test
+# database or port.
 
 TRAIN_PATH=""
 TRAIN_SET=()
@@ -316,6 +318,7 @@ in_train_env() ( # CMD...
   # PATH first: a setting may be called TRAIN_PATH too.
   [ -z "$TRAIN_PATH" ] || export PATH="$TRAIN_PATH$PATH"
   [ "${#TRAIN_SET[@]}" -eq 0 ] || export "${TRAIN_SET[@]}"
+  export HOPPER_SLOT=train # last: also over a lane's, when assemble runs in its pane
   "$@"
 )
 
@@ -595,8 +598,8 @@ migrate_release_folder() { # CHECKOUT WT
     rm -rf "$tmp"
     die "couldn't move the release folder $wt to origin/$def; nothing in it changed. If git switch --no-overwrite-ignore --detach ${h:0:12} there names an ignored file, move that file away, then try again."
   fi
-  if ! git -C "$tmp/clone" update-ref --no-deref HEAD "$h" >/dev/null 2>&1 ||
-    ! git -C "$tmp/clone" read-tree "$h" >/dev/null 2>&1 ||
+  if ! train_git "$tmp/clone" update-ref --no-deref HEAD "$h" >/dev/null 2>&1 ||
+    ! train_git "$tmp/clone" read-tree "$h" >/dev/null 2>&1 ||
     ! dirty="$(in_train_env "$TRAIN_GIT" --git-dir="$tmp/clone/.git" --work-tree="$wt" status --porcelain 2>/dev/null)"; then
     rm -rf "$tmp"
     die "couldn't turn the worktree $wt into a clone; it is still a worktree. Try again."
@@ -628,7 +631,7 @@ release_folder_ok() { # WT
   [ "$(common_dir "$1")" = "$(cd -P "$1" && pwd -P)/.git" ] &&
     [ ! -e "$1/.git/objects/info/alternates" ] &&
     train_git "$1" status --porcelain >/dev/null 2>&1 &&
-    git -C "$1" fsck --connectivity-only --no-dangling >/dev/null 2>&1
+    train_git "$1" fsck --connectivity-only --no-dangling >/dev/null 2>&1
 }
 
 release_folder_clean() { # WT
@@ -1159,7 +1162,7 @@ train_ci() { jq -c '.ci_now // .settings.ci' <<<"$1"; } # STATE
 # committed ci settings, when they can be read and are valid.
 refresh_ci() { # owner/repo ID DEFAULT
   fetch_settings "$1" "$3"
-  [ "$SETTINGS_FETCH" = ok ] && [ -z "$(settings_errors "$SETTINGS_TEXT")" ] || return 0
+  [ "$SETTINGS_FETCH" = ok ] && [ -z "$SETTINGS_ERRORS" ] || return 0
   state_edit "$1" "$2" '.ci_now = $c' --argjson c "$(jq -c .ci <<<"$SETTINGS_TEXT")"
 }
 
@@ -1432,7 +1435,7 @@ CONFLICT_PATHS=""
 merge_car() { # DIR HEAD MESSAGE LOG
   CONFLICT_PATHS=""
   train_git "$1" merge -q --no-ff --no-edit -m "$3" "$2" >>"$4" 2>&1 && return 0
-  CONFLICT_PATHS="$(git -C "$1" diff --name-only --diff-filter=U 2>/dev/null | paste -sd, - | sed 's/,/, /g')"
+  CONFLICT_PATHS="$(train_git "$1" diff --name-only --diff-filter=U 2>/dev/null | paste -sd, - | sed 's/,/, /g')"
   train_git "$1" merge --abort >/dev/null 2>&1 || train_git "$1" reset -q --hard >/dev/null 2>&1
   return 1
 }
