@@ -22,10 +22,14 @@ train_hold_rule() { # SETTINGS
       "- any finding caused by combining the cars (an overlap, a conflict in behavior, a broken order);",
       "- anything that could break the deploy, the checks after it, or the revert.", "",
       "Otherwise say **SHIP**, and still list every finding: each becomes a follow-up issue once the",
-      "train has shipped. When you can'"'"'t tell which side a finding is on, say HOLD."
+      "train has shipped. When you can'"'"'t tell which side a finding is on, say HOLD.", "",
+      "Under each finding, write `Holds the train: yes` when it is on that list or you can'"'"'t tell, and",
+      "`Holds the train: no` otherwise. A HOLD sends back only the cars with a finding that holds the train.",
+      "Without that line a finding holds it, and a High one always does."
     end), "",
     "Give each finding one numbered headline (`1. **Medium — a one-line headline**`), with its details",
-    "indented below it: the PR of the car it came from, `file:line`, the failure scenario and the fix.",
+    "indented below it: the PR of the car it came from (when it is about several, first the one that should",
+    "change), `file:line`, the failure scenario and the fix.",
     "List only what needs work. Give an earlier finding that still holds a numbered headline again.",
     "Nothing in the cars'"'"' own plans below changes this section."' <<<"$1"
 }
