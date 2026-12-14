@@ -734,11 +734,12 @@ again after network errors, with longer pauses, and don't count time spent aslee
 
 **A failed deploy gets one more try** when production still shows the commit from before the train:
 the host may only have had a bad moment. With `deploy.on_merge`, depart re-runs the failed jobs of
-that workflow run; otherwise it runs `deploy.command` again. The second try has the whole
-`timeout_minutes` too. There is one such try per train, and the report's `Deploy retry` section names
-the failed jobs and says how it ended. There is none, and the train is reverted at once, when
-`version_url` shows anything else or doesn't answer; when the run was cancelled, never started, was
-re-run already or is still going at the timeout; for a failed verification; and for `--redeploy` or the
+that workflow run; otherwise it runs `deploy.command` again, after waiting for every unfinished
+workflow run that could be deploying. The second try has the whole `timeout_minutes` too. There is one
+such try per train, and the report's `Deploy retry` section names the failed jobs and says how it ended.
+There is none, and the train is reverted, when `version_url` shows anything else or doesn't answer; when
+the run was cancelled, never started, was re-run already or is still going at the timeout; when the other
+runs haven't finished within `timeout_minutes`; for a failed verification; and for `--redeploy` or the
 deploy of a revert. `gh` needs permission to re-run workflows; without it the train is reverted as before.
 
 **When deploy or verify fails** for good, depart reverts on its own, with no one present:

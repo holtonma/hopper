@@ -4224,6 +4224,20 @@ EOF
   rerun_never_started
 }
 
+@test "deploy retry: a re-run that GitHub never tells about is reported as unknown (#130)" {
+  deploy_fails
+  echo '[{"databaseId": 10, "status": "completed", "conclusion": "failure"}]' >"$HOME/run-list"
+  # shellcheck disable=SC2016 # the script's own variables
+  echo 'rm "$HOME/ciruns/10"; exit 1' >"$HOME/on-rerun"
+  assemble
+  depart
+  assert_failure 1
+  assert_equal "$(reruns)" 1
+  assert_equal "$(state | jq -r '[.status, .deploy_retry.result, .failure] | join("|")')" \
+    "reverted|unknown|deploy failed: the deploy.yml run failed, and GitHub didn't say within 20 minutes whether its re-run started"
+  assert_equal "$(report_retry | tail -n 1)" "- A re-run of the failed jobs was asked for once; whether it started and how it ended isn't known."
+}
+
 @test "deploy retry: a re-run whose answer got lost counts (#130)" {
   deploy_fails
   echo 'deploy_run completed success 2; goes_live; exit 1' >"$HOME/on-rerun"
@@ -4403,6 +4417,72 @@ EOF
   depart
   assert_success
   assert_equal "$(wc -l <"$HOME/started" | tr -d ' ')" 2
+}
+
+# deploy.command starts deploy.yml, and its answer gets lost every time. $HOME/started has the time of
+# each start, and the script RUNS, with $starts and $ago (seconds since the last one), prints the runs.
+lost_dispatches() { # RUNS
+  cars_ab
+  fake_clock
+  workflow_settings '.deploy.command = ["gh", "workflow", "run", "deploy.yml", "-R", "o/app", "-f", "sha={sha}"]
+    | .deploy.timeout_minutes = 20 | .deploy.rollback = ["'"$HOME"'/bin/deploy", "{sha}"]'
+  echo "$BASE" >"$HOME/site/version"
+  cat >"$MOCK_GH_DIR/workflow-run.sh" <<'EOF'
+cat "$HOME/slept" >>"$HOME/started"
+[ ! -f "$HOME/on-start" ] || bash "$HOME/on-start"
+exit 1
+EOF
+  cat >"$HOME/runs" <<'EOF'
+a_run() { # ID WORKFLOW STATUS CONCLUSION
+  jq -nc --argjson id "$1" --arg w "$2" --arg s "$3" --arg c "$4" \
+    '{id: $id, path: ".github/workflows/\($w)", status: $s, conclusion: (if $c == "" then null else $c end)}'
+}
+starts="$(wc -l <"$HOME/started")"
+ago=$(($(cat "$HOME/slept") - $(tail -n 1 "$HOME/started")))
+EOF
+  printf '{ %s\n} | jq -sc .\n' "$1" >>"$HOME/runs"
+}
+
+@test "deploy retry: a deploy command waits for another workflow that is still running (#130)" {
+  # shellcheck disable=SC2016 # the script's own variables
+  lost_dispatches 'a_run 5 deploy.yml completed failure
+    if [ "$starts" -ge 2 ]; then
+      cat "$HOME/prs/900.merged" >"$HOME/site/version"
+      a_run 7 deploy.yml completed success
+    elif [ "$ago" -lt 240 ]; then a_run 6 publish.yml in_progress ""; else a_run 6 publish.yml completed success; fi'
+  assemble
+  depart
+  assert_success
+  assert_equal "$(wc -l <"$HOME/started" | tr -d ' ')" 2
+  [ $(($(tail -n 1 "$HOME/started") - $(head -n 1 "$HOME/started"))) -ge 240 ] || fail "$(cat "$HOME/started")"
+}
+
+@test "deploy retry: no second deploy command while another workflow never finishes (#130)" {
+  lost_dispatches 'a_run 5 deploy.yml completed failure; a_run 6 publish.yml in_progress ""'
+  assemble
+  depart
+  assert_failure 1
+  assert_equal "$(wc -l <"$HOME/started" | tr -d ' ')" 1
+  assert_equal "$(state | jq -r '[.status, has("deploy_retry")] | join(" ")')" 'reverted false'
+}
+
+@test "deploy retry: after a cut-off second try, the first try's failed run still doesn't count (#130)" {
+  # shellcheck disable=SC2016 # the script's own variables
+  lost_dispatches 'a_run 5 deploy.yml completed failure
+    if [ "$starts" -ge 3 ] && [ "$ago" -ge 120 ]; then
+      cat "$HOME/prs/900.merged" >"$HOME/site/version"
+      a_run 6 deploy.yml completed success
+    fi'
+  # shellcheck disable=SC2016 # the script's own variables
+  echo '[ "$(wc -l <"$HOME/started")" -ne 2 ] || kill -9 "$(cat "$HOME/depart-pid")"' >"$HOME/on-start"
+  assemble
+  run bash -c 'echo $$ >"$HOME/depart-pid"; exec "$1" train depart o/app' _ "$HOPPER"
+  assert_failure
+  assert_equal "$(state | jq -c '[.status, .deploy_retry.result]')" '["open",null]'
+  depart
+  assert_success
+  assert_equal "$(wc -l <"$HOME/started" | tr -d ' ')" 3
+  assert_equal "$(state | jq -r '[.status, .deploy_retry.result] | join(" ")')" 'shipped success'
 }
 
 @test "deploy retry: a failed verification is never retried (#130)" {
