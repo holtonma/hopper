@@ -290,8 +290,6 @@ gh_close_issue() { GH_CLOSE_ERR="$("$GH" issue close "$2" -R "$1" --reason compl
 gh_reopen_issue() { quiet_gh issue reopen "$2" -R "$1"; }
 gh_issue_state() { gh_read issue view "$2" -R "$1" --json state -q .state; } # -> OPEN|CLOSED
 
-gh_issue_title() { gh_read issue view "$2" -R "$1" --json title -q .title; } # owner/repo NUMBER
-
 gh_issue_view() { # owner/repo NUMBER
   gh_read issue view "$2" -R "$1" --json number,title,url,state,body,labels,author,createdAt,comments
 }
@@ -362,6 +360,17 @@ gh_pr_renames() { # owner/repo NUMBER
 }
 
 gh_pr_diff() { gh_read pr diff "$2" -R "$1"; } # owner/repo NUMBER
+
+# Files an issue and prints its URL.
+gh_issue_create() { "$GH" issue create -R "$1" --title "$2" --body "$3"; } # owner/repo TITLE BODY
+
+# The issues that LOGIN opened and that changed since then (every page; pull requests left out), newest
+# first: one JSON object {ref, author, body} per line.
+gh_own_issues() { # owner/repo LOGIN SINCE
+  gh_read api --paginate -X GET "repos/$1/issues" -f state=all -f creator="$2" -f since="$3" -f per_page=100 \
+    --jq '.[] | select(.pull_request == null)
+      | {ref: "\(.html_url | split("/") | .[-4:-2] | join("/"))#\(.number)", author: .user.login, body} | tojson'
+}
 
 # ---- lanes -------------------------------------------------------------------------------
 

@@ -701,7 +701,7 @@ release_folder() { # owner/repo CHECKOUT
 }
 
 cmd_train_worktree() {
-  local repo="" co
+  local repo=""
   while [ $# -gt 0 ]; do
     case "$1" in
       -*) usage_error "unknown option for train worktree: $1" ;;
@@ -713,8 +713,13 @@ cmd_train_worktree() {
     esac
   done
   repo_or_current worktree "$repo"
-  co="$(find_checkout "$REPO_ARG" 2>/dev/null)" || die "no local checkout of $REPO_ARG; clone it first."
-  release_folder "$REPO_ARG" "$co" || exit
+  look_for_checkout "$REPO_ARG"
+  case $? in
+    0) ;;
+    1) die "no local checkout of $REPO_ARG; clone it first." ;;
+    *) exit 1 ;; # it said why
+  esac
+  release_folder "$REPO_ARG" "$CHECKOUT" || exit
 }
 
 # ---- CI -----------------------------------------------------------------------------------
@@ -1961,7 +1966,7 @@ $tail
     review_id="$(train_review_id "$repo" "$id")"
     plan="${REX_PAIR_PLANS:-$HOME/.claude/plans}/train-$(slug_part "${repo%%/*}")-$(slug_part "${repo##*/}")-$id.md"
     mkdir -p "$(dirname "$plan")" || die "can't create $(dirname "$plan")"
-    train_plan "$repo" "$id" "$def" "$base" "$merged" "$manifest" | publish "$plan" || die "couldn't write the train's plan $plan."
+    train_plan "$repo" "$id" "$def" "$base" "$merged" "$manifest" "$s" | publish "$plan" || die "couldn't write the train's plan $plan."
   fi
 
   jq -n --arg id "$id" --arg repo "$repo" --arg def "$def" --arg base "$base" --arg head "$rhead" \
@@ -2031,6 +2036,7 @@ train_plan() { # owner/repo ID DEFAULT BASE CARS MANIFEST
       | ([$a.files[]?.path] - ([$a.files[]?.path] - [$b.files[]?.path])) as $both
       | select($both | length > 0) | "- \($a.pr) and \($b.pr): \($both | join(", "))"]
      | if length == 0 then "None by file." else .[] end)'
+  train_hold_rule "$7" # SETTINGS, after the manifest
   printf '\n## Each car'"'"'s plan\n'
   while IFS= read -r car; do
     rid="$(jq -r '.review // empty' <<<"$car")"
@@ -2254,7 +2260,10 @@ depart_review() { # owner/repo ID
     [ -d "$dir" ] || continue
     # The release head is only in the release folder.
     why="$(run_problem "$dir" "$repo" "$(jq -r .release.head <<<"$st")" "$(jq -r .default_branch <<<"$st")" "$(jq -r .worktree <<<"$st")")"
-    [ -n "$why" ] || return 0
+    if [ -z "$why" ]; then
+      keep_findings "$repo" "$id" "$dir"
+      return 0
+    fi
     [ -n "$first" ] || first="$why"
   done
   die "review train $id first (rex-pair review ID $rid): ${first:-no review found}."
@@ -2923,6 +2932,7 @@ write_report() { # owner/repo ID
         /^#+ / { if (on) exit; if (tolower($0) ~ /verif/) { on = 1; next } }
         on { print }' | sed '/./,$!d'
     done < <(jq -c '.cars[]' <<<"$st")
+    followups_section "$st"
   } | publish "$f" 2>/dev/null || printf "hopper: couldn't write the report %s.\n" "$f" >&2
 }
 
@@ -3111,8 +3121,9 @@ decision() { # ACTION REASON UNTIL TRAIN STATE
   [ -z "${GATE_SETTINGS:-}" ] || tz="$(jq -r .windows.timezone <<<"$GATE_SETTINGS")"
   [ -n "$5" ] && tz="$(jq -r '.settings.windows.timezone // "UTC"' <<<"$5")"
   [ -z "$3" ] || ul="$(date_at "$3" "$tz" '%a %H:%M %Z')"
-  jq -n --arg a "$1" --arg r "$2" --arg u "$3" --arg ul "$ul" --arg t "$4" --argjson st "${5:-null}" '
-    {action: $a, reason: $r}
+  jq -n --arg a "$1" --arg r "$2" --arg u "$3" --arg ul "$ul" --arg t "$4" --slurpfile state <(printf '%s\n' "${5:-null}") '
+    $state[0] as $st # with the findings it can be too long for an argument
+    | {action: $a, reason: $r}
     + (if $u == "" then {} else {until: ($u | tonumber), until_local: $ul} end)
     + (if $t == "" then {} else {train: $t} end)
     + (if $st == null then {} else {release_pr: $st.release.pr, worktree: $st.worktree, base: $st.base,

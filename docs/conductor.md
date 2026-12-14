@@ -38,7 +38,7 @@ Each conductor repo commits `.hopper/conductor.json`. hopper reads it from GitHu
 default branch, never from a working tree, so a car can't change the rules it is judged by.
 `hopper train validate [FILE] [--json]` checks a file offline; unknown keys are errors. The rules are in
 hopper's Go program, for every command that checks settings: `train validate`, `window`, `settings`,
-`enable`, `check`, `next`, `assemble` and `depart` need Go. When it can't be built, the settings count as
+`enable`, `check`, `next`, `assemble` and `depart` need Go, and so does `worktree`, which looks for the checkout. When it can't be built, the settings count as
 broken, so no train departs. `train status`, the status line and the map don't need it.
 
 ```json
@@ -105,6 +105,7 @@ nested at most 16 levels deep. Anything else is refused, because the tools that 
 | `deploy.verify.grace_minutes` | optional, 1 to 180 (default 3): how long `version_url` may lag once the deploy has finished (caches, the CDN) before the train fails. A `deploy.command` that only *starts* a deploy finishes at once: use `deploy.on_merge`, or a grace as long as the deploy |
 | `ci.timeout_minutes` | optional, 1 to 240 (default 60): the wait for a release PR's required checks |
 | `trains.review` | optional (default true): review each train with rex-pair before it departs |
+| `trains.hold_on` | optional: what the review holds a train for, `"danger"` (default) or `"any"` finding (see [What holds a train](#what-holds-a-train)) |
 | `trains.bump_after_failed` | optional, 1 to 5 (default 2): failed trains (train CI) before a car is bumped |
 
 ### Words of a command
@@ -328,7 +329,7 @@ itself or the one board issue it closes. A car is **ready** when all of these ho
   - the run is for this repo (when its checkout still exists).
   
   These git checks run in the repo's main checkout (`hopper where`), fetched first. With no
-  local checkout, no car is ready.
+  local checkout, no car is ready. When hopper couldn't look for it, that is a problem of its own.
 - **CI is green:** every `ci.required` check ran and succeeded (skipped, neutral, stale or
   pending isn't green), and no check failed.
 - It **merges cleanly**, and has 100 files or fewer.
@@ -722,6 +723,39 @@ repo, else the first by name; never a release folder. To choose another, set
 `checkout.OWNER/REPO=<dir>` in hopper's config. `hopper train enable` prints the checkout and the
 release folder it will use.
 
+### What holds a train
+
+Every car has passed its own reviews before it is ready, and lanes still fix every valid finding
+there. The review of the train stops it only for real danger. The rule is in the plan that assemble
+writes, so the plan round and the diff audit both judge by it. They say HOLD for:
+
+- any High finding;
+- any finding, of any severity, that touches security, sign-in, permissions, secrets, people's data,
+  data loss or money;
+- any finding caused by combining the cars (an overlap, a conflict in behavior, a broken order);
+- anything that could break the deploy, the checks after it, or the revert.
+
+Otherwise they say SHIP and still list every finding. When the reviewer can't tell which side a finding
+is on, it says HOLD. With `"hold_on": "any"` in `trains`, every finding holds the train.
+
+A conductor never overrules a HOLD, whatever the severity, and `train depart` still needs a SHIP of both
+at the exact head. A SHIP that lists a High finding broke the rule, so the conductor treats it as a HOLD.
+
+**Follow-ups.** When depart accepts the reviews, it keeps their findings in the train's state. After the
+train has shipped, the conductor runs `hopper train followups OWNER/REPO [ID]`:
+
+- Each finding becomes one issue: the reviewer's text, the file and line, the car it came from and the
+  train. One that both reviews list under the same headline becomes one issue.
+- The issues go on the board as Todo, first in the queue, the most severe first.
+- It is safe to run again. The state keeps what was filed, and an issue that an interrupted run filed is
+  found by the mark at its end, when the account that `gh` uses wrote it. Without an ID it goes
+  through every shipped train that has some left. Exit 3 means there was nothing to file.
+- The text is quoted in a code block, so nothing in it notifies anyone, links to another issue or is
+  an instruction. In a public repo the issue is public too, as the PR is.
+- The [report](#other-commands) lists them, also the ones not filed yet.
+
+Trains that departed before hopper kept the findings have none to file.
+
 ### `hopper train depart`
 
 1. **gate**: `train check` must pass, every car must still be ready at the same head, and
@@ -857,6 +891,7 @@ These are the contract with rex-pair lanes (holtonma/rex-pair#42):
 |---|---|
 | `hopper train status [OWNER/REPO \| --all] [--json]` | each repo's state from local files only: stopped, the window now (by the settings last read), ready cars at the last check, the open train, the last train, trains today out of the budget |
 | `hopper train report OWNER/REPO [ID]` | a train's report, with how long each stop took and each car PR's verification steps |
+| `hopper train followups OWNER/REPO [ID]` | file the findings a shipped train left with as issues, first in the queue (see [What holds a train](#what-holds-a-train)) |
 | `hopper train abandon OWNER/REPO ID` | close a train that hasn't merged |
 | `hopper train worktree [OWNER/REPO]` | the release folder, `<checkout>-train` (a clone), made if needed; prints its path |
 | `hopper train statusline` | one line for Claude Code's status line (reads its JSON on stdin) |

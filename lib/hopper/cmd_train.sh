@@ -52,7 +52,7 @@ cmd_train() {
       need_basics
       cmd_train_check "$@"
       ;;
-    next | assemble | depart | abandon | bump | worktree)
+    next | assemble | depart | followups | abandon | bump | worktree)
       need_basics
       "cmd_train_$sub" "$@"
       ;;
@@ -200,15 +200,18 @@ cmd_train_switch() { # enable|disable|stop|start ARGS...
       printf '%s\n' "$def" | publish "$d/enabled" || die "can't write $d/enabled"
       say "enabled $repo (default branch $def)"
       # Where its trains will be built, so a wrong checkout is noticed now.
-      local co why
-      if co="$(find_checkout "$repo" 2>/dev/null)"; then
-        say "checkout: $co"
-        say "release folder: $co-train"
-        why="$(release_folder_problem "$(lower "$repo")" "$co")"
-        [ -z "$why" ] || printf 'hopper: %s\n' "$why" >&2
-      else
-        say "no local checkout found: clone $repo, or set checkout.$repo=<dir> in $(config_file), before its first train."
-      fi
+      local why
+      look_for_checkout "$repo"
+      case $? in
+        0)
+          say "checkout: $CHECKOUT"
+          say "release folder: $CHECKOUT-train"
+          why="$(release_folder_problem "$(lower "$repo")" "$CHECKOUT")"
+          [ -z "$why" ] || printf 'hopper: %s\n' "$why" >&2
+          ;;
+        1) say "no local checkout found: clone $repo, or set checkout.$repo=<dir> in $(config_file), before its first train." ;;
+        *) say "couldn't look for the local checkout: fix what hopper where $repo says, before its first train." ;;
+      esac
       ;;
     disable)
       d="$(repo_dir "$repo")"
@@ -616,16 +619,27 @@ train_gate() { # owner/repo
         }]' <<<"$prs")" || die "couldn't work out the cars."
 
   # Per-car checks that need files, git or other API calls.
-  local co="" fetch_env=() full="[]" car n head reasons extra excl path renamed exclude mig forbid diff why
-  if co="$(find_checkout "$repo" 2>/dev/null)"; then
+  local co="" looked fetch_env=() full="[]" car n head reasons extra excl path renamed exclude mig forbid diff why
+  # A program that can't be built is only a problem here, and nothing on stderr: without settings,
+  # nothing before this has needed it.
+  looked=3
+  if (cli_ready) 2>/dev/null; then
+    look_for_checkout "$repo"
+    looked=$?
+    co="$CHECKOUT"
+  fi
+  # stderr has the reason, which can name folders of this machine; problems can end up on GitHub.
+  case "$looked" in
+    2) addp "couldn't look for the local checkout; hopper where $repo says why" ;;
+    3) addp "can't look for the local checkout: hopper's Go program can't run; hopper where $repo says why" ;;
+  esac
+  if [ -n "$co" ]; then
     no_prompt_env "$co"
     local heads
     heads="$(jq -r '.[].head_branch' <<<"$base_cars" | sort -u)"
     # shellcheck disable=SC2086 # branch names, one per word
     env "${fetch_env[@]}" git -C "$co" fetch -q origin "$def" $heads >/dev/null 2>&1 ||
       printf "hopper: couldn't fetch from %s; using what %s already has.\n" "$repo" "$co" >&2
-  else
-    co=""
   fi
   exclude="$BUILTIN_EXCLUSIONS"
   mig=""
@@ -690,6 +704,10 @@ $(jq -r '(.exclusions.paths // [])[]' <<<"$settings")"
       why="$(review_verdict "$repo" "$item_n" "$head" "$def" "$co")"
       case "$why" in
         ok\ *) review="\"${why#ok }\"" ;;
+        "no local checkout of "*)
+          [ "$looked" -lt 2 ] || why="couldn't look for the local checkout"
+          adde "review: $why"
+          ;;
         *) adde "review: $why" ;;
       esac
     fi
