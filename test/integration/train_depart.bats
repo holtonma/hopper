@@ -130,6 +130,7 @@ head=""
 while [ $# -gt 0 ]; do case "$1" in --head) head="$2"; shift 2 ;; *) shift ;; esac; done
 case "$head" in release/*) n=900 ;; *) n=901 ;; esac
 printf '%s\n' "$head" >"$HOME/prs/$n"
+cat >"$HOME/prs/$n.body" # --body-file -
 printf 'https://github.com/o/app/pull/%s\n' "$n"
 EOF
   cat >"$MOCK_GH_DIR/pr-list.sh" <<'EOF'
@@ -504,7 +505,7 @@ EOF
     "Train $id: o/app#302 PR 302
 Train $id: o/app#301 PR 301"
   grep -qx "arg=Train $id" "$MOCK_GH_LOG"
-  grep -q "^Built as ${day//-/}-1, until another train took that number" "$MOCK_GH_LOG"
+  grep -q "^Built as ${day//-/}-1, until another train took that number" "$HOME/prs/900.body"
   assert_equal "$(events | jq -r 'select(.kind == "busy" or .kind == "idle") | .text' | tail -n 2)" "train $id: assembling
 train $id: hopper stopped working on it"
   depart
@@ -991,11 +992,9 @@ long_names() { # NUMBER COUNT LENGTH
   [[ "$body" != *'- o/app#20 '* ]] || false
   [ "${#body}" -lt 60000 ] # GitHub takes 65,536
   cars_ab
-  mv "$MOCK_GH_DIR/pr-create.sh" "$MOCK_GH_DIR/create"
-  printf 'cat >"$HOME/body"\nexec bash "$MOCK_GH_DIR/create" "$@"\n' >"$MOCK_GH_DIR/pr-create.sh"
   assemble
   assert_success
-  grep -q '^| o/app#301 | o/app#1 |' "$HOME/body"
+  grep -q '^| o/app#301 | o/app#1 |' "$HOME/prs/900.body"
   grep -A1 -x 'arg=--body-file' "$MOCK_GH_LOG" | grep -qx 'arg=-'
 }
 
@@ -2539,7 +2538,7 @@ EOF
   assert_equal "$(jq -c '[.cars, .bumped, .left_out]' <<<"$output")" \
     '[["o/app#301","o/app#302"],[],[{"pr":"o/app#303","reason":"conflicts with o/app#301 in a.txt; it waits for a later train"}]]'
   [[ "$stderr" == *"left out: o/app#303 conflicts with o/app#301 in a.txt"* ]] || false
-  grep -q '^- o/app#303 conflicts with o/app#301' "$MOCK_GH_LOG" # in the release PR
+  grep -q '^- o/app#303 conflicts with o/app#301' "$HOME/prs/900.body"
   assert_equal "$(writes HopperSetOption)" ''
   assert_equal "$(kinds)" assembled
   depart
