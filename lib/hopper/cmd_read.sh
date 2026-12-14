@@ -14,20 +14,36 @@ cli_answer() { # COMMAND ARGS...
 find_checkout() { cli_answer where "$1"; } # owner/repo
 
 # Set CHECKOUT to the local checkout of REPO, for the train commands, which say in their own words
-# that there is none. 1: there is none. 2: hopper couldn't look, or the one in the config is wrong;
-# stderr says why.
+# that there is none. 1: there is none. 2: looking for it failed, or the one in the config is gone.
+# 3: the Go program can't run. For 2 and 3 stderr says why.
 CHECKOUT=""
 look_for_checkout() { # owner/repo
   local CLI="" out status=0
   CHECKOUT=""
-  cli_ready || return 2
-  out="$(find_checkout "$1" 2>&1)" || status=$?
-  [ "$status" -ne 3 ] || return 1
-  if [ "$status" -ne 0 ] || [ -z "$out" ]; then
-    printf '%s\n' "${out:-hopper: hopper where $1 stopped with exit code $status and said nothing.}" >&2
-    return 2
-  fi
-  CHECKOUT="${out##*$'\n'}" # after any note
+  cli_ready || return 3
+  # A folder's name can have line ends, so what it says never mixes with the path.
+  out="$(
+    { err="$(find_checkout "$1" 2>&1 >&3)"; } 3>&1
+    status=$?
+    case "$status" in
+      0 | 3) ;;
+      *) printf '%s\n' "${err:-hopper: hopper where $1 stopped with exit code $status and said nothing.}" >&2 ;;
+    esac
+    exit "$status"
+  )" || status=$?
+  case "$status" in
+    0) ;;
+    3) return 1 ;;
+    126 | 127) return 3 ;;
+    *) return 2 ;;
+  esac
+  case "$out" in
+    /*) CHECKOUT="$out" ;;
+    *)
+      printf "hopper: hopper where %s didn't give the path of a checkout.\n" "$1" >&2
+      return 2
+      ;;
+  esac
 }
 
 # The name for issue NUM of owner/repo REPO: hopper name.

@@ -271,8 +271,12 @@ with_train_settings() {
   without_go "$COPY/bin/hopper" train check o/app --json
   assert_failure 1
   assert_equal "$(jq -c '[.ok, .problems[-1]]' <<<"$output")" \
-    "[false,\"couldn't look for the local checkout; hopper where o/app says why\"]"
+    "[false,\"can't look for the local checkout: hopper's Go program can't run; hopper where o/app says why\"]"
   [[ "$stderr" == *'hopper: hopper needs Go for this: install it'* ]] || false
+  mkdir -p "$BUILD"
+  # shellcheck disable=SC2016 # for the program to expand
+  printf '#!/bin/bash\n[ "$1" != where ] || printf "%%s\\n" "$HOME/git/app"\n' >"$BUILD/hopper-cli"
+  chmod +x "$BUILD/hopper-cli"
   run --separate-stderr "$COPY/bin/hopper" train check o/app --json
   assert_equal "$(jq -c '[.problems[] | select(test("local checkout"))]' <<<"$output")" '[]'
 }
@@ -334,17 +338,22 @@ with_train_settings() {
   run --separate-stderr "$COPY/bin/hopper" train check o/app --json
   assert_failure 1
   assert_equal "$(jq -c '[.ok, .problems[-1]]' <<<"$output")" \
-    "[false,\"couldn't look for the local checkout; hopper where o/app says why\"]"
+    "[false,\"can't look for the local checkout: hopper's Go program can't run; hopper where o/app says why\"]"
   [[ "$stderr" == *"$BUILD/hopper-cli"* ]] || false
   assert_equal "$(builds)" 0
 
   # One that stops without a word.
-  local code
-  for code in 9 0; do
-    printf '#!/bin/bash\nexit %s\n' "$code" >"$BUILD/hopper-cli"
+  printf '#!/bin/bash\nexit 9\n' >"$BUILD/hopper-cli"
+  run --separate-stderr "$COPY/bin/hopper" train worktree o/app
+  assert_failure 1
+  assert_equal "$stderr" 'hopper: hopper where o/app stopped with exit code 9 and said nothing.'
+  # And ones that answer with something else than a path.
+  local says
+  for says in '' 'git/app'; do
+    printf '#!/bin/bash\necho "%s"\n' "$says" >"$BUILD/hopper-cli"
     run --separate-stderr "$COPY/bin/hopper" train worktree o/app
     assert_failure 1
-    assert_equal "$stderr" "hopper: hopper where o/app stopped with exit code $code and said nothing."
+    assert_equal "$stderr" "hopper: hopper where o/app didn't give the path of a checkout."
   done
 }
 

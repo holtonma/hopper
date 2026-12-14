@@ -36,6 +36,23 @@ couldn't look for the local checkout: fix what hopper where o/app says, before i
   [[ "$stderr" == *"doesn't exist: $HOME/gone"* ]] || false
 }
 
+# The last line of the folder's name is also a folder here, of another repo.
+@test "enable: a checkout with a line end in its name is never cut short (#95)" {
+  answer api-rest "$(cat "$EXAMPLE")"
+  local odd="$HOME/git/prefix"$'\n'other
+  git init -q "$odd"
+  git -C "$odd" remote add origin git@github.com:o/app.git
+  git init -q "$HOME/other"
+  git -C "$HOME/other" remote add origin git@github.com:o/web.git
+  cd "$HOME"
+  run --separate-stderr "$HOPPER" train enable o/app
+  assert_success
+  odd="$(cd -P "$odd" && pwd -P)"
+  assert_output "enabled o/app (default branch main)
+checkout: $odd
+release folder: $odd-train"
+}
+
 @test "enable: prints the checkout and the release folder, and warns about another one (#28)" {
   answer api-rest "$(cat "$EXAMPLE")"
   local d git

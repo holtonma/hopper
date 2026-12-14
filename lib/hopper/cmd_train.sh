@@ -624,7 +624,10 @@ train_gate() { # owner/repo
   looked=$?
   co="$CHECKOUT"
   # stderr has the reason, which can name folders of this machine; problems can end up on GitHub.
-  [ "$looked" -ne 2 ] || addp "couldn't look for the local checkout; hopper where $repo says why"
+  case "$looked" in
+    2) addp "couldn't look for the local checkout; hopper where $repo says why" ;;
+    3) addp "can't look for the local checkout: hopper's Go program can't run; hopper where $repo says why" ;;
+  esac
   if [ -n "$co" ]; then
     no_prompt_env "$co"
     local heads
@@ -697,7 +700,7 @@ $(jq -r '(.exclusions.paths // [])[]' <<<"$settings")"
       case "$why" in
         ok\ *) review="\"${why#ok }\"" ;;
         "no local checkout of "*)
-          [ "$looked" -ne 2 ] || why="couldn't look for the local checkout"
+          [ "$looked" -lt 2 ] || why="couldn't look for the local checkout"
           adde "review: $why"
           ;;
         *) adde "review: $why" ;;
