@@ -10,8 +10,10 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/holtonma/hopper/cli/internal/config"
@@ -65,6 +67,7 @@ type Item struct {
 	Status      *string   `json:"status"`
 	BoardStatus *string   `json:"board_status"` // what the board itself says
 	Queue       *float64  `json:"queue"`        // its place in the queue, or nil
+	QueueText   string    `json:"-"`            // the same as GitHub wrote it (2.0), for printing
 	Archived    bool      `json:"archived"`     // still on the project, but hidden
 	Position    int       `json:"position"`     // in the board's own order, counted before any filter
 	Blockers    []Blocker `json:"blockers"`
@@ -129,10 +132,25 @@ type node struct {
 		}
 	}
 	Priority, Status named
-	Queue            struct{ Number *float64 }
+	Queue            struct{ Number *number }
 }
 
 type repository struct{ NameWithOwner string }
+
+// number is a JSON number and how it was written. Text isn't one: json.Number would take "2".
+type number struct {
+	value float64
+	text  string
+}
+
+func (n *number) UnmarshalJSON(text []byte) error {
+	value, err := strconv.ParseFloat(string(text), 64)
+	if err != nil {
+		return fmt.Errorf("%s isn't a number", text)
+	}
+	*n = number{value, string(text)}
+	return nil
+}
 
 // Load reads the whole project. An error is the sentence for the user; what gh said about it is on
 // stderr already.
@@ -142,6 +160,10 @@ func Load(ctx context.Context, env run.Env, client *gh.Client, project config.Pr
 	used := map[string]bool{"": true} // a cursor that comes back would have us read for ever
 	for {
 		text, err := client.ProjectPage(ctx, project.Owner, project.Number, cursor)
+		if errors.Is(err, gh.ErrUnreachable) {
+			//lint:ignore ST1005 the user reads it as it is, and load_project in lib/hopper/items.sh says the same
+			return nil, fmt.Errorf("can't reach GitHub to read project %s of %s; try again in a few minutes.", project.Number, project.Owner)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("can't read project %s of %s. Check: hopper doctor", project.Number, project.Owner)
 		}
@@ -206,11 +228,14 @@ func (n node) item(position int) (Item, bool) {
 		ItemID: n.ID, ContentID: c.ID, Kind: "issue", Repo: c.Repository.NameWithOwner, Number: c.Number,
 		Ref: ref(c.Repository, c.Number), Title: c.Title, URL: c.URL, State: c.State,
 		Labels: []string{}, LabelsCut: c.Labels.TotalCount > len(c.Labels.Nodes),
-		Priority: n.Priority.Name, Status: n.Status.Name, BoardStatus: n.Status.Name, Queue: n.Queue.Number,
+		Priority: n.Priority.Name, Status: n.Status.Name, BoardStatus: n.Status.Name,
 		Archived: n.IsArchived, Position: position, Blockers: []Blocker{},
 	}
 	if c.Typename == "PullRequest" {
 		item.Kind = "pr"
+	}
+	if place := n.Queue.Number; place != nil {
+		item.Queue, item.QueueText = &place.value, place.text
 	}
 	for _, label := range c.Labels.Nodes {
 		item.Labels = append(item.Labels, label.Name)

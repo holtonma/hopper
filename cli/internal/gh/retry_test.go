@@ -25,11 +25,18 @@ func TestAReadIsTriedAgain(t *testing.T) {
 
 func TestAReadGivesUp(t *testing.T) {
 	f := newFake(t, "echo \"gh: HTTP 502, try $N\" >&2; exit 1")
-	if _, err := f.DefaultBranch(t.Context(), "o/app"); err == nil || f.stderr.String() != "gh: HTTP 502, try 3\n" {
+	if _, err := f.DefaultBranch(t.Context(), "o/app"); !errors.Is(err, ErrUnreachable) || f.stderr.String() != "gh: HTTP 502, try 3\n" {
 		t.Errorf("got %v, %q", err, &f.stderr)
 	}
 	if want := []time.Duration{2 * time.Second, 4 * time.Second}; len(f.calls()) != 3 || !slices.Equal(f.slept, want) {
 		t.Errorf("asked %d times, slept %v", len(f.calls()), f.slept)
+	}
+}
+
+func TestARefusalIsNoLostConnection(t *testing.T) {
+	f := newFake(t, "echo 'gh: Not Found (HTTP 404)' >&2; exit 1")
+	if _, err := f.DefaultBranch(t.Context(), "o/app"); err == nil || errors.Is(err, ErrUnreachable) || len(f.calls()) != 1 {
+		t.Errorf("got %v after %d calls", err, len(f.calls()))
 	}
 }
 
