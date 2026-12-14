@@ -1716,6 +1716,92 @@ $NOTE_B
     "[\"$first diff-1.2\",\"$first diff-1.3\",\"$second diff-1.1\",\"$second diff-1.2\"]"
 }
 
+@test "held: a follow-up of two cars, found again for one of them, is one issue when they ship apart (audit, #184)" {
+  issue_fakes
+  local both='2. **Low — for both**
+   Holds the train: no
+   o/app#301 and o/app#302'
+  reviewed_train '' "$HOLD_A
+$both"
+  hold_it
+  abandon
+  only_car b
+  ride '' '1. **Medium — something in b (#302)**
+   Holds the train: yes
+2. **Low — for both**
+   Holds the train: no
+   o/app#302'
+  hold_it
+  abandon
+  only_car a
+  ride '' ''
+  depart
+  assert_success
+  followups
+  assert_success
+  assert_equal "$(filed)" 50.json
+  # Its issue is there, also when the review of the second car names it once more.
+  only_car b
+  ride '' '1. **Low — for both**
+   o/app#302'
+  run ! grep -q 'already kept' "$(state | jq -r .plan)"
+  depart
+  assert_success
+  followups
+  assert_failure 3
+}
+
+@test "held: what a lane got with a bump is kept again when a later review still finds it (audit, #184)" {
+  issue_fakes
+  reviewed_train '' "$HOLD_A
+$NOTE_B
+3. **Medium — b breaks (o/app#302)**
+   Holds the train: yes"
+  hold_it
+  bump 301 x
+  bump 302 'b breaks'
+  abandon
+  back_in_review 1
+  back_in_review 2
+  ride '' "$HOLD_A
+$NOTE_B"
+  run ! grep -q 'already kept' "$(state | jq -r .plan)"
+  hold_it
+  bump 301 x
+  abandon
+  only_car b
+  ride '' ''
+  depart
+  assert_success
+  followups
+  assert_success
+  assert_equal "$(jq -r .title "$HOME"/issues/*.json)" 'the docs lag'
+}
+
+@test "held: a long follow-up reaches the lane whole, or is kept; its issue says where it is cut (audit, #184)" {
+  issue_fakes
+  long() { printf '%s. **Low — %s**\n   Holds the train: no\n   o/app#301 %s\n   the fix of %s' "$1" "$2" "$(printf 'x%.0s' $(seq "$3"))" "$2"; }
+  reviewed_train '' "$HOLD_A
+$(long 2 fits 10100)
+$(long 3 'too long' 41000)"
+  hold_it
+  bump 301 x
+  assert_success
+  grep -q 'the fix of fits' "$MOCK_GH_LOG"
+  run ! grep -q 'the fix of too long' "$MOCK_GH_LOG"
+  assert_equal "$(state | jq -c '.bumped[0].listed | length')" 2
+  abandon
+  only_car a
+  back_in_review 1
+  ride '' ''
+  depart
+  assert_success
+  followups
+  assert_success
+  assert_equal "$(jq -r .title "$HOME"/issues/*.json)" 'too long'
+  jq -r .body "$HOME/issues/50.json" | grep -qx '\[cut here: the review says more\]'
+}
+
 @test "held: without train reviews, and after a refused depart, a kept follow-up is still filed once (#184)" {
   issue_fakes
   reviewed_train '' "$HOLD_A

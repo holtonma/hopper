@@ -789,8 +789,8 @@ train has shipped, the conductor runs `hopper train followups OWNER/REPO [ID]`:
 **Follow-ups of a train that was held.** They aren't lost with the train:
 
 - A car that is sent back gets its follow-ups in the bump's comment, below the reason, and its lane fixes
-  them too. They are never filed as issues. Those that don't fit in the comment, or whose comment couldn't be
-  posted, are kept as below.
+  them too. They aren't filed as issues, unless the review of a later train finds them again. Those that
+  don't fit in the comment, or whose comment couldn't be posted, are kept as below.
 - The others are kept in the abandoned train's state. Each is filed once, with the train that its car
   ships on. One about two cars is filed with the first of them, and one that names no car with
   the first car of the held train that ships. When that train is reverted, they stay kept.

@@ -160,7 +160,7 @@ EOF2
   assert_output 'o/app#301'
 }
 
-@test "findings: no folders of this machine, no control characters, and long ones are cut" {
+@test "findings: no folders of this machine, no control characters, and long titles are cut" {
   run findings '.[] | .title, (.where | join(" ")), .cars[], .text' <<EOF2
 1. **Low — in $HOME/git/app-train/lib/a.sh**
    see [a.sh](file://$HOME/git/app-train/lib/a.sh#L12-L15) and $HOME/x/y.txt:3 but not https://h.test:80 at 12:30$(printf '\033[31m\342\200\256')
@@ -171,13 +171,13 @@ lib/a.sh:12-15 ~/x/y.txt:3
 o/app#301
 1. **Low — in lib/a.sh**
    see [a.sh](lib/a.sh#L12-L15) and ~/x/y.txt:3 but not https://h.test:80 at 12:30[31m'
-  run findings '.[] | (.title | length), (.text | length), (.text | split("\n") | last)' <<EOF2
+  # The text stays whole: a lane may get it as its only copy (audit, #184).
+  run findings '.[] | (.title | length), (.text | split("\n") | last | length)' <<EOF2
 1. **Low — $(printf 'é%.0s' {1..300})**
 $(printf 'x%.0s' {1..11000})
 EOF2
   assert_output '200
-10033
-[cut here: the review says more]'
+11000'
 }
 
 @test "findings: whether one holds the train is a whole line outside code fences; yes wins over no (#184)" {
@@ -209,6 +209,8 @@ Files: `b.txt:1`
    Holds the train: no
    Holds the train: yes
 10. **Low — unmarked**
+11. **Low — either**
+    Holds the train: yes or no?
 EOF2
   assert_success
   assert_output 'plain: no
@@ -220,7 +222,8 @@ no idea: null
 not said: null
 in a fence: null
 both: yes
-unmarked: null'
+unmarked: null
+either: null'
 }
 
 @test "findings: the mark doesn't decide where a finding ends, however it is indented (audit, #184)" {

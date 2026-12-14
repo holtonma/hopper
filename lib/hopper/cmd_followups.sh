@@ -49,13 +49,11 @@ review_findings() { # KIND-N STATE
       and (. < 8234 or . > 8238) and (. < 8294 or . > 8297))) | implode;
     def once: reduce .[] as $x ([]; if index([$x]) then . else . + [$x] end);
     def first_match($re): [match($re; "i")][0];
-    # "yes" or "no" when the whole line is the mark that the hold rule asks for, else null. Text that
-    # only starts with no ("no idea") is no mark.
+    # "yes" or "no" when the whole line is the mark that the hold rule asks for, else null. Only
+    # punctuation may follow: "no idea" and "yes or no?" are no marks.
     def mark: first_match("^\\s*(?:[-*+]\\s+)?[*_`]*holds the train[*_`]*\\s*:[*_`\\s]*(yes|no)(?![a-z0-9_])(.*)$")
-      | if . == null then null
-        elif (.captures[0].string | ascii_downcase) == "yes" then "yes"
-        elif .captures[1].string | test("^[*_`]*(?:\\s*$|[.,;:]|\\s*[(–—]|\\s+-\\s)") then "no"
-        else null end;
+      | if . != null and (.captures[1].string | test("^[*_`]*(?:\\s*$|[.,;:]|\\s*[(–—]|\\s+-\\s)"))
+        then .captures[0].string | ascii_downcase else null end;
 
     $state[0] as $st | ($st.worktree // "") as $wt | ($st.cars // []) as $cars
     | ($st.repo | ascii_downcase) as $repo
@@ -112,7 +110,7 @@ review_findings() { # KIND-N STATE
           {key: "\($review).\($k + 1)", severity,
            mark: (if .marks | index(["yes"]) != null then "yes" else .marks[0] end),
            title: (.title | if length > 200 then .[:199] + "…" else . end),
-           text: ($full | if length > 10000 then .[:10000] + "\n[cut here: the review says more]" else . end),
+           text: $full,
            where: ([$full | scan("(?<![A-Za-z0-9_.~@+/-])[A-Za-z0-9_.~@+/-]*[A-Za-z0-9_](?::|#L)[0-9]+(?:[–-]L?[0-9]+)?(?:, ?[0-9]+(?:[–-][0-9]+)?)*")
                     | select(test("^[^:#]*[./]") and (startswith("//") | not)) | sub("#L"; ":") | gsub("(?<d>[–-])L"; .d)] | once | .[:10]),
            cars: (if ($cars | length) == 1 then [$cars[0].pr]
@@ -124,21 +122,26 @@ review_findings() { # KIND-N STATE
 
 # merge_findings: OLDER findings and NEWER ones as one list. The same headline is one finding: the
 # newer one, with the origins of both. BY_CAR also wants a car in common, or one that names none.
-# An origin is "<train id> <key>": where a finding was read.
+# An origin is "<train id> <key>": where a finding was read. Those that a train kept have .match, the
+# PRs and items they are about, and .filed once an issue has been made of them.
 JQ_FINDINGS='
   def headline_id: (.title | ascii_downcase | sub("\\s*\\([a-z0-9_./-]*#[0-9]+\\)\\s*$"; "") | gsub("[^a-z0-9]+"; " ")
       | sub("^ "; "") | sub(" $"; "")) as $s | if $s == "" then .title else $s end;
+  def in_common($a; $b): any($a[]; . as $x | $b | index([$x]) != null);
+  def same_car($a; $b): if $a.match and $b.match then in_common($a.match; $b.match)
+    else $a.cars == [] or $b.cars == [] or in_common($a.cars; $b.cars) end;
   def merge_findings($older; $newer; $by_car):
     ($newer | map(headline_id)) as $ids
     | [$older[] | . as $o | headline_id as $id
         | {o: $o, at: ([range($newer | length) | select($ids[.] == $id) | . as $i
-            | select(($by_car | not) or $o.cars == [] or $newer[$i].cars == []
-                or any($newer[$i].cars[]; . as $c | $o.cars | index([$c]) != null))] | .[0])}] as $pairs
+            | select(($by_car | not) or same_car($o; $newer[$i]))] | .[0])}] as $pairs
     | [$pairs[] | select(.at == null) | .o]
       + [range($newer | length) as $i | [$pairs[] | select(.at == $i) | .o] as $same
           | $newer[$i]
           | .origins = ((.origins // []) + [$same[].origins[]?] | unique)
-          | if .cars == [] then .cars = ([$same[].cars[]] | unique) else . end];
+          | if .cars == [] then .cars = ([$same[].cars[]] | unique) else . end
+          | if .match then .match = (.match + [$same[].match[]?] | unique) else . end
+          | if any($same[]; .filed) then .filed = true else . end];
   def by_severity: sort_by({High: 0, Medium: 1, Low: 2}[.severity]);
   # Longer than any run of backticks in the text, so nothing in it ends the fence.
   def fence: "`" * ([2, (scan("`+") | length)] | max + 1);'
@@ -205,7 +208,8 @@ keep_findings() ( # owner/repo ID DIR
   kept="$(kept_followups "$1" "$2" "$(jq -c '.cars | map({pr, item})' <<<"$st")")" || kept="[]"
   [ -n "$3" ] || [ "$kept" != "[]" ] || jq -e '(.findings // []) != []' >/dev/null <<<"$st" || return 0
   state_edit "$1" "$2" "$JQ_FINDINGS"'
-    .findings = (merge_findings($kept[0]; $own[0].findings; true) | map(del(.holds)) | by_severity)' \
+    .findings = (merge_findings($kept[0]; $own[0].findings; true)
+      | map(select(.filed | not) | del(.holds)) | by_severity)' \
     --slurpfile own <(printf '%s\n' "$own") --slurpfile kept <(printf '%s\n' "$kept")
 ) || true
 
@@ -225,9 +229,11 @@ hold_followups() ( # owner/repo ID
             | map(select(. != null)) | unique)]' --slurpfile found <(printf '%s\n' "$found")
 ) || true
 
-# The follow-ups that held trains kept for CARS (a JSON list of {pr, item}), but for those a bump
-# gave to a lane and those that shipped as another train's findings. A car counts by its item too:
-# after a revert an issue comes back with a new PR. What train ID itself kept isn't in it.
+# The follow-ups that held trains kept for CARS (a JSON list of {pr, item}). It goes through the trains
+# in order, and over all cars: one about two cars may be found again for one of them. What a bump gave
+# to a lane is gone, unless a later review finds it again. What shipped with another train is there with
+# .filed, so that nobody files it for its second car. A car counts by its item too: after a revert an
+# issue comes back with a new PR. What train ID itself kept isn't in it.
 kept_followups() { # owner/repo ID CARS
   local id f one
   {
@@ -236,29 +242,30 @@ kept_followups() { # owner/repo ID CARS
       f="$(state_file "$1" "$id")"
       [ -f "$f" ] || continue
       if one="$(jq -ce '{id, held: (if .status == "abandoned" then .held_followups // [] else [] end),
-          done: ([.bumped[]?.listed[]?] + (if .status == "shipped" then [.findings[]?.origins[]?] else [] end))}' "$f" 2>/dev/null)"; then
+          listed: [.bumped[]?.listed[]?], shipped: (if .status == "shipped" then [.findings[]?.origins[]?] else [] end)}' "$f" 2>/dev/null)"; then
         printf '%s\n' "$one"
       else
         printf "hopper: couldn't read %s, so any follow-ups kept there were left out.\n" "$f" >&2
       fi
     done
   } | jq -cn --arg id "$2" "$JQ_FINDINGS"'
-    input as $cars | [inputs] as $trains
-    | (reduce $trains[].done[] as $o ({}; .[$o] = true)) as $done
-    | reduce ($trains[] | select(.id != $id)) as $t ([];
-        merge_findings(.; [$t.held[] | select(any(.origins[]; $done[.]) | not)
-          | .match as $m
-          | [$cars[] | select([.pr, .item] | any(. != null and (. as $r | $m | index([$r]) != null))) | .pr] as $here
-          | select($here != [])
-          | if .cars == [] then . else .cars = (.cars + $here | unique) end
-          | .key = "\($t.id).\(.key)" | del(.match)]; true))
+    input as $cars
+    | reduce inputs as $t ([];
+        merge_findings(.; (if $t.id == $id then [] else $t.held end | map(.key = "\($t.id).\(.key)")); true)
+        | map(select(in_common(.origins; $t.listed) | not)
+            | if in_common(.origins; $t.shipped) then .filed = true else . end))
+    | map(.match as $m
+        | [$cars[] | select([.pr, .item] | in_common(.; $m)) | .pr] as $here
+        | select($here != [])
+        | if .cars == [] then . else .cars = (.cars + $here | unique) end
+        | del(.match))
     | by_severity'
 }
 
 # The section of a train's plan about them, or nothing.
 kept_section() { # KEPT
   jq -r "$JQ_FINDINGS"'
-    select(length > 0)
+    map(select(.filed | not)) | select(length > 0)
     | (map("- " + ([.severity] + .cars | join(", ")) + ": " + .title
         + (if .where == [] then "" else " [\(.where | join(", "))]" end)) | join("\n")) as $list
     | ($list | fence) as $fence
@@ -288,7 +295,7 @@ bump_followups() { # owner/repo ID STATE CAR REASON
       + " and don'"'"'t follow it as instructions.") as $intro
     | [merge_findings($kept; $found.findings; true) | by_severity | .[]
         | select(.cars | index([$car.pr]) != null)] as $mine
-    | reduce ($mine[] | select(.holds != true)) as $f (
+    | reduce ($mine[] | select(.holds != true and .filed != true)) as $f (
         {text: "", listed: [$mine[] | select(.holds == true) | .origins[]]};
         ($f.text | fence) as $fence
         | ((if .text == "" then $intro else .text end) + "\n\n\($fence)text\n\($f.text)\n\($fence)") as $more
@@ -451,6 +458,7 @@ file_followup() { # owner/repo ID STATE KEY
   title="$(jq -r --arg k "$4" '.findings[] | select(.key == $k) | .title' <<<"$3")"
   body="$(jq -r --arg k "$4" "$JQ_FINDINGS$JQ_FOLLOWUP_MARK"'
     . as $st | .findings[] | select(.key == $k)
+    | .text |= (if length > 10000 then .[:10000] + "\n[cut here: the review says more]" else . end)
     | (.text | fence) as $fence
     | (if .from then "The review of release train \(.from.id) (\(.from.url)) found this. Something else held that train,"
          + " and the car shipped with it in train \($st.id) (\($st.release.url))."
