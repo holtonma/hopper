@@ -71,8 +71,9 @@ lane_lock() { # owner/repo
 }
 
 # ---- who has what --------------------------------------------------------------------------
-# One file per claimed item, <lanes_dir>/<owner>/<repo>/<number>.json: {lane, ref, claimed_at}.
-# Written by a claim, removed when the item leaves In progress. For hopper map.
+# One file per claimed item, <lanes_dir>/<owner>/<repo>/<number>.json: {lane, ref, claimed_at,
+# block}. block is the Rex pane that claimed it for itself, or null. Written by a claim, removed
+# when the item leaves In progress. For hopper map, and block for hopper desk brief.
 
 valid_lane() { # NAME
   [ "${#1}" -le 64 ] || return 1
@@ -97,11 +98,14 @@ lane_records_dir() { printf '%s/%s' "$(lanes_dir)" "$(lower "$1")"; } # owner/re
 # The lock keeps two claims under one name from removing each other's record. Never fails the
 # caller: a problem is a note on stderr.
 lane_record_set() { # REF LANE
-  local dir own f line
+  local dir own f line block=""
+  # A claim for another lane (--lane) says nothing about this pane.
+  if [ "$2" = "$(lane_name)" ] && valid_lane "${REX_BLOCK:-}"; then block="$REX_BLOCK"; fi
   dir="$(lane_records_dir "${1%#*}")"
   own="$dir/${1##*#}.json"
-  line="$(jq -cn --arg lane "$2" --arg ref "$1" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    '{lane: (if $lane == "" then null else $lane end), ref: $ref, claimed_at: $at}')"
+  line="$(jq -cn --arg lane "$2" --arg ref "$1" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg block "$block" \
+    '{lane: (if $lane == "" then null else $lane end), ref: $ref, claimed_at: $at,
+      block: (if $block == "" then null else $block end)}')"
   if [ -z "$line" ] || ! mkdir -p "$dir" 2>/dev/null || ! lock_take "$dir/.lock" 45; then
     printf "hopper: couldn't record which lane has %s in %s.\n" "$1" "$dir" >&2
     return 0
@@ -161,7 +165,8 @@ lane_item_info() { # IDS-JSON owner/repo
     [ "$rc" -eq 0 ] || die "can't read the comments of $2's candidates; check gh auth status and try again."
     jq -e '.data.nodes | type == "array"' >/dev/null 2>&1 <<<"$out" ||
       die "GitHub's answer about the comments of $2's candidates isn't what hopper expects; try again, and report it if it stays."
-    all="$(jq -c --argjson out "$out" '. + [$out.data.nodes[] | select(. != null)]' <<<"$all")" || return 1
+    # On stdin: comments can be longer than an argument may be.
+    all="$(printf '%s\n' "$all" "$out" | jq -sc '.[0] + [.[1].data.nodes[] | select(. != null)]')" || return 1
     i=$((i + 100))
   done
   printf '%s\n' "$all"
@@ -210,7 +215,7 @@ lane_order() { # owner/repo INFO-JSON
           pr: (if $it.kind == "issue" then ($n.closedByPullRequestsReferences // {}) | open_pr($repo)
                else null end)
         };
-    ($info | map({key: (.id // ""), value: .}) | from_entries) as $by
+    ($info[0] | map({key: (.id // ""), value: .}) | from_entries) as $by
     | [lane_todo($repo) | select(lane_hold == null)
        | annotate($by[.content_id // ""] // {})
        | .why = (if .bump != null then "bump"
@@ -220,7 +225,7 @@ lane_order() { # owner/repo INFO-JSON
        | .claimed = false]
     | sort_by([({"bump": 0, "queue": 1, "ready-for-claude": 2, "priority": 3}[.why]),
                (.queue == null), (.queue // 0), prank, .position])
-  ' --arg repo "$1" --argjson info "$2"
+  ' --arg repo "$1" --slurpfile info <(printf '%s\n' "$2")
 }
 
 lane_public() {

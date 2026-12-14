@@ -53,6 +53,8 @@ fi
 . "$LIB_DIR/cmd_wake.sh"
 # shellcheck source=../lib/hopper/cmd_map.sh
 . "$LIB_DIR/cmd_map.sh"
+# shellcheck source=../lib/hopper/cmd_desk.sh
+. "$LIB_DIR/cmd_desk.sh"
 # shellcheck source=../lib/hopper/guard.sh
 . "$LIB_DIR/guard.sh"
 
@@ -163,6 +165,12 @@ Usage:
   hopper events [--since N] [--wait SECS] [--repo O/R] [--kind K,K] [--as desk] [--json]
                                                 the events log, for the conductor and the desk;
                                                 --end prints the cursor, --desk-alive checks
+  hopper desk brief [--json]                    where everything stands, on every configured
+                                                machine: trains, lanes, conductors, what waits
+                                                on you, the desk's notes and its cursor
+  hopper desk note "TEXT" | --done N            keep a line for the next desk session; drop it
+  hopper desk cursor [N]                        save how far in the events log the desk is, or
+                                                print it
   Lanes (rex-pair sessions that keep picking items; see docs/conductor.md):
   hopper lane next OWNER/REPO [--claim [--lane NAME]] [--json]
                                                 the next item for a lane: bumped cars, the
@@ -182,7 +190,8 @@ Usage:
 REF is 12 or #12 (in the current repo) or owner/repo#12: an issue or a pull request.
 Exit codes: 0 ok, 1 error, 2 usage, 3 nothing to do, 4 try again later (lane next only).
 
-Config: ~/.config/hopper/config (owner=, project=, root=DIR, checkout.OWNER/REPO=DIR).
+Config: ~/.config/hopper/config (owner=, project=, root=DIR, checkout.OWNER/REPO=DIR,
+machine=SSH-HOST for each other machine of the desk's brief).
 HOPPER_OWNER and HOPPER_PROJECT override owner and project.
 USAGE
 }
@@ -203,7 +212,12 @@ cmd_help() { # COMMAND
 main() {
   local cmd="${1:-}"
   [ $# -eq 0 ] || shift
-  case " $* " in *' --help '* | *' -h '*) [ -n "$cmd" ] && cmd_help "$cmd" ;; esac
+  # A desk note can say --help: only `desk note --help` itself asks for it.
+  case "$cmd ${1:-} ${2:-}" in
+    'desk note --help' | 'desk note -h') cmd_help desk ;;
+    'desk note '*) ;;
+    *) case " $* " in *' --help '* | *' -h '*) [ -n "$cmd" ] && cmd_help "$cmd" ;; esac ;;
+  esac
   case "$cmd" in
     '' | --help | -h | help)
       usage
@@ -218,9 +232,10 @@ main() {
     install-skill) cmd_install_skill "$@" ;;
     train) cmd_train "$@" ;; # before need_basics: the guard must never fail open
     wake) cmd_wake "$@" ;;   # local only, and run by a timer: never needs gh
+    desk) cmd_desk "$@" ;;   # only the board's part of the brief needs gh
   esac
   case "$cmd" in
-    review-id | where | install-skill | train | wake) return 0 ;;
+    review-id | where | install-skill | train | wake | desk) return 0 ;;
   esac
   need_basics
   case "$cmd" in
