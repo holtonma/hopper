@@ -40,6 +40,9 @@ func TestReadScreen(t *testing.T) {
 		},
 		{"hints only", "/upgrade" + empty, screen{prompt: true, above: "/upgrade"}},
 		{"a draft", "usage limit\n" + rule + "\n❯ hi\n" + rule, screen{line: "usage limit", near: "usage limit"}},
+		{"a box without spaces", "usage limit\n────\n│❯│\n────", screen{prompt: true, above: "usage limit", line: "usage limit", near: "usage limit"}},
+		{"an odd space in the box", "a\n────\n\u2003❯\u2003\u2003│\n────", screen{prompt: true, above: "a", line: "a"}},
+		{"a draft after an odd space", "a\n────\n❯\u2003hi\n────", screen{line: "a"}},
 		{"a menu", "a" + empty + "\n❯ 1. Stop", screen{line: "a"}},
 		{"a long footer", "a" + empty + strings.Repeat("\nx", 9), screen{line: "a"}},
 		{

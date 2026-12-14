@@ -286,8 +286,9 @@ desk_reviews() {
 # The runs in REVIEWS that are reviews of the item REF, one per line. review_id says what the first
 # one and the K-th one are called.
 desk_item_runs() { # REVIEWS owner/repo#N
-  local repo="${2%#*}" n="${2##*#}" first run k
+  local repo="${2%#*}" n="${2##*#}" first run k all
   first="$(review_id "$repo" "$n")" || return 0
+  all="$(jq -r --arg repo "$(lower "$repo")" '.list[] | select(.origin == $repo) | .run' <<<"$1")" || return 1
   while IFS= read -r run; do
     if [ "$run" != "$first" ]; then
       k="${run##*-}"
@@ -295,7 +296,7 @@ desk_item_runs() { # REVIEWS owner/repo#N
       [ "$run" = "$(review_id "$repo" "$n" "$k" 2>/dev/null)" ] || continue
     fi
     printf '%s\n' "$run"
-  done <<<"$(jq -r --arg repo "$(lower "$repo")" '.list[] | select(.origin == $repo) | .run' <<<"$1")"
+  done <<<"$all"
 }
 
 # {review, review_limit}: the newest of REVIEWS that is one of the IDs on stdin, or null. And of REPO:
@@ -315,7 +316,7 @@ desk_review() { # REVIEWS owner/repo
 # The state of this machine, from its own files, rex and rex-pair: never from GitHub. 1 when a part of it
 # can't be read, as a list that is empty then would say that nothing is registered.
 desk_machine_json() {
-  local cursor notes trains="[]" reg records reviews=null repos panes blocks r i n ref one CLI=""
+  local cursor notes trains="[]" reg records reviews=null repos panes blocks runs st r i n ref one CLI=""
   cli_ready || return 1
   # Before everything else: an event from now on is read again later, not lost.
   cursor="$(desk_cursor_json)" || return 1
@@ -344,14 +345,18 @@ desk_machine_json() {
     n="$(jq length <<<"$records")" || return 1
     for ((i = 0; i < n; i++)); do
       ref="$(jq -r --argjson i "$i" '.[$i].ref' <<<"$records")" || return 1
-      one="$(desk_item_runs "$reviews" "$ref" | desk_review "$reviews" "${ref%#*}")" || return 1
+      runs="$(desk_item_runs "$reviews" "$ref")" || return 1
+      one="$(desk_review "$reviews" "${ref%#*}" <<<"$runs")" || return 1
       records="$(jq -c --argjson i "$i" --argjson x "$one" '.[$i] += $x' <<<"$records")" || return 1
     done
     n="$(jq length <<<"$trains")" || return 1
     for ((i = 0; i < n; i++)); do
       r="$(jq -r --argjson i "$i" '.[$i].repo' <<<"$trains")" || return 1
       ref="$(jq -r --argjson i "$i" '.[$i].open_train.id // empty' <<<"$trains")" || return 1
-      [ -z "$ref" ] || ref="$(state_read "$r" "$ref" | jq -r '.review_id // empty')" || return 1
+      if [ -n "$ref" ]; then
+        st="$(state_read "$r" "$ref")" || return 1
+        ref="$(jq -r '.review_id // empty' <<<"$st")" || return 1
+      fi
       one='{"review":null}'
       [ -z "$ref" ] || one="$(desk_review "$reviews" "$r" <<<"$ref")" || return 1
       trains="$(jq -c --argjson i "$i" --argjson x "$one" '.[$i] += $x' <<<"$trains")" || return 1

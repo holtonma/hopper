@@ -37,6 +37,8 @@ var (
 	ruleLine   = regexp.MustCompile(`^[` + space + `]*[╭╰┌└├]?[─━]{3,}`)
 	emptyInput = regexp.MustCompile(`^[` + space + `]*[│┃]?[` + space + `]*[❯>][` + space + `]*[│┃]?$`)
 	anyInput   = regexp.MustCompile(`^[` + space + `]*[│┃]?[` + space + `]*[❯>]( |$)`)
+	// Every line that emptyInput takes, and a draft too: it is where the messages end.
+	boxInput   = regexp.MustCompile(`^[` + space + `]*[│┃]?[` + space + `]*[❯>]([` + space + `│┃]|$)`)
 	hintLine   = regexp.MustCompile(`^[` + space + `]*(⎿[` + space + `]*)?/[a-z][a-z-]*( |$)`)
 	workedLine = regexp.MustCompile(`^[` + space + `]*[✻✽✶✳✢·*][` + space + `]+[^` + space + `]+ for [0-9]+[smhd]`)
 	bullet     = regexp.MustCompile(`^[` + space + `⎿⏺●•│]+`)
@@ -60,7 +62,7 @@ func readScreen(captured string) screen {
 	s := screen{interrupt: matches(interrupts, last(10, filled(lines)))}
 	n := len(rules)
 	up := lines
-	if n >= 2 && anyInput.MatchString(lines[rules[n-2]+1]) {
+	if n >= 2 && boxInput.MatchString(lines[rules[n-2]+1]) {
 		up = lines[:rules[n-2]]
 	}
 	var messages []string
