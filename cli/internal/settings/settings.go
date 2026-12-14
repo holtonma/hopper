@@ -1,0 +1,193 @@
+// Package settings is a repo's train settings, .hopper/conductor.json, and the rules for them.
+//
+// These are the only copy of the rules: `hopper train validate`, and the gate that decides whether
+// a train may depart, both come here.
+package settings
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/holtonma/hopper/cli/internal/clock"
+	"github.com/holtonma/hopper/cli/internal/jsontext"
+)
+
+// Settings are valid settings.
+type Settings struct {
+	doc  *jsontext.Object
+	zone *time.Location
+}
+
+// Parse reads settings. With problems, each a sentence for the user, there are no settings.
+func Parse(text string) (*Settings, []string) {
+	deep, oddLine := scan(text)
+	if deep {
+		return nil, []string{fmt.Sprintf("the settings are nested too deep; use at most %d levels", maxDepth)}
+	}
+	v, ok := one(text)
+	if !ok {
+		if oddLine > 0 {
+			return nil, []string{oddNumber(oddLine)} // perhaps all that is wrong, as with 03
+		}
+		return nil, []string{"the settings are not valid JSON"}
+	}
+	var problems []string
+	doc, ok := v.(*jsontext.Object)
+	if ok {
+		problems = check(doc)
+	} else {
+		problems = []string{"the settings must be a JSON object"}
+		doc = &jsontext.Object{}
+	}
+	var zone *time.Location
+	if name, ok := timezone(doc); ok {
+		var err error
+		if zone, err = clock.Zone(name); errors.Is(err, clock.ErrLeapSeconds) {
+			problems = append(problems, "windows.timezone must be a time zone without leap seconds, such as UTC: "+name)
+		} else if err != nil {
+			problems = append(problems, "windows.timezone is not a time zone this machine knows: "+name)
+		}
+	}
+	if oddLine > 0 {
+		problems = append(problems, oddNumber(oddLine))
+	}
+	if len(problems) > 0 {
+		return nil, problems
+	}
+	return &Settings{doc: doc, zone: zone}, nil
+}
+
+// one reads a text that is one JSON value. null and false count as none.
+func one(text string) (any, bool) {
+	if halfPair(text) {
+		return nil, false
+	}
+	// jq passes over a byte order mark, which some editors put first.
+	values := jsontext.NewDecoder([]byte(strings.TrimPrefix(text, "\xef\xbb\xbf")))
+	v, err := values.Next()
+	if err != nil || v == nil || v == false {
+		return nil, false
+	}
+	_, err = values.Next()
+	return v, errors.Is(err, io.EOF)
+}
+
+// halfPair says whether a JSON text has an escape such as \ud83d without its second half. Go reads it
+// as U+FFFD, but jq refuses it, and the shell's gate still reads the settings with jq.
+func halfPair(text string) bool {
+	for {
+		at := strings.IndexByte(text, '\\')
+		if at < 0 || len(text) < at+2 {
+			return false
+		}
+		r := escaped(text[at:])
+		text = text[at+2:]
+		if r >= 0xD800 && r < 0xDC00 {
+			if low := escaped(text[4:]); low < 0xDC00 || low > 0xDFFF {
+				return true
+			}
+		}
+	}
+}
+
+// escaped returns the number in the \uXXXX that a text starts with, or 0.
+func escaped(text string) uint64 {
+	if len(text) < 6 || text[:2] != `\u` {
+		return 0
+	}
+	n, err := strconv.ParseUint(text[2:6], 16, 16)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+// timezone returns windows.timezone, when there is a text in it. A line end after it doesn't count.
+func timezone(doc *jsontext.Object) (string, bool) {
+	windows, _ := doc.Get("windows").(*jsontext.Object)
+	if windows == nil {
+		return "", false
+	}
+	name, _ := windows.Get("timezone").(string)
+	return strings.TrimRight(name, "\n"), name != ""
+}
+
+// JSON returns the settings as they were written. Don't change them.
+func (s *Settings) JSON() *jsontext.Object { return s.doc }
+
+// Lanes is what the settings say about a repo's lanes.
+type Lanes struct {
+	Count    string // a whole number, as it was written
+	Reviewer string
+	Fallback []string
+}
+
+// Lanes returns the settings for lanes.
+func (s *Settings) Lanes() Lanes {
+	lanes := object(s.doc.Get("lanes"))
+	l := Lanes{Count: jsontext.Text(lanes.Get("count")), Reviewer: jsontext.Text(lanes.Get("reviewer"))}
+	for _, name := range list(lanes.Get("fallback")) {
+		l.Fallback = append(l.Fallback, jsontext.Text(name))
+	}
+	return l
+}
+
+// Window says whether trains may depart.
+type Window struct {
+	Open   bool
+	Reason string // why it is closed
+}
+
+func (w Window) String() string {
+	if w.Open {
+		return "open"
+	}
+	return "closed: " + w.Reason
+}
+
+// Window returns the deploy window at a time.
+func (s *Settings) Window(at time.Time) Window {
+	local := at.In(s.zone)
+	stamp, clock := local.Format("2006-01-02T15:04"), local.Format("15:04")
+	day := strings.ToLower(local.Format("Mon"))
+	windows := object(s.doc.Get("windows"))
+	zone, _ := timezone(s.doc)
+	for _, v := range list(windows.Get("blackouts")) {
+		b := object(v)
+		until := jsontext.Text(b.Get("to"))
+		if jsontext.Text(b.Get("from")) > stamp || stamp >= until {
+			continue
+		}
+		why := ""
+		if text := b.Get("why"); text != nil && text != false {
+			why = " (" + jsontext.Text(text) + ")"
+		}
+		return Window{Reason: fmt.Sprintf("blackout%s until %s %s", why, until, zone)}
+	}
+	for _, v := range list(windows.Get("open")) {
+		o := object(v)
+		if slices.Contains(list(o.Get("days")), any(day)) &&
+			jsontext.Text(o.Get("from")) <= clock && clock < jsontext.Text(o.Get("to")) {
+			return Window{Open: true}
+		}
+	}
+	return Window{Reason: fmt.Sprintf("outside the deploy windows (%s %s %s)", day, clock, zone)}
+}
+
+// object and list return a value that the rules say is one, or an empty one when it was left out.
+func object(v any) *jsontext.Object {
+	if o, ok := v.(*jsontext.Object); ok {
+		return o
+	}
+	return &jsontext.Object{}
+}
+
+func list(v any) []any {
+	l, _ := v.([]any)
+	return l
+}

@@ -8,6 +8,9 @@
   shows the commit from before the train (#130). It re-runs the failed jobs of the `deploy.on_merge` run,
   or runs `deploy.command` again, and the train's report names the failed jobs. A second failure, a live
   version that changed or can't be read, and a failed verification still revert the train as before.
+- Trains run the repo's commands and git hooks with `HOPPER_SLOT=train` (#58), so a repo can give
+  its train and each of its lanes their own test database or port. `docs/conductor.md` has
+  examples, under "Tests that run at the same time".
 - The move from shell to Go starts (#92, part of #56): `hopper events` and the writing of the
   events log are now in a Go program in `cli/`. hopper builds it on first use and again after an
   update, into the checkout's own `.build/`, so an update is still a `git pull`. **Go is now needed
@@ -15,6 +18,17 @@
   other commands work and say that the event wasn't recorded. `hopper doctor` says whether it can
   be built. The options, output, exit codes and the log stay the same, but `--since` and `--wait`
   now take numbers with leading zeros as decimal, and a log that can't be read is an error.
+- The shared core of the Go program, and the first train commands on it (#93, part of #56):
+  `hopper train validate`, `train window` and `train settings`. **Go is now needed for these, and for
+  `train enable`, `check`, `next`, `assemble` and `depart`**, which check the settings with the same
+  rules; without it the settings count as broken and no train departs. `train status`, the status line and
+  `hopper map --json` work without it. Output and exit codes stay the same, but settings with two JSON
+  values or a NUL byte, with a list inside a window's `days`, or with a time zone file that isn't a
+  zone or that counts leap seconds (`right/UTC`) are now refused. So are numbers that aren't plain whole
+  numbers of at most 9 digits (`3.0`, `3e0`, `03`; **`trains.every_hours` can't be a fraction any more**), and
+  settings nested more than 16 levels deep, and commands with a newline, a tab or another control character
+  in a word: `["bash", "-c", "true\nfalse"]` ran as `bash -c true false`, so a failing test passed.
+  A default branch with a `#`, `+` or `&` in its name now works.
 - A car that a repo's exclusions keep off every train is parked for the owner, instead of staying
   In review unnoticed (#32): `hopper train assemble` sets its item to Needs you once, with a `Train
   exclusion:` comment and a `parked` event, when no work is left for its lane. `train next` says
@@ -126,7 +140,9 @@
   the live stream is down.
 - `hopper map [--port N] [--no-open]` (#39): builds and starts a small read-only server on this
   machine and opens it in the browser: a transit map with a line per repo, its hopper, cars, train
-  and live commit, with departures and the newest events (#67). It needs Go, and `hopper
+  and live commit, with departures and the newest events (#67). The busiest repos come first and
+  the quiet ones fold into one row; the order holds still while a line you clicked is selected
+  (#71). It needs Go, and `hopper
   doctor` says whether it can run. `hopper map --json --board-max-age SECS` asks GitHub for the
   board at most once every SECS, also while GitHub fails.
 - Lane selection (#21): `hopper lane next OWNER/REPO [--claim]` picks a lane's next item

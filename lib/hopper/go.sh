@@ -4,9 +4,9 @@
 # changed, into this checkout's own .build/, so several checkouts never swap each other's.
 
 # The moved commands. scripts/same-output asks this too.
-go_command() { # NAME
-  case "$1" in
-    events) return 0 ;;
+go_command() { # NAME [SUBCOMMAND]
+  case "$1 ${2:-}" in
+    'events '* | 'train validate' | 'train window' | 'train settings') return 0 ;;
   esac
   return 1
 }
