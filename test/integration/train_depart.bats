@@ -774,10 +774,27 @@ broken first"
   done
 }
 
+@test "assemble: a failed test with a very long line can pass the second time too (audit 1, #187)" {
+  cars_ab
+  tester flaky '$again || { printf "%0200000d\n" 7 >"$HOPPER_FAILED_TESTS"; exit 1; }'
+  # What the list was the second time is too long for this test's log.
+  sed -i.bak 's/^  echo "flaky again.*/  wc -c <"$HOPPER_RETRY_TESTS" | tr -d " " >>"$HOME\/tried"/' "$HOME/bin/flaky"
+  SETTINGS="$(jq -c '.tests = [["flaky"]]' <<<"$SETTINGS")"
+  settings '.'
+  assemble
+  assert_success
+  assert_equal "$(paste -sd, - <"$HOME/tried")" 'flaky first,200001'
+  assert_equal "$(jq -c '[.cars, .bumped, (.flaky_tests[0].tests | map(length))]' <<<"$output")" \
+    '[["o/app#301","o/app#302"],[],[300]]'
+}
+
 @test "assemble: only the tests see the list of failed tests, never the deploy or a hook (#187)" {
   slots
   export HOPPER_FAILED_TESTS="$HOME/outer" HOPPER_RETRY_TESTS="$HOME/outer"
   printf '#!/bin/bash\necho "$1:${HOPPER_FAILED_TESTS:+failed}${HOPPER_RETRY_TESTS:+retry}" >>"$HOME/slots"\n' >"$HOME/tools/slot"
+  # Nor do settings with the names of hopper's own variables change what they see (audit 1).
+  settings '.tests = [["slot", "tests"]] | .post_deploy = [["slot", "post"]]
+    | .env = {set: {FAILED_TESTS: "other", RETRY_TESTS: "other"}}'
   cars_ab
   assemble
   assert_success

@@ -186,7 +186,7 @@ find "$dir" -name '*.bats' -type f >"$work/found" || die "can't list the test fi
 # The tests to run once more, each a group of its own.
 if [ -n "$retry_list" ]; then
   while IFS= read -r line || [ -n "$line" ]; do
-    [ -n "$line" ] || continue
+    [[ "$line" == *[![:space:]]* ]] || continue # as hopper counts them
     file="${line%%$'\t'*}"
     name="${line#*$'\t'}"
     if ! grep -Fxq -- "$file" "$work/found"; then
@@ -288,18 +288,21 @@ problems=()
 : >"$work/again"
 
 show_group() { # N
-  local file count regex status seconds group_ran group_failed nth
+  local file count regex status seconds group_ran group_failed nth name
   {
     read -r file
     read -r count
     IFS= read -r regex
   } <"$work/group.$1"
   read -r status seconds <"$work/exit.$1"
-  # Number the tests through the whole run; bats starts every group at 1.
+  # Number the tests through the whole run; bats starts every group at 1. It also reports its own
+  # failures as a test's, such as a setup_file's, with a name that only says so: 0 stands for those.
   LC_ALL=C awk -v n="$ran" -v counts="$work/counts" -v failures="$work/failed.new" -v nths="$work/nths" '
     /^1\.\.[0-9]+$/ { next }
     /^ok [0-9]+/ { ran++; sub(/^ok [0-9]+/, "ok " (n + ran)) }
-    /^not ok [0-9]+/ { ran++; bad++; print $3 >nths; sub(/^not ok [0-9]+/, "not ok " (n + ran)); print >failures }
+    /^not ok [0-9]+/ { ran++; bad++
+      print (/^not ok [0-9]+ ((setup|teardown)_file failed|(setup|teardown)_suite|bats-gather-tests)$/ ? 0 : $3) >nths
+      sub(/^not ok [0-9]+/, "not ok " (n + ran)); print >failures }
     { print }
     END { print ran + 0, bad + 0 >counts }' "$work/out.$1"
   read -r group_ran group_failed <"$work/counts"
@@ -307,7 +310,13 @@ show_group() { # N
     cat "$work/failed.new" >>"$work/failed"
     rm "$work/failed.new"
     while read -r nth; do
-      printf '%s\t%s\n' "$file" "$(sed -n "${nth}p" "$work/names.$1")" >>"$work/again"
+      name=""
+      [ "$nth" -eq 0 ] || name="$(sed -n "${nth}p" "$work/names.$1")"
+      if [ -n "$name" ]; then
+        printf '%s\t%s\n' "$file" "$name" >>"$work/again"
+      else
+        problems+=("$file failed outside its tests, such as in setup_file; see its output above.")
+      fi
     done <"$work/nths"
     rm "$work/nths"
   fi

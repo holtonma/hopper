@@ -441,6 +441,22 @@ failing_suite() {
   [ ! -s "$LIST" ]
 }
 
+@test "once more: a setup_file or teardown_file that fails isn't taken for its file's only test" {
+  local which
+  LIST="$BATS_TEST_TMPDIR/list"
+  for which in setup_file teardown_file; do
+    rm -f "$REPO/test/a.bats"
+    many a 1
+    printf '%s() { false; }\n' "$which" >>"$REPO/test/a.bats"
+    rm -f "$LIST"
+    run outside env HOPPER_FAILED_TESTS="$LIST" scripts/test test
+    assert_failure 1
+    assert_output --partial "$which failed"
+    [ -e "$LIST" ]
+    [ ! -s "$LIST" ]
+  done
+}
+
 @test "once more: a folder that the list doesn't name runs whole" {
   mkdir "$REPO/test/unit" "$REPO/test/unit_extra"
   many unit/a 3
@@ -488,7 +504,7 @@ failing_suite() {
   run outside bash -c 'cd sub && HOPPER_FAILED_TESTS=list ../scripts/test test'
   assert_failure 1
   assert_equal "$(cat "$REPO/sub/list")" $'test/a.bats\tfails'
-  printf 'test/a.bats\tsees nothing\n' >"$REPO/sub/list"
+  printf '  \ntest/a.bats\tsees nothing\n\n \t \n' >"$REPO/sub/list" # blank lines don't count
   run outside bash -c 'cd sub && HOPPER_RETRY_TESTS=list ../scripts/test test'
   assert_success
   assert_output --partial 'test: 1 tests, 0 failed, '

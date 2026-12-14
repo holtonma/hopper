@@ -468,12 +468,14 @@ use_train_env() { # SETTINGS
 
 # For a subshell: it changes this process's environment.
 export_train_env() {
+  # Kept where no setting can change them: one may be called FAILED_TESTS too.
+  set -- "$FAILED_TESTS" "$RETRY_TESTS"
   # PATH first: a setting may be called TRAIN_PATH too.
   [ -z "$TRAIN_PATH" ] || export PATH="$TRAIN_PATH$PATH"
   [ "${#TRAIN_SET[@]}" -eq 0 ] || export "${TRAIN_SET[@]}"
   unset HOPPER_FAILED_TESTS HOPPER_RETRY_TESTS # another run's, when hopper itself is being tested
-  [ -z "$FAILED_TESTS" ] || export HOPPER_FAILED_TESTS="$FAILED_TESTS"
-  [ -z "$RETRY_TESTS" ] || export HOPPER_RETRY_TESTS="$RETRY_TESTS"
+  [ -z "$1" ] || export HOPPER_FAILED_TESTS="$1"
+  [ -z "$2" ] || export HOPPER_RETRY_TESTS="$2"
   export HOPPER_SLOT=train # last: also over a lane's, when assemble runs in its pane
 }
 
@@ -547,7 +549,7 @@ run_commands() { # DIR LOG COMMANDS-JSON [SHA]
 RETRY_MAX=20
 FLAKY="[]"
 run_tests() { # DIR LOG COMMANDS-JSON SET RUN-FOLDER
-  local dir="$1" log="$2" set="$4" list="$5/failed-tests" n i cmd tests count ok
+  local dir="$1" log="$2" set="$4" list="$5/failed-tests" n i cmd count ok flaky
   n="$(jq length <<<"$3")"
   for ((i = 0; i < n; i++)); do
     cmd="$(jq -c ".[$i]" <<<"$3")"
@@ -557,7 +559,7 @@ run_tests() { # DIR LOG COMMANDS-JSON SET RUN-FOLDER
     run_commands "$dir" "$log" "[$cmd]" || ok=false
     FAILED_TESTS=""
     [ "$ok" = false ] || continue
-    tests="$(jq -Rsc 'split("\n") | map(select(test("[^[:space:]]")))' "$list")" && count="$(jq length <<<"$tests")" || return 1
+    count="$(jq -Rs '[split("\n")[] | select(test("[^[:space:]]"))] | length' "$list")" || return 1
     [ "$count" -ge 1 ] && [ "$count" -le "$RETRY_MAX" ] || return 1
     printf -- '--- %s failed test(s) once more\n' "$count" >>"$log"
     ok=true
@@ -565,8 +567,16 @@ run_tests() { # DIR LOG COMMANDS-JSON SET RUN-FOLDER
     run_commands "$dir" "$log" "[$cmd]" || ok=false
     RETRY_TESTS=""
     [ "$ok" = true ] || return 1
-    FLAKY="$(jq -c --argjson c "$cmd" --arg w "$set" --argjson t "$tests" '. + [{command: ($c | join(" ")), with: $w,
-      tests: ($t | map(gsub("\t"; ": ") | gsub("[[:cntrl:]]"; "") | .[:300]))}]' <<<"$FLAKY")" || return 1
+    # On stdin, since a runner's line can be too long for an argument. The tests passed, whatever
+    # happens to this note of them.
+    if flaky="$(jq -Rsc '[split("\n")[] | select(test("[^[:space:]]"))
+        | .[:1000] | gsub("\t"; ": ") | gsub("[[:cntrl:]]"; "") | .[:300]]' "$list")" &&
+      flaky="$(printf '%s\n' "$FLAKY" "$cmd" "$flaky" | jq -nc --arg w "$set" '
+        input as $all | input as $c | input as $t | $all + [{command: ($c | join(" ")), with: $w, tests: $t}]')"; then
+      FLAKY="$flaky"
+    else
+      printf "hopper: couldn't note the flaky tests for the train's report; see %s.\n" "$log" >&2
+    fi
   done
   rm -f "$list"
 }
@@ -2165,11 +2175,11 @@ $tail
   fi
 
   # The cars come on stdin: together, their files can be too long for an argument.
-  st="$(printf '%s\n' "$merged" "$bumped" "$left_out" | jq -n --arg id "$id" --arg repo "$repo" --arg def "$def" --arg base "$base" --arg head "$rhead" \
+  st="$(printf '%s\n' "$merged" "$bumped" "$left_out" "$FLAKY" | jq -n --arg id "$id" --arg repo "$repo" --arg def "$def" --arg base "$base" --arg head "$rhead" \
     --arg branch "$branch" --argjson pr "$pr" --arg url "$url" --arg wt "$wt" --arg plan "$plan" \
-    --arg rid "$review_id" --argjson s "$s" --argjson flaky "$FLAKY" \
+    --arg rid "$review_id" --argjson s "$s" \
     --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
-    input as $cars | input as $bumped | input as $left
+    input as $cars | input as $bumped | input as $left | input as $flaky
     | {id: $id, repo: $repo, status: "open", phase: "assembled", created: $t, updated: $t,
      default_branch: $def, base: $base, release: {branch: $branch, pr: $pr, url: $url, head: $head},
      worktree: $wt, review_id: (if $rid == "" then null else $rid end),
@@ -2179,10 +2189,10 @@ $tail
      + (if $flaky == [] then {} else {flaky_tests: $flaky} end)')" || die "couldn't put together the state of train $id for $d/state.json."
   printf '%s\n' "$st" | publish "$d/state.json" || die "couldn't write $d/state.json."
   events_append assembled "$repo" "$repo#$pr" "train $id: $(jq -r 'map(.pr) | join(", ")' <<<"$merged")" "$id" "$notify"
-  printf '%s\n' "$merged" "$bumped" "$left_out" | jq -n --arg id "$id" --argjson pr "$pr" --arg url "$url" --arg wt "$wt" --arg rid "$review_id" \
+  printf '%s\n' "$merged" "$bumped" "$left_out" "$FLAKY" | jq -n --arg id "$id" --argjson pr "$pr" --arg url "$url" --arg wt "$wt" --arg rid "$review_id" \
     --arg plan "$plan" --arg base "$base" \
-    --argjson back "$back" --argjson parked "$parked" --argjson flaky "$FLAKY" '
-    input as $cars | input as $bumped | input as $left
+    --argjson back "$back" --argjson parked "$parked" '
+    input as $cars | input as $bumped | input as $left | input as $flaky
     | {train: $id, release_pr: $pr, url: $url, worktree: $wt, base: $base,
      review_id: (if $rid == "" then null else $rid end), plan: (if $plan == "" then null else $plan end),
      cars: [$cars[].pr], bumped: [$bumped[] | {pr, reason}],
