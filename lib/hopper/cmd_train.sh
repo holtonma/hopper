@@ -443,8 +443,8 @@ branch_checks_problem() { # owner/repo DEFAULT SETTINGS
 # never stops a train. gh's own words are dropped, as a repo without rulesets can answer with an error.
 protection_warnings() { # owner/repo BRANCH SETTINGS
   local rules classic unread=false
-  rules="$(gh_rule_checks "$1" "$2" 2>/dev/null)" || unread=true
-  classic="$(gh_protection_checks "$1" "$2" 2>/dev/null)" || unread=true
+  rules="$(gh_rule_checks "$1" "$2" 2>/dev/null)" || { rules="" unread=true; }
+  classic="$(gh_protection_checks "$1" "$2" 2>/dev/null)" || { classic="" unread=true; }
   jq -c --arg b "$2" --arg has "$rules"$'\n'"$classic" --argjson unread "$unread" '
     (.ci.required - ($has | split("\n"))) as $missing
     | ($missing | join(", ")) as $m

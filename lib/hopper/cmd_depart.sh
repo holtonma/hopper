@@ -113,16 +113,21 @@ TRAIN_LOCK_DIR=""
 TRAIN_LOCK_DOING=""
 
 # Which process has this pid now: another one that gets the pid later gives another answer. Not ps on
-# Linux, where the start time it prints can shift when the clock is corrected.
+# Linux, where the start time it prints can shift when the clock is corrected. There it fails when
+# /proc can't be read, and never falls back: two kinds of answer for one process would make a live
+# holder look like another program.
 proc_id() { # PID
-  local boot stat
-  if boot="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" && [ -n "$boot" ]; then
-    stat="$(cat "/proc/$1/stat" 2>/dev/null)" || return 1
-    stat="${stat##*) }" # after the program's name, which can hold spaces and brackets
-    cut -d' ' -f20 <<<"$stat" | sed "s/^/$boot /"
-  else
+  local boot stat ticks
+  if [ "$(uname -s)" != Linux ]; then
     process_started "$1"
+    return
   fi
+  boot="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" && [ -n "$boot" ] || return 1
+  stat="$(cat "/proc/$1/stat" 2>/dev/null)" || return 1
+  # After the program's name, which can hold spaces and brackets.
+  ticks="$(cut -d' ' -f20 <<<"${stat##*) }")"
+  [[ "$ticks" =~ ^[0-9]+$ ]] || return 1
+  printf '%s %s' "$boot" "$ticks"
 }
 
 # Sets TRAIN_HOLDER to the note of the live process that has the train lock, or to nothing: nobody has

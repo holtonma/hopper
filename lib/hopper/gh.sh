@@ -369,17 +369,27 @@ gh_rule_checks() { # owner/repo BRANCH
   local branch page
   branch="$(jq -rn --arg b "$2" '$b | @uri')" || return 1
   page="$(gh_read api --paginate "repos/$1/rules/branches/$branch?per_page=100")" || return 1
+  # Everything is looked at before the first name is printed.
   jq -rs 'if length > 0 and all(.[]; type == "array") then add else error("not a list of rules") end
-    | .[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context' <<<"$page"
+    | if all(.[]; type == "object" and (.type | type) == "string") then . else error("not a rule") end
+    | [.[] | select(.type == "required_status_checks") | .parameters.required_status_checks
+       | if type == "array" then .[].context else error("no list of checks") end]
+    | if all(.[]; type == "string") then .[] else error("a check without a name") end' <<<"$page"
 }
 
 gh_protection_checks() { # owner/repo BRANCH
   local branch page
   branch="$(jq -rn --arg b "$2" '$b | @uri')" || return 1
   page="$(gh_read api "repos/$1/branches/$branch")" || return 1
+  # checks is newer than contexts: GitHub can leave one of the two out.
   jq -rs 'if length == 1 and (.[0].protection | type) == "object" then .[0].protection else error("no protection in it") end
-    | select(.enabled == true) | .required_status_checks // empty | select(.enforcement_level != "off")
-    | [.contexts[]?, .checks[]?.context] | unique[]' <<<"$page"
+    | if (.enabled | type) == "boolean" then . else error("is it on?") end
+    | select(.enabled) | .required_status_checks | select(. != null)
+    | if type == "object" and (.contexts != null or .checks != null) then . else error("no list of checks") end
+    | select(.enforcement_level != "off")
+    | [(.contexts, .checks) | select(. != null) | if type == "array" then . else error("no list of checks") end]
+    | (.[0] + (.[1] // [])) | map(if type == "object" then .context else . end)
+    | if all(.[]; type == "string") then unique[] else error("a check without a name") end' <<<"$page"
 }
 
 # ---- lanes -------------------------------------------------------------------------------

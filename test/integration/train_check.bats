@@ -607,6 +607,37 @@ no_warnings() { assert_equal "$(jq -c .warnings <<<"$output")" '[]'; }
   done
 }
 
+@test "check: an answer that is wrong further in counts as not read, also after a good part (#106)" {
+  local bad good want="couldn't read all of GitHub's rules for main, so not checked whether it requires lint"
+  ready_pair
+  good="$(rules lint)"
+  for bad in '[{}]' '["x"]' '[{"type": "required_status_checks"}]' \
+    '[{"type": "required_status_checks", "parameters": {"required_status_checks": "lint"}}]' \
+    '[{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": 1}]}}]'; do
+    protection "$bad" "$(classic test)"
+    check
+    assert_success
+    assert_equal "$(warnings)" "$want"
+    protection "$(jq -c --argjson b "$bad" '. + $b' <<<"$good")" "$(classic test)" # lint comes first
+    check
+    assert_equal "$(warnings)" "$want"
+  done
+  for bad in '.contexts = "lint"' '.checks = {"context": "lint"}' '.checks += [{}]' '.contexts += [null]' 'del(.contexts, .checks)'; do
+    protection "$(rules test)" "$(classic lint | jq -c ".protection.required_status_checks |= ($bad)")"
+    check
+    assert_success
+    assert_equal "$(warnings)" "$want"
+  done
+  protection "$(rules test)" "$(classic lint | jq -c 'del(.protection.enabled)')"
+  check
+  assert_equal "$(warnings)" "$want"
+  for bad in contexts checks; do # one of the two is enough
+    protection "$(rules test)" "$(classic lint | jq -c "del(.protection.required_status_checks.$bad)")"
+    check
+    no_warnings
+  done
+}
+
 @test "check: no warnings without valid settings, and a branch name is encoded (#106)" {
   ready_pair
   settings '.version = 2'

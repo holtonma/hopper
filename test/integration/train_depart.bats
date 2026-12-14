@@ -5172,6 +5172,17 @@ take_train_lock() {
   assert_output "hopper: train 20261214-1 of o/app is being abandoned by process $pid; wait until it ends."
   [ -e "$(lock_dir)/pid.$pid" ]
 
+  # A process that can't read what Linux knows about the holder can't tell, so the lock is held.
+  local unreadable
+  for unreadable in /proc/sys/kernel/random/boot_id "/proc/$pid/stat"; do
+    printf '#!/bin/bash\n[ "$1" != %s ] || exit 1\nexec /bin/cat "$@"\n' "$unreadable" >"$HOME/bin/cat"
+    chmod +x "$HOME/bin/cat"
+    take_train_lock
+    assert_failure 1
+    [ -e "$(lock_dir)/pid.$pid" ]
+  done
+  rm "$HOME/bin/cat"
+
   : >"$(lock_dir)/pid.$pid" # it hasn't said who it is yet
   take_train_lock
   assert_failure 1
