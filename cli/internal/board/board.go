@@ -227,7 +227,6 @@ func incomplete(project config.Project, why string) error {
 
 // item returns a node as an Item. A draft, or something we may not see, is none. An error says what
 // GitHub left out: without its labels, an item would be missing from what --label finds.
-// Without its blockers, an issue that has to wait would look ready.
 func (n node) item(position int) (Item, bool, error) {
 	c := n.Content
 	if c == nil || c.Typename != "Issue" && c.Typename != "PullRequest" {
@@ -265,7 +264,9 @@ func (n node) item(position int) (Item, bool, error) {
 			}
 			item.Blockers = append(item.Blockers, Blocker{ID: b.ID, State: b.State, Ref: ref(b.Repository, b.Number)})
 		}
-	} else if item.Kind == "issue" { // the query doesn't ask for those of a pull request
+	} else if item.Kind == "issue" {
+		// Taken for none, an issue that has to wait would look ready. The query doesn't ask for those
+		// of a pull request.
 		return Item{}, false, fmt.Errorf("the blockers of %s are missing", item.Ref)
 	}
 	if item.closed() {

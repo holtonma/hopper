@@ -152,7 +152,7 @@ High  o/app#5  Old scheme  [Security, feature]  (Todo)'
     run --separate-stderr "$HOPPER" next --all
     assert_failure 1
     assert_output ''
-    [[ "$stderr" == *"can't read all of project 1 of o: the blockers of o/app#1 are missing"* ]]
+    [[ "$stderr" == *"can't read all of project 1 of o: the blockers of o/app#1 are missing"* ]] || false
     run "$HOPPER" list --all --json
     assert_failure 1
   done
