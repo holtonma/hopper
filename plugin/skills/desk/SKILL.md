@@ -34,13 +34,17 @@ restart it at any time: `/clear`, then `/desk`, is a full refresh.
    say you're watching with `hopper train status --all`, and go to the loop without saving a cursor.
 3. `CURSOR` is the number on that last line (in `--json`, the first machine's `cursor.from`), and
    `BRIEF_TIME` the time on it (`generated_at`). Save the cursor: `hopper desk cursor <CURSOR>`. If the
-   brief couldn't read the events log, tell the owner. If it says the saved cursor is damaged, tell the owner too and go on from 0 as it says, never from
-   the log's end: that would hide what no desk pushed yet.
+   brief couldn't read the events log, tell the owner. If it says the saved cursor is damaged, tell the
+   owner too and go on from 0 as it says, never from the log's end: that would hide what no desk
+   pushed yet.
 4. Sum the brief up in a few lines: what is in flight, what is stopped or looks stuck (a lane or
    conductor whose pane is gone or waiting), what waits on the owner with its links, and the open
    notes. A machine that can't be reached is one line. Then carry on with what the notes promise.
-   Before all that, if a repo is stopped and its newest train is `revert-failed`, push it at once, as the
-   table below says, even if an earlier desk may have: production may still be on the broken train.
+   Before all that, if a repo is stopped and its newest train is `revert-failed`, push it at once, even if
+   an earlier desk may have. The brief marks two kinds: with `(pushes off)`, that repo wants no pushes,
+   so only say it here; with `(merge-only)`, there is no production, and the default branch still holds the
+   train. Otherwise production may still be on the broken train. The table's `revert-failed` line has what to
+   do for each.
 5. Catch up on what no desk pushed yet, before the loop. This doesn't wait:
 
    ```sh
@@ -48,7 +52,8 @@ restart it at any time: `/clear`, then `/desk`, is a full refresh.
      parked,merging,shipped,bumped,abandoned,reverted,revert-failed,push-refused,stopped,post-deploy-failed,paused,resumed
    ```
 
-   Sum up in one push only the events that are history: their `time` is before `BRIEF_TIME`, **and** the
+   Skip an event whose `notify` is false, as in the loop: it isn't pushed, nor part of a summary. Sum up
+   in one push only the events that are history: their `time` is before `BRIEF_TIME`, **and** the
    brief shows them settled (a parked item no longer under Needs you, a stopped repo that runs again, a
    train that has shipped since). Handle every other event as in the loop: one at or after `BRIEF_TIME`,
    which the brief can't know, a `revert-failed` that isn't shown as settled, and any you doubt. Then set

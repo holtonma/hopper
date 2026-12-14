@@ -152,6 +152,11 @@ enable_app() {
   [[ "$flat" == *'`time` is before `BRIEF_TIME`, **and** the brief shows them settled'* ]] || false
   # shellcheck disable=SC2016
   [[ "$flat" == *'a `revert-failed` that isn'"'"'t shown as settled'* ]] || false
+  # A failed revert is pushed at the start as its repo wants it, and as what it is.
+  # shellcheck disable=SC2016
+  [[ "$flat" == *'with `(pushes off)`, that repo wants no pushes'*'with `(merge-only)`, there is no production'* ]] || false
+  # shellcheck disable=SC2016
+  [[ "$flat" == *'Skip an event whose `notify` is false'*'Sum up in one push only'* ]] || false
   flat="$(tr -s ' \n' ' ' <<<"$loop")"
   [[ "$flat" == *'Every event the loop brings is news, also in its first wait'* ]] || false
   [[ "$flat" != *'first read after a start'* ]] || false

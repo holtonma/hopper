@@ -127,6 +127,24 @@ files() { find "$XDG_STATE_HOME" -type f -exec cksum {} \; | sort; }
   assert_output --partial 'o/app: STOPPED (looked odd)'
 }
 
+@test "desk brief: a failed revert says if it is merge-only, and if the repo wants no pushes (#154)" {
+  enable o/app
+  local case settings want
+  while IFS='|' read -r settings case want; do
+    train o/app 20261211-1 "$(jq -nc --argjson s "$settings" '{status: "revert-failed", updated: "2026-12-11T11:00:00Z", settings: $s}')"
+    brief --json
+    assert_equal "$settings $(pick '.machines[0].trains[0].recent[0] | [.merge_only, .notify]')" "$settings $case"
+    brief
+    assert_line --partial "last: 20261211-1 $want 2026-12-11T11:00:00Z"
+  done <<'EOS'
+{"deploy": {"command": ["x"]}, "notify": {"push": true}}|[false,true]|revert-failed
+{"deploy": {"command": ["x"]}}|[false,true]|revert-failed
+{"deploy": {"command": ["x"]}, "notify": {"push": false}}|[false,false]|revert-failed (pushes off)
+{"deploy": {"none": true}, "notify": {"push": true}}|[true,true]|revert-failed (merge-only)
+{"deploy": {"none": true}, "notify": {"push": false}}|[true,false]|revert-failed (merge-only) (pushes off)
+EOS
+}
+
 @test "desk brief: a pane is working, idle, waiting, gone or unknown, and a lane without an item shows" {
   use_rex
   local s i=10

@@ -191,7 +191,7 @@ desk_train_json() { # owner/repo
   for id in $(train_ids "$1"); do
     one="$(state_read "$1" "$id" | jq -ce --arg id "$id" 'select(type == "object" and .status != "open")
       | {id: $id, status, when: (.shipped_at // .merged_at // .updated), cars: [(.cars // [])[].number],
-         merge_only: (.settings.deploy.none? == true)}' 2>/dev/null)" || continue
+         merge_only: (.settings.deploy.none? == true), notify: (.settings.notify.push? != false)}' 2>/dev/null)" || continue
     recent="$(jq -c --argjson x "$one" --argjson n "$DESK_RECENT" '[$x] + . | .[:$n]' <<<"$recent")"
   done
   jq -c --argjson recent "$recent" '. + {recent: $recent}' <<<"$st"
@@ -439,7 +439,7 @@ DESK_CHECK_JQ='
   def review: on((.run | s) and (.kind | sn) and (.n | nn) and (.outcome | sn) and (.verdict | sn) and (.reviewer | sn));
   def pane: on((.block | s) and (.state | IN("working", "idle", "waiting", "gone", "unknown")) and (.paused_until | sn));
   def limit: (has("review_limit") | not) or (.review_limit | n);
-  def train: o((.id | s) and (.status | sn) and (.when | sn) and (.cars | list(n)) and (.merge_only | b));
+  def train: o((.id | s) and (.status | sn) and (.when | sn) and (.cars | list(n)) and (.merge_only | b) and (.notify | b));
   def ok: o(.v == 1
     and (.cursor | o((.saved | nn) and (.end | nn) and (.from | nn) and (.error | sn)))
     and (.notes_error | sn)
@@ -633,7 +633,10 @@ desk_text() {
     def review: if .review == null then (if .review_limit then ", no review among the newest \(.review_limit)" else "" end)
       else .review | ", \(if .kind == "audit" then "audit" else "review round" end) \(.n // "?") "
         + (.verdict // .outcome // "?") + (if .reviewer then " (\(.reviewer))" else "" end) end;
-    def result: if .merge_only and .status == "shipped" then "merged" else .status // "?" end;
+    # The desk pushes a failed revert from this alone: what it means, and whether to push at all.
+    def result: if .merge_only and .status == "shipped" then "merged" else .status // "?" end
+      + (if .status == "revert-failed" then (if .merge_only then " (merge-only)" else "" end)
+          + (if .notify then "" else " (pushes off)" end) else "" end);
     def train: "    \(.repo): " + (if .error then .error else
         (if .stopped then "STOPPED (\(.stopped.reason // "no reason given"))" else "running" end)
         + (if .window then ", window \(if .window.open then "open" else "closed" end)" else "" end)
