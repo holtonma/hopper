@@ -386,10 +386,12 @@ gh_protection_checks() { # owner/repo BRANCH
     | if (.enabled | type) == "boolean" then . else error("is it on?") end
     | select(.enabled) | .required_status_checks | select(. != null)
     | if type == "object" and (.contexts != null or .checks != null) then . else error("no list of checks") end
+    | if .enforcement_level == null or (.enforcement_level | type) == "string" then . else error("is it on?") end
+    | (.contexts | if . == null then [] else . end) as $names | (.checks | if . == null then [] else . end) as $checks
+    | if ($names | type) == "array" and all($names[]; type == "string") and ($checks | type) == "array"
+        and all($checks[]; type == "object" and (.context | type) == "string") then . else error("not a list of checks") end
     | select(.enforcement_level != "off")
-    | [(.contexts, .checks) | select(. != null) | if type == "array" then . else error("no list of checks") end]
-    | (.[0] + (.[1] // [])) | map(if type == "object" then .context else . end)
-    | if all(.[]; type == "string") then unique[] else error("a check without a name") end' <<<"$page"
+    | $names + [$checks[].context] | unique[]' <<<"$page"
 }
 
 # ---- lanes -------------------------------------------------------------------------------

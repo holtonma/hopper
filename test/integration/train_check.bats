@@ -622,7 +622,8 @@ no_warnings() { assert_equal "$(jq -c .warnings <<<"$output")" '[]'; }
     check
     assert_equal "$(warnings)" "$want"
   done
-  for bad in '.contexts = "lint"' '.checks = {"context": "lint"}' '.checks += [{}]' '.contexts += [null]' 'del(.contexts, .checks)'; do
+  for bad in '.contexts = "lint"' '.checks = {"context": "lint"}' '.checks += [{}]' '.contexts += [null]' 'del(.contexts, .checks)' \
+    '{contexts: [{context: "lint"}]}' '{checks: ["lint"]}' '.contexts = false' '.enforcement_level = true'; do
     protection "$(rules test)" "$(classic lint | jq -c ".protection.required_status_checks |= ($bad)")"
     check
     assert_success

@@ -5067,6 +5067,12 @@ take_train_lock() {
     train_lock o/app depart; printf "%s\n" "$LOCK_HOW"' _ "$REPO_ROOT"
 }
 
+# What train_lock does with the marks before it waits for the lock: it clears those of other programs.
+look_at_holder() {
+  run bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_depart.sh"
+    TRAIN_LOCK_DIR="$2"; train_holder' _ "$REPO_ROOT" "$(lock_dir)"
+}
+
 @test "lock: a second assemble is told which train and process are at work, and changes nothing (#106)" {
   local first id before
   cars_ab
@@ -5155,15 +5161,15 @@ take_train_lock() {
   local pid proc
   sleep 300 3>&- &
   pid=$!
+  proc="$(bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_depart.sh"; proc_id "$2"' _ "$REPO_ROOT" "$pid")"
+  [[ "$proc" == ?*" "?* ]] || fail "$proc"
   mkdir "$(lock_dir)"
-  printf '{"pid": %s, "proc": "an older process", "doing": "depart", "train": "20261214-1"}\n' "$pid" >"$(lock_dir)/pid.$pid"
+  printf '{"pid": %s, "proc": "%s an older process", "doing": "depart", "train": "20261214-1"}\n' "$pid" "${proc%% *}" >"$(lock_dir)/pid.$pid"
   take_train_lock
   assert_success
   assert_output fresh
   released
 
-  proc="$(bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_depart.sh"; proc_id "$2"' _ "$REPO_ROOT" "$pid")"
-  [ -n "$proc" ]
   mkdir "$(lock_dir)"
   jq -nc --arg p "$proc" --argjson pid "$pid" \
     '{pid: $pid, proc: $p, doing: "abandon", train: "20261214-1"}' >"$(lock_dir)/pid.$pid"
@@ -5177,11 +5183,31 @@ take_train_lock() {
   for unreadable in /proc/sys/kernel/random/boot_id "/proc/$pid/stat"; do
     printf '#!/bin/bash\n[ "$1" != %s ] || exit 1\nexec /bin/cat "$@"\n' "$unreadable" >"$HOME/bin/cat"
     chmod +x "$HOME/bin/cat"
-    take_train_lock
-    assert_failure 1
+    look_at_holder
+    assert_success
     [ -e "$(lock_dir)/pid.$pid" ]
   done
   rm "$HOME/bin/cat"
+  # Nor when the system's name can't be read or is another one, or when the note's identity can't be.
+  local script
+  for script in 'exit 1' 'exit 0' 'echo Other'; do
+    printf '#!/bin/bash\n%s\n' "$script" >"$HOME/bin/uname"
+    chmod +x "$HOME/bin/uname"
+    look_at_holder
+    assert_success
+    [ -e "$(lock_dir)/pid.$pid" ]
+  done
+  rm "$HOME/bin/uname"
+  for script in 'exit 1' 'exit 0'; do
+    printf '#!/bin/bash\n[ "$*" != "-r .proc" ] || %s\nexec %s "$@"\n' "$script" "$(command -v jq)" >"$HOME/jq"
+    chmod +x "$HOME/jq"
+    mv "$HOME/jq" "$HOME/bin/jq"
+    look_at_holder
+    rm "$HOME/bin/jq"
+    hash -r
+    assert_success
+    [ -e "$(lock_dir)/pid.$pid" ]
+  done
 
   : >"$(lock_dir)/pid.$pid" # it hasn't said who it is yet
   take_train_lock

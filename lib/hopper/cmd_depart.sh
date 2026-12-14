@@ -113,26 +113,28 @@ TRAIN_LOCK_DIR=""
 TRAIN_LOCK_DOING=""
 
 # Which process has this pid now: another one that gets the pid later gives another answer. Not ps on
-# Linux, where the start time it prints can shift when the clock is corrected. There it fails when
-# /proc can't be read, and never falls back: two kinds of answer for one process would make a live
-# holder look like another program.
+# Linux, where the start time it prints can shift when the clock is corrected. The first word says which
+# kind of answer it is, as only two of one kind can be compared. Fails when it can't tell.
 proc_id() { # PID
-  local boot stat ticks
-  if [ "$(uname -s)" != Linux ]; then
-    process_started "$1"
-    return
+  local os boot stat ticks started
+  os="$(uname -s)" && [ -n "$os" ] || return 1
+  if [ "$os" != Linux ]; then
+    started="$(process_started "$1")" && [ -n "$started" ] || return 1
+    printf 'ps %s' "$started"
+    return 0
   fi
   boot="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" && [ -n "$boot" ] || return 1
   stat="$(cat "/proc/$1/stat" 2>/dev/null)" || return 1
   # After the program's name, which can hold spaces and brackets.
   ticks="$(cut -d' ' -f20 <<<"${stat##*) }")"
   [[ "$ticks" =~ ^[0-9]+$ ]] || return 1
-  printf '%s %s' "$boot" "$ticks"
+  printf 'linux %s %s' "$boot" "$ticks"
 }
 
 # Sets TRAIN_HOLDER to the note of the live process that has the train lock, or to nothing: nobody has
 # it, or it can't be told who. This lock is held for hours, so after a crash another program can have
-# the holder's pid. Such a mark is cleared here; lock_take only sees that its pid lives.
+# the holder's pid. Such a mark is cleared here; lock_take only sees that its pid lives. It is cleared
+# only when two whole answers of one kind differ: whatever can't be read or compared is held.
 TRAIN_HOLDER=""
 train_holder() {
   local f pid note proc now
@@ -140,13 +142,12 @@ train_holder() {
   for f in "$TRAIN_LOCK_DIR"/pid.*; do
     pid="${f##*/pid.}"
     if [ ! -f "$f" ] || [ "$pid" = "$$" ] || ! kill -0 "$pid" 2>/dev/null; then continue; fi
-    note="$(jq -c 'select(type == "object" and (.proc | type) == "string" and .proc != "")' "$f" 2>/dev/null)" || continue
-    now="$(proc_id "$pid")" || continue
-    [ -n "$note" ] && [ -n "$now" ] || continue
-    proc="$(jq -r .proc <<<"$note")"
+    note="$(jq -c 'select(type == "object" and (.proc | type) == "string")' "$f" 2>/dev/null)" && [ -n "$note" ] || continue
+    proc="$(jq -r .proc <<<"$note" 2>/dev/null)" && [ -n "$proc" ] || continue
+    now="$(proc_id "$pid")" && [ -n "$now" ] || continue
     if [ "$proc" = "$now" ]; then
       TRAIN_HOLDER="$note"
-    else
+    elif [ "${proc%% *}" = "${now%% *}" ]; then
       rm -f "$f" 2>/dev/null
       rmdir "$TRAIN_LOCK_DIR" 2>/dev/null || true
     fi
