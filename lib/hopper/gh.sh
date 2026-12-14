@@ -353,13 +353,45 @@ gh_settings_file() { # owner/repo BRANCH
   gh_read api -H 'Accept: application/vnd.github.raw' "repos/$1/contents/.hopper/conductor.json?ref=$branch"
 }
 
-# The old names of a PR's renamed files, one per line.
+# A PR's renamed files, one JSON object {path, previous} per line.
 gh_pr_renames() { # owner/repo NUMBER
   gh_read api --paginate "repos/$1/pulls/$2/files?per_page=100" \
-    --jq '.[] | select(.status == "renamed") | .previous_filename // empty'
+    --jq '.[] | select(.status == "renamed" and .previous_filename != null)
+      | {path: .filename, previous: .previous_filename} | tojson'
 }
 
 gh_pr_diff() { gh_read pr diff "$2" -R "$1"; } # owner/repo NUMBER
+
+# The checks that GitHub requires before anything gets into BRANCH, one per line: by its rulesets, and
+# by its classic protection. Each fails when the answer can't be read, or isn't what it should be.
+gh_rule_checks() { # owner/repo BRANCH
+  local branch page
+  branch="$(jq -rn --arg b "$2" '$b | @uri')" || return 1
+  page="$(gh_read api --paginate "repos/$1/rules/branches/$branch?per_page=100")" || return 1
+  # Everything is looked at before the first name is printed.
+  jq -rs 'if length > 0 and all(.[]; type == "array") then add else error("not a list of rules") end
+    | if all(.[]; type == "object" and (.type | type) == "string") then . else error("not a rule") end
+    | [.[] | select(.type == "required_status_checks") | .parameters.required_status_checks
+       | if type == "array" then .[].context else error("no list of checks") end]
+    | if all(.[]; type == "string") then .[] else error("a check without a name") end' <<<"$page"
+}
+
+gh_protection_checks() { # owner/repo BRANCH
+  local branch page
+  branch="$(jq -rn --arg b "$2" '$b | @uri')" || return 1
+  page="$(gh_read api "repos/$1/branches/$branch")" || return 1
+  # checks is newer than contexts: GitHub can leave one of the two out.
+  jq -rs 'if length == 1 and (.[0].protection | type) == "object" then .[0].protection else error("no protection in it") end
+    | if (.enabled | type) == "boolean" then . else error("is it on?") end
+    | select(.enabled) | .required_status_checks | select(. != null)
+    | if type == "object" and (.contexts != null or .checks != null) then . else error("no list of checks") end
+    | if .enforcement_level == null or (.enforcement_level | type) == "string" then . else error("is it on?") end
+    | (.contexts | if . == null then [] else . end) as $names | (.checks | if . == null then [] else . end) as $checks
+    | if ($names | type) == "array" and all($names[]; type == "string") and ($checks | type) == "array"
+        and all($checks[]; type == "object" and (.context | type) == "string") then . else error("not a list of checks") end
+    | select(.enforcement_level != "off")
+    | $names + [$checks[].context] | unique[]' <<<"$page"
+}
 
 # Files an issue and prints its URL.
 gh_issue_create() { "$GH" issue create -R "$1" --title "$2" --body "$3"; } # owner/repo TITLE BODY
@@ -497,7 +529,7 @@ gh_branch_head() { # owner/repo BRANCH -> commit SHA
 
 # Opens a PR and prints its URL.
 gh_pr_create() { # owner/repo BASE HEAD TITLE BODY
-  "$GH" pr create -R "$1" --base "$2" --head "$3" --title "$4" --body "$5"
+  printf '%s\n' "$5" | "$GH" pr create -R "$1" --base "$2" --head "$3" --title "$4" --body-file -
 }
 
 Q_RELEASE_PRS='query HopperReleasePrs($owner: String!, $name: String!, $after: String) {

@@ -17,6 +17,7 @@ use_temp_home() {
   (HOPPER_HOME="$REPO_ROOT" && . "$REPO_ROOT/lib/hopper/go.sh" && cli_ready) || return 1
   export HOME="$BATS_TEST_TMPDIR/home"
   export XDG_CONFIG_HOME="$HOME/.config"
+  export XDG_STATE_HOME="$HOME/.local/state"
   unset CLAUDE_CONFIG_DIR HOPPER_OWNER HOPPER_PROJECT
   unset REX_BLOCK REX_PAIR_LANE HOPPER_LANE # set when the tests run in a lane's own pane
   mkdir -p "$HOME"
