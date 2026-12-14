@@ -369,7 +369,7 @@ gh_issue_create() { "$GH" issue create -R "$1" --title "$2" --body "$3"; } # own
 # The issues that LOGIN opened and that changed since then (every page; pull requests left out), newest
 # first: one JSON object {ref, author, body} per line.
 gh_own_issues() { # owner/repo LOGIN SINCE
-  "$GH" api --paginate -X GET "repos/$1/issues" -f state=all -f creator="$2" -f since="$3" -f per_page=100 \
+  gh_read api --paginate -X GET "repos/$1/issues" -f state=all -f creator="$2" -f since="$3" -f per_page=100 \
     --jq '.[] | select(.pull_request == null)
       | {ref: "\(.html_url | split("/") | .[-4:-2] | join("/"))#\(.number)", author: .user.login, body} | tojson'
 }
