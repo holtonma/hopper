@@ -184,7 +184,7 @@ real() { (cd -P "$1" && pwd -P); }
   assert_output --partial "doesn't exist"
 }
 
-# The guard, wake and the trains still read a remote's URL in shell.
+# The guard and the trains still read a remote's URL in shell.
 @test "where: the shell's origin_repo reads the same URLs (#95)" {
   # shellcheck source=../../lib/hopper/common.sh
   . "$REPO_ROOT/lib/hopper/common.sh"

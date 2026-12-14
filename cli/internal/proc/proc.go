@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"path/filepath"
 	"time"
 )
 
@@ -32,8 +33,18 @@ const grace = 2 * time.Second
 
 // Find says whether a program is on PATH.
 func Find(name string) bool {
-	_, err := exec.LookPath(name)
+	_, err := Path(name)
 	return err == nil
+}
+
+// Path returns the absolute path of a program that is on PATH, with the links in it. Like a shell, and
+// unlike Go, this package also uses folders that PATH names relative to the one we are in.
+func Path(name string) (string, error) {
+	path, err := exec.LookPath(name)
+	if err != nil && !errors.Is(err, exec.ErrDot) {
+		return "", err
+	}
+	return filepath.Abs(path)
 }
 
 // Run runs a program to its end and returns what it wrote to stdout, also when it fails. Its exit
@@ -47,6 +58,9 @@ func Run(ctx context.Context, c Cmd) ([]byte, error) {
 	defer cancel()
 	var stdout bytes.Buffer
 	cmd := exec.CommandContext(ctx, c.Name, c.Args...)
+	if errors.Is(cmd.Err, exec.ErrDot) { // see Path
+		cmd.Err = nil
+	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = c.Stdin, &stdout, c.Stderr
 	cmd.WaitDelay = grace
 	err := cmd.Run()
