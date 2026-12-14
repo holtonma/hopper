@@ -134,6 +134,8 @@ STD_FIELDS='[
 #     "status": "Todo", "queue": 2, "state": "OPEN"}, ...]
 # "blocked_by": [{"ref": "o/app#2", "state": "CLOSED"}] links it to the issues it waits for.
 # "kind": "pr" makes the item a pull request (its state may be MERGED).
+# "label_count": 150 is how many labels it has, when that is more than "labels" names. The page then
+# has up to 100 of them, as GitHub's would: label-N for those without a name here.
 # Optional: FIELDS (default STD_FIELDS), HAS_NEXT/CURSOR for pagination.
 project_page() { # ITEMS [FIELDS] [HAS_NEXT] [CURSOR]
   jq -n --argjson items "$1" --argjson fields "${2:-$STD_FIELDS}" \
@@ -154,7 +156,9 @@ project_page() { # ITEMS [FIELDS] [HAS_NEXT] [CURSOR]
             state: (.state // "OPEN"),
             repository: {nameWithOwner: (.ref | split("#")[0])},
             labels: {totalCount: (.label_count // (.labels // [] | length)),
-                     nodes: [(.labels // [])[] | {name: .}]},
+                     nodes: [((.labels // []) as $l
+                              | $l + [range(($l | length) + 1; ([.label_count // 0, 100] | min) + 1) | "label-\(.)"])[]
+                             | {name: .}]},
             blockedBy: (if .kind == "pr" then null else {nodes: [(.blocked_by // [])[]
               | if . == null then null else {id: "C_\(.ref)", number: (.ref | split("#")[1] | tonumber),
                  state: (.state // "OPEN"), repository: {nameWithOwner: (.ref | split("#")[0])}} end]} end)
