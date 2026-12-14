@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/holtonma/hopper/cli/internal/refs"
 	"github.com/holtonma/hopper/cli/internal/run"
 )
 
@@ -52,10 +53,7 @@ type options struct {
 	json, desk  bool
 }
 
-var (
-	digits   = regexp.MustCompile(`^[0-9]+$`)
-	repoName = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
-)
+var digits = regexp.MustCompile(`^[0-9]+$`)
 
 // parse reads the arguments in order. problem is a usage error's message, or empty.
 func parse(args []string) (o options, problem string) {
@@ -102,7 +100,7 @@ func (o *options) set(name, value string) (problem string) {
 		}
 		o.wait = number(value)
 	case "--repo":
-		if !repoName.MatchString(value) {
+		if !refs.ValidRepo(value) {
 			return "--repo takes owner/repo: " + value
 		}
 		o.filter.repo = strings.ToLower(value)
