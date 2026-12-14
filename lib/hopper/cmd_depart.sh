@@ -108,9 +108,12 @@ train_busy_json() { # owner/repo
 # One process at a time makes, departs or abandons a train of a repo: assemble, depart and abandon
 # hold <repo dir>/train.lock (lock_take, in common.sh) from before they read any train's state until
 # they end. Two departs of one train would deploy twice. The holder's mark in it has a note that says
-# who it is, {pid, proc, doing, train}, for whoever comes second. Per machine, as the train records are.
+# who it is, {pid, proc, doing, train, command}, for whoever comes second. Per machine, as the train records are.
+# A command from the train's settings (a deploy, say) has a mark of its own while it runs: it goes on
+# when hopper is killed, and the lock is held until it ends.
 TRAIN_LOCK_DIR=""
 TRAIN_LOCK_DOING=""
+TRAIN_LOCK_ID=""
 
 # Which process has this pid now: another one that gets the pid later gives another answer. Not ps on
 # Linux, where the start time it prints can shift when the clock is corrected. The first word says which
@@ -146,7 +149,8 @@ train_holder() {
     proc="$(jq -r .proc <<<"$note" 2>/dev/null)" && [ -n "$proc" ] || continue
     now="$(proc_id "$pid")" && [ -n "$now" ] || continue
     if [ "$proc" = "$now" ]; then
-      TRAIN_HOLDER="$note"
+      # Hopper itself, rather than the command it runs: that one is named only when it is alone.
+      [ -n "$TRAIN_HOLDER" ] && jq -e .command >/dev/null 2>&1 <<<"$note" || TRAIN_HOLDER="$note"
     elif [ "${proc%% *}" = "${now%% *}" ]; then
       rm -f "$f" 2>/dev/null
       rmdir "$TRAIN_LOCK_DIR" 2>/dev/null || true
@@ -156,13 +160,31 @@ train_holder() {
 
 # Write the holder's note. Moved onto the mark from outside the lock's folder, where any other name
 # counts as a mark. It never fails a train.
-train_lock_note() { # [ID]
-  local tmp
-  [ -n "$TRAIN_LOCK_DIR" ] && [ -e "$TRAIN_LOCK_DIR/pid.$$" ] || return 0
-  tmp="${TRAIN_LOCK_DIR%/*}/train-lock.$$.tmp"
-  { jq -cn --argjson pid "$$" --arg proc "$(proc_id "$$")" --arg doing "$TRAIN_LOCK_DOING" --arg id "${1:-}" '
-    {pid: $pid, proc: $proc, doing: $doing, train: (if $id == "" then null else $id end)}' >"$tmp" &&
-    mv -f "$tmp" "$TRAIN_LOCK_DIR/pid.$$"; } 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
+train_lock_note() { # [ID [PID]]
+  local tmp pid="${2:-$$}"
+  TRAIN_LOCK_ID="${1:-}"
+  [ -n "$TRAIN_LOCK_DIR" ] && [ -e "$TRAIN_LOCK_DIR/pid.$pid" ] || return 0
+  tmp="${TRAIN_LOCK_DIR%/*}/train-lock.$pid.tmp"
+  { jq -cn --argjson pid "$pid" --arg proc "$(proc_id "$pid")" --arg doing "$TRAIN_LOCK_DOING" --arg id "$TRAIN_LOCK_ID" \
+    --argjson hopper "$$" '{pid: $pid, proc: $proc, doing: $doing, train: (if $id == "" then null else $id end),
+      command: ($pid != $hopper)}' >"$tmp" &&
+    mv -f "$tmp" "$TRAIN_LOCK_DIR/pid.$pid"; } 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
+}
+
+# In a subshell that is about to run a command from the train's settings: put this process's own mark
+# in the lock. Fails when hopper has died, as another process may have the lock by now. The mark comes
+# first, so whoever takes the lock after that look sees it. A mark that can't be written fails no train.
+train_lock_child() {
+  local pid
+  [ -n "$TRAIN_LOCK_DIR" ] || return 0
+  pid="$(exec /bin/sh -c 'echo "$PPID"')" # $$ is hopper's here, and bash 3.2 has no BASHPID
+  { : >"$TRAIN_LOCK_DIR/pid.$pid"; } 2>/dev/null || true
+  if ! kill -0 "$$" 2>/dev/null; then
+    rm -f "$TRAIN_LOCK_DIR/pid.$pid" 2>/dev/null
+    rmdir "$TRAIN_LOCK_DIR" 2>/dev/null
+    return 1
+  fi
+  train_lock_note "$TRAIN_LOCK_ID" "$pid"
 }
 
 # Why the train lock can't be had, from TRAIN_HOLDER.
@@ -441,11 +463,16 @@ use_train_env() { # SETTINGS
   done < <(jq -r '(.env.set // {}) | to_entries[] | "\(.key)=\(.value)"' <<<"$1")
 }
 
-in_train_env() ( # CMD...
+# For a subshell: it changes this process's environment.
+export_train_env() {
   # PATH first: a setting may be called TRAIN_PATH too.
   [ -z "$TRAIN_PATH" ] || export PATH="$TRAIN_PATH$PATH"
   [ "${#TRAIN_SET[@]}" -eq 0 ] || export "${TRAIN_SET[@]}"
   export HOPPER_SLOT=train # last: also over a lane's, when assemble runs in its pane
+}
+
+in_train_env() ( # CMD...
+  export_train_env
   "$@"
 )
 
@@ -475,15 +502,24 @@ repo_or_current() { # WHAT [REPO]
 }
 
 # Run COMMAND words with {sha} replaced and a leading ~ expanded, in DIR, with the train's
-# environment.
+# environment, and with a mark of its own in the train lock.
 run_argv() { # DIR SHA WORD...
-  local dir="$1" sha="$2" w words=()
+  local dir="$1" sha="$2" w rc=0 words=()
   shift 2
   for w in "$@"; do
     w="${w//\{sha\}/$sha}"
     words+=("$(expand_tilde "$w")")
   done
-  (cd "$dir" && in_train_env "${words[@]}")
+  (
+    cd "$dir" && train_lock_child || exit 1
+    export_train_env
+    # exec, so that the process with the mark is the command itself. A shell builtin can't have it.
+    ! type -P -- "${words[0]}" >/dev/null || exec "${words[@]}"
+    "${words[@]}"
+  ) || rc=$?
+  # Its mark is a dead process's now.
+  [ -z "$TRAIN_LOCK_DIR" ] || lock_others "$TRAIN_LOCK_DIR" || true
+  return "$rc"
 }
 
 # Run each command of a JSON list of argv lists in DIR, appending output to LOG.

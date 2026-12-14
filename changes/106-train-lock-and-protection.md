@@ -8,4 +8,5 @@
 
 - `hopper train assemble`, `train depart` and `train abandon` hold a lock per repo, so two at once can't
   make two trains, share a number or deploy a train twice. The second one changes nothing and says
-  which process has the train (#106).
+  which process has the train. A deploy that is still running after its hopper was killed holds the lock
+  too (#106).

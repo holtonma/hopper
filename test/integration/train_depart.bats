@@ -5454,6 +5454,56 @@ look_at_holder() {
   released
 }
 
+@test "lock: a deploy that goes on after its hopper was killed holds the train, and isn't run twice (#106)" {
+  local id child want
+  cars_ab
+  assemble
+  assert_success
+  id="$(train_id)"
+  gate_command
+  mv "$HOME/bin/deploy" "$HOME/bin/real-deploy"
+  printf '#!/bin/bash\nprintf "%%s\\n" "$$" >"$HOME/deploy-pid"\n"$HOME/bin/gate" && "$HOME/bin/real-deploy" "$@"\n: >"$HOME/deploy-over"\n' >"$HOME/bin/deploy"
+  chmod +x "$HOME/bin/deploy"
+  "$HOPPER" train depart o/app >"$HOME/first" 2>&1 &
+  FIRST=$!
+  wait_for_file "$HOME/at-gate"
+  child="$(cat "$HOME/deploy-pid")"
+  [ -e "$(lock_dir)/pid.$FIRST" ]
+  [ -e "$(lock_dir)/pid.$child" ]
+  kill -9 "$FIRST"
+  wait "$FIRST" || true
+  want="hopper: train $id of o/app is departing in process $child; wait until it ends."
+  depart
+  assert_failure 1
+  assert_equal "$stderr" "$want"
+  run "$HOPPER" train abandon o/app "$id"
+  assert_failure 1
+  assert_output "$want"
+  [ ! -e "$HOME/site/deploys" ]
+  : >"$HOME/go"
+  wait_for_file "$HOME/deploy-over"
+  for _ in {1..100}; do
+    kill -0 "$child" 2>/dev/null || break
+    sleep 0.1
+  done
+  depart
+  assert_success
+  assert_equal "$(state | jq -r .status)" shipped
+  assert_equal "$(wc -l <"$HOME/site/deploys" | tr -d ' ')" 1
+  released
+}
+
+@test "lock: a command whose hopper has died by the time it would start doesn't run (#106)" {
+  run bash -c 'for f in common cmd_depart; do . "$1/lib/hopper/$f.sh"; done
+    TRAIN_LOCK_DIR="$2" TRAIN_LOCK_DOING=depart
+    mkdir "$2"
+    kill() { return 1; } # what it sees of a dead process
+    run_argv "$HOME" "" touch "$HOME/ran"' _ "$REPO_ROOT" "$(lock_dir)"
+  assert_failure 1
+  [ ! -e "$HOME/ran" ]
+  released
+}
+
 @test "lock: a mark whose pid another program has now is cleared at once; the holder's own is kept (#106)" {
   local pid proc
   sleep 300 3>&- &

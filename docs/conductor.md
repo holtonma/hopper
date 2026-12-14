@@ -674,8 +674,9 @@ with [`changes/`](../changes/README.md) and `scripts/changelog`.
 `train assemble`, `train depart` and `train abandon` hold one lock per repo from start to end, so two
 conductors, or you and the conductor, never make two trains at once or deploy one twice. The second
 command changes nothing and exits 1, saying who has the lock: `train 20261214-1 of o/app is departing
-in process 123; wait until it ends.` A lock whose holder has died is taken over. Like the train
-records, it is per machine.
+in process 123; wait until it ends.` A lock whose holder has died is taken over. When hopper is killed
+while a command from the settings runs (a deploy, say), that command goes on, and the lock is held
+until it ends: the process named is then the command's. Like the train records, the lock is per machine.
 
 ### Move a repo's trains to another machine
 
