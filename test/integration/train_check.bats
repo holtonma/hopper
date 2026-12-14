@@ -319,6 +319,9 @@ renames_250() { # COUNT LENGTH [DIR]
   check
   assert_success
   assert_equal "$(jq -c '[.ready, (.cars | length)]' <<<"$output")" '[1,2]'
+  # The record of the check, which status and the map read, has the reasons cut short.
+  assert_equal "$(jq -c '.cars[1].reasons | [length, .[-1], (map(length) | max)]' "$STATE/o/app/last-check.json")" \
+    '[6,"and 196 more",203]'
   assert_equal "$(jq -c '[.cars[1].reasons[] | split(" ")[0]] | group_by(.) | map([.[0], length])' <<<"$output")" \
     "$(jq -nc '[["couldn\u0027t", 100], ["its", 1], ["touches", 100]]')"
 }
@@ -331,6 +334,15 @@ renames_250() { # COUNT LENGTH [DIR]
   assert_success
   assert_equal "$(jq -c '[.cars[] | [.pr, .ready]]' <<<"$output")" '[["o/app#300",true],["o/app#250",false]]'
   assert_equal "$(reasons o/app#250)" "couldn't read the renamed files"
+}
+
+@test "check: a renamed file named only a newline can't hide that its old name is missing (audit, #137)" {
+  ready_pair
+  CARS="$(jq -c '(.[] | select(.number == 250) | .files.nodes) = [{path: "\n", changeType: "RENAMED"}]' <<<"$CARS")"
+  answer api-rest.2 '[{"filename": "\n", "status": "renamed"}]'
+  check
+  assert_success
+  assert_equal "$(jq -c '[.cars[] | .reasons]' <<<"$output")" '[[],["couldn'"'"'t read the old name of \n"]]'
 }
 
 @test "check: a new migration is fine unless its added lines hold a forbidden word" {

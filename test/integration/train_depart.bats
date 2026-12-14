@@ -921,7 +921,50 @@ long_names() { # NUMBER COUNT LENGTH
   assert_equal "$(state | jq -c .left_out)" "$(jq -c .left_out <<<"$output")"
 }
 
+@test "assemble: cars that conflict in many long paths are left out with short reasons (audit, #137)" {
+  local w="$HOME/seed" dir b n f
+  dir="$(printf 'd%.0s' {1..200})/$(printf 'e%.0s' {1..200})/$(printf 'f%.0s' {1..200})"
+  git -C "$w" switch -q main
+  mkdir -p "$w/$dir"
+  for f in {1..99}; do echo base >"$w/$dir/$f"; done
+  git -C "$w" add -A
+  git -C "$w" commit -q -m long
+  git -C "$w" push -q "$HOME/origin.git" main
+  BASE="$(git -C "$w" rev-parse HEAD)"
+  n=0
+  for b in long-1 long-2 long-3 long-4; do
+    n=$((n + 1))
+    git -C "$w" switch -q -c "$b" main
+    for f in {1..99}; do echo "$b" >"$w/$dir/$f"; done
+    git -C "$w" commit -q -am "$b"
+    git -C "$w" push -q "$HOME/origin.git" "$b"
+    car "30$n" "$n" "$b" "$(git -C "$w" rev-parse HEAD)" x
+    edit_car "30$n" ".files = {totalCount: 99, nodes: [range(1; 100) | {path: \"$dir/\\(.)\", changeType: \"MODIFIED\"}]}"
+  done
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, [.left_out[].pr]]' <<<"$output")" '[["o/app#301"],["o/app#302","o/app#303","o/app#304"]]'
+  jq -e 'all(.left_out[]; .reason | startswith("conflicts with o/app#301 in ddd") and length < 1500
+    and endswith(", and 94 more; it waits for a later train"))' <<<"$output"
+  assert_equal "$(state | jq -c '[.status, .left_out]')" "$(jq -c '["open", .left_out]' <<<"$output")"
+}
+
 # ---- depart ----------------------------------------------------------------------------
+
+@test "depart: a train whose cars got very long reasons is still abandoned (audit, #137)" {
+  cars_ab
+  long_names 301 99 850
+  long_names 302 99 850
+  assemble
+  assert_success
+  settings '.exclusions.paths = ["long/**"]'
+  depart
+  assert_failure 1
+  assert_equal "$(state | jq -r .status)" abandoned
+  assert_equal "$(cause)" car-changed
+  [[ "$stderr" == *'o/app#301 is no longer ready: touches long/301-0xxx'*'; and 94 more; o/app#302 is no longer ready: '* ]] || false
+  [ "$(state | jq '.abandoned | length')" -lt 5000 ]
+}
 
 # The live map moves its trains by these texts: see applyEvent in map/internal/page/layout.js, and
 # its tests in test/unit/map_page.bats.

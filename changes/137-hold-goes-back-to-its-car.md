@@ -8,3 +8,5 @@
   It now lists both names, also for overlaps and for the car that another one conflicts with.
   File names in the plan are JSON now, so one with a comma in it can't be read as two.
   A car waits when GitHub doesn't give the old name of a file it renamed.
+- A train's messages about many files in conflict, or many reasons against a car, name the first 5 and
+  how many more there are (#137). `hopper train check` still lists every reason.

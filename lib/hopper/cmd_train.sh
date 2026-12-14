@@ -476,6 +476,11 @@ cmd_train_check() {
   [ "$(jq -r .ready <<<"$GATE_JSON")" -gt 0 ] || exit 3
 }
 
+# A list of texts cut short: the first 5, each at most 200 characters, and how many more there are.
+# For messages and the last check's record, which go to gh and jq as arguments: 100 long paths don't fit.
+JQ_BRIEF='def brief: (.[:5] | map(if length > 200 then .[:200] + "..." else . end))
+  + (if length > 5 then ["and \(length - 5) more"] else [] end);'
+
 # The departure gate for REPO, in the main shell. Sets:
 #   GATE_JSON      what train check --json prints
 #   GATE_CARS      every car with all its data (number, head_branch, files, item_number,
@@ -662,9 +667,8 @@ $(jq -r '(.exclusions.paths // [])[]' <<<"$settings")"
         renamed="$path"
         car="$line"
         # Without its old name, a file could hide an exclusion, and a finding about it has no car.
-        while IFS= read -r path; do
-          [ -z "$path" ] || adde "couldn't read the old name of $path"
-        done < <(jq -r '.files[] | select(.change == "RENAMED" and .previous == null) | .path' <<<"$car")
+        extra="$(jq -c '[.files[] | select(.change == "RENAMED" and .previous == null)
+          | "couldn\u0027t read the old name of \(.path)"]' <<<"$car")"
       else
         adde "couldn't read the renamed files"
       fi
@@ -745,7 +749,7 @@ $(jq -r '(.exclusions.paths // [])[]' <<<"$settings")"
     local was ready
     was="$(jq -r '.ready | numbers' "$d/last-check.json" 2>/dev/null)" || was=""
     ready="$(jq -r .ready <<<"$GATE_JSON")"
-    if jq -c --arg t "$(date +%s)" '. + {checked_at: ($t | tonumber)}' <<<"$GATE_JSON" |
+    if jq -c --arg t "$(date +%s)" "$JQ_BRIEF"'. + {checked_at: ($t | tonumber)} | .cars |= map(.reasons |= brief)' <<<"$GATE_JSON" |
       publish "$d/last-check.json" 2>/dev/null && [ "$ready" != "${was:-0}" ]; then
       events_append ready "$(lower "$repo")" "" "$ready car$([ "$ready" = 1 ] || printf s) ready" "" false
     fi

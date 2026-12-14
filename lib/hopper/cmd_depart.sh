@@ -1683,7 +1683,7 @@ checks_unproven() { # owner/repo ID COMMIT
 # ---- assemble -----------------------------------------------------------------------------
 
 # Merge HEAD into DIR's current branch. On a conflict, undo it, set CONFLICT_LIST (the paths, a
-# JSON array) and CONFLICT_PATHS (the same for a message), fail.
+# JSON array) and CONFLICT_PATHS (the same for a message, cut short), fail.
 CONFLICT_LIST="[]"
 CONFLICT_PATHS=""
 merge_car() { # DIR HEAD MESSAGE LOG
@@ -1692,7 +1692,7 @@ merge_car() { # DIR HEAD MESSAGE LOG
   train_git "$1" merge -q --no-ff --no-edit -m "$3" "$2" >>"$4" 2>&1 && return 0
   CONFLICT_LIST="$(train_git "$1" diff --name-only --diff-filter=U -z 2>/dev/null |
     jq -Rsc 'split("\u0000") | map(select(. != ""))')"
-  CONFLICT_PATHS="$(jq -r 'map(gsub("[[:cntrl:]]"; "?")) | join(", ")' <<<"$CONFLICT_LIST")"
+  CONFLICT_PATHS="$(jq -r "$JQ_BRIEF"'map(gsub("[[:cntrl:]]"; "?")) | brief | join(", ")' <<<"$CONFLICT_LIST")"
   train_git "$1" merge --abort >/dev/null 2>&1 || train_git "$1" reset -q --hard >/dev/null 2>&1
   return 1
 }
@@ -1937,7 +1937,7 @@ $tail
   [ "$left_out" = "[]" ] || jq -r '.[] | "left out: \(.pr) \(.reason)"' <<<"$left_out" >&2
 
   # Push the release branch and open its PR.
-  local rhead base manifest url pr plan="" review_id="" was="" tries=0 theirs used
+  local rhead base manifest url pr st plan="" review_id="" was="" tries=0 theirs used
   rhead="$(git -C "$wt" rev-parse HEAD)"
   base="$(git -C "$wt" rev-parse "origin/$def")"
   # The empty lease makes the push create the branch or fail: without it, git would move another
@@ -1972,36 +1972,35 @@ $tail
   fi
 
   # The cars come on stdin: together, their files can be too long for an argument.
-  jq --arg id "$id" --arg repo "$repo" --arg def "$def" --arg base "$base" --arg head "$rhead" \
+  st="$(printf '%s\n' "$merged" "$bumped" "$left_out" | jq -n --arg id "$id" --arg repo "$repo" --arg def "$def" --arg base "$base" --arg head "$rhead" \
     --arg branch "$branch" --argjson pr "$pr" --arg url "$url" --arg wt "$wt" --arg plan "$plan" \
-    --arg rid "$review_id" --argjson bumped "$bumped" --argjson s "$s" \
-    --argjson left "$left_out" \
+    --arg rid "$review_id" --argjson s "$s" \
     --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
-    . as $cars
+    input as $cars | input as $bumped | input as $left
     | {id: $id, repo: $repo, status: "open", phase: "assembled", created: $t, updated: $t,
      default_branch: $def, base: $base, release: {branch: $branch, pr: $pr, url: $url, head: $head},
      worktree: $wt, review_id: (if $rid == "" then null else $rid end),
      plan: (if $plan == "" then null else $plan end),
      cars: [$cars[] | {pr, number, url, title, head, head_branch, kind, item, files}],
-     bumped: [$bumped[] | {pr, item, reason}], left_out: [$left[] | {pr, reason}], settings: $s}' <<<"$merged" | publish "$d/state.json" ||
-    die "couldn't write $d/state.json."
+     bumped: [$bumped[] | {pr, item, reason}], left_out: [$left[] | {pr, reason}], settings: $s}')" || die "couldn't put together the state of train $id for $d/state.json."
+  printf '%s\n' "$st" | publish "$d/state.json" || die "couldn't write $d/state.json."
   events_append assembled "$repo" "$repo#$pr" "train $id: $(jq -r 'map(.pr) | join(", ")' <<<"$merged")" "$id" "$notify"
-  jq --arg id "$id" --argjson pr "$pr" --arg url "$url" --arg wt "$wt" --arg rid "$review_id" \
-    --arg plan "$plan" --arg base "$base" --argjson bumped "$bumped" \
-    --argjson left "$left_out" --argjson back "$back" --argjson parked "$parked" '
-    . as $cars
+  printf '%s\n' "$merged" "$bumped" "$left_out" | jq -n --arg id "$id" --argjson pr "$pr" --arg url "$url" --arg wt "$wt" --arg rid "$review_id" \
+    --arg plan "$plan" --arg base "$base" \
+    --argjson back "$back" --argjson parked "$parked" '
+    input as $cars | input as $bumped | input as $left
     | {train: $id, release_pr: $pr, url: $url, worktree: $wt, base: $base,
      review_id: (if $rid == "" then null else $rid end), plan: (if $plan == "" then null else $plan end),
      cars: [$cars[].pr], bumped: [$bumped[] | {pr, reason}],
      left_out: [$left[] | {pr, reason}], ci_failed: $back.ci_failed, conflicts: $back.conflicts,
-     parked: $parked}' <<<"$merged"
+     parked: $parked}'
 }
 
 # The release PR's body: its cars and what each touches.
 # WAS is the numbers it had before, when other trains took them.
 train_manifest() { # owner/repo ID DEFAULT BASE CARS BUMPED LEFT-OUT WAS
-  jq -r --arg repo "$1" --arg id "$2" --arg def "$3" --arg base "$4" --argjson bumped "$6" --argjson left "$7" --arg was "$8" '
-    . as $cars |
+  printf '%s\n' "$5" "$6" "$7" | jq -rn --arg repo "$1" --arg id "$2" --arg def "$3" --arg base "$4" --arg was "$8" '
+    input as $cars | input as $bumped | input as $left |
     "Release train \($id) for \($repo): \($cars | length) car(s) on \($def) at \($base[:7]).",
     "",
     "| Car | Item | Title | Head |", "|---|---|---|---|",
@@ -2010,7 +2009,7 @@ train_manifest() { # owner/repo ID DEFAULT BASE CARS BUMPED LEFT-OUT WAS
     (if ($bumped | length) > 0 then "Bumped: \($bumped | map(.pr) | join(", "))", "" else empty end),
     (if ($left | length) > 0 then "Left for a later train:", ($left[] | "- \(.pr) \(.reason)"), "" else empty end),
     (if $was != "" then "Built as \($was), until another train took that number. Bump comments from then still name it.", "" else empty end),
-    "Built and departed by `hopper train depart`. Each car keeps its own PR; GitHub marks them merged when this merges."' <<<"$5"
+    "Built and departed by `hopper train depart`. Each car keeps its own PR; GitHub marks them merged when this merges."'
 }
 
 # The train's plan for rex-pair: the cars, the files each touches (a renamed one under both
@@ -2174,12 +2173,12 @@ depart_gate() { # owner/repo ID
   [ "$(trains_today "$repo" "$s")" -lt "$(budget_today "$repo" "$s")" ] ||
     die "train $id can't depart: today's budget of $(budget_today "$repo" "$s") trains is spent. It stays open."
   st="$(state_read "$repo" "$id")"
-  stale="$(printf '%s\n' "$GATE_CARS" "$st" | jq -rn '
+  stale="$(printf '%s\n' "$GATE_CARS" "$st" | jq -rn "$JQ_BRIEF"'
     input as $cars | input
     | [.cars[] as $c | ($cars | map(select(.pr == $c.pr)) | .[0]) as $now
      | if $now == null then "\($c.pr) is no longer a car"
        elif $now.head != $c.head then "\($c.pr) moved to \($now.head[:7])"
-       elif ($now.ready | not) then "\($c.pr) is no longer ready: \($now.reasons | join("; "))"
+       elif ($now.ready | not) then "\($c.pr) is no longer ready: \($now.reasons | brief | join("; "))"
        else empty end] | join("; ")')" || die "couldn't check the cars of train $id; run hopper train depart $repo again. It stays open."
   if [ -n "$stale" ]; then
     abandon_train "$repo" "$id" "a car changed: $stale" car-changed
