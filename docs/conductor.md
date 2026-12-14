@@ -236,6 +236,37 @@ esac
 
 Deploy commands see the name as well, so use it only in what the tests read.
 
+### Failed tests run once more
+
+A test that depends on time can fail because the machine is busy, and then a good car gets bumped. So
+when a train's tests fail, hopper can have the failed ones run once more before it blames a car. Only the
+script that runs the repo's tests knows which failed, so it has to help. One that ignores this keeps
+today's behavior: a failure bumps the last car at once.
+
+- **The first time**, `HOPPER_FAILED_TESTS` names an empty file. When nothing but tests went wrong, write
+  each failed test there, one per line, in any form the script can read back. After any other problem,
+  leave it empty.
+- **The second time**, `HOPPER_RETRY_TESTS` names that list, and `HOPPER_FAILED_TESTS` isn't set. Run only
+  those tests, one at a time, and fail when one of them is skipped. Run as usual whatever the first time didn't get to: hopper runs the same
+  command again, so in `make check` the steps after the tests still have to pass.
+
+With a test program of your own, whose options here are only examples:
+
+```sh
+if [ -n "${HOPPER_RETRY_TESTS:-}" ]; then
+  bin/run-tests --one-at-a-time --only-those-in "$HOPPER_RETRY_TESTS"
+else
+  bin/run-tests --write-failed-to "${HOPPER_FAILED_TESTS:-/dev/null}"
+fi
+```
+
+hopper's own is [`scripts/test`](../scripts/test).
+
+Each command of `tests` gets one such retry for each set of cars, and none when over 20 tests failed. If it
+passes, the train goes on, and the tests are listed as flaky in assemble's output (`flaky_tests`) and
+in the train's report: fix them. If it fails, the last car is bumped. Only `tests` commands get these
+names.
+
 ## Lanes: which item next
 
 A lane is a rex-pair greenlight session that keeps taking items in one repo
@@ -334,6 +365,9 @@ itself or the one board issue it closes. A car is **ready** when all of these ho
   - migrations: changing an existing migration, or adding one whose added lines contain a
     `forbid` word;
   - a major Dependabot bump, or a Dependabot title hopper can't read.
+
+  When hopper can't read the car's files, or can't check its migrations, the car isn't ready, and
+  the reason says so. That isn't an exclusion, so nothing is parked: the next check looks again.
 
   No train ever takes such a car: the owner reviews and merges it, or closes it. `check` only
   lists it; `train assemble` [parks it](#hopper-train-assemble) for the owner.
@@ -663,7 +697,8 @@ Then it goes through the ready cars in `train check`'s order (`--skip N,N` left 
    in this train is **left out** (`left_out` in the output): it stays In review, since
    merging the default branch in couldn't help yet. Once this train has shipped, it rides
    the next one or, if it now conflicts with the default branch, is bumped;
-2. runs `tests`. If they fail, the last car merged is bumped. The rest must pass on their own
+2. runs `tests`. If they fail, [the failed tests run once more](#failed-tests-run-once-more) when the
+   repo's test script supports it. If they still fail, the last car merged is bumped. The rest must pass on their own
    before the train is filled again, so a new car isn't blamed for an older one's fault;
 3. pushes `release/<date>-<n>` and opens its PR, `Train <id>`. The number is the first above every
    train of that day in this machine's records and on GitHub (release branches, and release PRs in

@@ -271,10 +271,12 @@ main_gets() { # FILE TEXT
   git -C "$m" rev-parse HEAD
 }
 
-# Time passes only when hopper sleeps: sleep N moves `date +%s` on by N seconds at once.
+# Time passes only when hopper sleeps: sleep N moves `date +%s` on by N seconds at once. The time
+# the machine really takes doesn't count, or a slow one would reach a timeout too early (#187).
 fake_clock() {
   export HOPPER_POLL_SECONDS=30
   echo 0 >"$HOME/slept"
+  /bin/date +%s >"$HOME/clock-start"
   cat >"$HOME/bin/sleep" <<'EOF'
 #!/bin/bash
 echo $(($(cat "$HOME/slept") + $1)) >"$HOME/slept"
@@ -282,7 +284,7 @@ EOF
   cat >"$HOME/bin/date" <<'EOF'
 #!/bin/bash
 [ "$*" = +%s ] || exec /bin/date "$@"
-echo $(($(/bin/date +%s) + $(cat "$HOME/slept")))
+echo $(($(cat "$HOME/clock-start") + $(cat "$HOME/slept")))
 EOF
   chmod +x "$HOME/bin/sleep" "$HOME/bin/date"
 }
@@ -693,6 +695,165 @@ EOF
   run ! git -C "$HOME/origin.git" merge-base --is-ancestor "$HEAD_car_b" "$(state | jq -r .release.branch)"
 }
 
+# A test command, NAME, that adds its name and what it was given to $HOME/tried, as "NAME first" or
+# "NAME again: <the list>", and then runs BODY.
+tester() { # NAME BODY
+  cat >"$HOME/bin/$1" <<EOF
+#!/bin/bash
+if [ -n "\${HOPPER_RETRY_TESTS:-}" ]; then
+  [ -z "\${HOPPER_FAILED_TESTS:-}" ] || echo "$1 has both" >>"\$HOME/tried"
+  echo "$1 again: \$(tr '\t\n' '|,' <"\$HOPPER_RETRY_TESTS")" >>"\$HOME/tried"
+  again=true
+else
+  echo "$1 first" >>"\$HOME/tried"
+  again=false
+fi
+$2
+EOF
+  chmod +x "$HOME/bin/$1"
+}
+
+@test "assemble: failed tests that pass when run once more send nothing back, and the report names them (#187)" {
+  cars_ab
+  tester before ''
+  tester flaky '$again || { printf "t/a.bats\tis slow\nt/b.bats\tis too\a" >"$HOPPER_FAILED_TESTS"; exit 1; }'
+  tester after ''
+  SETTINGS="$(jq -c '.tests = [["before"], ["flaky", "x"], ["after"]]' <<<"$SETTINGS")"
+  settings '.'
+  assemble
+  assert_success
+  # The runner gets its own list back, byte for byte.
+  assert_equal "$(paste -sd';' - <"$HOME/tried")" \
+    $'before first;flaky first;flaky again: t/a.bats|is slow,t/b.bats|is too\a;after first'
+  local want='[{"command":"flaky x","with":"o/app#301, o/app#302","tests":["t/a.bats: is slow","t/b.bats: is too"]}]'
+  assert_equal "$(jq -c '[.cars, .bumped, .flaky_tests]' <<<"$output")" "[[\"o/app#301\",\"o/app#302\"],[],$want]"
+  assert_equal "$(state | jq -c .flaky_tests)" "$want"
+  [[ "$stderr" == *"flaky test: t/a.bats: is slow (failed once with o/app#301, o/app#302, then passed)"* ]] || false
+  assert_equal "$(writes HopperSetOption)$(writes HopperSetNumber)" ''
+  run ! grep -q '^arg=Train bump: ' "$MOCK_GH_LOG"
+  depart
+  assert_success
+  run "$HOPPER" train report o/app
+  assert_line '## Flaky tests'
+  assert_line '- t/a.bats: is slow (with o/app#301, o/app#302)'
+  assert_line '- t/b.bats: is too (with o/app#301, o/app#302)'
+}
+
+@test "assemble: tests that fail again bump the last car, after one more run only (#187)" {
+  cars_ab
+  tester flaky 'grep -qx b b.txt || { [ -z "${HOPPER_FAILED_TESTS:-}" ] || echo "a test" >"$HOPPER_FAILED_TESTS"; exit 1; }'
+  SETTINGS="$(jq -c '.tests = [["flaky"]]' <<<"$SETTINGS")"
+  settings '.'
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, (.bumped | map(.pr)), .flaky_tests]' <<<"$output")" '[["o/app#301"],["o/app#302"],[]]'
+  assert_equal "$(cat "$HOME/tried")" "flaky first
+flaky again: a test,
+flaky first"
+  assert_equal "$(state | jq 'has("flaky_tests")')" false
+  depart
+  assert_success
+  run "$HOPPER" train report o/app
+  refute_output --partial 'Flaky'
+}
+
+@test "assemble: without a list of failed tests, or with over 20, the tests aren't run again (#187)" {
+  cars_ab
+  local list
+  for list in ':' 'printf "\n \n" >"$HOPPER_FAILED_TESTS"' 'seq 1 21 >"$HOPPER_FAILED_TESTS"'; do
+    rm -f "$HOME/tried"
+    tester broken "grep -qx b b.txt || { $list; exit 1; }"
+    SETTINGS="$(jq -c '.tests = [["broken"]]' <<<"$SETTINGS")"
+    settings '.'
+    assemble
+    assert_success
+    assert_equal "$(jq -c '[.cars, (.bumped | map(.pr))]' <<<"$output")" '[["o/app#301"],["o/app#302"]]'
+    assert_equal "$(cat "$HOME/tried")" "broken first
+broken first"
+    "$HOPPER" train abandon o/app "$(train_id)"
+  done
+}
+
+@test "assemble: a failed test with a very long line can pass the second time too (audit 1, #187)" {
+  cars_ab
+  tester flaky '$again || { printf "%0200000d\n" 7 >"$HOPPER_FAILED_TESTS"; exit 1; }'
+  # What the list was the second time is too long for this test's log.
+  sed -i.bak 's/^  echo "flaky again.*/  wc -c <"$HOPPER_RETRY_TESTS" | tr -d " " >>"$HOME\/tried"/' "$HOME/bin/flaky"
+  SETTINGS="$(jq -c '.tests = [["flaky"]]' <<<"$SETTINGS")"
+  settings '.'
+  assemble
+  assert_success
+  assert_equal "$(paste -sd, - <"$HOME/tried")" 'flaky first,200001'
+  assert_equal "$(jq -c '[.cars, .bumped, (.flaky_tests[0].tests | map(length))]' <<<"$output")" \
+    '[["o/app#301","o/app#302"],[],[300]]'
+}
+
+@test "assemble: a runner that empties its list the second time still has its tests named (audit 2, #187)" {
+  cars_ab
+  tester flaky 'if $again; then : >"$HOPPER_RETRY_TESTS"; else echo "a test" >"$HOPPER_FAILED_TESTS"; exit 1; fi'
+  SETTINGS="$(jq -c '.tests = [["flaky"]]' <<<"$SETTINGS")"
+  settings '.'
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, (.flaky_tests | map(.tests))]' <<<"$output")" '[["o/app#301","o/app#302"],[["a test"]]]'
+}
+
+@test "assemble: only the tests see the list of failed tests, never the deploy or a hook (#187)" {
+  slots
+  export HOPPER_FAILED_TESTS="$HOME/outer" HOPPER_RETRY_TESTS="$HOME/outer"
+  printf '#!/bin/bash\necho "$1:${HOPPER_FAILED_TESTS:+failed}${HOPPER_RETRY_TESTS:+retry}" >>"$HOME/slots"\n' >"$HOME/tools/slot"
+  # Nor do settings with the names of hopper's own variables change what they see (audit 1).
+  settings '.tests = [["slot", "tests"]] | .post_deploy = [["slot", "post"]]
+    | .env = {set: {FAILED_TESTS: "other", RETRY_TESTS: "other"}}'
+  cars_ab
+  assemble
+  assert_success
+  depart
+  assert_success
+  assert_equal "$(sort -u "$HOME/slots")" 'deploy:
+post:
+push:
+tests:failed'
+}
+
+@test "assemble: with hopper's own scripts/test, a test that fails once sends nothing back (#187)" {
+  cars_ab
+  local suite="$HOME/suite" i
+  mkdir -p "$suite/scripts" "$suite/test"
+  cp "$REPO_ROOT/scripts/test" "$suite/scripts/"
+  ln -s "$REPO_ROOT/.deps" "$suite/.deps"
+  # printf, because bats rewrites a line here that starts with @test.
+  for i in 1 2 3 4 5 6 7 8; do
+    printf '@test "good %s" {\n  echo good >>"$HOME/ran"\n}\n' "$i"
+  done >"$suite/test/a.bats"
+  printf '@test "slow (one)" {\n  echo slow >>"$HOME/ran"\n  [ "$(grep -c slow "$HOME/ran")" -ge 2 ]\n}\n' >>"$suite/test/a.bats"
+  # As if from a shell: without the variables of the bats that runs this test.
+  cat >"$HOME/bin/suite" <<'EOF'
+#!/bin/bash
+export TMPDIR="$HOME"
+unset $(compgen -v BATS_) JOBS PART RESULTS 2>/dev/null
+exec "$HOME/suite/scripts/test" test 3>&-
+EOF
+  chmod +x "$HOME/bin/suite"
+  SETTINGS="$(jq -c '.tests = [["suite"]]' <<<"$SETTINGS")"
+  settings '.'
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, .bumped, (.flaky_tests | map(.tests))]' <<<"$output")" \
+    '[["o/app#301","o/app#302"],[],[["test/a.bats: slow (one)"]]]'
+  assert_equal "$(sort "$HOME/ran" | uniq -c | awk '{ print $1, $2 }' | paste -sd, -)" '8 good,2 slow'
+}
+
+@test "fake_clock: only sleep moves it, however long the machine takes (#187)" {
+  fake_clock
+  local start
+  start="$(date +%s)"
+  /bin/sleep 1.1
+  assert_equal "$(date +%s)" "$start"
+  sleep 30
+  assert_equal "$(date +%s)" $((start + 30))
+}
+
 @test "assemble: --skip leaves cars out; an open train refuses another" {
   cars_ab
   run --separate-stderr "$HOPPER" train assemble o/app --skip 301
@@ -756,6 +917,19 @@ EOF
   grep -Fxq -- '- o/app#302: ["b.txt"]' "$plan"
   grep -q '^None by file.' "$plan"
   grep -q '^#### Plan for hopper-app-1' "$plan"
+}
+
+@test "assemble: when trains.review can't be read there is no train, not one without a review (#199)" {
+  cars_ab
+  review_on
+  use_failing_jq
+  export JQ_FAILS_ON='.trains.review != false'
+  assemble
+  export JQ_FAILS_ON=""
+  assert_failure 1
+  [[ "$stderr" == *"couldn't read whether o/app reviews its trains; run hopper train assemble o/app again."* ]] || false
+  run ! grep -qx 'arg=create' "$MOCK_GH_LOG"
+  [ ! -d "$STATE/o/app/runs" ] || false
 }
 
 @test "assemble: the plan lists a renamed file under both names, so a finding about the old one has its car (#137)" {
@@ -1084,6 +1258,42 @@ long_names() { # NUMBER COUNT LENGTH
   assert_equal "$(cause)" car-changed
   grep -qx 'arg=close' "$MOCK_GH_LOG"
   run ! grep -qx 'arg=merge' "$MOCK_GH_LOG"
+}
+
+# depart_review on its own, as other steps read the same; STUBS replaces functions of hopper.
+depart_review_with() { # STUBS
+  run bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_train.sh"; . "$1/lib/hopper/cmd_depart.sh"
+    state_phase() { :; }
+    '"$1"'
+    depart_review o/app "$2"
+    echo went on' _ "$REPO_ROOT" "$(train_id)"
+}
+
+@test "depart: a review that can't be looked up or checked isn't skipped (#199)" {
+  cars_ab
+  review_on
+  assemble
+  assert_success
+  local id rid unread
+  id="$(train_id)"
+  rid="$(state | jq -r .review_id)"
+  unread="couldn't read whether train $id needs a review; run hopper train depart o/app again."
+  use_failing_jq
+  export JQ_FAILS_ON='.review_id // empty'
+  depart_review_with ''
+  export JQ_FAILS_ON=""
+  assert_failure 1
+  assert_output --partial "$unread"
+  depart_review_with 'state_read() { return 1; }'
+  assert_failure 1
+  assert_output --partial "$unread"
+  depart_review_with 'state_read() { :; }' # an empty file
+  assert_failure 1
+  assert_output --partial "$unread"
+  mkdir -p "$REX_PAIR_PLANS/rex-pair-reviews/abc/runs/$rid"
+  depart_review_with 'run_problem() { return 1; }'
+  assert_failure 1
+  assert_output --partial "review train $id first (rex-pair review ID $rid): couldn't check the review."
 }
 
 @test "depart: a train with no review yet waits, open" {
@@ -4974,6 +5184,13 @@ CASES
   rm "$MOCK_GH_DIR/pr-diff.exit"
   answer pr-diff '+++ b/db/migrate/002_x.rb
 +remove_column :users, :nick'
+  # Nor does anybody when the check of it fails (#199).
+  use_failing_jq
+  export JQ_FAILS_ON='migration \($f) adds'
+  assemble
+  export JQ_FAILS_ON=""
+  assert_failure 3
+  no_writes
   assemble
   assert_failure 3
   assert_equal "$(writes HopperSetOption)" 'item=I3 field=F_ST option=o_need'
