@@ -103,6 +103,23 @@ func TestWorkingUnderTheBanner(t *testing.T) {
 	}
 }
 
+// With a draft in the box the banner is still the last message, so working is no proof yet.
+func TestADraftUnderTheBanner(t *testing.T) {
+	b := newBox(t)
+	b.register()
+	b.show(limit)
+	b.at(0, "", "")
+	b.at(300, noted, "")
+	b.at(3720, continued, "")
+	b.write("status", `{"records":[{"state":"working"}]}`)
+	b.write("screen", "⏺ Earlier output.\n\n"+limit+"\n\n────────\n❯ a draft\n  of two lines\n────────\n  esc to interrupt\n")
+	b.at(4020, "", "")
+	b.wantKinds("paused,continued")
+	b.write("screen", limit+"\n\n⏺ On it.\n\n────────\n❯ a draft\n────────\n  esc to interrupt\n")
+	b.at(4320, "", "")
+	b.wantKinds("paused,continued,resumed")
+}
+
 // A pattern that matches nothing at all is no banner on an empty screen.
 func TestAnEmptyScreenIsNoBanner(t *testing.T) {
 	b := newBox(t)

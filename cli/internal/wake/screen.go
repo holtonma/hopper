@@ -19,8 +19,9 @@ type screen struct {
 	// above is what is above the box: the same on two runs means an idle pane. The footer isn't part of
 	// it, because status lines change while nothing happens.
 	above string
-	// line is the last message line above the box (of 5), without its bullet. Hints, and the "Worked for
-	// 3m" line that can follow a limit banner, are passed over.
+	// line is the last message line above the box (of 5), without its bullet, also when the box has a
+	// draft in it; without a box it is the last one on the screen. Hints, and the "Worked for 3m" line that
+	// can follow a limit banner, are passed over.
 	line string
 	// near is the last line with limit words, for the log.
 	near string
@@ -58,6 +59,23 @@ func readScreen(captured string) screen {
 	}
 	s := screen{interrupt: matches(interrupts, last(10, filled(lines)))}
 	n := len(rules)
+	up := lines
+	if n >= 2 && anyInput.MatchString(lines[rules[n-2]+1]) {
+		up = lines[:rules[n-2]]
+	}
+	var messages []string
+	for _, line := range filled(up) {
+		if !ruleLine.MatchString(line) {
+			messages = append(messages, line)
+		}
+	}
+	messages = last(5, messages)
+	for i := len(messages) - 1; i >= 0; i-- {
+		if !hintLine.MatchString(messages[i]) && !workedLine.MatchString(messages[i]) {
+			s.line = bullet.ReplaceAllString(messages[i], "")
+			break
+		}
+	}
 	if n < 2 || rules[n-1] != rules[n-2]+2 || !emptyInput.MatchString(lines[rules[n-2]+1]) {
 		s.near = lastMatch(limitWords, last(15, filled(lines)))
 		return s
@@ -71,24 +89,10 @@ func readScreen(captured string) screen {
 		s.near = lastMatch(limitWords, last(15, filled(lines)))
 		return s
 	}
-	up := lines[:box]
-	var messages []string
-	for _, line := range filled(up) {
-		if !ruleLine.MatchString(line) {
-			messages = append(messages, line)
-		}
-	}
-	messages = last(5, messages)
 	s.prompt = true
 	s.auto = matches(goingOn, below) || matches(goingOn, messages)
 	s.above = strings.Join(last(40, up), "\n")
 	s.near = lastMatch(limitWords, last(15, filled(up)))
-	for i := len(messages) - 1; i >= 0; i-- {
-		if !hintLine.MatchString(messages[i]) && !workedLine.MatchString(messages[i]) {
-			s.line = bullet.ReplaceAllString(messages[i], "")
-			break
-		}
-	}
 	return s
 }
 

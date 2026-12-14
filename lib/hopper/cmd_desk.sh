@@ -340,21 +340,20 @@ desk_machine_json() {
     [$rec[].block // empty, ($reg[] | select(.role == "lane" or .role == "conductor") | .block)] | unique[]')" || return 1
   panes="$(desk_panes_json <<<"$blocks")" || return 1
   if reviews="$(desk_reviews)"; then
-    n="$(jq length <<<"$records")"
+    # Without a match desk_review says null; no answer at all is a failure, not a missing review.
+    n="$(jq length <<<"$records")" || return 1
     for ((i = 0; i < n; i++)); do
-      ref="$(jq -r --argjson i "$i" '.[$i].ref' <<<"$records")"
-      one="$(desk_item_runs "$reviews" "$ref" | desk_review "$reviews" "${ref%#*}")"
-      [ -n "$one" ] || one='{"review":null}'
+      ref="$(jq -r --argjson i "$i" '.[$i].ref' <<<"$records")" || return 1
+      one="$(desk_item_runs "$reviews" "$ref" | desk_review "$reviews" "${ref%#*}")" || return 1
       records="$(jq -c --argjson i "$i" --argjson x "$one" '.[$i] += $x' <<<"$records")" || return 1
     done
-    n="$(jq length <<<"$trains")"
+    n="$(jq length <<<"$trains")" || return 1
     for ((i = 0; i < n; i++)); do
-      r="$(jq -r --argjson i "$i" '.[$i].repo' <<<"$trains")"
-      ref="$(jq -r --argjson i "$i" '.[$i].open_train.id // empty' <<<"$trains")"
-      [ -z "$ref" ] || ref="$(state_read "$r" "$ref" | jq -r '.review_id // empty')"
-      one=""
-      [ -z "$ref" ] || one="$(desk_review "$reviews" "$r" <<<"$ref")"
-      [ -n "$one" ] || one='{"review":null}'
+      r="$(jq -r --argjson i "$i" '.[$i].repo' <<<"$trains")" || return 1
+      ref="$(jq -r --argjson i "$i" '.[$i].open_train.id // empty' <<<"$trains")" || return 1
+      [ -z "$ref" ] || ref="$(state_read "$r" "$ref" | jq -r '.review_id // empty')" || return 1
+      one='{"review":null}'
+      [ -z "$ref" ] || one="$(desk_review "$reviews" "$r" <<<"$ref")" || return 1
       trains="$(jq -c --argjson i "$i" --argjson x "$one" '.[$i] += $x' <<<"$trains")" || return 1
     done
   else

@@ -101,7 +101,14 @@ func paneFiles(dir string) ([]string, error) {
 	var found []string
 	for _, entry := range entries {
 		file := filepath.Join(dir, entry.Name())
-		if !strings.HasPrefix(entry.Name(), ".") && strings.HasSuffix(file, ".json") && isFile(file) {
+		if strings.HasPrefix(entry.Name(), ".") || !strings.HasSuffix(file, ".json") {
+			continue
+		}
+		info, err := os.Stat(file)
+		if err != nil && !errors.Is(err, os.ErrNotExist) { // one that was removed just now is fine
+			return nil, fmt.Errorf("can't read the registered panes (%w); check %s", err, dir)
+		}
+		if err == nil && info.Mode().IsRegular() {
 			found = append(found, file)
 		}
 	}

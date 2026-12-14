@@ -264,6 +264,11 @@ func TestPanesFolderThatCantBeRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.says(run.Error, "can't read the registered panes", "run")
+	// The names can be read, but not the files.
+	if err := os.Chmod(stateDir, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	b.says(run.Error, "can't read the registered panes", "list", "--json")
 	if err := os.Chmod(stateDir, 0o700); err != nil {
 		t.Fatal(err)
 	}

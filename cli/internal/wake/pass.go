@@ -176,7 +176,8 @@ func (p *pass) pane(ctx context.Context, file string) {
 	scr := readScreen(captured)
 	paused, _ := st.Get("paused").(*jsontext.Object)
 	sent := paused != nil && paused.Get("sent") == true
-	limit := scr.prompt && p.banners.match(scr.line)
+	banner := p.banners.match(scr.line)
+	limit := scr.prompt && banner
 	status := ""
 	if limit && !scr.auto || sent {
 		status = programStatus(ctx, block, rexLimit)
@@ -185,9 +186,10 @@ func (p *pass) pane(ctx context.Context, file string) {
 		}
 	}
 	if !limit || scr.auto || busy(status) {
-		working := sent && !limit && (status == "working" || scr.interrupt)
-		// The banner that "continue" was sent for can stay in view for a while: the proof comes after it.
-		pending := sent && limit && p.sameBanner(paused, scr.line)
+		working := sent && !banner && (status == "working" || scr.interrupt)
+		// The banner that "continue" was sent for can stay the last message for a while, also above a
+		// draft: the proof comes after it.
+		pending := sent && banner && p.sameBanner(paused, scr.line)
 		p.goingOn(ctx, file, st, scr, who, working, pending)
 		return
 	}
