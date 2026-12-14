@@ -27,6 +27,7 @@ cmd_desk() {
     machine) # for desk brief on another machine; not in --help
       [ "$*" = --json ] || usage_error "usage: hopper desk machine --json"
       desk_check_rex_wait die # a 2 would tell the other machine that this hopper has no desk command
+      cli_ready || exit 1     # its message is the last line, which the other machine shows
       desk_tmp
       desk_machine_json || die "couldn't put together the state of this machine; check $(trains_dir) and $(lanes_dir)."
       ;;
@@ -255,42 +256,11 @@ desk_limited() { # PROGRAM ARGS...
   return "$rc"
 }
 
-desk_pane_state() { # BLOCK
-  local s scr
-  # For the functions of hopper wake, which call rex. This runs in a subshell of its own.
-  # shellcheck disable=SC2329 # called by wake_capture and wake_program_state
-  rex() { desk_limited rex "$@"; }
-  if ! wake_capture "$1"; then
-    if wake_not_found "$1"; then printf gone; else printf unknown; fi
-    return 0
-  fi
-  s="$(wake_program_state "$1")"
-  case "$s" in
-    working) printf working ;;
-    idle | "done" | error | failed) printf idle ;;
-    ?*) printf waiting ;;
-    *) # no report: what the screen shows
-      scr="$(wake_read_screen <<<"$WAKE_SCREEN" 2>/dev/null)" || scr=""
-      s="$(jq -r 'if .auto then "working" elif .prompt then "idle" else "unknown" end' <<<"$scr" 2>/dev/null)" || s=""
-      printf '%s' "${s:-unknown}"
-      ;;
-  esac
-}
-
-# {BLOCK: STATE} for the blocks on stdin, or null without rex.
+# {BLOCK: STATE} for the blocks on stdin, or null without rex. The Go program reads the panes, as it
+# does for hopper wake.
 desk_panes_json() {
-  local b
-  command -v rex >/dev/null 2>&1 || {
-    printf 'null\n'
-    return 0
-  }
-  # All at once: each is one short line, which a pipe keeps whole.
-  {
-    while IFS= read -r b; do
-      [ -z "$b" ] || jq -cn --arg b "$b" --arg s "$(desk_pane_state "$b" </dev/null)" '{($b): $s}' &
-    done
-    wait
-  } | jq -sc 'add // {}'
+  local CLI=""
+  cli_ready && "$CLI" wake panes "${HOPPER_DESK_REX_WAIT:-$DESK_REX_WAIT_DEFAULT}"
 }
 
 # {full, list}: rex-pair's newest reviews, each with the repo its checkout is of, and whether there
@@ -342,9 +312,11 @@ desk_review() { # REVIEWS owner/repo
       else {review: null} + (if $all.full then {review_limit: $limit} else {} end) end'
 }
 
-# The state of this machine, from its own files, rex and rex-pair: never from GitHub.
+# The state of this machine, from its own files, rex and rex-pair: never from GitHub. 1 when a part of it
+# can't be read, as a list that is empty then would say that nothing is registered.
 desk_machine_json() {
-  local cursor notes trains="[]" reg records reviews=null panes r i n ref one
+  local cursor notes trains="[]" reg records reviews=null panes blocks r i n ref one CLI=""
+  cli_ready || return 1
   # Before everything else: an event from now on is read again later, not lost.
   cursor="$(desk_cursor_json)"
   if notes="$(desk_notes_read)"; then
@@ -356,14 +328,15 @@ desk_machine_json() {
     [ -n "$r" ] || continue
     trains="$(jq -c --argjson x "$(desk_train_json "$r")" '. + [$x]' <<<"$trains")"
   done <<<"$(enabled_repos)"
-  reg="$(cmd_wake_list --json | jq -c 'map(select(type == "object" and (.block | type) == "string"))
+  reg="$("$CLI" wake list --json </dev/null)" || return 1
+  reg="$(jq -c 'map(select(type == "object" and (.block | type) == "string"))
     | map({block, role, repo: ((.repo | strings) // null), registered: ((.registered | strings) // ""),
-           paused_until: (if .paused.sent? == true then null else ((.paused.reset_local? | strings) // null) end)})')"
-  [ -n "$reg" ] || reg="[]"
+           paused_until: (if .paused.sent? == true then null else ((.paused.reset_local? | strings) // null) end)})' <<<"$reg")" || return 1
   records="$(desk_lane_records)"
   # Lists go to jq on stdin: the notes or the records can be longer than an argument may be.
-  panes="$(printf '%s\n' "$reg" "$records" | jq -rs '.[0] as $reg | .[1] as $rec |
-    [$rec[].block // empty, ($reg[] | select(.role == "lane" or .role == "conductor") | .block)] | unique[]' | desk_panes_json)"
+  blocks="$(printf '%s\n' "$reg" "$records" | jq -rs '.[0] as $reg | .[1] as $rec |
+    [$rec[].block // empty, ($reg[] | select(.role == "lane" or .role == "conductor") | .block)] | unique[]')" || return 1
+  panes="$(desk_panes_json <<<"$blocks")" || return 1
   if reviews="$(desk_reviews)"; then
     n="$(jq length <<<"$records")"
     for ((i = 0; i < n; i++)); do
@@ -557,7 +530,7 @@ desk_tmp() {
 }
 
 cmd_desk_brief() {
-  local json=false hosts wait at names=() i rc end err
+  local json=false hosts wait at names=() i rc end err CLI="" no_cli=""
   [ $# -eq 0 ] || { [ $# -eq 1 ] && [ "$1" = --json ]; } || usage_error "usage: hopper desk brief [--json]"
   [ $# -eq 0 ] || json=true
   wait="${HOPPER_DESK_WAIT:-$DESK_WAIT_DEFAULT}"
@@ -565,6 +538,8 @@ cmd_desk_brief() {
   desk_check_rex_wait usage_error
   hosts="$(desk_machines)" || exit
   at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  # Before the other machines are asked, as building it would use up their time.
+  cli_ready || no_cli="hopper's Go program can't be built (see above)."
   desk_tmp
 
   while IFS= read -r i; do
@@ -576,8 +551,8 @@ cmd_desk_brief() {
   done <<<"$hosts"
   end=$((SECONDS + wait))
 
-  err=""
-  (desk_machine_json) >"$DESK_TMP/0.out" || err="its state can't be read; check $(trains_dir) and $(lanes_dir)."
+  err="$no_cli"
+  [ -n "$err" ] || (desk_machine_json) >"$DESK_TMP/0.out" || err="its state can't be read; check $(trains_dir) and $(lanes_dir)."
   # Into a file, one after the other: they can be longer than an argument may be.
   desk_machine_entry "$(uname -n | cut -d . -f 1)" true "$DESK_TMP/0.out" "$err" >"$DESK_TMP/machines" ||
     die "couldn't put the brief together."

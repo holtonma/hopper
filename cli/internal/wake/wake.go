@@ -41,6 +41,8 @@ func Run(ctx context.Context, args []string, env run.Env) int {
 			return install(ctx, rest, env)
 		case "uninstall":
 			return uninstall(ctx, rest, env)
+		case "panes": // for hopper desk, so go_command doesn't name it
+			return showPanes(ctx, rest, env)
 		}
 	}
 	return env.Fail(run.Usage, fmt.Sprintf("this program has no such wake command: %q. Use hopper itself (see hopper wake --help).", args))
@@ -154,7 +156,7 @@ func register(ctx context.Context, args []string, env run.Env) int {
 		return env.Fail(run.Nothing, "resume after limits needs rex: run this session in a Rex pane (REX_BLOCK), or pass --block.")
 	}
 	repo := jsontext.Lower(currentRepo(ctx))
-	if _, problem := capture(ctx, block); problem != nil {
+	if _, problem := capture(ctx, block, rexLimit); problem != nil {
 		if problem.notFound {
 			return env.Fail(run.Error, fmt.Sprintf("Rex can't find %s; run this in the session's own pane or pass its --block.", block))
 		}

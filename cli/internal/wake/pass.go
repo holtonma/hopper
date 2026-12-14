@@ -155,7 +155,7 @@ func (p *pass) pane(ctx context.Context, file string) {
 	}
 	block := jsontext.Text(st.Get("block"))
 	who := block + " (" + jsontext.Text(st.Get("role")) + ")"
-	captured, problem := capture(ctx, block)
+	captured, problem := capture(ctx, block, rexLimit)
 	if ctx.Err() != nil {
 		return
 	}
@@ -175,7 +175,7 @@ func (p *pass) pane(ctx context.Context, file string) {
 	limit := scr.prompt && p.banners.match(scr.line)
 	status := ""
 	if limit && !scr.auto || sent {
-		status = programStatus(ctx, block)
+		status = programStatus(ctx, block, rexLimit)
 		if ctx.Err() != nil { // no answer isn't "idle" then
 			return
 		}
@@ -323,11 +323,11 @@ func (p *pass) resume(ctx context.Context, file string, st, paused *jsontext.Obj
 	// From here to the state file a signal waits, or it could leave "continue" typed without Enter.
 	ctx = context.WithoutCancel(ctx)
 	block := jsontext.Text(st.Get("block"))
-	if _, err := rex(ctx, nil, block, []string{"send"}, "continue"); err != nil {
+	if _, err := rex(ctx, rexLimit, nil, block, []string{"send"}, "continue"); err != nil {
 		p.env.Note(fmt.Sprintf("couldn't send continue to %s; trying again next run.", block))
 		return
 	}
-	if _, err := rex(ctx, nil, block, []string{"send-key"}, "enter"); err != nil {
+	if _, err := rex(ctx, rexLimit, nil, block, []string{"send-key"}, "enter"); err != nil {
 		p.env.Note(fmt.Sprintf("typed continue in %s but couldn't press Enter; press it there.", block))
 		return
 	}

@@ -49,8 +49,6 @@ fi
 . "$LIB_DIR/cmd_followups.sh"
 # shellcheck source=../lib/hopper/events.sh
 . "$LIB_DIR/events.sh"
-# shellcheck source=../lib/hopper/cmd_wake.sh
-. "$LIB_DIR/cmd_wake.sh" # for hopper desk, until it asks the Go program
 # shellcheck source=../lib/hopper/cmd_map.sh
 . "$LIB_DIR/cmd_map.sh"
 # shellcheck source=../lib/hopper/cmd_desk.sh

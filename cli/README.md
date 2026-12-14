@@ -27,7 +27,7 @@ over to it.
 | `internal/events` | the events log: `hopper events`, and `Append` for everything that writes to it |
 | `internal/queue` | `hopper list`, `next`, `queue` (showing it), `brief`, `name` and `where` |
 | `internal/train` | `hopper train validate`, `window` and `settings` |
-| `internal/wake` | `hopper wake` |
+| `internal/wake` | `hopper wake`, and what each pane is doing for `hopper desk brief` (`wake panes`) |
 
 There are three layers, and a package imports only from the ones below its own: `command`, then one
 package per command group (such as `events`), then the shared ones. Command groups don't import each other, except

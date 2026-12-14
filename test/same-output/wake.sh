@@ -169,16 +169,37 @@ case_list_odd_files() {
   : >e.txt
   echo '{"role":"lane"}' >f.json
   cd "$HOME" || return
-  local why="one file that can't be read made the old version show no pane at all"
   hopper_run wake list
-  differs stdout '' "b  lane  o/b  paused until 15:00 (continue sent)
-c  desk  paused until 16:00
-null  lane" "$why"
   hopper_run wake list --json
-  differs stdout "
-" '[{"block":"b","role":"lane","repo":"o/b","paused":{"reset_local":"15:00","sent":true}},{"block":"c","role":"desk","repo":null,"paused":{"reset_local":"16:00","sent":false}},{"role":"lane"}]' "$why"
   wake 0
   hopper_run wake list --json
+}
+
+# The desk asks for the panes (#98).
+case_desk_panes() {
+  fakes
+  local name
+  for name in working idle "done" error failed blocked none auto draft broken; do
+    [ "$name" = broken ] && echo "Error: connection refused" >fail/block_broken
+    screen 'all good'
+    mv screens/block_a "screens/block_$name"
+    hopper_run wake register --role lane --block "block:$name"
+    printf '{"records":[{"id":"x","state":"other"},{"state":"%s"}]}\n' "$name" >"status/block_$name"
+  done
+  rm status/block_none status/block_auto status/block_draft
+  screen 'all good' '' '  esc to interrupt'
+  mv screens/block_a screens/block_auto
+  screen 'all good' ' a draft'
+  mv screens/block_a screens/block_draft
+  mkdir -p state/hopper/wake
+  for name in gone broken; do
+    printf '{"block":"block:%s","role":"lane","repo":null,"dir":"/x","registered":"2026-12-11T19:00:00Z","paused":null}\n' "$name" \
+      >"state/hopper/wake/block_$name.json"
+  done
+  echo 'not json' >state/hopper/wake/odd.json
+  hopper_run desk machine --json
+  # Every pane is asked at once, so the order is chance.
+  sort -o rex.log rex.log
 }
 
 case_log() {

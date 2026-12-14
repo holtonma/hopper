@@ -321,6 +321,29 @@ with_train_settings() {
   done
 }
 
+@test "desk brief needs the Go program for this machine's part, and the board still shows (#98)" {
+  write_config owner=o project=1
+  use_mock_gh
+  with_project '[{"id": "I1", "ref": "o/app#1", "title": "One", "status": "Needs you"}]'
+  local why='hopper: hopper needs Go for this: install it (brew install go, or https://go.dev/dl) and run the command again.'
+  without_go "$COPY/bin/hopper" desk brief --json
+  assert_success
+  assert_equal "$stderr" "$why"
+  assert_equal "$(jq -c '[.machines[0].error, .board, .repos[0].needs_you[0].ref]' <<<"$output")" \
+    '["hopper'"'"'s Go program can'"'"'t be built (see above).",null,"o/app#1"]'
+  # The last line is what another machine's brief shows.
+  without_go "$COPY/bin/hopper" desk machine --json
+  assert_failure 1
+  assert_output ''
+  assert_equal "$stderr" "$why"
+}
+
+@test "wake panes is for hopper desk only, not a command (#98)" {
+  without_go "$COPY/bin/hopper" wake panes 10
+  assert_failure 2
+  assert_equal "$stderr" 'hopper: unknown wake command: panes (see hopper wake --help)'
+}
+
 # It is newer than cli/, so nothing builds it again.
 @test "a Go program that is there but can't run isn't taken for a missing checkout (#95)" {
   with_train_settings
