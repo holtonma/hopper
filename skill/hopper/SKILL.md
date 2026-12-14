@@ -165,14 +165,14 @@ not done: `status done` and `shipped` close the issue.
 
 "Clean up worktrees", "remove the old worktrees": list first, remove only on the user's yes.
 
-1. `hopper worktree prune [owner/repo | --all] --json >FILE`, with FILE in a temp folder. Without a
-   repo or `--all` it is this checkout's repo. Exit 3 means there are no worktrees.
-2. Show the removable ones (path, `why`, size), and for each its `ignored` files: they are deleted with
-   the folder and can't be brought back. Say in a line why the others stay (`reasons`).
-3. On the user's yes: the same command with `--yes --from FILE` instead of `--json`. It removes only what
-   that list showed and what hasn't changed since. Report what went and what stayed.
+1. `hopper worktree prune [owner/repo | --all] --json`. Without a repo or `--all` it is this checkout's
+   repo. Exit 3 means there are no worktrees.
+2. Show the removable ones (path, `why`, size). Say in a line why the others stay (`reasons`).
+3. For each one the user says yes to: `hopper worktree prune --remove PATH`. It checks the worktree again, and
+   exits 3 when it stays after all. Report what went and what stayed.
 
-Never remove a worktree another way (no `rm`, no `--force`, no `git branch -D`) because prune keeps it.
+Never remove a worktree another way (no `rm`, no `--force`, no `git branch -D`) because prune keeps it, and never
+delete its ignored files to make it removable.
 
 ## Release trains
 

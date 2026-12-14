@@ -1,43 +1,44 @@
 # shellcheck shell=bash disable=SC2016 # jq programs are single-quoted on purpose
 # Sourced by bin/hopper. hopper worktree prune: list the worktrees that are merged, clean,
-# pushed, idle and not in use, say why the others stay, and remove the first ones only with
-# --yes. Whatever can't be determined is a reason to keep a worktree. Never git worktree remove
-# --force, and never git branch -D.
+# pushed, idle and not in use, and say why the others stay. --remove PATH removes one of the first.
+# Whatever can't be determined is a reason to keep a worktree, and so is any file that the removal
+# would lose. Never git worktree remove --force, never git branch -D, and never git worktree prune.
 
 PRUNE_LABEL="com.github.holtonma.hopper.prune"
-PRUNE_FORMAT=2    # of the --json list; --from takes no other, as what a fingerprint covers may differ
-PRUNE_GONE_DAYS=7 # how long an entry whose folder is gone waits: the folder may only have moved
 
 prune_log() { printf '%s/hopper/prune.log' "${XDG_STATE_HOME:-$HOME/.local/state}"; }
 
 PRUNE_TMP=""       # a temp folder, removed on exit
 PRUNE_ITEMS=""     # the result: one JSON object per line
-PRUNE_FROM=""      # the approved list (JSON), or empty
 PRUNE_CWDS=""      # the folders that processes and registered panes are in, one per line
 PRUNE_CWDS_WHY=""  # why that list can't be trusted, or empty
 PRUNE_BOARD=""     # "", ok or bad
 PRUNE_FAILED=false # a worktree couldn't be put in the result
-PRUNE_SUMS=false   # whether to fingerprint the ignored files, which reads them all
 REASONS=()         # why the worktree being looked at stays
 
 keep() { REASONS+=("$1"); }
 pgit() { git --no-optional-locks -C "$@"; } # DIR GIT-ARGS...
 
 cmd_worktree_prune() {
-  local repo="" all=false older="" yes=false from="" json=false mode="" dry=false given=$# n age i clones=()
+  local repo="" all=false older="" only="" json=false mode="" dry=false given=$# n age i real clones=()
   while [ $# -gt 0 ]; do
     case "$1" in
       --all) all=true ;;
-      --yes) yes=true ;;
       --json) json=true ;;
       --dry-run) dry=true ;;
       --install | --uninstall | --report)
         [ -z "$mode" ] || usage_error "use only one of --install, --uninstall and --report."
         mode="${1#--}"
         ;;
-      --older-than | --from)
-        [ $# -ge 2 ] && [ -n "$2" ] || usage_error "$1 needs a value."
-        if [ "$1" = --from ]; then from="$2"; else older="$2"; fi
+      --older-than)
+        [ $# -ge 2 ] && [ -n "$2" ] || usage_error "--older-than needs a value."
+        older="$2"
+        shift
+        ;;
+      --remove)
+        [ -z "$only" ] || usage_error "--remove takes one worktree; run it once for each."
+        case "${2:-}" in '' | -*) usage_error "--remove needs the path of a worktree." ;; esac
+        only="$2"
         shift
         ;;
       -*) usage_error "unknown option for worktree prune: $1 (see hopper worktree --help)" ;;
@@ -53,7 +54,9 @@ cmd_worktree_prune() {
     usage_error "--older-than takes hours or days, such as 24h or 7d: $older"
   [ -z "$repo" ] || [ "$all" = false ] || usage_error "name one repo or use --all, not both."
   [ "$dry" = false ] || [ "$mode" = install ] || usage_error "--dry-run goes with --install."
-  [ -z "$from" ] || [ "$yes" = true ] || usage_error "--from goes with --yes."
+  if [ -n "$only" ] && { [ -n "$repo$mode" ] || [ "$all" = true ]; }; then
+    usage_error "--remove takes one worktree: no repo, --all, --install, --uninstall or --report with it."
+  fi
   case "$mode" in
     install | uninstall)
       n=1
@@ -63,16 +66,19 @@ cmd_worktree_prune() {
       return
       ;;
     report)
-      [ "$yes$json" = falsefalse ] && [ -z "$repo" ] ||
-        usage_error "--report only lists, for every repo: no repo, --yes or --json with it."
+      [ "$json" = false ] && [ -z "$repo" ] ||
+        usage_error "--report lists every repo for the daily run: no repo or --json with it."
       all=true
       ;;
   esac
   unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
-  if [ -n "$from" ]; then
-    PRUNE_FROM="$(jq -ce 'select(type == "array" and all(.[]; type == "object"
-      and (.path | type) == "string" and (.head | type) == "string" and (.removable | type) == "boolean"))' "$from" 2>/dev/null)" &&
-      [ -n "$PRUNE_FROM" ] || die "$from isn't a list saved with hopper worktree prune --json; make a new one."
+  if [ -n "$only" ]; then
+    # Only a worktree's own folder: from one inside it, git would answer for the worktree.
+    prune_real "$only" && [ -e "$real/.git" ] || die "$only isn't the folder of a worktree; hopper worktree prune --all lists them."
+    only="$real"
+    [ "$(git -C "$only" config --local --get hopper.releaseFolder 2>/dev/null)" != true ] ||
+      die "$only is a release folder, which prune never removes."
+    repo="$(checkout_repo "$only")" || die "$only isn't a checkout of a GitHub repo; look at it by hand."
   fi
   if [ "$all" = false ] && [ -z "$repo" ]; then
     repo="$(checkout_repo .)" || usage_error "not in a GitHub checkout; use hopper worktree prune owner/repo, or --all."
@@ -83,18 +89,18 @@ cmd_worktree_prune() {
   older="${older:-24h}"
   age=$((${older%[hd]} * 3600))
   case "$older" in *d) age=$((age * 24)) ;; esac
-  if ! prune_mark "$PRUNE_TMP/idle" "$age" || ! prune_mark "$PRUNE_TMP/gone" "$((PRUNE_GONE_DAYS * 86400))"; then
-    die "can't set a file's time in $PRUNE_TMP."
-  fi
+  prune_mark "$PRUNE_TMP/idle" "$age" || die "can't set a file's time in $PRUNE_TMP."
 
-  while IFS= read -r i; do clones+=("$i"); done < <(prune_clones "$repo" "$all")
+  if [ -n "$only" ]; then
+    clones=("$only")
+  else
+    while IFS= read -r i; do clones+=("$i"); done < <(prune_clones "$repo" "$all")
+  fi
   if [ "${#clones[@]}" -eq 0 ] && [ -n "$repo" ]; then
     nothing "no local checkout of $repo found under: $(prune_roots | paste -sd, -)."
   fi
-  # Only a list to approve later, and a removal, compare fingerprints.
-  if [ "$json" = true ] || [ "$yes" = true ]; then PRUNE_SUMS=true; fi
   prune_in_use
-  for i in ${clones[@]+"${clones[@]}"}; do prune_clone "$i" "$yes"; done
+  for i in ${clones[@]+"${clones[@]}"}; do prune_clone "$i" "$only"; done
   PRUNE_ITEMS="$(jq -cs . <<<"$PRUNE_ITEMS")"
 
   if [ "$mode" = report ]; then
@@ -102,10 +108,23 @@ cmd_worktree_prune() {
     [ "$PRUNE_FAILED" = false ] || exit 1
     return
   fi
-  if [ "$json" = true ]; then jq . <<<"$PRUNE_ITEMS"; else prune_text "$yes"; fi
+  if [ -n "$only" ] && [ "$PRUNE_FAILED" = false ] && [ "$PRUNE_ITEMS" = '[]' ]; then
+    die "git doesn't list $only as a worktree; hopper worktree prune --all shows those it does."
+  fi
+  if [ "$json" = true ]; then jq . <<<"$PRUNE_ITEMS"; else prune_text "$only"; fi
   if [ "$PRUNE_FAILED" = true ] || jq -e 'any(.[]; .error != null)' >/dev/null <<<"$PRUNE_ITEMS"; then exit 1; fi
-  jq -e 'any(.[]; .main | not)' >/dev/null <<<"$PRUNE_ITEMS" || nothing "no worktrees besides the main checkout."
-  [ "$yes" = false ] || jq -e 'any(.[]; .removed)' >/dev/null <<<"$PRUNE_ITEMS" || nothing "there was nothing to remove."
+  if [ -n "$only" ]; then
+    jq -e 'any(.[]; .removed)' >/dev/null <<<"$PRUNE_ITEMS" || nothing "$only stays."
+  else
+    jq -e 'any(.[]; .main | not)' >/dev/null <<<"$PRUNE_ITEMS" || nothing "no worktrees besides the main checkout."
+  fi
+}
+
+# Sets real to the path of DIR without links. $() alone would drop a line break at its end, and
+# could then name another folder.
+prune_real() { # DIR
+  real="$(CDPATH="" cd -P -- "$1" 2>/dev/null && pwd -P && printf x)" || return 1
+  real="${real%$'\n'x}"
 }
 
 # FILE, last changed AGE seconds ago: what -nt compares with, since stat differs per system.
@@ -190,9 +209,10 @@ prune_in_use() {
 
 # ---- one clone -----------------------------------------------------------------------------
 
-# Look at every worktree of the clone at DIR, and with YES=true remove those that can go.
-prune_clone() { # DIR YES
-  local dir="$1" yes="$2" repo def="" fetched=true common main i n=0 line list="$PRUNE_TMP/list"
+# Look at every worktree of the clone at DIR. With ONLY, the path of one without links, look at that
+# one alone, and remove it if it can go.
+prune_clone() { # DIR ONLY
+  local dir="$1" only="$2" pick="" repo def="" fetched=true common main i n=0 line real list="$PRUNE_TMP/list"
   local paths=() heads=() branches=() locks=()
   repo="$(checkout_repo "$dir")" && common="$(common_dir "$dir")" || return 0
   # -z needs git 2.36. Without it a path with a line break is cut short, and so never matches.
@@ -217,9 +237,17 @@ prune_clone() { # DIR YES
   done <"$list"
   [ "${#paths[@]}" -gt 0 ] || return 0
   main="${paths[0]}"
-  REASONS=("the main checkout")
-  prune_item "$repo" "$main" "${branches[0]}" "${heads[0]}" '{"main": true}'
-  [ "${#paths[@]}" -gt 1 ] || return 0
+  if [ -n "$only" ]; then
+    for ((i = 0; i < ${#paths[@]}; i++)); do
+      prune_real "${paths[i]}" && [ "$real" = "$only" ] && pick="$i" && break
+    done
+    [ -n "$pick" ] || return 0
+  fi
+  if [ "${pick:-0}" -eq 0 ]; then
+    REASONS=("the main checkout")
+    prune_item "$repo" "$main" "${branches[0]}" "${heads[0]}" '{"main": true}'
+  fi
+  [ "$pick" != 0 ] && [ "${#paths[@]}" -gt 1 ] || return 0
 
   def="$(default_branch "$dir")" || def=""
   # No automatic maintenance after the fetch: it runs git worktree prune, also for a list.
@@ -228,22 +256,30 @@ prune_clone() { # DIR YES
     fetched=false
     printf "hopper: couldn't fetch origin/%s in %s, so what is merged into it stays; check git fetch there.\n" "$def" "$main" >&2
   fi
-  local gone=() gone_ids=() id
   for ((i = 1; i < ${#paths[@]}; i++)); do
+    [ -z "$pick" ] || [ "$i" = "$pick" ] || continue
     REASONS=()
-    if [ ! -e "${paths[i]}" ]; then
-      prune_gone "$i"
-      if [ "${#REASONS[@]}" -eq 0 ]; then
-        gone+=("$i")
-        gone_ids+=("$id")
-      else
-        prune_item "$repo" "${paths[i]}" "${branches[i]}" "${heads[i]}" '{"missing": true}'
-      fi
-      continue
+    if [ -e "${paths[i]}" ]; then
+      prune_one "$i"
+    else
+      prune_missing "$i"
+      prune_item "$repo" "${paths[i]}" "${branches[i]}" "${heads[i]}" '{"missing": true}'
     fi
-    prune_one "$i"
   done
-  [ "${#gone[@]}" -eq 0 ] || prune_gone_entries
+}
+
+# What to say about worktree I, whose folder is gone. Its entry is left alone: git worktree prune
+# clears all such entries of the clone at once, and one can be the last to know a commit.
+prune_missing() { # I
+  local head="${heads[$1]}"
+  if [ "${locks[$1]}" = true ]; then
+    keep "its folder is gone, but it is locked (git worktree lock)"
+  elif [ -z "${branches[$1]}" ] &&
+    [ -z "$(git -C "$main" for-each-ref --count=1 --contains "$head" 2>/dev/null)" ]; then
+    keep "its folder is gone, and no branch has its commit ${head:0:12}; to keep that, run git branch NAME ${head:0:12} in $main"
+  else
+    keep "its folder is gone; if it was moved, run git worktree repair in it. git worktree prune in $main clears all such entries there, so look at each first"
+  fi
 }
 
 # Why worktree I stays whatever state it is in: locked, a release or lane folder, or its issue
@@ -286,7 +322,7 @@ prune_local() { # I
   local files="$PRUNE_TMP/files"
   prune_protected "$1"
   # Without its .git file, git would answer for the checkout around the folder.
-  if ! real="$(cd -P "$p" 2>/dev/null && pwd -P)" || [ "$(common_dir "$p")" != "$common" ] ||
+  if ! prune_real "$p" || [ "$(common_dir "$p")" != "$common" ] ||
     [ "$(pgit "$p" rev-parse --show-toplevel 2>/dev/null)" != "$real" ] ||
     ! gd="$(pgit "$p" rev-parse --absolute-git-dir 2>/dev/null)"; then
     keep "git can't read it as a worktree of $main"
@@ -325,6 +361,7 @@ prune_local() { # I
   while IFS= read -r -d '' f; do
     [ ! "$p/${f:2}" -nt "$PRUNE_TMP/idle" ] || { keep "changed within --older-than" && break; }
   done <"$files"
+  prune_ignored "$p"
   if [ -e "$gd/modules" ] || pgit "$p" ls-files -s 2>/dev/null | grep -q '^160000 '; then
     keep "it has submodules"
   fi
@@ -423,78 +460,25 @@ prune_merged() { # I
   keep "it has commits that are in no merged or closed PR"
 }
 
-# The ignored files that git worktree remove would delete with the folder, without what a package
-# manager or Python puts back, into $PRUNE_TMP/entries (and as git shows them, folders with a / at
-# the end, into shown). Keeps the worktree when one changed lately or they can't be told.
-prune_entries() { # PATH
-  local f entries=()
-  : >"$PRUNE_TMP/entries"
-  : >"$PRUNE_TMP/shown"
-  if ! pgit "$1" ls-files -o -i --exclude-standard --directory -z >"$PRUNE_TMP/ignored" 2>/dev/null; then
-    keep "can't list its ignored files"
-    return 0
-  fi
-  # A folder ends in /, so a file or a link with one of these names isn't left out.
-  while IFS= read -r -d '' f; do
-    case "/$f" in
-      */node_modules/* | */.venv/* | */vendor/bundle/* | */__pycache__/* | */.DS_Store) ;;
-      *$'\n'*)
-        keep "an ignored file has a line break in its name"
-        return 0
-        ;;
-      *) entries+=("./$f") ;;
-    esac
-  done <"$PRUNE_TMP/ignored"
-  [ "${#entries[@]}" -gt 0 ] || return 0
-  printf '%s\0' "${entries[@]}" >"$PRUNE_TMP/shown"
-  # Without the last /: BSD find would print ./vendor//bundle.
-  printf '%s\0' "${entries[@]%/}" >"$PRUNE_TMP/entries"
-  if ! prune_ignored_files "$1" "$PRUNE_TMP/idle" "" >"$PRUNE_TMP/fresh" 2>/dev/null; then
-    keep "can't look into all its ignored folders"
-  elif IFS= read -r -d '' f <"$PRUNE_TMP/fresh"; then
-    keep "an ignored file changed within --older-than: ${f#./}"
-  fi
-}
-
-# Writes the sizes of those in shown to ignored.json, a list of {path, size} that can be long. Fails
-# unless every one is in it: du leaves out a second hard link to a file it has counted.
-prune_sizes() { # PATH XARGS-ARGS...
-  local dir="$1" n
-  shift
-  n="$(tr -dc '\0' <"$PRUNE_TMP/shown" | wc -c)"
-  (cd "$dir" && xargs -0 "$@" du -sk <"$PRUNE_TMP/shown" 2>/dev/null) >"$PRUNE_TMP/du" &&
-    jq -Rnc '[inputs | capture("^(?<k>[0-9]+)\\s+(\\./)?(?<path>.*)$") | {path, size: (.k | tonumber * 1024)}]' \
-      <"$PRUNE_TMP/du" >"$PRUNE_TMP/ignored.json" &&
-    jq -e --argjson n "$((n))" 'length == $n' >/dev/null <"$PRUNE_TMP/ignored.json"
-}
-
-# prune_entries, and their sizes in ignored.json and their fingerprint in ignored_sum.
+# Ignored files keep a worktree, because git worktree remove deletes them with the folder without a word.
+# Only what a package manager, Python or the Finder puts back doesn't count. Such a folder ends in /: a
+# file or a link with its name counts, and so does an ignored file among tracked ones in node_modules.
 prune_ignored() { # PATH
-  printf '[]' >"$PRUNE_TMP/ignored.json"
-  ignored_sum=""
-  prune_entries "$1"
-  [ "${#REASONS[@]}" -eq 0 ] && [ -s "$PRUNE_TMP/shown" ] || return 0
-  # All at once is fast; one by one counts hard links too.
-  if ! prune_sizes "$1" && ! prune_sizes "$1" -n 1; then
-    printf '[]' >"$PRUNE_TMP/ignored.json"
+  local f n=0 names=""
+  if ! pgit "$1" status --porcelain=v1 -z --untracked-files=normal --ignored=matching >"$PRUNE_TMP/ignored" 2>/dev/null; then
     keep "can't list its ignored files"
     return 0
   fi
-  [ "$PRUNE_SUMS" = true ] || return 0
-  if ! ignored_sum="$(prune_sum "$1" 2>/dev/null)" || [ -z "$ignored_sum" ]; then
-    ignored_sum=""
-    keep "can't read all its ignored files"
-  fi
-}
-
-# What is in $PRUNE_TMP/entries, down to each file and each ending in a NUL: those changed after
-# MARK was, unless it is empty, that pass TESTS (words for find).
-prune_ignored_files() { # PATH MARK TESTS
-  # shellcheck disable=SC2016 # for the inner shell to expand
-  (cd "$1" && xargs -0 sh -c 'mark="$1" tests="$2"
-    shift 2
-    find "$@" -type d \( -name node_modules -o -name .venv -o -name __pycache__ -o -path "*/vendor/bundle" \) -prune \
-      -o ! -type d ! -name .DS_Store ${mark:+-newer "$mark"} $tests -print0' sh "$2" "$3" <"$PRUNE_TMP/entries")
+  while IFS= read -r -d '' f; do
+    case "$f" in '!! '*) f="${f#'!! '}" ;; *) continue ;; esac
+    case "/$f" in # .venv/*: uv and Python ignore a .venv from inside it
+      */node_modules/ | */.venv/* | */vendor/bundle/ | */__pycache__/ | */__pycache__/*.pyc | */.DS_Store) continue ;;
+    esac
+    n=$((n + 1))
+    [ "$n" -gt 3 ] || names="$names${names:+, }${f//[[:cntrl:]]/?}"
+  done <"$PRUNE_TMP/ignored"
+  [ "$n" -le 3 ] || names="$names and $((n - 3)) more"
+  [ "$n" -eq 0 ] || keep "ignored files that can't be rebuilt: $names"
 }
 
 # Keeps the worktree if anything in it changed since look was written, besides what can be put back.
@@ -509,57 +493,26 @@ prune_still() { # PATH
   fi
 }
 
-# A fingerprint of those files: their paths, their contents and where links point. Lists go into it
-# as hashes, so no name can pass for something else. Fails when anything can't be read.
-prune_sum() { # PATH
-  (
-    set -o pipefail
-    export LC_ALL=C
-    list="$PRUNE_TMP/paths"
-    {
-      prune_ignored_files "$1" "" "-type f" | sort -z >"$list" && git hash-object --stdin <"$list" || exit 1
-      [ ! -s "$list" ] || (cd "$1" && xargs -0 git hash-object --no-filters -- <"$list") || exit 1
-      prune_ignored_files "$1" "" "-type l" | sort -z >"$list" && git hash-object --stdin <"$list" || exit 1
-      # The dot keeps a line break at the end of a target.
-      # shellcheck disable=SC2016 # for the inner shell to expand
-      (cd "$1" && xargs -0 sh -c 'for f do
-          t="$(readlink "$f" && printf .)" || exit 1
-          printf "%s\0" "$t"
-        done' sh <"$list") | git hash-object --stdin || exit 1
-      # Sockets and the like: they hold nothing, and reading one can wait forever.
-      prune_ignored_files "$1" "" "! -type f ! -type l" | sort -z | git hash-object --stdin || exit 1
-    } | git hash-object --stdin
-  )
-}
-
-# Look at worktree I, and remove it if it can go and YES is true.
+# Look at worktree I, and remove it if it can go and is the one that --remove names.
 prune_one() { # I
-  local p="${paths[$1]}" b="${branches[$1]}" head="${heads[$1]}" size=null ignored_sum="" issue
-  local in_default=false why="" sum err="" removed=false deleted=false note=""
+  local p="${paths[$1]}" b="${branches[$1]}" head="${heads[$1]}" size=null issue
+  local in_default=false why="" err="" removed=false deleted=false note=""
   issue="$(prune_issue "$b")" # git branch -d forgets it
-  printf '[]' >"$PRUNE_TMP/ignored.json"
   prune_local "$1"
   [ "${#REASONS[@]}" -gt 0 ] || prune_merged "$1"
   if [ "${#REASONS[@]}" -eq 0 ]; then
-    prune_ignored "$p"
     if size="$(du -sk "$p" 2>/dev/null)"; then
       size=$((${size%%[[:space:]]*} * 1024))
     else
       size=null
     fi
   fi
-  if [ "$yes" = true ] && [ "${#REASONS[@]}" -eq 0 ]; then
-    prune_approved "$p" "$head" "$b" "$ignored_sum" false
-    if [ "${#REASONS[@]}" -eq 0 ]; then # once more: time has passed
-      sum="$ignored_sum"
-      : >"$PRUNE_TMP/look" || keep "can't write in $PRUNE_TMP"
-      prune_ignored "$p"
-      [ "${#REASONS[@]}" -gt 0 ] || [ "$ignored_sum" = "$sum" ] || keep "its ignored files just changed"
-      prune_line "$repo" "$p" "$b" "$head" "$(prune_extra)" >/dev/null || keep "can't describe it"
-      prune_in_use
-      prune_local "$1"
-      [ "${#REASONS[@]}" -gt 0 ] || prune_still "$p" # last: all of this can take long
-    fi
+  if [ -n "$only" ] && [ "${#REASONS[@]}" -eq 0 ]; then # look once more: time has passed
+    : >"$PRUNE_TMP/look" || keep "can't write in $PRUNE_TMP"
+    prune_line "$repo" "$p" "$b" "$head" "$(prune_extra)" >/dev/null || keep "can't describe it"
+    prune_in_use
+    prune_local "$1"
+    [ "${#REASONS[@]}" -gt 0 ] || prune_still "$p" # last: all of this can take long
     if [ "${#REASONS[@]}" -eq 0 ]; then
       if err="$(git -C "$main" worktree remove "$p" 2>&1)"; then
         removed=true
@@ -575,25 +528,11 @@ prune_one() { # I
 
 # What prune_one found out, from its variables.
 prune_extra() {
-  jq -nc --argjson size "$size" --arg issue "$issue" --arg sum "$ignored_sum" --arg why "$why" \
-    --argjson removed "$removed" --argjson deleted "$deleted" --arg note "$note" --arg err "$err" \
-    --slurpfile ignored "$PRUNE_TMP/ignored.json" '
+  jq -nc --argjson size "$size" --arg issue "$issue" --arg why "$why" \
+    --argjson removed "$removed" --argjson deleted "$deleted" --arg note "$note" --arg err "$err" '
     def n: if . == "" then null else . end;
-    {size: $size, issue: ($issue | n), ignored: $ignored[0], ignored_sum: $sum, why: $why,
+    {size: $size, issue: ($issue | n), why: $why,
      removed: $removed, branch_deleted: $deleted, note: $note, error: ($err | n)}'
-}
-
-# With --from: keep what the owner didn't see in the list, or saw in another state.
-prune_approved() { # PATH HEAD BRANCH IGNORED-SUM MISSING
-  local verdict
-  [ -n "$PRUNE_FROM" ] || return 0
-  verdict="$(jq -r --arg p "$1" --arg h "$2" --arg b "$3" --arg s "$4" --argjson m "$5" --argjson f "$PRUNE_FORMAT" '
-    [.[] | select(.path == $p and .removable)][0]
-    | if . == null then "not in the list you approved"
-      elif .format != $f then "the list you approved is from another version of hopper; make a new one"
-      elif .head != $h or (.branch // "") != $b or (.ignored_sum // "") != $s or (.missing // false) != $m
-      then "changed since the list you approved" else "" end' <<<"$PRUNE_FROM")" || verdict="can't read the list you approved"
-  [ -z "$verdict" ] || keep "$verdict"
 }
 
 # git branch -d, which refuses a branch with commits that aren't merged. It looks at the
@@ -618,93 +557,6 @@ prune_branch() { # BRANCH
   fi
 }
 
-# ---- entries whose folder is gone ------------------------------------------------------------
-
-# Why the entry of worktree I, whose folder is gone, stays. Sets id, git's name for the entry.
-prune_gone() { # I
-  local p="${paths[$1]}" f
-  id=""
-  prune_protected "$1"
-  for f in "$common"/worktrees/*/gitdir; do
-    [ -f "$f" ] && [ "$(cat "$f")" = "$p/.git" ] || continue
-    f="${f%/gitdir}"
-    id="${f##*/}"
-  done
-  if [ -z "$id" ]; then
-    keep "its folder is gone, but git's entry for it can't be found"
-    return 0
-  fi
-  [ ! "$common/worktrees/$id/index" -nt "$PRUNE_TMP/gone" ] ||
-    keep "its folder is gone, but was in use in the last $PRUNE_GONE_DAYS days; if it was moved, run git worktree repair there"
-  f="$(prune_unmounted "$p")"
-  [ -z "$f" ] || keep "its folder is on $f, which isn't mounted"
-  if [ -z "${branches[$1]}" ] &&
-    [ -z "$(git -C "$main" for-each-ref --count=1 --contains "${heads[$1]}" 2>/dev/null)" ]; then
-    keep "its folder is gone, and no branch has its commit ${heads[$1]:0:12}; make one to keep it, or run git worktree prune"
-  fi
-}
-
-# The mount point that PATH is on when nothing is mounted there (it is gone or empty), or nothing.
-prune_unmounted() { # PATH
-  local m a b c d rest
-  IFS=/ read -r _ a b c d rest <<<"$1"
-  set --
-  case "/$a/$b" in
-    /Volumes/* | /mnt/*) set -- "/$a/$b" ;;
-    /media/*) set -- "/$a/$b" ${d:+"/$a/$b/$c"} ;;
-    /run/media) set -- "/$a/$b/$c/$d" ;;
-  esac
-  for m in "$@"; do
-    if [ -z "$(ls -A "$m" 2>/dev/null)" ]; then
-      printf '%s' "$m"
-      return 0
-    fi
-  done
-}
-
-# The entries in gone[] can be cleared. git worktree prune takes every old enough entry of the
-# clone, so it runs only when those are all it would take.
-prune_gone_entries() {
-  local k i expire line other="" err="" cleared approved=$'\n' whys=() extra
-  expire="$(date_at "$(($(wake_now) - PRUNE_GONE_DAYS * 86400))" UTC '%Y-%m-%d %H:%M:%S +0000')"
-  for ((k = 0; k < ${#gone[@]}; k++)); do
-    i="${gone[k]}"
-    REASONS=()
-    [ "$yes" = false ] || prune_approved "${paths[i]}" "${heads[i]}" "${branches[i]}" "" true
-    whys[k]="${REASONS[0]:-}"
-    [ -n "${whys[k]}" ] || approved="$approved${gone_ids[k]}"$'\n'
-  done
-  if line="$(LC_ALL=C git -C "$main" worktree prune -n -v --expire "$expire" 2>&1)"; then
-    while IFS= read -r line; do
-      case "$line" in 'Removing worktrees/'*) ;; *) continue ;; esac
-      line="${line#Removing worktrees/}"
-      line="${line%%: *}"
-      case "$approved" in *$'\n'"$line"$'\n'*) ;; *) other="$line" ;; esac
-    done <<<"$line"
-    [ -z "$other" ] ||
-      other="its folder is gone, but git worktree prune would also clear $common/worktrees/$other, which stays"
-  else
-    other="git can't say what git worktree prune would clear"
-  fi
-  if [ "$yes" = true ] && [ -z "$other" ] && [ "$approved" != $'\n' ]; then
-    err="$(git -C "$main" worktree prune --expire "$expire" 2>&1)" || err="git worktree prune failed: $(head -n 1 <<<"$err")"
-  fi
-  for ((k = 0; k < ${#gone[@]}; k++)); do
-    i="${gone[k]}"
-    REASONS=()
-    [ -z "${whys[k]}" ] || keep "${whys[k]}"
-    [ -n "${whys[k]}" ] || [ -z "$other" ] || keep "$other"
-    cleared=false
-    line=""
-    if [ "$yes" = true ] && [ "${#REASONS[@]}" -eq 0 ]; then
-      if [ -e "$common/worktrees/${gone_ids[k]}" ]; then line="${err:-git did not clear its entry}"; else cleared=true; fi
-    fi
-    extra="$(jq -nc --argjson cleared "$cleared" --arg err "$line" '{missing: true, removed: $cleared,
-      why: "its folder is gone", error: (if $err == "" then null else $err end)}')"
-    prune_item "$repo" "${paths[i]}" "${branches[i]}" "${heads[i]}" "$extra"
-  done
-}
-
 # ---- output ----------------------------------------------------------------------------------
 
 # Add a worktree to PRUNE_ITEMS. One that can't be described doesn't stop the others.
@@ -724,11 +576,11 @@ prune_line() { # REPO PATH BRANCH HEAD EXTRA-JSON
   local reasons='[]'
   [ "${#REASONS[@]}" -eq 0 ] || reasons="$(printf '%s\0' "${REASONS[@]}" | jq -Rsc 'split("\u0000")[:-1]')"
   jq -ce --arg repo "$1" --arg path "$2" --arg branch "$3" --arg head "$4" \
-    --argjson reasons "$reasons" --arg main "$main" --arg issue "$(prune_issue "$3")" --argjson format "$PRUNE_FORMAT" '
+    --argjson reasons "$reasons" --arg main "$main" --arg issue "$(prune_issue "$3")" '
     def n: if . == "" then null else . end;
-    {format: $format, path: $path, repo: $repo, checkout: $main, branch: ($branch | n), head: $head, issue: ($issue | n),
+    {path: $path, repo: $repo, checkout: $main, branch: ($branch | n), head: $head, issue: ($issue | n),
      main: false, missing: false, removable: ($reasons == []), reasons: $reasons, why: "", size: null,
-     ignored: [], ignored_sum: "", removed: false, branch_deleted: false, note: "", error: null} + .' <<<"$5"
+     removed: false, branch_deleted: false, note: "", error: null} + .' <<<"$5"
 }
 
 PRUNE_JQ='
@@ -737,33 +589,25 @@ PRUNE_JQ='
     else "\(. / 107374182.4 | round | . / 10) GB" end;
   def total: map(.size // 0) | add // 0 | human;
   def count($one; $many): "\(length) \(if length == 1 then $one else $many end)";
-  def summary: [.[] | select(.missing | not)] as $there | [.[] | select(.missing)] as $gone
-    | [(if $there != [] then "\($there | count("worktree"; "worktrees")), \($there | total)" else empty end),
-       (if $gone != [] then "\($gone | count("entry"; "entries")) whose folder is gone" else empty end)]
-    | join(" and ");
+  def summary: "\(count("worktree"; "worktrees")), \(total)";
 '
 
-prune_text() { # YES
-  jq -r --argjson yes "$1" "$PRUNE_JQ"'
-    map(select(.main | not)) | . as $all
+prune_text() { # ONLY
+  jq -r --arg only "$1" "$PRUNE_JQ"'
+    map(select($only != "" or (.main | not))) | . as $all
     | (group_by(.checkout)[]
        | "\(.[0].repo)  \(.[0].checkout)",
          (sort_by(.removable | not)[]
           | (if .removed then "removed" elif .error then "failed" elif .removable then "removable" else "kept" end) as $s
           | "  \($s + "         "[($s | length):])  \(.path)  \(if .branch then "(\(.branch))" else "(detached)" end)  "
             + (if .error then .error elif .removable then
-                 .why + (if .missing then "" else ", \(.size | human)" end)
+                 "\(.why), \(.size | human)"
                  + (if .branch_deleted then "; branch deleted" elif .note != "" then "; \(.note)" else "" end)
-               else .reasons | join("; ") end),
-            (if .removable and .ignored != [] then
-               "             ignored files \(if .removed then "deleted" else "that go" end) with it: "
-               + (.ignored[:5] | map("\(.path) (\(.size | human))") | join(", "))
-               + (if (.ignored | length) > 5 then " and \((.ignored | length) - 5) more" else "" end)
-             else empty end))),
-      (if $all == [] then empty
-       elif $yes then [$all[] | select(.removed)] | if . == [] then empty else "Removed \(summary)." end
+               else .reasons | join("; ") end))),
+      (if $all == [] or $only != "" then empty
        else [$all[] | select(.removable)]
-         | if . == [] then "Nothing can be removed." else "Can be removed: \(summary). Nothing was removed; add --yes to do it." end
+         | if . == [] then "Nothing can be removed."
+           else "Can be removed: \(summary). Nothing was removed; hopper worktree prune --remove PATH removes one." end
        end)' <<<"$PRUNE_ITEMS"
 }
 

@@ -86,7 +86,7 @@ prune() { run --separate-stderr "$HOPPER" worktree prune "$@"; }
 item() { # PATH JQ: from a new list
   "$HOPPER" worktree prune --json 2>/dev/null | jq -c --arg p "$1" ".[] | select(.path == \$p) | $2"
 }
-# NAME's worktree is listed as kept for a reason with TEXT, and --yes leaves it there.
+# NAME's worktree is listed as kept for a reason with TEXT, and --remove leaves it there.
 kept() { # NAME TEXT
   local reasons
   reasons="$(item "$APP-$1" 'select(.removable | not) | .reasons | join("; ")')"
@@ -94,14 +94,15 @@ kept() { # NAME TEXT
     printf 'reasons of %s: %s\n' "$1" "$reasons" >&2
     return 1
   }
-  "$HOPPER" worktree prune --yes >/dev/null 2>&1 || true
+  prune --remove "$APP-$1"
+  assert_failure 3
+  assert_output --partial "$2"
   [ -d "$APP-$1" ] && git -C "$APP" worktree list --porcelain | grep -qxF "worktree $APP-$1" && no_force
 }
-no_force() { ! grep -E '(^| )(--force|-f|-D) ' "$GIT_LOG"; }
+no_force() { ! grep -E '(^| )(--force|-f|-D|worktree prune) ' "$GIT_LOG"; }
 has_branch() { git -C "$APP" rev-parse -q --verify "refs/heads/$1" >/dev/null; }
-age_entry() { touch -t 202001010000 "$APP/.git/worktrees/$1/index"; } # ID
 
-@test "a merged, clean, idle worktree: listed and left alone, then removed with --yes" {
+@test "a merged, clean, idle worktree: listed and left alone, then removed with --remove" {
   # Merged on origin after the clone's own main, which stays behind.
   wt "done"
   commit "$APP-done" new.txt
@@ -114,13 +115,13 @@ age_entry() { touch -t 202001010000 "$APP/.git/worktrees/$1/index"; } # ID
   prune
   assert_success
   assert_output --partial "removable  $APP-done  (done)  merged into main, "
-  assert_output --partial "Nothing was removed; add --yes"
+  assert_output --partial "Nothing was removed; hopper worktree prune --remove PATH removes one."
   after="$(
     git worktree list
     git branch
   )"
   assert_equal "$after" "$before"
-  prune --yes
+  prune --remove "$APP-done"
   assert_success
   assert_output --partial "removed    $APP-done  (done)  merged into main"
   assert_output --partial "branch deleted"
@@ -212,7 +213,7 @@ SH
 git -C "$HOME/git/app" update-ref refs/remotes/origin/main refs/heads/main
 printf '{"data": {"repository": {"pullRequests": {"totalCount": 0, "nodes": []}}}}\n'
 SH
-  prune --yes
+  prune --remove "$APP-race"
   assert_failure 3
   assert_output --partial "not merged: not in origin/main, and race has no PR"
   [ -f "$APP-race/r.txt" ]
@@ -238,7 +239,7 @@ SH
 @test "squash-merged: removed, but git branch -d refuses, so the branch stays and it says so" {
   wt squash && commit "$APP-squash" s.txt
   prs "$(pr 9 MERGED "$(head_of "$APP-squash")")"
-  prune --yes
+  prune --remove "$APP-squash"
   assert_success
   assert_output --partial "PR #9 merged"
   assert_output --partial "the branch squash stays"
@@ -262,7 +263,7 @@ SH
   git -C "$APP-gone" push -q "$ORIGIN" gone:main
   git -C "$APP" config branch.gone.remote origin
   git -C "$APP" config branch.gone.merge refs/heads/gone
-  prune --yes
+  prune --remove "$APP-gone"
   assert_success
   run ! has_branch gone
 }
@@ -277,16 +278,61 @@ SH
   assert_output --partial "removable  $APP-fresh"
 }
 
-@test "kept: an ignored file changed recently, unless it can be put back" {
-  wt env && printf 'k\n' >"$APP-env/.env"
-  wt deep && mkdir "$APP-deep/tmp" && printf 'n\n' >"$APP-deep/tmp/old" && old "$APP-deep"
-  printf 'n\n' >"$APP-deep/tmp/new"
-  wt pack && mkdir -p "$APP-pack/node_modules/a" "$APP-pack/tmp/vendor/bundle"
-  printf 'n\n' >"$APP-pack/node_modules/a/x"
-  printf 'n\n' >"$APP-pack/tmp/vendor/bundle/x"
-  assert_equal "$(item "$APP-pack" .removable)" true
-  kept env "an ignored file changed within --older-than: .env"
-  kept deep "an ignored file changed within --older-than: tmp/new"
+@test "kept: ignored files that can't be rebuilt, named, however old" {
+  wt env && printf 'k\n' >"$APP-env/.env" && old "$APP-env"
+  wt deep && mkdir -p "$APP-deep/tmp/sub" && printf 'n\n' >"$APP-deep/tmp/sub/notes" && old "$APP-deep"
+  wt empty && mkdir "$APP-empty/tmp" # git can't tell that it is empty
+  kept env "ignored files that can't be rebuilt: .env"
+  kept deep "ignored files that can't be rebuilt: tmp/"
+  kept empty "ignored files that can't be rebuilt: tmp/"
+  [ -f "$APP-env/.env" ]
+  [ -f "$APP-deep/tmp/sub/notes" ]
+}
+
+@test "kept: an ignored file or link that only has the name of what can be rebuilt" {
+  printf 'node_modules\n.venv\nvendor/bundle\n' >"$HOME/excludes"
+  git config core.excludesFile "$HOME/excludes"
+  wt file && printf 'k\n' >"$APP-file/node_modules"
+  wt link && mkdir "$HOME/shared" && ln -s "$HOME/shared" "$APP-link/.venv"
+  wt inside && mkdir -p "$APP-inside/tmp/vendor/bundle" && printf 'k\n' >"$APP-inside/tmp/vendor/bundle/x"
+  kept file "can't be rebuilt: node_modules"
+  kept link "can't be rebuilt: .venv"
+  kept inside "can't be rebuilt: tmp/"
+  # An ignored file among the tracked ones of a node_modules.
+  wt mix && mkdir "$APP-mix/node_modules" && printf 'x\n' >"$APP-mix/node_modules/x.js"
+  git -C "$APP-mix" add -f node_modules/x.js && git -C "$APP-mix" commit -q -m x
+  git -C "$APP-mix" push -q "$ORIGIN" mix:main
+  printf 'k\n' >"$APP-mix/node_modules/.env" && old "$APP-mix"
+  : >"$GIT_LOG" # that -f was ours
+  kept mix "can't be rebuilt: node_modules/.env"
+}
+
+@test "kept: thousands of ignored files, and one with a line break in its name" {
+  printf '*.o\nodd*\n' >"$HOME/excludes"
+  git config core.excludesFile "$HOME/excludes"
+  wt many && (cd "$APP-many" && seq -f 'an-object-file-with-a-rather-long-name-%05g.o' 1 5000 | xargs touch)
+  wt line && printf 'k\n' >"$APP-line/odd"$'\n'"name"
+  kept many "00003.o and 4997 more"
+  kept line "can't be rebuilt: odd?name"
+}
+
+@test "ignored files that can be rebuilt go with it, also new ones" {
+  local d
+  printf 'vendor/bundle\n__pycache__/\n.DS_Store\n' >"$HOME/excludes"
+  git config core.excludesFile "$HOME/excludes"
+  wt pack
+  for d in node_modules/a web/node_modules/a .venv/bin vendor/bundle/ruby py/__pycache__; do
+    mkdir -p "$APP-pack/$d" && printf 'x\n' >"$APP-pack/$d/x"
+  done
+  printf '*\n' >"$APP-pack/.venv/.gitignore" # as uv makes it
+  printf 'x\n' >"$APP-pack/.DS_Store"
+  wt pyc && mkdir "$APP-pyc/py" "$APP-pyc/py/__pycache__" && printf 'x\n' >"$APP-pyc/py/__pycache__/m.pyc"
+  assert_equal "$(item "$APP-pack" '[.removable, .reasons]')" '[true,[]]'
+  prune --remove "$APP-pack"
+  assert_success
+  [ ! -e "$APP-pack" ]
+  printf '*.pyc\n' >"$HOME/excludes"
+  assert_equal "$(item "$APP-pyc" '[.removable, .reasons]')" '[true,[]]'
 }
 
 # Runs the script on stdin at the second lsof, which is in the last look before a removal.
@@ -302,76 +348,46 @@ SH
   chmod +x "$HOME/bin/lsof" "$HOME/bin/late"
 }
 
-@test "an ignored file written during the last look keeps it" {
+@test "an ignored file written during the last look keeps it, and so does an old one moved in" {
   wt race
   at_last_look <<'SH'
 printf 'k\n' >"$HOME/git/app-race/.env"
 SH
-  prune --yes
+  prune --remove "$APP-race"
   assert_failure 3
-  assert_output --partial "it changed during the last look at it"
+  assert_output --partial "can't be rebuilt: .env"
+  [ -f "$APP-race/.env" ]
+  rm "$HOME/looked"
+  mv "$APP-race/.env" "$HOME/old.env" && touch -t 202001010000 "$HOME/old.env" && old "$APP-race"
+  # shellcheck disable=SC2016 # for the script to expand
+  printf '#!/bin/bash\nmv "$HOME/old.env" "$HOME/git/app-race/.env"\n' >"$HOME/bin/late"
+  prune --remove "$APP-race"
+  assert_failure 3
+  assert_output --partial "can't be rebuilt: .env"
   [ -f "$APP-race/.env" ]
 }
 
-@test "--from: old files that arrive in an approved folder during the last look keep it" {
-  local n list="$HOME/list.json"
-  for n in add swap dir; do
-    wt "$n" && mkdir -p "$APP-$n/tmp/sub" "$HOME/new-$n/sub"
-    printf 'one\n' | tee "$APP-$n/tmp/x" >"$APP-$n/tmp/sub/y"
-    printf 'two\n' | tee "$HOME/new-$n/x" >"$HOME/new-$n/sub/y"
-    old "$APP-$n" && old "$HOME/new-$n"
-  done
-  prune --json
-  printf '%s\n' "$output" >"$list"
-  assert_equal "$(jq -c 'map(select(.removable)) | length' "$list")" 3
-  # Each worktree's last look does this again, so all are changed by their own.
-  at_last_look <<'SH'
-cd "$HOME" || exit
-n="$(cat looks 2>/dev/null | wc -l)"
-printf 'x\n' >>looks
-case $((n)) in
-  0) mv new-add/x git/app-add/tmp/new ;;
-  1) cat new-dir/x >git/app-dir/tmp/x && touch -t 202001010000 git/app-dir/tmp/x ;;
-  2) mv git/app-swap/tmp/sub gone && mv new-swap/sub git/app-swap/tmp/sub ;;
-esac
-SH
-  prune --yes --from "$list"
-  assert_failure 3
-  assert_equal "$(grep -c "it changed during the last look at it" <<<"$output")" 3
-  assert_equal "$(cat "$APP-add/tmp/new" "$APP-dir/tmp/x" "$APP-swap/tmp/sub/y")" $'two\ntwo\ntwo'
-}
-
-@test "an ignored file rewritten while the last fingerprint is made keeps it" {
-  wt race && printf 'k\n' >"$APP-race/.env" && old "$APP-race"
+@test "an ignored file that comes after git listed them for the last time keeps it" {
+  wt race
   mv "$HOME/bin/git" "$HOME/bin/git.first"
-  # The second time contents are read is the one just before the removal.
+  # The second time they are listed is in the last look.
   cat >"$HOME/bin/git" <<'SH'
 #!/bin/bash
 "$HOME/bin/git.first" "$@" || exit
-case " $* " in *' --no-filters '*) ;; *) exit 0 ;; esac
-[ ! -f "$HOME/read" ] || printf 'new\n' >"$HOME/git/app-race/.env"
+case " $* " in *' --ignored=matching '*) ;; *) exit 0 ;; esac
+[ ! -f "$HOME/read" ] || { printf 'new\n' >"$HOME/git/app-race/.env" && touch -t 202001010000 "$HOME/git/app-race/.env"; }
 : >"$HOME/read"
 SH
   chmod +x "$HOME/bin/git"
-  prune --yes
+  prune --remove "$APP-race"
   assert_failure 3
   assert_output --partial "it changed during the last look at it"
   assert_equal "$(cat "$APP-race/.env")" new
 }
 
-@test "ignored files that are hard links to each other are all listed" {
-  wt hard && mkdir "$APP-hard/tmp"
-  printf 'k\n' >"$APP-hard/.env"
-  ln "$APP-hard/.env" "$APP-hard/node_modules"
-  printf 'node_modules\n' >"$HOME/excludes" # a file with that name isn't left out
-  git config core.excludesFile "$HOME/excludes"
-  printf 'n\n' >"$APP-hard/tmp/x" && old "$APP-hard"
-  assert_equal "$(item "$APP-hard" '[.removable, (.ignored | map(.path) | sort)]')" '[true,[".env","node_modules","tmp/"]]'
-}
-
 @test "kept: a process or a registered pane is in it, or nobody can tell" {
   wt used
-  mkdir -p "$APP-used/tmp" && printf '%s\n' "$APP-used/tmp" >"$HOME/cwds"
+  mkdir -p "$APP-used/node_modules" && printf '%s\n' "$APP-used/node_modules" >"$HOME/cwds"
   kept used "in use"
   printf '%s\n' "$APP-used-too" >"$HOME/cwds" # only starts with the same letters
   assert_equal "$(item "$APP-used" .removable)" true
@@ -394,7 +410,8 @@ SH
   done
   ln -s "$HOME/bin/git" "$tools/git"
   ln -s "$REPO_ROOT/test/fixtures/bin/gh" "$tools/gh"
-  PATH="$tools" run "$HOPPER" worktree prune --yes
+  PATH="$tools" run "$HOPPER" worktree prune --remove "$APP-used"
+  assert_failure 3
   assert_output --partial "lsof isn't on PATH"
   [ -d "$APP-used" ]
 }
@@ -407,7 +424,7 @@ SH
   kept lock "locked"
   kept train "release folder"
   kept lane1 "a lane's folder"
-  [ ! -e "$APP-lanes" ]
+  assert_equal "$(item "$APP-lanes" .removable)" true
 }
 
 @test "kept: its issue is In progress or In review, or the board can't be read" {
@@ -420,7 +437,7 @@ SH
   wt free
   answer_exit HopperProject 1
   kept c "can't read the board"
-  [ ! -e "$APP-free" ] # the others go on
+  assert_equal "$(item "$APP-free" .removable)" true # the others go on
   rm "$MOCK_GH_DIR/HopperProject.exit"
   kept a "o/app#1 is in progress"
   kept b "o/app#2 is in review"
@@ -446,93 +463,130 @@ SH
   kept outer "another worktree is inside it"
 }
 
-@test "kept: a folder or an ignored file that can't be read" {
+@test "kept: a folder that can't be read" {
   [ "$(id -u)" != 0 ] || skip "root reads everything"
   wt shut && mkdir -p "$APP-shut/node_modules/a" && chmod 000 "$APP-shut/node_modules/a"
-  wt env && printf 'k\n' >"$APP-env/.env" && old "$APP-env" && chmod 000 "$APP-env/.env"
   kept shut "can't look into all its folders"
-  kept env "can't read all its ignored files"
   chmod 700 "$APP-shut/node_modules/a"
 }
 
-@test "kept: a folder that lost its .git, also inside the main checkout" {
-  wt lost && rm "$APP-lost/.git"
-  kept lost "can't read it as a worktree"
+@test "a folder that lost its .git is listed as kept, and --remove refuses it, also inside the main checkout" {
+  local d
   git worktree add -q -b in "$APP/tmp/in" origin/main
-  old "$APP/tmp/in" && rm "$APP/tmp/in/.git"
-  prune --yes
-  [ -f "$APP/tmp/in/a.txt" ]
+  wt lost
+  for d in "$APP-lost" "$APP/tmp/in"; do
+    old "$d" && rm "$d/.git"
+    assert_equal "$(item "$d" '.reasons[0] | contains("can'"'"'t read it as a worktree")')" true
+    prune --remove "$d"
+    assert_failure 1
+    [[ "$stderr" == *"isn't the folder of a worktree"* ]] || false
+    [ -f "$d/a.txt" ]
+  done
 }
 
 @test "detached: removed when its commit is in origin's default, else kept" {
   git worktree add -q --detach "$APP-det" origin/main && old "$APP-det"
   git worktree add -q --detach "$APP-det2" origin/main && commit "$APP-det2" d.txt
   kept det2 "detached at a commit"
+  prune --remove "$APP-det"
+  assert_success
   [ ! -e "$APP-det" ]
 }
 
-@test "a missing folder: its entry is cleared, after 7 days, by git worktree prune" {
-  wt gone && rm -rf "$APP-gone" && age_entry app-gone
-  assert_equal "$(item "$APP-gone" '[.missing, .removable, .removed]')" '[true,true,false]'
-  prune --yes
+@test "a missing folder is listed, and its entry is never cleared" {
+  wt gone && rm -rf "$APP-gone"
+  wt lock && git worktree lock "$APP-lock" && rm -rf "$APP-lock"
+  git worktree add -q --detach "$APP-only" origin/main && commit "$APP-only" o.txt
+  local only
+  only="$(head_of "$APP-only")"
+  rm -rf "$APP-only"
+  assert_equal "$(item "$APP-gone" '[.missing, .removable]')" '[true,false]'
+  prune
   assert_success
-  assert_output --partial "Removed 1 entry whose folder is gone."
-  [ ! -e "$APP/.git/worktrees/app-gone" ]
-  has_branch gone
+  assert_output --partial "$APP-gone  (gone)  its folder is gone; if it was moved, run git worktree repair in it."
+  assert_output --partial "$APP-lock  (lock)  its folder is gone, but it is locked"
+  # The entry is the last to know this commit, so nothing says to clear it.
+  assert_output --partial "$APP-only  (detached)  its folder is gone, and no branch has its commit ${only:0:12}"
+  assert_output --partial "Nothing can be removed."
+  prune --remove "$APP-gone"
+  assert_failure 1
+  wt other
+  prune --remove "$APP-other"
+  assert_success
+  [ -e "$APP/.git/worktrees/app-gone" ]
+  [ -e "$APP/.git/worktrees/app-only" ]
+  no_force
 }
 
-@test "listing doesn't let the fetch's automatic maintenance clear an entry" {
+@test "the fetch's automatic maintenance doesn't clear an entry, for a list or a removal" {
   local i
-  wt gone && rm -rf "$APP-gone" && age_entry app-gone
+  wt gone && rm -rf "$APP-gone" && touch -t 202001010000 "$APP/.git/worktrees/app-gone/index"
+  wt other
   # git gc --auto counts the loose objects in objects/17, which is where these three go.
   git -C "$APP" config gc.auto 1
   git -C "$APP" config gc.autoDetach false
   for i in 263 410 523; do printf '%s\n' "$i" | git -C "$APP" hash-object -w --stdin; done
   prune
   assert_success
-  assert_output --partial "removable  $APP-gone"
+  assert_output --partial "kept       $APP-gone"
   [ -e "$APP/.git/worktrees/app-gone" ]
-}
-
-@test "a moved folder keeps its entry, and the old ones wait for it only if git would take it too" {
-  wt gone && rm -rf "$APP-gone" && age_entry app-gone
-  wt moved && mv "$APP-moved" "$HOME/elsewhere"
-  prune --yes
-  assert_output --partial "run git worktree repair there"
-  [ -e "$APP/.git/worktrees/app-moved" ]
-  [ ! -e "$APP/.git/worktrees/app-gone" ]
-  git -C "$APP" worktree repair "$HOME/elsewhere"
-  git -C "$HOME/elsewhere" status
-}
-
-@test "a missing lane, and a commit that only a missing worktree has, stop the clearing" {
-  wt gone && rm -rf "$APP-gone" && age_entry app-gone
-  wt lane2 && rm -rf "$APP-lane2" && age_entry app-lane2
-  prune --yes
-  assert_failure 3
-  assert_output --partial "a lane's folder"
-  assert_output --partial "would also clear $APP/.git/worktrees/app-lane2"
+  prune --remove "$APP-other"
+  assert_success
   [ -e "$APP/.git/worktrees/app-gone" ]
-  git worktree remove "$APP-lane2"
-  git worktree add -q --detach "$APP-only" origin/main && commit "$APP-only" o.txt
-  rm -rf "$APP-only" && age_entry app-only
-  prune --yes
-  assert_failure 3
-  assert_output --partial "no branch has its commit"
-  [ -e "$APP/.git/worktrees/app-only" ]
 }
 
 @test "the main checkout and the default branch are never removed" {
   git switch -q -c side
   old "$APP"
   git worktree add -q "$APP-main" main && old "$APP-main"
-  prune --yes
-  assert_success
+  prune --remove "$APP"
+  assert_failure 3
+  assert_output --partial "kept       $APP  (side)  the main checkout"
   [ -f "$APP/a.txt" ]
+  prune --remove "$APP-main"
+  assert_success
   [ ! -e "$APP-main" ]
   has_branch main
   has_branch side
-  assert_equal "$(item "$APP" '[.main, .removable]')" '[true,false]'
+}
+
+@test "--remove: only the one named, by any path to it" {
+  wt one && wt two && wt three
+  ln -s "$APP-two" "$HOME/link"
+  prune --remove ../app-one
+  assert_success
+  assert_output --partial "removed    $APP-one"
+  refute_output --partial "$APP-two"
+  [ ! -e "$APP-one" ]
+  [ -d "$APP-two" ]
+  cd "$HOME"
+  prune --remove link
+  assert_success
+  [ ! -e "$APP-two" ]
+  [ -d "$APP-three" ]
+  no_force
+}
+
+@test "--remove: refuses what isn't a worktree's own folder, and a release folder" {
+  local d
+  wt sub && mkdir "$APP-sub/dir" && mkdir "$HOME/plain"
+  git init -q "$HOME/nohub"
+  clone web && git -C "$HOME/git/web" config hopper.releaseFolder true
+  git -C "$HOME/git/web" worktree add -q -b w "$HOME/git/web-w" origin/main && old "$HOME/git/web-w"
+  for d in "$APP-sub/dir" "$HOME/plain" "$HOME/none" "$APP-sub/a.txt" "$HOME/nohub" "$HOME/git/web-w"; do
+    prune --remove "$d"
+    assert_failure 1
+    assert_output ""
+  done
+  [[ "$stderr" == *"is a release folder"* ]] || false
+  [ -d "$APP-sub/dir" ]
+  [ -d "$HOME/git/web-w" ]
+  # A copy has a .git of the worktree, but git lists only the first.
+  cp -R "$APP-sub" "$APP-copy"
+  prune --remove "$APP-copy"
+  assert_failure 1
+  [[ "$stderr" == *"git doesn't list $APP-copy as a worktree"* ]] || false
+  [ -d "$APP-copy" ]
 }
 
 @test "a change after the first look keeps it" {
@@ -542,51 +596,17 @@ SH
   # GitHub is asked after the local checks.
   # shellcheck disable=SC2016 # for the script to expand
   printf 'printf x >"$HOME/git/app-race/late.txt"\ncat "$HOME/answer"\n' >"$MOCK_GH_DIR/HopperBranchPrs.sh"
-  prune --yes
+  prune --remove "$APP-race"
   assert_failure 3
   assert_output --partial "uncommitted changes"
   [ -f "$APP-race/late.txt" ]
 }
 
-@test "ignored files: those that can't be put back are shown, and go" {
-  wt ign
-  printf 'k\n' >"$APP-ign/.env"
-  mkdir "$APP-ign/tmp" "$APP-ign/node_modules"
-  printf 'n\n' >"$APP-ign/tmp/notes"
-  printf 'n\n' >"$APP-ign/node_modules/x"
-  old "$APP-ign"
-  assert_equal "$(item "$APP-ign" '.ignored | map(.path) | sort')" '[".env","tmp/"]'
-  prune
-  assert_output --partial "ignored files that go with it: .env ("
-  refute_output --partial node_modules
-  prune --yes
-  assert_success
-  [ ! -e "$APP-ign" ]
-}
-
-@test "thousands of ignored files, each listed: still listed and removed, and the others too" {
-  wt many && wt next
-  git config core.excludesFile "$HOME/excludes"
-  printf '*.o\n' >"$HOME/excludes"
-  mkdir "$APP-many/src" && printf 'c\n' >"$APP-many/src/c.txt"
-  git -C "$APP-many" add src && git -C "$APP-many" commit -q -m src && old "$APP-many"
-  git -C "$APP-many" push -q "$ORIGIN" many:main
-  (cd "$APP-many/src" && seq -f 'an-object-file-with-a-rather-long-name-%05g.o' 1 5000 | xargs touch)
-  old "$APP-many"
-  assert_equal "$(item "$APP-many" '[.removable, (.ignored | length)]')" '[true,5000]'
-  prune --yes
-  assert_success
-  assert_output --partial "and 4995 more"
-  assert_output --partial "Removed 2 worktrees"
-  [ ! -e "$APP-many" ]
-  [ ! -e "$APP-next" ]
-}
-
-@test "--yes --json still names the issue when the branch is gone" {
+@test "--remove --json still names the issue when the branch is gone" {
   wt iss && git config branch.iss.hopperIssue o/app#3
-  prune --yes --json
+  prune --remove "$APP-iss" --json
   assert_success
-  assert_equal "$(jq -c '.[1] | [.issue, .removed, .branch_deleted]' <<<"$output")" '["o/app#3",true,true]'
+  assert_equal "$(jq -c '.[0] | [.issue, .removed, .branch_deleted]' <<<"$output")" '["o/app#3",true,true]'
 }
 
 @test "a branch with the name of a tag can go too" {
@@ -603,84 +623,6 @@ SH
   assert_equal "$(jq -c '.[1] | [.path, .repo, .branch, .issue, .main, .missing, .removable, .reasons, .removed, .error]' <<<"$output")" \
     "[\"$APP-one\",\"o/app\",\"one\",null,false,false,true,[],false,null]"
   assert_equal "$(jq -r '.[1] | .size > 0 and (.head | length) == 40' <<<"$output")" true
-}
-
-@test "--from: only what the approved list had, unchanged" {
-  local list="$HOME/list.json"
-  wt yes
-  wt env && mkdir "$APP-env/tmp" && printf 'n\n' >"$APP-env/tmp/notes" && old "$APP-env"
-  wt moved
-  wt busy && printf 'x\n' >"$APP-busy/u.txt"
-  wt gone1 && rm -rf "$APP-gone1" && age_entry app-gone1
-  prune --json
-  printf '%s\n' "$output" >"$list"
-  printf 'r\n' >"$APP-env/tmp/results.csv" # inside a folder that the list showed
-  old "$APP-env"
-  commit "$APP-moved" m.txt && git -C "$APP-moved" push -q "$ORIGIN" moved:main
-  rm "$APP-busy/u.txt"
-  wt gone2 && rm -rf "$APP-gone2" && age_entry app-gone2
-  prune --yes --from "$list"
-  assert_success
-  [ ! -e "$APP-yes" ]
-  [ -d "$APP-env" ]
-  [ -d "$APP-moved" ]
-  [ -d "$APP-busy" ]
-  [ -e "$APP/.git/worktrees/app-gone1" ]
-  [ -e "$APP/.git/worktrees/app-gone2" ]
-  assert_output --partial "$APP-env  (env)  changed since the list you approved"
-  assert_output --partial "$APP-moved  (moved)  changed since the list you approved"
-  assert_output --partial "$APP-busy  (busy)  not in the list you approved"
-  assert_output --partial "$APP-gone2  (gone2)  not in the list you approved"
-  local bad
-  for bad in '{}' '[1]' 'x' ''; do
-    printf '%s' "$bad" >"$list"
-    prune --yes --from "$list"
-    assert_failure 1
-  done
-  prune --yes --from "$HOME/none.json"
-  assert_failure 1
-  [ -d "$APP-env" ]
-}
-
-@test "--from: the contents of ignored files count, not only their names, sizes and times" {
-  local list="$HOME/list.json" n
-  for n in same bytes link; do
-    wt "$n" && mkdir "$APP-$n/tmp"
-    printf 'key=1\n' >"$APP-$n/.env"
-    printf 'n\n' >"$APP-$n/tmp/a name"
-    printf 'n\n' >"$APP-$n/tmp/two"$'\n'"lines"
-    ln -s one "$APP-$n/tmp/link"
-    old "$APP-$n"
-  done
-  wt line && printf 'n\n' >"$APP-line/tmp"$'\n'"x" && printf 'tmp*\n' >"$HOME/excludes"
-  git config core.excludesFile "$HOME/excludes"
-  old "$APP-line"
-  prune --json
-  assert_success
-  printf '%s\n' "$output" >"$list"
-  assert_equal "$(jq -c 'map(select(.main | not) | .removable) | sort' "$list")" '[false,true,true,true]'
-  printf 'key=2\n' >"$APP-bytes/.env" && old "$APP-bytes"
-  ln -sfn two "$APP-link/tmp/link" && old "$APP-link"
-  prune --yes --from "$list"
-  assert_success
-  [ ! -e "$APP-same" ]
-  assert_output --partial "$APP-bytes  (bytes)  changed since the list you approved"
-  assert_output --partial "$APP-link  (link)  changed since the list you approved"
-  assert_output --partial "$APP-line  (line)  an ignored file has a line break in its name"
-  assert_equal "$(cat "$APP-bytes/.env")" "key=2"
-}
-
-@test "--from: a list of another version approves nothing, also without ignored files" {
-  local list="$HOME/list.json"
-  wt one
-  wt gone && rm -rf "$APP-gone" && age_entry app-gone
-  "$HOPPER" worktree prune --json | jq 'map(del(.format))' >"$list"
-  prune --yes --from "$list"
-  assert_failure 3
-  assert_output --partial "$APP-one  (one)  the list you approved is from another version of hopper"
-  assert_output --partial "$APP-gone  (gone)  the list you approved is from another version of hopper"
-  [ -d "$APP-one" ]
-  [ -e "$APP/.git/worktrees/app-gone" ]
 }
 
 @test "scope: this clone's repo, a named one, --all; never everything by default" {
@@ -721,15 +663,21 @@ app
 --older-than 0h
 --older-than 24
 --older-than 1w
+--yes
+--yes --from x
 --from x
---yes --from
---yes --report
+--remove
+--remove --json
+--remove a --all
+o/app --remove a
+--remove a --report
+--remove a --install
+--remove a --uninstall
+--remove a --remove b
 --json --report
 o/app --report
---yes --install
 --all --install
 --older-than 2d --install
---yes --uninstall
 --install --uninstall
 --dry-run
 --dry-run --uninstall

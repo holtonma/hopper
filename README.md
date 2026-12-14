@@ -157,14 +157,16 @@ says so.
 ## Cleaning up worktrees
 
 `hopper worktree prune` (this repo, `owner/repo`, or `--all`) lists the worktrees of your local clones and
-changes nothing. With `--yes` it removes those that can go. One can go only when all of this holds:
+says why each can go or stays. It changes nothing. `--remove PATH` removes one of them, after checking it again;
+there is no way to remove several at once. One can go only when all of this holds:
 
 - **Clean**: nothing uncommitted or untracked, no rebase or merge under way, no other checkout inside it
   (not in an ignored folder or `node_modules` either).
+- **Nothing ignored that can't be rebuilt**: an ignored `.env`, `tmp/` or `dist/` keeps it, because git would delete
+  it with the folder. Only `node_modules`, `.venv`, `vendor/bundle`, `__pycache__` and `.DS_Store` may go.
 - **Merged and on GitHub**: its commit is in origin's default branch, or in a merged or closed PR of its
   branch (a squash merge too). An open PR of its branch, or of the branch it tracks, always keeps it.
-- **Idle**: no file changed in the last 24 hours (`--older-than 12h`, `7d`). Ignored files such as `.env`
-  count too, but `node_modules` and the like don't.
+- **Idle**: no file changed in the last 24 hours (`--older-than 12h`, `7d`).
 - **Not in use**: no process has its folder open as its working directory (`lsof`), and no pane
   registered with `hopper wake` is there.
 - **Not protected**: the main checkout, a release folder (`app-train`), a rex-pair lane (`app-lane1`), a
@@ -172,13 +174,7 @@ changes nothing. With `--yes` it removes those that can go. One can go only when
 
 What hopper can't find out (GitHub doesn't answer, `git fetch` fails, no `lsof`) is a reason to keep it. It never uses
 `--force`, and deletes the branch with `git branch -d`, so git keeps a branch it can't see is merged (a
-squash merge, usually). An entry whose folder is gone is cleared after 7 days; if you only moved the
-folder, run `git worktree repair` in it.
-
-**Ignored files are deleted with the folder**, as `git worktree remove` does. The list names them (`.env`,
-`tmp/`), apart from `node_modules` and the like. To remove exactly what you looked at, save the list
-with `--json >list.json`, then run `--yes --from list.json`: anything new or changed since stays, also when
-only the contents of an ignored file changed.
+squash merge, usually). An entry whose folder is gone is listed and left alone, with what to do about it.
 
 `hopper worktree prune --install` sets up a daily run at 9:00 that only lists, for every repo, and
 records a `prunable` event, which the desk pushes to you (launchd on macOS; elsewhere it prints a

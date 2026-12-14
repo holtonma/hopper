@@ -197,12 +197,11 @@ answers "after #N"), run `hopper hold REF --until REF2 [REF3...]` instead. It st
 
 The daily agent (`hopper worktree prune --install`) only lists. On a `prunable` event:
 
-1. Save the list: `hopper worktree prune --all --json >FILE`, with FILE in this session's temp folder.
-2. Show the removable ones here: path, why, size, and every entry of `ignored` (`.env`, notes, `tmp/`),
-   since those files are deleted too and can't be brought back. The push says how many and how big,
-   and names the worktrees that have `ignored` files.
-3. Only when the owner then says yes ("prune them"), run
-   `hopper worktree prune --all --yes --from FILE`. It removes what that list showed and what hasn't
-   changed since; say what went and what stayed. Never use `--yes` without `--from` here.
+1. List them: `hopper worktree prune --all --json`.
+2. Show the removable ones here: path, why and size. Say in a line why the others stay (`reasons`). The push
+   says how many can go and how big they are.
+3. Only for the ones the owner then says yes to, run `hopper worktree prune --remove PATH`, once for each. It
+   checks the worktree again, and exits 3 when it stays after all. Say what went and what stayed.
 
-If FILE is gone (a new session), list again, show it, and ask again: the old yes was for the old list.
+In a new session, list again, show it, and ask again. A worktree that stays for its ignored files is the owner's to
+clean up: never delete those files to make it removable.
