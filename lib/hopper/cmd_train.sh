@@ -616,7 +616,7 @@ train_gate() { # owner/repo
         }]' <<<"$prs")" || die "couldn't work out the cars."
 
   # Per-car checks that need files, git or other API calls.
-  local co="" fetch_env=() full="[]" car n head reasons extra excl path renamed exclude mig forbid diff why
+  local co="" fetch_env=() full="[]" car n head reasons extra excl path renames renamed exclude mig forbid diff why
   if co="$(find_checkout "$repo" 2>/dev/null)"; then
     no_prompt_env "$co"
     local heads
@@ -647,10 +647,18 @@ $(jq -r '(.exclusions.paths // [])[]' <<<"$settings")"
     head="$(jq -r .head <<<"$car")"
     extra="[]"
     excl="[]"
-    # Paths, with renames matched on the old name too.
+    # Paths, with renames matched on the old name too. The car keeps the old names: a renamed
+    # file is its own under both.
     renamed=""
     if jq -e 'any(.files[]; .change == "RENAMED")' >/dev/null <<<"$car"; then
-      renamed="$(gh_pr_renames "$repo" "$n")" || adde "couldn't read the renamed files"
+      if renames="$(gh_pr_renames "$repo" "$n")" && renames="$(jq -sc . <<<"$renames")"; then
+        renamed="$(jq -r '.[].previous' <<<"$renames")"
+        car="$(jq -c --argjson r "$renames" '
+          ($r | map({key: .path, value: .previous}) | from_entries) as $old
+          | .files |= map(if $old[.path] then .previous = $old[.path] else . end)' <<<"$car")"
+      else
+        adde "couldn't read the renamed files"
+      fi
     fi
     while IFS= read -r path; do
       [ -n "$path" ] || continue

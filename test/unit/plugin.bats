@@ -118,6 +118,8 @@ enable_app() {
   [[ "$review" == *'`## Cars`'*'`## Files each car touches`'* ]] || false
   [[ "$review" == *'One car touched **any** of them'*'the last of those in merge order'* ]] || false
   [[ "$review" != *'HOLD that names no car'* ]] || false
+  # A renamed file is its car's under the old name too.
+  [[ "$review" == *'A car that renamed a file touched both its names'* ]] || false
   # The only stop is the one for a finding that is no car's.
   stop="${review#*"**Only if a finding is no car's**"}"
   [ "$stop" != "$review" ] || false
@@ -130,6 +132,7 @@ enable_app() {
   [[ "$docs" != *"or points at no car's files"* ]] || false
   [[ "$docs" == *'Only when a finding names no car do its files decide'* ]] || false
   [[ "$docs" == *'stops departures only when a finding is about the default branch itself, or when it names no car and no car touched a file it names'* ]] || false
+  [[ "$docs" == *'A car that renamed a file touched both its names'* ]] || false
   # The headings the skill reads are the ones the train's plan has.
   plan="$(sed -n '/^train_plan()/,/^}/p' "$REPO_ROOT/lib/hopper/cmd_depart.sh")"
   [[ "$plan" == *'"## Cars"'*'"## Files each car touches"'* ]] || false

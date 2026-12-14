@@ -4,3 +4,5 @@
   car on the train (#137). A finding now goes back to the car it is about: the only one, the one it
   names, or the one whose files it names. With two possible cars only one is sent back, the one that
   should change, else the later one. Departures stop only when a finding is no car's.
+- A train's plan left out the old name of a renamed file, so a finding about it matched no car (#137).
+  It now lists both names, also for overlaps and for the car that another one conflicts with.

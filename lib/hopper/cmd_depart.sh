@@ -1553,9 +1553,12 @@ cmd_train_assemble() {
         continue
       fi
       if [ "$merged" != "[]" ]; then
-        with="$(jq -r --arg p "$CONFLICT_PATHS" '
-          ($p | split(", ")) as $ps
-          | [.[] | select(any(.files[]?; .path as $f | $ps | index($f))) | .pr] | join(", ")' <<<"$merged")"
+        # git may give a renamed file's new name, whichever of the two renamed it.
+        with="$(jq -r --arg p "$CONFLICT_PATHS" --argjson car "$car" '
+          ($p | split(", ")) as $new
+          | ($new + [$car.files[]? | select(.path as $f | $new | index($f)) | .previous // empty]) as $ps
+          | [.[] | select(any(.files[]? | .path, (.previous // empty); . as $f | $ps | index($f))) | .pr]
+          | join(", ")' <<<"$merged")"
         reason="conflicts with ${with:-the cars before it}${CONFLICT_PATHS:+ in $CONFLICT_PATHS}; it waits for a later train"
         if ! conflicts_alone "$wt" "$def" "$head" "$branch" "$log"; then
           printf 'left out %s: %s\n' "$(jq -r .pr <<<"$car")" "$reason" >>"$log"
@@ -1663,11 +1666,12 @@ train_manifest() { # owner/repo ID DEFAULT BASE CARS BUMPED LEFT-OUT
     "Built and departed by `hopper train depart`. Each car keeps its own PR; GitHub marks them merged when this merges."'
 }
 
-# The train's plan for rex-pair: the cars, the files each touches, the overlaps, and each
-# car's own reviewed plan.
+# The train's plan for rex-pair: the cars, the files each touches (a renamed one under both
+# names), the overlaps, and each car's own reviewed plan.
 train_plan() { # owner/repo ID DEFAULT BASE CARS MANIFEST
   local car rid f
   jq -rn --arg repo "$1" --arg id "$2" --arg def "$3" --arg base "$4" --argjson cars "$5" '
+    def names: [.files[]? | .path, (.previous // empty)] | unique;
     "# Release train \($id) for \($repo)",
     "",
     "## What to review",
@@ -1684,12 +1688,12 @@ train_plan() { # owner/repo ID DEFAULT BASE CARS MANIFEST
     "",
     "## Files each car touches",
     "",
-    ($cars[] | "- \(.pr): \([.files[]?.path] | join(", "))"),
+    ($cars[] | "- \(.pr): \([.files[]? | .path + (if .previous then " (renamed from \(.previous))" else "" end)] | join(", "))"),
     "",
     "## Overlaps",
     "",
     ([$cars[] as $a | $cars[] as $b | select($a.pr < $b.pr)
-      | ([$a.files[]?.path] - ([$a.files[]?.path] - [$b.files[]?.path])) as $both
+      | (($a | names) - (($a | names) - ($b | names))) as $both
       | select($both | length > 0) | "- \($a.pr) and \($b.pr): \($both | join(", "))"]
      | if length == 0 then "None by file." else .[] end)'
   printf '\n## Each car'"'"'s plan\n'

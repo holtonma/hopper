@@ -88,7 +88,8 @@ new events (below), then run `train next` again.
       3. It names two or more cars: only the one that should change, as the finding says. When
          it doesn't say, the last of them in merge order.
       4. It names no car: compare the files it names with each car's list. One car touched **any**
-         of them: that car's. Two or more did: the last of those in merge order.
+         of them: that car's. Two or more did: the last of those in merge order. A car that
+         renamed a file touched both its names (`new (renamed from old)`).
       5. No car touched any of those files, or it names none: no car's.
 
     Then:

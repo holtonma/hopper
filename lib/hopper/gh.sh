@@ -303,10 +303,11 @@ gh_settings_file() { # owner/repo BRANCH
   "$GH" api -H 'Accept: application/vnd.github.raw' "repos/$1/contents/.hopper/conductor.json?ref=$branch"
 }
 
-# The old names of a PR's renamed files, one per line.
+# A PR's renamed files, one JSON object {path, previous} per line.
 gh_pr_renames() { # owner/repo NUMBER
   "$GH" api --paginate "repos/$1/pulls/$2/files?per_page=100" \
-    --jq '.[] | select(.status == "renamed") | .previous_filename // empty'
+    --jq '.[] | select(.status == "renamed" and .previous_filename != null)
+      | {path: .filename, previous: .previous_filename} | tojson'
 }
 
 gh_pr_diff() { "$GH" pr diff "$2" -R "$1"; } # owner/repo NUMBER
