@@ -311,22 +311,6 @@ A lane that can't go on only because another issue must ship first runs `hopper 
 REF2 [REF3...]`, not `hopper status REF needs-you`: the owner has nothing to answer. The item is
 Todo again by itself when the last of them ships, and `shipped` or the train comments on it.
 
-### The order of reviewers
-
-`lanes.reviewers` is one order for every review in the repo: the plan rounds and audits of lanes, and
-those of trains. Each runs on the first reviewer that can run now.
-
-- A usage limit of one reviewer never parks an item and never holds a train while another can run:
-  the same round runs on the next in the order, also when the review used that one before. A
-  reviewer whose reset has passed is back in its place.
-- Only when all that can run are at their limits does the lane or the conductor wait, for the earliest
-  reset. That is a wait, not a park: the item stays In progress, the train stays open, and nobody is
-  asked. `hopper status REF needs-you` is never for a limit.
-- A conductor gives up on a review only when a round fails twice for another reason, or when no
-  reviewer can run and none of them is only at its limit.
-
-rex-pair is to make this choice by itself (holtonma/rex-pair#53). Until then the sessions follow it.
-
 `--claim` takes a lock in `~/.local/state/hopper/lanes/` (or `$XDG_STATE_HOME`), reads the
 board inside it, claims the item (In progress, assigned to you, as `hopper claim`) and lets
 go. A second lane waits for the first (up to `HOPPER_LANE_LOCK_WAIT` seconds, default 60),
@@ -352,6 +336,22 @@ is the first of `--lane`, `lane-N` from `REX_PAIR_LANE`, `REX_BLOCK` and `HOPPER
 the same repo replaces its record, and `done`, `shipped` and `status` with anything but
 `in-progress` remove it. An item finished outside hopper can leave its record behind, so
 `hopper map` lists a record under `lanes` only while the board says In progress.
+
+### The order of reviewers
+
+`lanes.reviewers` is one order for every review in the repo: the plan rounds and audits of lanes, and
+those of trains. Each runs on the first reviewer that can run now.
+
+- A usage limit of one reviewer never parks an item and never holds a train while another can run:
+  the same round runs on the next in the order, also when the review used that one before. A
+  reviewer whose reset has passed is back in its place.
+- Only when all that can run are at their limits does the lane or the conductor wait, for the earliest
+  reset. That is a wait, not a park: the item stays In progress, the train stays open, and nobody is
+  asked. `hopper status REF needs-you` is never for a limit.
+- A conductor gives up on a review only when a round fails twice for another reason, or when no
+  reviewer can run and none of them is only at its limit.
+
+rex-pair is to make this choice by itself (holtonma/rex-pair#53). Until then the sessions follow it.
 
 ## When a car is ready
 
