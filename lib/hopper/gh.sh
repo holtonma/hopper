@@ -298,7 +298,9 @@ gh_cars() { gql "$Q_CARS" -f owner="${1%%/*}" -f name="${1#*/}"; } # owner/repo
 # The committed settings file at BRANCH, raw. gh's error (with "HTTP 404" when it is
 # missing) goes to stderr.
 gh_settings_file() { # owner/repo BRANCH
-  "$GH" api -H 'Accept: application/vnd.github.raw' "repos/$1/contents/.hopper/conductor.json?ref=$2"
+  local branch
+  branch="$(jq -rn --arg b "$2" '$b | @uri')" || return 1 # a # or an & would end the name
+  "$GH" api -H 'Accept: application/vnd.github.raw' "repos/$1/contents/.hopper/conductor.json?ref=$branch"
 }
 
 # The old names of a PR's renamed files, one per line.

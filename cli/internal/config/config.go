@@ -1,0 +1,116 @@
+// Package config reads hopper's config, ${XDG_CONFIG_HOME:-~/.config}/hopper/config. Its lines are
+//
+//	owner=<login>  project=<number>  root=<dir> (repeatable)  checkout.<owner>/<repo>=<dir>
+//
+// and others are left alone. A leading ~ in a root means $HOME.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/holtonma/hopper/cli/internal/run"
+)
+
+// Config is the config as it was when it was read.
+type Config struct {
+	File   string // where it is, or would be
+	getenv func(string) string
+	lines  []string
+}
+
+// Project is the GitHub Project that hopper keeps its queue on.
+type Project struct {
+	Owner  string
+	Number string // digits
+}
+
+var digits = regexp.MustCompile(`^[0-9]+$`)
+
+// Load reads the config. One that isn't there is empty.
+func Load(env run.Env) (*Config, error) {
+	base := env.Getenv("XDG_CONFIG_HOME")
+	if base == "" {
+		home := env.Getenv("HOME")
+		if home == "" {
+			return nil, errors.New("neither XDG_CONFIG_HOME nor HOME is set, so there is no place for hopper's config; set HOME")
+		}
+		base = filepath.Join(home, ".config")
+	}
+	c := &Config{File: filepath.Join(base, "hopper", "config"), getenv: env.Getenv}
+	text, err := os.ReadFile(c.File)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("can't read hopper's config; check the file: %w", err)
+	}
+	c.lines = strings.Split(string(text), "\n")
+	return c, nil
+}
+
+// Get returns the value of a key, the last one when it is there more than once.
+func (c *Config) Get(key string) (value string, found bool) {
+	for _, line := range c.lines {
+		if v, ok := strings.CutPrefix(line, key+"="); ok {
+			value, found = v, true
+		}
+	}
+	return value, found
+}
+
+// Project returns the project, which HOPPER_OWNER and HOPPER_PROJECT can override. An error is the
+// sentence for the user.
+func (c *Config) Project() (Project, error) {
+	p := Project{Owner: c.getenv("HOPPER_OWNER"), Number: c.getenv("HOPPER_PROJECT")}
+	if p.Owner == "" {
+		p.Owner, _ = c.Get("owner")
+	}
+	if p.Number == "" {
+		p.Number, _ = c.Get("project")
+	}
+	if p.Owner == "" || p.Number == "" {
+		return Project{}, errors.New("no Hopper project is set up yet. Run: hopper init")
+	}
+	if !digits.MatchString(p.Number) {
+		return Project{}, fmt.Errorf("the project number in %s is not a number: %s", c.File, p.Number)
+	}
+	return p, nil
+}
+
+// Roots returns the folders that checkouts are in, ~/git when none is set.
+func (c *Config) Roots() []string {
+	var roots []string
+	for _, line := range c.lines {
+		if dir, ok := strings.CutPrefix(line, "root="); ok && dir != "" {
+			roots = append(roots, c.ExpandTilde(dir))
+		}
+	}
+	if len(roots) == 0 {
+		return []string{c.getenv("HOME") + "/git"}
+	}
+	return roots
+}
+
+// Checkout returns the folder set for a repo with checkout.OWNER/REPO=DIR, as it is written there.
+// GitHub ignores the case of a repo, and so does this; the last one wins.
+func (c *Config) Checkout(repo string) (dir string, found bool) {
+	want := strings.ToLower("checkout." + repo)
+	for _, line := range c.lines {
+		key, value, ok := strings.Cut(line, "=")
+		if ok && strings.HasPrefix(key, "checkout.") && strings.ToLower(key) == want {
+			dir, found = value, true
+		}
+	}
+	return dir, found
+}
+
+// ExpandTilde replaces a leading ~ with $HOME.
+func (c *Config) ExpandTilde(dir string) string {
+	if rest, ok := strings.CutPrefix(dir, "~"); ok && (rest == "" || rest[0] == '/') {
+		return c.getenv("HOME") + rest
+	}
+	return dir
+}

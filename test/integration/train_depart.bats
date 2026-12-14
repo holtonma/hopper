@@ -392,6 +392,31 @@ depart() { run --separate-stderr "$HOPPER" train depart o/app; }
   [ ! -d "$STATE/o/app/runs" ] || [ -z "$(ls "$STATE/o/app/runs")" ] || false
 }
 
+@test "assemble: a number written as 3.0 is refused, and no car is bumped for it (#93)" {
+  cars_ab
+  answer api-rest "$(sed 's/"cars_per_train":5,/"cars_per_train":3.0,/' "$MOCK_GH_DIR/api-rest.out")"
+  # It is valid JSON, and 3.0 is all that is wrong with it.
+  assert_equal "$(jq '.trains.cars_per_train == 3' "$MOCK_GH_DIR/api-rest.out")" true
+  grep -q '"cars_per_train":3\.0,' "$MOCK_GH_DIR/api-rest.out"
+  assemble
+  assert_failure 1
+  [[ "$stderr" == *"o/app can't depart: settings: numbers in the settings must be plain whole numbers of at most 9 digits, like 3 (see line 1)"* ]] || false
+  run ! grep -qE '^arg=(create|comment)$|HopperSet' "$MOCK_GH_LOG"
+  [ ! -d "$STATE/o/app/runs" ] || [ -z "$(ls "$STATE/o/app/runs")" ] || false
+}
+
+@test "assemble: a failing test command of two lines is refused, instead of passing as another command (#93)" {
+  cars_ab
+  SETTINGS="$(jq -c '.tests = [["bash", "-c", "true\nfalse"]]' <<<"$SETTINGS")"
+  settings '.'
+  assert_equal "$(jq -r '.tests[0][2]' "$MOCK_GH_DIR/api-rest.out")" $'true\nfalse'
+  assemble
+  assert_failure 1
+  [[ "$stderr" == *"o/app can't depart: settings: tests: a word of a command can't have a newline, a tab or another control character"* ]] || false
+  run ! grep -qE '^arg=(create|comment)$|HopperSet' "$MOCK_GH_LOG"
+  [ ! -d "$STATE/o/app/runs" ] || [ -z "$(ls "$STATE/o/app/runs")" ] || false
+}
+
 @test "assemble: with trains.review, a plan for rex-pair names the cars, files and overlaps" {
   cars_ab
   SETTINGS="$(jq -c '.trains.review = true' <<<"$SETTINGS")"

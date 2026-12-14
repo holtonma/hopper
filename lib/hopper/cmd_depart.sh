@@ -1162,7 +1162,7 @@ train_ci() { jq -c '.ci_now // .settings.ci' <<<"$1"; } # STATE
 # committed ci settings, when they can be read and are valid.
 refresh_ci() { # owner/repo ID DEFAULT
   fetch_settings "$1" "$3"
-  [ "$SETTINGS_FETCH" = ok ] && [ -z "$(settings_errors "$SETTINGS_TEXT")" ] || return 0
+  [ "$SETTINGS_FETCH" = ok ] && [ -z "$SETTINGS_ERRORS" ] || return 0
   state_edit "$1" "$2" '.ci_now = $c' --argjson c "$(jq -c .ci <<<"$SETTINGS_TEXT")"
 }
 

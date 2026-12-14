@@ -11,6 +11,10 @@ pushed commit is published.
 - `make check`: lint plus all tests. It must pass before every commit and PR.
 - `make test`: the bats tests, as many at a time as the machine has cores (16 at most).
   `make JOBS=4 test` sets how many, and `JOBS=1` runs them one by one.
+  `make PART=2/4 test` runs one of 4 parts; CI does that on macOS, in 4 jobs. `RESULTS=FILE` writes what ran
+  and how long it took, and `scripts/test-parts test FILE...` checks that the parts ran everything exactly once
+  and lists the 10 slowest files.
+- `make changelog VERSION=X.Y.Z`: gather the files in `changes/` into `CHANGELOG.md`, for a release only.
 
 ## Layout
 
@@ -73,4 +77,6 @@ pushed commit is published.
 ## Workflow
 
 - Never commit to `main`. Use a branch and a PR, with CI green before merge.
-- Update `CHANGELOG.md` (Unreleased) for any change a user would notice.
+- For any change a user would notice, add a file `changes/<issue or PR number>-<slug>.md`; its format is in
+  `changes/README.md`. Never edit `CHANGELOG.md`: every PR would then conflict with every other, and
+  `make lint` fails. Only `make changelog` writes it, in the PR for a release.
