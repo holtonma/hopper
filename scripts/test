@@ -6,6 +6,11 @@
 # JOBS=N sets how many run at once; without it, the number of cores, at most 16. JOBS=1 is
 # plain bats, one test after another.
 #
+# PART=K/N runs one of N parts of the tests, for a machine each: CI does that on macOS. RESULTS=FILE
+# writes what ran there, one line for each group of tests (see below), tab-separated: the group's
+# number, the number of groups in all parts together, the file, its tests that ran, and seconds.
+# scripts/test-parts reads those files.
+#
 # Each file is split into groups of a few tests, because one file holds most of the work. JOBS
 # workers take group after group. Only this process prints, a whole group at a time, so the
 # output of two tests never mixes. A test that is missing or runs twice fails the run.
@@ -18,6 +23,11 @@ die() {
   exit 2
 }
 
+results="${RESULTS:-}"
+case "$results" in '' | /*) ;; *) results="$PWD/$results" ;; esac
+part="${PART:-}"
+unset PART RESULTS # the tests run this script too
+
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
 cd "$root" || exit 2
 bats="$root/.deps/bats-core/bin/bats"
@@ -26,6 +36,20 @@ bats="$root/.deps/bats-core/bin/bats"
 dir="$1"
 shift
 flags=("$@")
+# Written one way, because the results name files by it. The end first, so .// is . and never /.
+while [[ "$dir" == ?*/ ]]; do dir="${dir%/}"; done
+while [[ "$dir" == ./?* ]]; do
+  dir="${dir#./}"
+  while [[ "$dir" == /?* ]]; do dir="${dir#/}"; done
+done
+
+parts=1
+if [ -n "$part" ]; then
+  [[ "$part" =~ ^([1-9][0-9]?)/([1-9][0-9]?)$ ]] && [ "${BASH_REMATCH[1]}" -le "${BASH_REMATCH[2]}" ] ||
+    die "PART takes a part and the number of parts (at most 99), such as 2/4, not: $part"
+  parts="${BASH_REMATCH[2]}"
+  part="${BASH_REMATCH[1]}"
+fi
 
 # hopper's Go program, once, with the real HOME and Go's cache there: each test has an empty HOME.
 # GitHub's macOS machines have Go, but not on PATH.
@@ -55,11 +79,12 @@ unset JOBS
 
 # Flags that only change what is shown work for each group. Others, such as --filter or a
 # formatter, are about the whole run.
-if [ "$jobs" -gt 1 ]; then
+if [ "$jobs" -gt 1 ] || [ -n "$part$results" ]; then
   for flag in ${flags[@]+"${flags[@]}"}; do
     case "$flag" in
       --print-output-on-failure | --show-output-of-passing-tests | --verbose-run | --timing | --trace) ;;
       *)
+        [ -z "$part$results" ] || die "PART and RESULTS don't work with $flag; leave one of them out."
         printf 'test: running one at a time, because of %s\n' "$flag" >&2
         jobs=1
         break
@@ -67,7 +92,7 @@ if [ "$jobs" -gt 1 ]; then
     esac
   done
 fi
-[ "$jobs" -gt 1 ] || exec "$bats" ${flags[@]+"${flags[@]}"} -r "$dir"
+[ "$jobs" -gt 1 ] || [ -n "$part$results" ] || exec "$bats" ${flags[@]+"${flags[@]}"} -r "$dir"
 
 # ---- Cleaning up and stopping ----------------------------------------------------------
 
@@ -154,7 +179,18 @@ done < <(find "$dir" -name '*.bats' -type f | while IFS= read -r file; do
   printf '%s %s\n' "$(wc -c <"$file" | tr -d ' ')" "$file"
 done | sort -k1,1nr -k2)
 [ "$groups" -gt 0 ] || die "no tests found in $dir."
-[ "$jobs" -le "$groups" ] || jobs="$groups"
+
+# This part's groups. Dealt out in turn, so the groups of the biggest file, which take most of the
+# time, are spread over all parts.
+[ "$parts" -le "$groups" ] || die "$parts parts are too many for the $groups groups of tests in $dir; use fewer."
+mine=()
+for ((i = ${part:-1}; i <= groups; i += parts)); do mine+=("$i"); done
+[ "$jobs" -le ${#mine[@]} ] || jobs=${#mine[@]}
+
+if [ -n "$results" ]; then
+  # In a subshell, so that its error message goes away too.
+  (: >"$results") 2>/dev/null || die "can't write RESULTS to $results; name a file in a folder that exists."
+fi
 
 # ---- Running them ----------------------------------------------------------------------
 
@@ -164,8 +200,8 @@ export TMPDIR="$work/tmp" HOPPER_TEST_SHARED="$work/shared"
 mkdir "$TMPDIR" "$HOPPER_TEST_SHARED" || exit 2
 
 worker() {
-  local i file count regex
-  for ((i = 1; i <= groups; i++)); do
+  local i file count regex status start
+  for i in "${mine[@]}"; do
     # Not mkdir, which can report success to two at once (#51).
     (set -C && : >"$work/claim.$i") 2>/dev/null || continue
     {
@@ -173,8 +209,10 @@ worker() {
       read -r count
       IFS= read -r regex
     } <"$work/group.$i"
+    start="$SECONDS"
     "$bats" ${flags[@]+"${flags[@]}"} --filter "$regex" "$file" >"$work/out.$i" 2>&1
-    printf '%s\n' "$?" >"$work/exit.$i.new"
+    status=$?
+    printf '%s %s\n' "$status" "$((SECONDS - start))" >"$work/exit.$i.new"
     mv "$work/exit.$i.new" "$work/exit.$i"
   done
 }
@@ -195,15 +233,16 @@ ran=0
 failed=0
 problems=()
 : >"$work/failed"
+: >"$work/results"
 
 show_group() { # N
-  local file count regex status group_ran group_failed
+  local file count regex status seconds group_ran group_failed
   {
     read -r file
     read -r count
     IFS= read -r regex
   } <"$work/group.$1"
-  read -r status <"$work/exit.$1"
+  read -r status seconds <"$work/exit.$1"
   # Number the tests through the whole run; bats starts every group at 1.
   LC_ALL=C awk -v n="$ran" -v counts="$work/counts" -v failures="$work/failed.new" '
     /^1\.\.[0-9]+$/ { next }
@@ -218,6 +257,7 @@ show_group() { # N
   fi
   ran=$((ran + group_ran))
   failed=$((failed + group_failed))
+  printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$groups" "$file" "$group_ran" "$seconds" >>"$work/results"
   [ "$group_ran" -eq "$count" ] ||
     problems+=("a group of $count tests in $file ran $group_ran; run that file alone: .deps/bats-core/bin/bats $file")
   [ "$status" -eq 0 ] || [ "$group_failed" -gt 0 ] ||
@@ -233,8 +273,7 @@ workers_alive() {
   return 1
 }
 
-waiting=()
-for ((i = 1; i <= groups; i++)); do waiting+=("$i"); done
+waiting=("${mine[@]}")
 while [ ${#waiting[@]} -gt 0 ]; do
   # Asked before looking, so the last results of a worker that just ended are seen.
   if workers_alive; then alive=true; else alive=false; fi
@@ -258,11 +297,16 @@ counted="$(cat "$work/counted")"
 [ "$counted" = "$planned" ] ||
   problems+=("bats counts other tests in $dir than the $planned found here: $counted")
 
+if [ -n "$results" ]; then
+  cat "$work/results" >"$results" || problems+=("can't write RESULTS to $results.")
+fi
+
 printf '1..%s\n' "$ran"
 if [ "$failed" -gt 0 ]; then
   printf '\nFailed (their output is above):\n'
   cat "$work/failed"
 fi
 for problem in ${problems[@]+"${problems[@]}"}; do printf 'test: %s\n' "$problem" >&2; done
-printf '\ntest: %s tests, %s failed, %s s, %s at a time\n' "$ran" "$failed" "$SECONDS" "$jobs"
+printf '\ntest: %s tests, %s failed, %s s, %s at a time%s\n' "$ran" "$failed" "$SECONDS" "$jobs" \
+  "${part:+, part $part of $parts}"
 [ "$failed" -eq 0 ] && [ ${#problems[@]} -eq 0 ]
