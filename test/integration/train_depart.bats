@@ -882,8 +882,10 @@ jq -n --arg n "${content#C_}" '{data: {addProjectV2ItemById: {item: {id: "N\($n)
 EOF
   cat >"$MOCK_GH_DIR/HopperSetOption.sh" <<'EOF'
 . "$MOCK_GH_DIR/fields.sh"
-[ "$field" != F_ST ] || board --arg i "$item" --arg s "$(case "$option" in o_todo) echo Todo ;; o_done) echo Done ;; *) echo "$option" ;; esac)" \
-  'map(if .id == $i then .status = $s else . end)'
+[ "$field" = F_ST ] || exit 0
+# Not inside "$(...)": bash 3.2 ends the substitution at the first pattern's parenthesis.
+case "$option" in o_todo) status=Todo ;; o_done) status=Done ;; *) status="$option" ;; esac
+board --arg i "$item" --arg s "$status" 'map(if .id == $i then .status = $s else . end)'
 EOF
   cat >"$MOCK_GH_DIR/HopperSetNumber.sh" <<'EOF'
 . "$MOCK_GH_DIR/fields.sh"
