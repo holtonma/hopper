@@ -27,7 +27,7 @@ train_hold_rule() { # SETTINGS
       "train has shipped. When you can'"'"'t tell which side a finding is on, say HOLD."
     end), "",
     (if .trains.hold_on == "any" then empty else
-      "Directly under each headline, on a line of its own, say which side the finding is on:",
+      "Directly under each headline, on a line of its own and indented like the details, say which side it is on:",
       "`Holds the train: yes` or `Holds the train: no`. A HOLD needs at least one `yes`. A finding without",
       "that line counts as holding, and a High one always does. Only cars with a finding that holds the",
       "train go back to be fixed; a car whose findings all say `no` goes on the next train as it is.", "" end),
@@ -86,18 +86,20 @@ review_findings() { # KIND-N STATE
       def placeholder: ascii_downcase | gsub("[\\s.*_`]+"; " ") | sub("^ "; "") | sub(" $"; "")
         | . == "" or . == "none" or . == "none found" or . == "nothing" or . == "no findings" or . == "no issues" or . == "n/a";
 
-    # Each finding with its lines. indented is null until the first line of details.
+    # Each finding with its lines. indented is null until the first line of details. The mark is no
+    # detail: however it is indented, it says nothing about where the finding ends.
     (reduce range(0; $lines | length) as $i ({all: [], on: false};
         $lines[$i] as $l | ($fenced[$i | tostring] == true) as $in
         | (if $in then null else $l | headline end) as $h
+        | (if $in then null else $l | mark end) as $m
         | if $h != null then
             if $h.title | placeholder then .on = false
             else .all += [$h + {lines: [$l], indented: null, marks: []}] | .on = true end
           elif (.on | not) then .
+          elif $m != null then .all[-1].lines += [$l] | .all[-1].marks += [$m]
           elif ($in | not) and ($l | test("^VERDICT: (?:SHIP|HOLD)\\s*$")) then .on = false
           elif ($in | not) and .all[-1].indented == true and ($l | test("^\\S")) then .on = false
           else .all[-1].lines += [$l]
-            | .all[-1].marks += [if $in then empty else $l | mark | select(. != null) end]
             | if .all[-1].indented == null and ($l | test("\\S")) then .all[-1].indented = ($l | test("^\\s")) else . end
           end) | .all)
     | to_entries | map(.key as $k | .value

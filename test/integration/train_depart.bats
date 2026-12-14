@@ -1685,6 +1685,37 @@ $NOTE_B"
   assert_failure 3
 }
 
+@test "held: a bump lists the follow-ups that earlier trains kept, and one that the review repeats once (audit, #184)" {
+  issue_fakes
+  reviewed_train '' "$HOLD_A
+$NOTE_B
+3. **Low — only the first review says this**
+   Holds the train: no
+   o/app#302"
+  hold_it
+  local first second
+  first="$(train_id)"
+  bump 301 x
+  abandon
+  only_car b
+  ride '' '1. **Medium — something new**
+   Holds the train: yes
+   o/app#302
+2. **Low — The docs lag**
+   Holds the train: no
+   o/app#302: in newer words.'
+  hold_it
+  second="$(train_id)"
+  : >"$MOCK_GH_LOG"
+  bump 302 'something new'
+  assert_success
+  assert_equal "$(grep -ci 'the docs lag' "$MOCK_GH_LOG")" 1
+  grep -q 'in newer words' "$MOCK_GH_LOG"
+  assert_equal "$(grep -c 'only the first review says this' "$MOCK_GH_LOG")" 1
+  assert_equal "$(state | jq -c '.bumped[0].listed | sort')" \
+    "[\"$first diff-1.2\",\"$first diff-1.3\",\"$second diff-1.1\",\"$second diff-1.2\"]"
+}
+
 @test "held: without train reviews, and after a refused depart, a kept follow-up is still filed once (#184)" {
   issue_fakes
   reviewed_train '' "$HOLD_A

@@ -223,6 +223,32 @@ both: yes
 unmarked: null'
 }
 
+@test "findings: the mark doesn't decide where a finding ends, however it is indented (audit, #184)" {
+  local got='.[] | [.title, .mark, (.where | join(" ")), (.cars | join(" "))] | join("|")'
+  run findings "$got" <<'EOF2'
+1. **Low — mark at the margin**
+Holds the train: yes
+   o/app#301, `lib/a.sh:1`: the details.
+
+o/app#302 looks fine.
+VERDICT: HOLD
+EOF2
+  assert_output 'mark at the margin|yes|lib/a.sh:1|o/app#301'
+  run findings "$got" <<'EOF2'
+1. **Low — details at the margin**
+   Holds the train: no
+
+o/app#302, `b.txt:1`: the details.
+
+2. **Low — mark after the details**
+   o/app#301
+Holds the train: no
+VERDICT: HOLD
+EOF2
+  assert_output 'details at the margin|no|b.txt:1|o/app#302
+mark after the details|no||o/app#301'
+}
+
 # What the reviews that says() wrote say together.
 reads() { # JQ [STATE-JQ]
   local st

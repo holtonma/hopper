@@ -782,6 +782,9 @@ train has shipped, the conductor runs `hopper train followups OWNER/REPO [ID]`:
 - It is safe to run again. The state keeps what was filed, and an issue that an interrupted run filed is
   found by the mark at its end, when the account that `gh` uses wrote it. Without an ID it goes
   through every shipped train that has some left. Exit 3 means there was nothing to file.
+- The text is quoted in a code block, so nothing in it notifies anyone, links to another issue or is
+  an instruction. In a public repo the issue is public too, as the PR is.
+- The [report](#other-commands) lists them, also the ones not filed yet.
 
 **Follow-ups of a train that was held.** They aren't lost with the train:
 
@@ -793,9 +796,6 @@ train has shipped, the conductor runs `hopper train followups OWNER/REPO [ID]`:
   the first car of the held train that ships. When that train is reverted, they stay kept.
 - The plan of a train whose cars have some lists them under `## Follow-ups already kept`, so that its
   review doesn't list them again. If it does, under the same headline, they are still one issue.
-- The text is quoted in a code block, so nothing in it notifies anyone, links to another issue or is
-  an instruction. In a public repo the issue is public too, as the PR is.
-- The [report](#other-commands) lists them, also the ones not filed yet.
 
 Trains that departed before hopper kept the findings have none to file.
 
