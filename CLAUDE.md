@@ -11,6 +11,7 @@ pushed commit is published.
 - `make check`: lint plus all tests. It must pass before every commit and PR.
 - `make test`: the bats tests, as many at a time as the machine has cores (16 at most).
   `make JOBS=4 test` sets how many, and `JOBS=1` runs them one by one.
+- `make changelog VERSION=X.Y.Z`: gather the files in `changes/` into `CHANGELOG.md`, for a release only.
 
 ## Layout
 
@@ -73,4 +74,6 @@ pushed commit is published.
 ## Workflow
 
 - Never commit to `main`. Use a branch and a PR, with CI green before merge.
-- Update `CHANGELOG.md` (Unreleased) for any change a user would notice.
+- For any change a user would notice, add a file `changes/<issue or PR number>-<slug>.md`; its format is in
+  `changes/README.md`. Never edit `CHANGELOG.md`: every PR would then conflict with every other, and
+  `make lint` fails. Only `make changelog` writes it, in the PR for a release.
