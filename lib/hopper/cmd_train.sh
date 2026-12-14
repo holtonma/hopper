@@ -617,6 +617,9 @@ train_gate() { # owner/repo
 
   # Per-car checks that need files, git or other API calls.
   local co="" fetch_env=() full="[]" car n head reasons extra excl path renamed exclude mig forbid diff why
+  # Without settings, nothing here has needed hopper's Go program before.
+  (cli_ready) 2>/dev/null ||
+    addp "can't look for the local checkout: hopper's Go program can't run; hopper where $repo says why"
   if co="$(find_checkout "$repo" 2>/dev/null)"; then
     no_prompt_env "$co"
     local heads

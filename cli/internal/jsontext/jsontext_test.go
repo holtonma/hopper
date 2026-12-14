@@ -155,3 +155,9 @@ func TestKeys(t *testing.T) {
 		t.Errorf("keys are %q", o.Keys())
 	}
 }
+
+func TestLower(t *testing.T) {
+	if got := Lower("AZ az É \u212a ſ"); got != "az az É \u212a ſ" {
+		t.Errorf("got %q", got)
+	}
+}

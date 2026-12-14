@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/holtonma/hopper/cli/internal/config"
@@ -65,6 +66,7 @@ type Item struct {
 	Status      *string   `json:"status"`
 	BoardStatus *string   `json:"board_status"` // what the board itself says
 	Queue       *float64  `json:"queue"`        // its place in the queue, or nil
+	QueueText   string    `json:"-"`            // the same as GitHub wrote it (2.0), for printing
 	Archived    bool      `json:"archived"`     // still on the project, but hidden
 	Position    int       `json:"position"`     // in the board's own order, counted before any filter
 	Blockers    []Blocker `json:"blockers"`
@@ -129,10 +131,25 @@ type node struct {
 		}
 	}
 	Priority, Status named
-	Queue            struct{ Number *float64 }
+	Queue            struct{ Number *number }
 }
 
 type repository struct{ NameWithOwner string }
+
+// number is a JSON number and how it was written. Text isn't one: json.Number would take "2".
+type number struct {
+	value float64
+	text  string
+}
+
+func (n *number) UnmarshalJSON(text []byte) error {
+	value, err := strconv.ParseFloat(string(text), 64)
+	if err != nil {
+		return fmt.Errorf("%s isn't a number", text)
+	}
+	*n = number{value, string(text)}
+	return nil
+}
 
 // Load reads the whole project. An error is the sentence for the user; what gh said about it is on
 // stderr already.
@@ -206,11 +223,14 @@ func (n node) item(position int) (Item, bool) {
 		ItemID: n.ID, ContentID: c.ID, Kind: "issue", Repo: c.Repository.NameWithOwner, Number: c.Number,
 		Ref: ref(c.Repository, c.Number), Title: c.Title, URL: c.URL, State: c.State,
 		Labels: []string{}, LabelsCut: c.Labels.TotalCount > len(c.Labels.Nodes),
-		Priority: n.Priority.Name, Status: n.Status.Name, BoardStatus: n.Status.Name, Queue: n.Queue.Number,
+		Priority: n.Priority.Name, Status: n.Status.Name, BoardStatus: n.Status.Name,
 		Archived: n.IsArchived, Position: position, Blockers: []Blocker{},
 	}
 	if c.Typename == "PullRequest" {
 		item.Kind = "pr"
+	}
+	if place := n.Queue.Number; place != nil {
+		item.Queue, item.QueueText = &place.value, place.text
 	}
 	for _, label := range c.Labels.Nodes {
 		item.Labels = append(item.Labels, label.Name)

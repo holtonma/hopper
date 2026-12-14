@@ -76,6 +76,17 @@ func TestProject(t *testing.T) {
 	}
 }
 
+func TestHasProject(t *testing.T) {
+	for text, want := range map[string]bool{"": false, "owner=o": false, "owner=\nproject=1": false, "owner=o\nproject=x": true} {
+		if got := load(t, text, nil).HasProject(); got != want {
+			t.Errorf("%q: %v", text, got)
+		}
+	}
+	if !load(t, "owner=o", map[string]string{"HOPPER_PROJECT": "1"}).HasProject() {
+		t.Error("a variable counts")
+	}
+}
+
 func TestRoots(t *testing.T) {
 	if got := load(t, "root=\nowner=o\n", nil).Roots(); !slices.Equal(got, []string{"/h/git"}) {
 		t.Errorf("without a root: %q", got)
