@@ -122,7 +122,7 @@ type node struct {
 			TotalCount int
 			Nodes      []named
 		}
-		BlockedBy struct {
+		BlockedBy *struct {
 			Nodes []*struct {
 				ID         string
 				Number     int
@@ -227,6 +227,7 @@ func incomplete(project config.Project, why string) error {
 
 // item returns a node as an Item. A draft, or something we may not see, is none. An error says what
 // GitHub left out: without its labels, an item would be missing from what --label finds.
+// Without its blockers, an issue that has to wait would look ready.
 func (n node) item(position int) (Item, bool, error) {
 	c := n.Content
 	if c == nil || c.Typename != "Issue" && c.Typename != "PullRequest" {
@@ -254,10 +255,18 @@ func (n node) item(position int) (Item, bool, error) {
 		}
 		item.Labels = append(item.Labels, *label.Name)
 	}
-	for _, b := range c.BlockedBy.Nodes {
-		if b != nil { // null for one that we may not see
+	if c.BlockedBy != nil && c.BlockedBy.Nodes != nil {
+		for _, b := range c.BlockedBy.Nodes {
+			if b == nil { // one that we may not see
+				continue
+			}
+			if b.State == "" {
+				return Item{}, false, fmt.Errorf("a blocker of %s has no state", item.Ref)
+			}
 			item.Blockers = append(item.Blockers, Blocker{ID: b.ID, State: b.State, Ref: ref(b.Repository, b.Number)})
 		}
+	} else if item.Kind == "issue" { // the query doesn't ask for those of a pull request
+		return Item{}, false, fmt.Errorf("the blockers of %s are missing", item.Ref)
 	}
 	if item.closed() {
 		item.Status = new("Done")

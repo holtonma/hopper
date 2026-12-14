@@ -231,6 +231,45 @@ func TestAReadThatIsCutOff(t *testing.T) {
 	}
 }
 
+// Blockers that GitHub left out are an error: taken for none, a blocked issue would look ready (#190).
+// The query doesn't ask for those of a pull request.
+func TestBlockersThatAreMissing(t *testing.T) {
+	const blockers = `,"blockedBy":{"nodes":[]}`
+	const missing, stateless = "the blockers of O/App#1 are missing", "a blocker of O/App#1 has no state"
+	issue := item(1, "OPEN", "")
+	pr := strings.Replace(issue, `"Issue"`, `"PullRequest"`, 1)
+	for _, tt := range []struct{ item, with, want, status string }{
+		{issue, ``, missing, ""},
+		{issue, `,"blockedBy":null`, missing, ""},
+		{issue, `,"blockedBy":{}`, missing, ""},
+		{issue, `,"blockedBy":{"nodes":null}`, missing, ""},
+		{item(1, "CLOSED", ""), `,"blockedBy":null`, missing, ""},
+		{issue, `,"blockedBy":{"nodes":[{"id":"B","number":8}]}`, stateless, ""},
+		{issue, `,"blockedBy":{"nodes":[{"id":"B","number":8,"state":null}]}`, stateless, ""},
+		{issue, `,"blockedBy":{"nodes":[` + closedBlocker + `,{"id":"B","number":8,"state":""}]}`, stateless, ""},
+		{issue, blockers, "", "-"},
+		{issue, `,"blockedBy":{"nodes":[null]}`, "", "-"},
+		{issue, `,"blockedBy":{"nodes":[` + openBlocker + `]}`, "", "Waiting"},
+		{issue, `,"blockedBy":{"nodes":[` + closedBlocker + `]}`, "", "-"},
+		{pr, ``, "", "-"},
+		{pr, `,"blockedBy":null`, "", "-"},
+		{pr, `,"blockedBy":{}`, "", "-"},
+		{pr, `,"blockedBy":{"nodes":null}`, "", "-"},
+	} {
+		whole := strings.Replace(tt.item, blockers, tt.with, 1)
+		b, _, err := load(t, answer(last, "["+whole+"]"))
+		if tt.want != "" {
+			if err == nil || !strings.Contains(err.Error(), "can't read all of project 1 of o: "+tt.want+". Try again") {
+				t.Errorf("%s: %+v, %v", whole, b, err)
+			}
+			continue
+		}
+		if err != nil || len(b.Items) != 1 || text(b.Items[0].Status) != tt.status {
+			t.Errorf("%s: %+v, %v", whole, b, err)
+		}
+	}
+}
+
 // Labels that GitHub left out are an error: taken for none, --label would pass the item over.
 func TestLabelsThatAreMissing(t *testing.T) {
 	const labels = `"labels":{"totalCount":1,"nodes":[{"name":"bug"}]},`

@@ -144,6 +144,25 @@ High  o/app#5  Old scheme  [Security, feature]  (Todo)'
   assert_failure 2
 }
 
+@test "next: blockers that GitHub left out are an error, not a ready issue (#190)" {
+  local page change
+  page="$(project_page '[{"id": "I1", "ref": "o/app#1", "status": "Todo"}]')"
+  for change in '.blockedBy = null' '.blockedBy.nodes = null' 'del(.blockedBy)'; do
+    answer HopperProject "$(jq ".data.repositoryOwner.projectV2.items.nodes[0].content |= ($change)" <<<"$page")"
+    run --separate-stderr "$HOPPER" next --all
+    assert_failure 1
+    assert_output ''
+    [[ "$stderr" == *"can't read all of project 1 of o: the blockers of o/app#1 are missing"* ]]
+    run "$HOPPER" list --all --json
+    assert_failure 1
+  done
+  # The query doesn't ask for what blocks a pull request.
+  with_project '[{"id": "I1", "ref": "o/app#1", "kind": "pr"}]'
+  run "$HOPPER" list --all
+  assert_success
+  assert_output --partial 'o/app#1'
+}
+
 @test "a board without its fields is an error, not an empty one (audit, #95)" {
   local change
   for change in '.fields = null' 'del(.fields)' '.fields.nodes = null'; do
