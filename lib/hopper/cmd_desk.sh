@@ -485,7 +485,7 @@ desk_ssh_error() { # HOST RC STDERR-FILE
 # The board's part of the brief: one line for each repo, then {in_progress, next_error}. ENABLED-JSON
 # lists the repos with trains on some machine. Dies like load_project when the board can't be read.
 desk_board_json() { # ENABLED-JSON
-  local repos r next ids='[]' one info next_error=""
+  local repos r next ids='[]' one info why="" next_error=""
   need_basics
   load_project
   repos="$(pj '
@@ -498,9 +498,19 @@ desk_board_json() { # ENABLED-JSON
     ids="$(printf '%s\n' "$ids" "$one" | jq -sc add)" || exit
   done <<<"$repos"
   # lane next passes over an item that GitHub leaves out of its answer; here that is said as well.
-  info="$(lane_item_info "$ids" "the board" 2>/dev/null)" || info="[]"
-  printf '%s\n' "$ids" "$info" | jq -se '.[0] - [.[1][] | select((.comments.nodes? | type) == "array") | .id] == []' >/dev/null ||
-    next_error="the order under Next may be wrong: the items' comments can't be read, and an item that a train sent back comes first. Check gh auth status."
+  if info="$(lane_item_info "$ids" "the board" 2>"$DESK_TMP/items.err")"; then
+    printf '%s\n' "$ids" "$info" | jq -se '.[0] - [.[1][] | select((.comments.nodes? | type) == "array") | .id] == []' >/dev/null ||
+      why="GitHub's answer leaves out some items' comments; try again in a few minutes."
+  else
+    info="[]"
+    why="$(tail -n 1 "$DESK_TMP/items.err")"
+    case "$why" in
+      'hopper: '*) why="${why#hopper: }" ;;
+      *) why="the items' comments can't be read; check gh auth status and try again." ;;
+    esac
+  fi
+  [ -z "$why" ] ||
+    next_error="the order under Next may be wrong, as an item that a train sent back comes first: $why"
   while IFS= read -r r; do
     [ -n "$r" ] || continue
     next="$(lane_order "$r" "$info" | jq -c --argjson n "$MAP_NEXT_MAX" '[.[:$n][] | {ref, title, why, url}]')" &&

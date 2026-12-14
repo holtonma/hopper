@@ -427,6 +427,45 @@ same_as_lane_next() { # REF WHY
   brief
   assert_success
   assert_line --partial 'The board: the order under Next may be wrong'
+  assert_line --partial "isn't what hopper expects"
+}
+
+TLS_TIMEOUT='Post "https://api.github.com/graphql": net/http: TLS handshake timeout'
+
+@test "desk brief: why the comments can't be read is GitHub's reason, not always the login (#154)" {
+  answer_exit HopperLaneItems 1 "$TLS_TIMEOUT"
+  brief --json
+  assert_success
+  assert_equal "$stderr" ''
+  assert_equal "$(pick '[.board, (.repos[0] | (.needs_you | length), .next[0].ref), .machines[0].error]')" '[null,1,"o/app#3",null]'
+  [[ "$(pick .next_error)" == *"the order under Next may be wrong"*"can't reach GitHub"* ]] || false
+  [[ "$(pick .next_error)" != *"gh auth status"* ]] || false
+  assert_equal "$(grep -c '^input=.*HopperLaneItems' "$MOCK_GH_LOG")" 3
+
+  answer_exit HopperLaneItems 1 'gh: no (HTTP 401)'
+  : >"$MOCK_GH_LOG"
+  brief --json
+  assert_success
+  [[ "$(pick .next_error)" == *"check gh auth status"* ]] || false
+  assert_equal "$(grep -c '^input=.*HopperLaneItems' "$MOCK_GH_LOG")" 1
+}
+
+@test "desk brief: comments that can be read at the second try cost nothing (#154)" {
+  with_project '[{"id": "I4", "ref": "o/app#4", "status": "Todo", "queue": 1}, {"id": "I5", "ref": "o/app#5", "status": "Todo"}]'
+  comments '[["o/app#4"], ["o/app#5", "Train bump: t-3"]]'
+  answer_exit HopperLaneItems.1 1 "$TLS_TIMEOUT"
+  brief --json
+  assert_success
+  assert_equal "$(pick '[.next_error, .repos[0].next[0].ref]')" '[null,"o/app#5"]'
+  assert_equal "$(grep -c '^input=.*HopperLaneItems' "$MOCK_GH_LOG")" 2
+}
+
+@test "desk brief: a board that can't be reached says so, and the machines stay (#154)" {
+  answer_exit HopperProject 1 "$TLS_TIMEOUT"
+  brief --json
+  assert_success
+  [[ "$(pick .board.error)" == "\"can't reach GitHub to read project 1 of o"* ]] || false
+  assert_equal "$(pick '[(.machines | length), .machines[0].error]')" '[1,null]'
 }
 
 @test "desk brief: an answer that leaves out one item's comments is said too (#154)" {
@@ -442,6 +481,7 @@ same_as_lane_next() { # REF WHY
     brief --json
     assert_success
     assert_equal "$(pick '[(.next_error | type), .repos[0].next[0].ref]')" '["string","o/app#4"]'
+    [[ "$(pick .next_error)" == *"leaves out some items' comments"* ]] || false
   done
 }
 
