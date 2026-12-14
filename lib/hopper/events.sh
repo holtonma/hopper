@@ -18,11 +18,17 @@ event_text() { # TEXT
   printf '%s' "$t"
 }
 
+# Build the Go program before a lock is taken: building can take minutes, and others would give up
+# waiting. When it can't be built, the events of this process aren't recorded, because recording
+# one would try the build again, under the lock. The command itself goes on.
+EVENTS_OFF=false
+events_ready() { cli_ready || EVENTS_OFF=true; }
+
 # Append one event. NOTIFY is true, false or "" (left out). Never fails the caller: a problem
 # is a note on stderr.
 events_append() { # KIND REPO REF TEXT [TRAIN] [NOTIFY]
   local CLI=""
-  cli_ready && "$CLI" events-append "$1" "$2" "$3" "$4" "${5:-}" "${6:-}" </dev/null ||
+  [ "$EVENTS_OFF" = false ] && cli_ready && "$CLI" events-append "$1" "$2" "$3" "$4" "${5:-}" "${6:-}" </dev/null ||
     printf "hopper: couldn't record the %s event.\n" "$1" >&2
   return 0
 }

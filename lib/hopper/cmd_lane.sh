@@ -120,7 +120,7 @@ board_lock() {
 # The board lock, then the board as it is now. The trap lets go when the command ends, or the
 # subshell it runs in. It writes events, so the Go program is built before the lock.
 lock_and_load_board() {
-  cli_ready || true
+  events_ready
   board_lock
   reload_project
   load_project
@@ -178,7 +178,8 @@ lane_record_set() { # REF LANE
 # name. See lane_records: the board says whether the claim still holds.
 lane_record_lane() { # REF
   local lane
-  lane="$(jq -r 'select(type == "object") | .lane | strings' \
+  # Checked in jq too: $(...) would drop a line end, and make a damaged name a good one.
+  lane="$(jq -r 'select(type == "object") | .lane | strings | select(test("[^A-Za-z0-9._:-]") | not)' \
     "$(lane_records_dir "${1%#*}")/${1##*#}.json" 2>/dev/null)" || return 0
   if valid_lane "$lane"; then printf '%s' "$lane"; fi
 }
@@ -323,7 +324,7 @@ cmd_lane_next() {
 
   # The claim writes an event. Building the program for that can take minutes, so it is done
   # before the lock, or other lanes would give up waiting. Without it the claim still works.
-  [ "$claim" = false ] || cli_ready || true
+  [ "$claim" = false ] || events_ready
   [ "$claim" = false ] || lane_lock "$repo"
   # Read the board only now, inside the lock: an earlier lane's claim is already on it.
   [ "$claim" = false ] || lane_trace board-read

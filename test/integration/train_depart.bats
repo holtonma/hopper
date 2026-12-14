@@ -661,6 +661,29 @@ EOF
   [ ! -e "$XDG_STATE_HOME/hopper/board.lock" ]
 }
 
+@test "bump: Ctrl-C while it waits for the board lock stops the train, not only that step (#179)" {
+  local rc
+  for rc in 130 143 1; do
+    # shellcheck disable=SC2016 # the code's own variables
+    run env RC="$rc" bash -uc '
+      . "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_depart.sh"
+      cmd_status() { :; }
+      queue_add() { exit "$RC"; }
+      events_append() { echo "recorded $1"; }
+      bump_car o/app 20261214-1 "{\"item\": \"o/app#1\", \"pr\": \"o/app#301\"}" why true
+      echo went on' _ "$REPO_ROOT"
+    if [ "$rc" = 1 ]; then
+      assert_success
+      assert_output "hopper: couldn't put o/app#1 first in the queue.
+recorded bumped
+went on"
+    else
+      assert_failure "$rc"
+      assert_output ""
+    fi
+  done
+}
+
 @test "assemble: when the tests fail, the last car is dropped and bumped, and the rest rebuilt" {
   cars_ab
   # The tests fail whenever b.txt was changed (car-b is in the train). Two commands, in order.

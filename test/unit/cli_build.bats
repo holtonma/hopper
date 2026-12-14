@@ -169,6 +169,23 @@ without_go() { # COMMAND...
   [ ! -e "$LOCK" ]
 }
 
+@test "a build that failed before a lock isn't tried again under it (#179)" {
+  write_config owner=o project=1
+  use_mock_gh
+  with_project '[{"id": "I1", "ref": "o/app#1", "status": "Todo"}]'
+  answer HopperLaneItems '{"data":{"nodes":[]}}'
+  touch "$LOG.broken"
+  local args
+  for args in 'claim o/app#1' 'lane next o/app --claim --json' 'queue add --front o/app#1'; do
+    : >"$LOG"
+    # shellcheck disable=SC2086 # one word per argument
+    run --separate-stderr "$COPY/bin/hopper" $args
+    assert_success
+    assert_equal "$args $(builds)" "$args 1"
+    [[ "$stderr" == *"couldn't record the "*" event."* ]] || false
+  done
+}
+
 @test "shell commands hand their events to the Go program (#92)" {
   events
   # shellcheck disable=SC2016 # for the script to expand

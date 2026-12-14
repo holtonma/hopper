@@ -288,7 +288,7 @@ cmd_claim() {
   parse_ref "$ref"
   lane="$(lane_name "$lane")"
   # As in lane next: the Go program is built before the lock, and the board is read inside it.
-  cli_ready || true
+  events_ready
   lane_lock "$REF_REPO"
   reload_project
   load_project

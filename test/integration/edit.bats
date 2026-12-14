@@ -744,12 +744,19 @@ THREE='[{"id": "I1", "ref": "O/App#1", "priority": "P1", "queue": 1},
   [ -e "$lock/pid.$$" ]
 }
 
-@test "claim: without a state folder there is no lock, so nothing is claimed; a missing log is only a note" {
+@test "claim and the queue commands: without a state folder there is no lock, so nothing is written; a missing log is only a note" {
   : >"$HOME/state-is-a-file"
   with_project "$THREE"
   XDG_STATE_HOME="$HOME/state-is-a-file" run "$HOPPER" claim 1 --lane lane-1
   assert_failure 1
   assert_output --partial "can't create"
+  local cmd
+  for cmd in "queue add 3" "queue rm 1" "queue clear" "move 3 --top"; do
+    # shellcheck disable=SC2086 # separate words
+    XDG_STATE_HOME="$HOME/state-is-a-file" run "$HOPPER" $cmd
+    assert_failure 1
+    assert_output --partial "can't create"
+  done
   no_writes
   mkdir -p "$XDG_STATE_HOME/hopper/events.jsonl" # a folder where the log should be
   run --separate-stderr "$HOPPER" claim 1 --lane lane-1
@@ -805,7 +812,7 @@ claimed_by() { # LANE-JSON: the record of o/app#1
   with_project '[{"id": "I1", "ref": "o/app#1", "status": "In Progress"}]'
   run "$HOPPER" claim 1 --lane lane-1 # no record
   assert_success
-  for rec in null 123 '["x"]' '"a b"' '"cut'; do
+  for rec in null 123 '["x"]' '"a b"' '"lane-2\n"' '"cut'; do
     claimed_by "$rec"
     run "$HOPPER" claim 1 --lane lane-1
     assert_success
