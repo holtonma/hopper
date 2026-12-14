@@ -737,7 +737,9 @@ after the grace, not at once.
 
 **Keeping the Mac awake.** depart runs `caffeinate` while it works, and won't merge a train while
 the Mac could sleep anyway (see `train next`). A train that has merged always goes on. Waits try
-again after network errors, with longer pauses, and don't count time spent asleep.
+again after network errors, with longer pauses. The time spent on reads and their retries counts
+towards a timeout; time spent asleep doesn't, except up to 5 minutes when the Mac sleeps in the middle
+of a check.
 
 **When deploy or verify fails**, depart reverts on its own, with no one present:
 `hopper train stop` for the repo, the rollback deploy of the commit before the train
