@@ -4349,6 +4349,22 @@ EOF
   [[ "$(report_reruns)" == *"re-run once and failed again: test."* ]] || fail "$(report_reruns)"
 }
 
+@test "ci re-run: names of checks that can't be read once are read again at the next poll (#110)" {
+  ci_waits
+  echo 'ci_run 10 completed failure 2; echo unread >"$HOME/checks/default"' >"$HOME/on-rerun"
+  # The first poll after the re-run can't read them, the second one can.
+  cat >"$HOME/on-poll" <<'EOF'
+[ -f "$HOME/reruns" ] || exit 0
+[ ! -f "$HOME/unread-once" ] || ci_is FAILURE
+touch "$HOME/unread-once"
+EOF
+  assemble
+  depart
+  assert_failure 1
+  assert_equal "$(reruns)" 1
+  [[ "$(report_reruns)" == *"re-run once and failed again: test."* ]] || fail "$(report_reruns)"
+}
+
 @test "ci re-run: a re-run whose answer got lost counts (#110)" {
   ci_waits
   echo 'ci_run 10 in_progress "" 2; exit 1' >"$HOME/on-rerun"
@@ -4530,7 +4546,38 @@ EOF
   depart
   assert_equal "$(reruns)" 3
   assert_equal "$(state | jq -c '[.ci_reruns[] | [.refused, .pending]]')" '[[3,false]]'
-  [ -z "$(find "$STATE" -name 'rerun.*')" ] || false
+  assert_equal "$(find "$STATE" -name 'rerun.*' | sed 's/.*[.]yml//' | sort | paste -sd, -)" .refused.1,.refused.2,.refused.3
+}
+
+@test "ci re-run: a refusal that another depart's older state undoes still counts (#110)" {
+  ci_waits
+  echo 'HTTP/2.0 403 Forbidden' >"$HOME/rerun-status"
+  assemble
+  local f
+  f="$STATE/o/app/runs/$(train_id)/state.json"
+  # After the third refusal, the state goes back to what it was after the second.
+  cat >"$HOME/on-poll" <<EOF
+[ "\$(cat "\$HOME/reruns" 2>/dev/null | wc -l)" -eq 3 ] && [ ! -f "\$HOME/undone" ] || exit 0
+jq -c '.ci_reruns[0].refused = 2' "$f" >"\$HOME/undone" && cp "\$HOME/undone" "$f"
+EOF
+  depart
+  assert_failure 1
+  [ -f "$HOME/undone" ] || false
+  assert_equal "$(reruns)" 3
+}
+
+@test "ci re-run: a claim that a killed depart left without a record is explained in the log (#110)" {
+  ci_waits
+  assemble
+  # The claim is made right after the last read of the workflow file.
+  cat >"$HOME/api-hook" <<EOF
+case "\$*" in *contents/.github/workflows/*) ;; *) exit 0 ;; esac
+touch "$STATE/o/app/runs/$(train_id)/rerun.\$(cat "\$HOME/prs/900.merged").ci.yml"
+EOF
+  depart
+  assert_failure 1
+  assert_equal "$(reruns)" 0
+  grep -q "(ci.yml) isn't re-run: another depart is asking for it now, or was cut off" "$STATE/o/app/runs/"*/train.log
 }
 
 @test "ci re-run: a file that can't be read once is read again at the next poll (#110)" {

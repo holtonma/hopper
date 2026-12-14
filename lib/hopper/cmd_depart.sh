@@ -852,16 +852,20 @@ JQ_RED_OF_RUN='[branch_checks[] | select(.state == "red" and .run == $run) | .na
 
 # What became of the re-runs that the train's state has for SHA and no result yet. More than one
 # attempt means the failed jobs were re-run, also when the answer to that got lost (pending). A
-# refused one isn't looked at: someone else may have re-run it.
-settle_reruns() { # owner/repo ID SHA
+# refused one isn't looked at: someone else may have re-run it. When the names of the checks that failed
+# again can't be read, the result waits for the next look, except in MODE look, which is the last.
+settle_reruns() { # owner/repo ID SHA rerun|look
   local run r cx again
   while IFS= read -r run; do
     r="$(gh_run "$1" "$run" 2>>"$DLOG")" || continue
     [ "$(jq -r '.run_attempt // 1' <<<"$r")" -gt 1 ] || continue
     again='[]'
-    if [ "$(jq -r '.status == "completed" and .conclusion != "success"' <<<"$r")" = true ] &&
-      cx="$(gh_commit_checks "$1" "$3" 2>>"$DLOG")"; then
-      again="$(jq -c --argjson run "$run" "$JQ_BRANCH_CHECKS$JQ_RED_OF_RUN" <<<"$cx" 2>>"$DLOG")" && [ -n "$again" ] || again='[]'
+    if [ "$(jq -r '.status == "completed" and .conclusion != "success"' <<<"$r")" = true ]; then
+      if ! cx="$(gh_commit_checks "$1" "$3" 2>>"$DLOG")" ||
+        ! again="$(jq -c --argjson run "$run" "$JQ_BRANCH_CHECKS$JQ_RED_OF_RUN" <<<"$cx" 2>>"$DLOG")" || [ -z "$again" ]; then
+        [ "$4" = look ] || continue
+        again='[]'
+      fi
     fi
     state_edit "$1" "$2" '.ci_reruns |= map(if .sha == $sha and .run == $r.id and (.started or .pending) then .started = true | .pending = false
         | (if $r.status == "completed" then .result = $r.conclusion | .failed_again = $again else . end) else . end)' \
@@ -896,12 +900,29 @@ ci_starts_deploy() { # owner/repo ID
   return 1
 }
 
+# The claim on the one request for this workflow and commit: a file that only one process can make.
+rerun_claim() { printf '%s/%s/rerun.%s.%s' "$(runs_dir "$1")" "$2" "$3" "$4"; } # owner/repo ID SHA WORKFLOW
+
+# How often GitHub refused the request of CLAIM. Each refusal turns the claim into a file of its own:
+# a count in the state could be undone by another depart that writes back what it read before.
+rerun_refusals() { # CLAIM
+  local f n=0
+  for f in "$1".refused.*; do [ ! -e "$f" ] || n=$((n + 1)); done
+  printf '%s' "$n"
+}
+
 # May CI be asked to re-run for this workflow and commit? One request, whichever run it was for. One
 # whose answer is still unknown (pending) counts; only those that GitHub refused, up to 3 in all, may
 # be followed by another.
 may_rerun() { # owner/repo ID SHA WORKFLOW
-  state_read "$1" "$2" | jq -e --arg sha "$3" --arg wf "$4" '[(.ci_reruns // [])[] | select(.sha == $sha and .workflow == $wf)]
-    | all(.[]; (.started or .pending) | not) and (map(.refused) | add // 0) < 3' >/dev/null
+  [ "$(rerun_refusals "$(rerun_claim "$@")")" -lt 3 ] || return 1
+  ! rerun_noted "$@"
+}
+
+# Does the train's state have a request for this workflow and commit that GitHub didn't refuse?
+rerun_noted() { # owner/repo ID SHA WORKFLOW
+  state_read "$1" "$2" | jq -e --arg sha "$3" --arg wf "$4" 'any((.ci_reruns // [])[];
+    .sha == $sha and .workflow == $wf and (.started or .pending))' >/dev/null
 }
 
 # While a deploy waits for SHA's CI: re-run the failed jobs of a required run that failed, once for
@@ -912,7 +933,7 @@ rerun_failed_ci() { # owner/repo ID SHA rerun|look
   local repo="$1" id="$2" sha="$3" st cx run r wf checks answer claim
   # jq: edit the entry of this run, and no other run of the same workflow.
   local this='.ci_reruns |= map(if .sha == $sha and .workflow == $wf and .run == $run then '
-  settle_reruns "$repo" "$id" "$sha"
+  settle_reruns "$repo" "$id" "$sha" "$4"
   [ "$4" = rerun ] || return 0
   cx="$(gh_commit_checks "$repo" "$sha" 2>>"$DLOG")" || return 0
   st="$(state_read "$repo" "$id")"
@@ -930,9 +951,14 @@ rerun_failed_ci() { # owner/repo ID SHA rerun|look
     # A request that is cut off stays pending for good, so leave it time.
     [ "$(gh_left)" -ge 15 ] || return 0
     # Another depart of this train may have come this far too: only the one that makes this file asks.
-    # It stays, unless GitHub refused.
-    claim="$(runs_dir "$repo")/$id/rerun.$sha.$wf"
-    (set -C && : >"$claim") 2>>"$DLOG" || continue
+    # It stays, unless GitHub refused: then it becomes the record of that.
+    claim="$(rerun_claim "$repo" "$id" "$sha" "$wf")"
+    if ! (set -C && : >"$claim") 2>>"$DLOG"; then
+      [ ! -e "$claim" ] || rerun_noted "$repo" "$id" "$sha" "$wf" ||
+        printf "hopper: CI of %s (%s) isn't re-run: another depart is asking for it now, or was cut off before it noted that, so it isn't known whether it asked (%s)\n" \
+          "$sha" "$wf" "$claim" >>"$DLOG"
+      continue
+    fi
     if ! may_rerun "$repo" "$id" "$sha" "$wf"; then # the other one was refused meanwhile
       rm -f "$claim"
       continue
@@ -958,7 +984,7 @@ rerun_failed_ci() { # owner/repo ID SHA rerun|look
       refused)
         state_edit "$repo" "$id" "$this"'.refused += 1 | .pending = false else . end)' \
           --arg sha "$sha" --arg wf "$wf" --argjson run "$run"
-        rm -f "$claim"
+        mv "$claim" "$claim.refused.$(($(rerun_refusals "$claim") + 1))" 2>>"$DLOG" || true # still claimed: no more requests
         ;;
     esac
   done < <(jq -r --argjson req "$(train_ci "$st" | jq -c .required)" "$JQ_BRANCH_CHECKS"'
