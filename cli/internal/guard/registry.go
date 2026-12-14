@@ -28,7 +28,9 @@ func loadRegistry(trains string) (registry, error) {
 		return reg, err
 	}
 	for _, owner := range owners {
-		if !isDir(filepath.Join(trains, owner.Name())) {
+		if ok, err := holdsMore(filepath.Join(trains, owner.Name())); err != nil {
+			return reg, err
+		} else if !ok {
 			continue
 		}
 		repos, err := os.ReadDir(filepath.Join(trains, owner.Name()))
@@ -37,7 +39,9 @@ func loadRegistry(trains string) (registry, error) {
 		}
 		for _, repo := range repos {
 			name := owner.Name() + "/" + repo.Name()
-			if !isDir(filepath.Join(trains, name)) {
+			if ok, err := holdsMore(filepath.Join(trains, name)); err != nil {
+				return reg, err
+			} else if !ok {
 				continue
 			}
 			if err := reg.add(trains, name); err != nil {
@@ -71,6 +75,18 @@ func (r *registry) add(trains, name string) error {
 		}
 	}
 	return nil
+}
+
+// holdsMore says whether an entry of the trains folder is a folder. Not being able to tell is an error.
+func holdsMore(path string) (bool, error) {
+	info, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) { // gone since, or a link to nothing
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return info.IsDir(), nil
 }
 
 func isDir(path string) bool {

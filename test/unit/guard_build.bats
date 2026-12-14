@@ -144,6 +144,12 @@ refused_unchecked() {
   rm "$COPY/lib/hopper/go.sh"
   guard
   assert_equal "$status" 2
+  rm "$COPY/lib/hopper/cmd_train.sh"
+  guard
+  refused_unchecked
+  rm -r "${COPY:?}/lib"
+  guard
+  refused_unchecked
 }
 
 @test "train guard --help is help (#94)" {

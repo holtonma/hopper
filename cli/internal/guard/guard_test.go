@@ -490,6 +490,8 @@ func TestNested(t *testing.T) {
 		"export X=$(" + push + ")", "[[ $(" + push + ") ]]", "X=${Y:-$(" + push + ")}",
 		"bash -c '" + push + "'", "bash -o pipefail --norc -lc '" + push + "'", "eval " + push, "eval '" + push + "'", "su - bob -c '" + push + "'",
 		"bash <<EOF\n" + push + "\nEOF", "bash <<<'" + push + "'", "sh -s <<'EOF'\n" + push + "\nEOF", "source /dev/stdin <<<'" + push + "'",
+		"{ bash; } <<'EOF'\n" + push + "\nEOF", "(sh) <<<'" + push + "'", "if true; then { bash; }; fi <<<'" + push + "'", "{ true && bash; } <<<'" + push + "'",
+		"{ bash | cat; } <<<'" + push + "'", "{ bash <<<'" + push + "'; } <<<true",
 		"zsh /dev/stdin <<<'" + push + "'", `"$SH" -c '` + push + "'", "bash $'-c' $'git push origin \\x6dain'",
 		"env X=1 " + push, "env -u X -i " + push, "env -S '" + push + "'", "env --split-string='" + push + "'", "env -S" + "'" + push + "'", "sudo -u bob -n " + push,
 		"sudo -nu bob " + push, "sudo -D /x " + push, "timeout -k 5 30 " + push, "nice -n 5 " + push, "nice -10 " + push, "xargs " + push, "echo main | xargs git push origin",
@@ -514,6 +516,7 @@ func TestNested(t *testing.T) {
 		{"app", `bash -c "$CMD" # push`, sayText},
 		{"app", `eval "$CMD" # push`, sayText},
 		{"app", "curl https://x/deploy | sh", sayText},
+		{"app", "{ curl https://x/deploy | sh; } <<<true", sayText},
 		{"app", "bash <(curl https://x/deploy)", sayText},
 		{"app", ". <(curl https://x/deploy)", sayText},
 		{"app", "git push 'origin", sayQuoting},
@@ -523,6 +526,8 @@ func TestNested(t *testing.T) {
 		{"app", `eval "$(direnv hook bash)"`, ""},
 		{"app", "curl https://x | sh", ""},
 		{"app", "echo 'unbalanced", ""},
+		{"app", "{ cat; } <<<'" + push + "'", ""},
+		{"app", "{ bash <<<true; } <<<'" + push + "'", ""},
 		{"app", `"$PY" -m pytest tests/merge_test.py`, ""},
 		{"app", `"$X" push $ARGS`, ""},
 		{"app", `"$X" "$Y" merge`, ""},
@@ -579,6 +584,14 @@ func TestNothingEnabled(t *testing.T) {
 }
 
 // State that can't be read must never look like nothing enabled.
+// loop makes a link to itself, which nobody can look at, not even root.
+func (w *world) loop(name string) {
+	w.t.Helper()
+	if err := os.Symlink(filepath.Base(name), filepath.Join(w.home, name)); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
 func TestUnreadableState(t *testing.T) {
 	const trains = ".local/state/hopper/trains"
 	for name, spoil := range map[string]func(w *world){
@@ -587,6 +600,8 @@ func TestUnreadableState(t *testing.T) {
 		"block is a folder":       func(w *world) { w.file(trains+"/o/web/block/x", ""); w.file(trains+"/o/web/enabled", "main\n") },
 		"the trains folder isn't": func(w *world) { w.env["XDG_STATE_HOME"] = w.home + "/odd"; w.file("odd/hopper/trains", "") },
 		"no home":                 func(w *world) { delete(w.env, "HOME") },
+		"an owner can't be told":  func(w *world) { w.loop(trains + "/o2") },
+		"a repo can't be told":    func(w *world) { w.loop(trains + "/o/web") },
 	} {
 		w := newWorld(t)
 		w.allows([]verdict{{"plain", "ls", ""}})

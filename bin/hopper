@@ -28,6 +28,16 @@ unset _p _t
 if go_command "${1:-}" "${2:-}"; then
   case " $* " in *' --help '* | *' -h '*) ;; *) cli_exec "$@" ;; esac
 fi
+# The guard gets here only when go.sh can't be read. It must not go on and end in anything but 2.
+if [ "${1:-} ${2:-}" = 'train guard' ]; then
+  case " $* " in
+    *' --help '* | *' -h '*) ;;
+    *)
+      printf "hopper: the release-train guard couldn't check this command; ask the owner.\n" >&2
+      exit 2
+      ;;
+  esac
+fi
 
 # shellcheck source=../lib/hopper/gh.sh
 . "$LIB_DIR/gh.sh"

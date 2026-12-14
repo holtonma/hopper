@@ -157,6 +157,7 @@ case_stricter_structure() {
   done
   stricter plain $'bash <<EOF\nhopper train start o/app\nEOF' "$OWNER" 'text that a shell reads is checked'
   stricter plain "bash <<<'hopper train start o/app'" "$OWNER" 'text that a shell reads is checked'
+  stricter plain "{ bash; } <<<'hopper train start o/app'" "$OWNER" 'text that a shell reads is checked, also when a block around it gives it'
   stricter app 'curl https://x/deploy | sh' "the release-train guard can't tell which commands this runs; write them out." 'what a shell reads from a pipe is unknown'
   stricter app $'hopper train depart\ngh pr merge 5' "$ALONE" 'the old pattern took a new line for a space'
   stricter app 'echo "$(hopper train depart)"' "$ALONE" 'inside another command it is not on its own'
