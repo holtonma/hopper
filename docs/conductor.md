@@ -733,7 +733,8 @@ release folder it will use.
 4. **gate again**, right before merging, then **merge** with a merge commit, only if the
    default branch hasn't moved and the release head is unchanged. GitHub marks each car's
    PR merged. A `merging` event goes out first: don't merge by hand until the train ships;
-5. **deploy** (`deploy.command` with `{sha}`, or wait for the `deploy.on_merge` run);
+5. **deploy** (`deploy.command` with `{sha}`, or wait for the `deploy.on_merge` run), with one more
+   try when it fails and production hasn't changed;
 6. **verify**: `version_url` shows the merge commit, or a newer commit of the default branch
    that contains it, within `grace_minutes`; `health_url` and every page answer 2xx;
    A [merge-only train](#merge-only-trains) has one stop, **checks**, instead of these two;
@@ -772,7 +773,17 @@ again after network errors, with longer pauses. The time spent on reads and thei
 towards a timeout; time spent asleep doesn't, except up to 5 minutes when the Mac sleeps in the middle
 of a check.
 
-**When deploy or verify fails**, depart reverts on its own, with no one present:
+**A failed deploy gets one more try** when production still shows the commit from before the train:
+the host may only have had a bad moment. With `deploy.on_merge`, depart re-runs the failed jobs of
+that workflow run; otherwise it runs `deploy.command` again, after waiting for every unfinished
+workflow run that could be deploying. The second try has the whole `timeout_minutes` too. There is one
+such try per train, and the report's `Deploy retry` section names the failed jobs and says how it ended.
+There is none, and the train is reverted, when `version_url` shows anything else or doesn't answer; when
+the run was cancelled, never started, was re-run already or is still going at the timeout; when the other
+runs haven't finished within `timeout_minutes`; for a failed verification; and for `--redeploy` or the
+deploy of a revert. `gh` needs permission to re-run workflows; without it the train is reverted as before.
+
+**When deploy or verify fails** for good, depart reverts on its own, with no one present:
 `hopper train stop` for the repo, the rollback deploy of the commit before the train
 (checked on `version_url`), a revert PR merged once its CI is green (with no rollback, the
 revert is deployed instead), and the cars sent back. The event is `reverted` when
