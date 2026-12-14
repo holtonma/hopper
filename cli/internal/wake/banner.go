@@ -1,6 +1,7 @@
 package wake
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 
@@ -24,8 +25,9 @@ const (
 // banners tells a limit banner from other text.
 type banners struct{ timed, alone *regexp.Regexp }
 
-// newBanners makes them from the pattern that a banner starts with, an extended regular expression.
+// newBanners makes them from the pattern that a banner starts with, a regular expression of Go's.
 func newBanners(pattern string) (*banners, error) {
+	// Alone first, or a)(b would pass below.
 	if _, err := regexp.Compile(pattern); err != nil {
 		return nil, err
 	}
@@ -33,10 +35,15 @@ func newBanners(pattern string) (*banners, error) {
 	if pattern == defaultPattern {
 		alone = limitReached
 	}
-	return &banners{
-		timed: regexp.MustCompile(`(?i)^(?:` + pattern + `)[^a-z0-9]*(?:your limit )?` + resetWords + `\.?$`),
-		alone: regexp.MustCompile(`(?i)^(?:` + alone + `)[^a-z0-9]*(?:try again later)?\.?$`),
-	}, nil
+	// One that is good alone can still break these: \Q quotes all that follows.
+	b := &banners{}
+	var timedErr, aloneErr error
+	b.timed, timedErr = regexp.Compile(`(?i)^(?:` + pattern + `)[^a-z0-9]*(?:your limit )?` + resetWords + `\.?$`)
+	b.alone, aloneErr = regexp.Compile(`(?i)^(?:` + alone + `)[^a-z0-9]*(?:try again later)?\.?$`)
+	if err := errors.Join(timedErr, aloneErr); err != nil {
+		return nil, err
+	}
+	return b, nil
 }
 
 // match says whether a line, all of it, is a limit banner: the pattern and a reset time, or a "limit

@@ -588,7 +588,8 @@ first limit. It needs Rex: each session runs in a Rex pane.
 - A pause is a `paused` event, once, with the reset time read from `resets 3pm`, `resets at
   3:30pm (America/New_York)`, `resets 15:00` or `resets Nov 20 at 11pm`. An unreadable time is
   tried 30 minutes after it was seen. `wake_pattern=` in the config replaces the words a banner
-  starts with (an extended regular expression); the other rules still hold.
+  starts with (a Go regular expression, so without backreferences; one that can't be read is named in
+  the log, and no limit is noticed until it is fixed); the other rules still hold.
 - Two minutes after the reset, if the pane still shows the same banner, it sends `continue` and
   Enter, once per limit, and records `continued`. Another banner is a new limit with its own reset.
 - `resumed` is recorded by a later run, about 5 minutes after, once the session shows that it is

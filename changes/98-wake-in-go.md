@@ -4,6 +4,9 @@
   without a new install.
 - After a usage limit, the `resumed` event means that the session is working again. When `hopper wake run`
   has only typed `continue`, it records the new event `continued` (#98).
+- `wake_pattern=` in the config is read as a Go regular expression (RE2), no longer by `grep -E` (#98).
+  Backreferences, `\<` and `{,3}` don't work in it: check yours if you set one. A pattern that can't be
+  read is named in the wake log.
 
 ### Fixed
 

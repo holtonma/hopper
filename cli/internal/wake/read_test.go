@@ -95,7 +95,7 @@ func TestTheConfigsPattern(t *testing.T) {
 	if !configured(b.env()).match(limit) {
 		t.Error("an empty pattern is none")
 	}
-	for _, pattern := range []string{"cap (", "a)(b", `(a)\1`} {
+	for _, pattern := range []string{"cap (", "a)(b", `(a)\1`, `\Qcap`} {
 		b.write(file, "wake_pattern="+pattern+"\n")
 		if configured(b.env()).match(limit) || !strings.Contains(b.stderr.String(), "can't read wake_pattern in "+b.home+"/"+file) {
 			t.Errorf("%s: %s", pattern, &b.stderr)
