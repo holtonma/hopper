@@ -303,11 +303,12 @@ desk_reviews() {
   jq -c --argjson o "$origins" 'map(.origin = ($o[.repo | strings] // ""))' <<<"$out"
 }
 
-# The newest of REVIEWS that is one of the IDs on stdin (and of REPO, when given), or null.
-desk_review() { # REVIEWS [owner/repo]
-  jq -Rsc --argjson all "$1" --arg repo "$(lower "${2:-}")" '
+# The newest of REVIEWS that is one of the IDs on stdin, or null. And of REPO: two repos can have the
+# same review ID, as a-b/c and a/b-c do.
+desk_review() { # REVIEWS owner/repo
+  jq -Rsc --argjson all "$1" --arg repo "$(lower "$2")" '
     (split("\n") | map(select(. != ""))) as $ids
-    | [$all[] | select(.run as $r | $ids | index([$r]) != null) | select($repo == "" or .origin == $repo)]
+    | [$all[] | select(.run as $r | $ids | index([$r]) != null) | select(.origin == $repo)]
     | sort_by(.item.started_at // "") | last
     | if . == null then null
       else {run, kind: .item.kind, n: .item.n, outcome: .item.outcome, verdict: .item.verdict,
@@ -349,7 +350,7 @@ desk_machine_json() {
       r="$(jq -r --argjson i "$i" '.[$i].repo' <<<"$trains")"
       ref="$(jq -r --argjson i "$i" '.[$i].open_train.id // empty' <<<"$trains")"
       one=null
-      [ -z "$ref" ] || one="$(state_read "$r" "$ref" | jq -r '.review_id // empty' | desk_review "$reviews")"
+      [ -z "$ref" ] || one="$(state_read "$r" "$ref" | jq -r '.review_id // empty' | desk_review "$reviews" "$r")"
       [ -n "$one" ] || one=null
       trains="$(jq -c --argjson i "$i" --argjson x "$one" '.[$i].review = $x' <<<"$trains")"
     done

@@ -298,6 +298,21 @@ checkout() { # DIR REPO
   assert_output --partial 'lane-1 (o/app): o/app#1, review round 4 HOLD (codex)'
 }
 
+@test "desk brief: a train shows its own repo's review, though another repo's has the same ID (#154)" {
+  local id=train-a-b-c-20261211-5
+  checkout one a-b/c
+  checkout two a/b-c
+  enable a-b/c
+  enable a/b-c
+  train a-b/c 20261211-5 "{\"status\": \"open\", \"phase\": \"review\", \"review_id\": \"$id\"}"
+  train a/b-c 20261211-5 "{\"status\": \"open\", \"phase\": \"review\", \"review_id\": \"$id\"}"
+  use_rex_pair "[[\"$id\", \"$HOME/one\", \"2026-12-12T01:00:00Z\", 1, \"HOLD\"],
+    [\"$id\", \"$HOME/two\", \"2026-12-12T02:00:00Z\", 2, \"SHIP\"]]"
+  brief --json
+  assert_success
+  assert_equal "$(pick '[.machines[0].conductors[] | [.repo, .review.verdict]] | sort')" '[["a-b/c","HOLD"],["a/b-c","SHIP"]]'
+}
+
 @test "desk brief: a long repo name's second review is found, though its ID is cut shorter" {
   local repo
   repo="$(printf 'r%.0s' {1..60})"
