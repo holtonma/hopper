@@ -22,6 +22,7 @@ const (
 // Env is what a command gets from outside.
 type Env struct {
 	Getenv         func(string) string
+	Stdin          io.Reader
 	Stdout, Stderr io.Writer
 	Clock          clock.Clock
 }

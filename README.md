@@ -172,8 +172,9 @@ pick their next item with `hopper lane next OWNER/REPO --claim` and read their s
 `hopper train settings`. Trains are built with `hopper train assemble` and departed with
 `hopper train depart`, which merges, deploys, verifies, and rolls back and reverts on its own
 when a check fails; a repo with nowhere to deploy yet can have trains that end with green checks on
-its default branch (`"deploy": {"none": true}`); `hopper train next` says what to do now and `hopper events` logs it all
-(it needs Go, and builds itself on first use).
+its default branch (`"deploy": {"none": true}`); `hopper train next` says what to do now and `hopper events` logs it all.
+The events, the checks of the settings file and so every departure need Go; hopper builds that part
+on first use.
 The hopper plugin (`/plugin marketplace add holtonma/hopper`) adds the guard and the
 `/hopper:conductor` skill that runs a repo's trains unattended.
 See [docs/conductor.md](docs/conductor.md).
@@ -199,7 +200,7 @@ The tests never call GitHub. A mock `gh` answers each request and records it, so
 check exactly what would be sent. The two GitHub API behaviors Hopper relies on were
 verified against a live project: adding Status options keeps existing values, and item
 position follows the board's manual order. See [CLAUDE.md](CLAUDE.md) for code rules
-and [CHANGELOG.md](CHANGELOG.md) for changes.
+and [CHANGELOG.md](CHANGELOG.md) for changes; those not released yet are in [changes/](changes/).
 
 ## License
 

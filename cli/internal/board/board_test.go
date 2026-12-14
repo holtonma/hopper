@@ -1,0 +1,233 @@
+package board
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/holtonma/hopper/cli/internal/config"
+	"github.com/holtonma/hopper/cli/internal/gh"
+	"github.com/holtonma/hopper/cli/internal/refs"
+	"github.com/holtonma/hopper/cli/internal/run"
+)
+
+var project = config.Project{Owner: "o", Number: "1"}
+
+// load loads a board whose pages are these answers of gh. It returns what went to stderr too.
+func load(t *testing.T, pages ...string) (*Board, string, error) {
+	t.Helper()
+	dir := t.TempDir()
+	for i, text := range pages {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprint(i+1)), []byte(text), 0o666); err != nil {
+			t.Fatal(err)
+		}
+	}
+	program := filepath.Join(dir, "gh")
+	script := "#!/bin/sh\ncd '" + dir + "'\necho x >>calls\ncat $(grep -c x calls)\n"
+	if err := os.WriteFile(program, []byte(script), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	var stderr strings.Builder
+	env := run.Env{Getenv: func(string) string { return program }, Stderr: &stderr}
+	b, err := Load(t.Context(), env, gh.New(env), project)
+	return b, stderr.String(), err
+}
+
+// answer is one page of the project, with these items and this pageInfo.
+func answer(pageInfo, items string) string {
+	return `{"data":{"repositoryOwner":{"projectV2":{"id":"PROJ","title":"Hopper","url":"https://x/1",
+	"fields":{"nodes":[{"id":"F_ST","name":"Status","dataType":"SINGLE_SELECT","options":[
+	{"id":"o_todo","name":"Todo","color":"GRAY","description":""},{"id":"o_prog","name":"In Progress","color":"RED","description":"d"}]},
+	{"id":"F_Q","name":"Queue","dataType":"NUMBER"},{}]},
+	"items":{"pageInfo":` + pageInfo + `,"nodes":` + items + `}}}}}`
+}
+
+const last = `{"hasNextPage":false,"endCursor":null}`
+
+func item(number int, state, more string) string {
+	return fmt.Sprintf(`{"id":"I%[1]d","isArchived":false,"content":{"__typename":"Issue","id":"C%[1]d","number":%[1]d,
+	"title":"T \"%[1]d\" é","url":"u","state":%[2]q,"repository":{"nameWithOwner":"O/App"},
+	"labels":{"totalCount":1,"nodes":[{"name":"bug"}]},"blockedBy":{"nodes":[]}},
+	"priority":null,"status":null,"queue":null%[3]s}`, number, state, more)
+}
+
+func blocked(number int, status, blockers string) string {
+	return strings.Replace(item(number, "OPEN", `,"status":`+status), `"blockedBy":{"nodes":[]}`, `"blockedBy":{"nodes":[`+blockers+`]}`, 1)
+}
+
+const (
+	openBlocker   = `{"id":"B1","number":8,"state":"OPEN","repository":{"nameWithOwner":"o/lib"}}`
+	closedBlocker = `{"id":"B2","number":9,"state":"CLOSED","repository":{"nameWithOwner":"o/app"}}`
+)
+
+// pages have everything that a board can have.
+func pages() []string {
+	pr := `{"id":"P5","isArchived":true,"content":{"__typename":"PullRequest","id":"CP","number":5,"title":"A PR","url":"u",
+	"state":"MERGED","repository":{"nameWithOwner":"o/app"},"labels":{"totalCount":101,"nodes":[{"name":"a"},{"name":"B"}]}},
+	"priority":{"name":"P1"},"status":{"name":"In review"},"queue":{"number":2.5}}`
+	first := []string{
+		item(1, "OPEN", `,"priority":{"name":"P2"},"queue":{"number":3}`),
+		item(2, "CLOSED", `,"status":{"name":"Todo"}`),
+		`{"id":"D","isArchived":false,"content":{"__typename":"DraftIssue"}}`, `{"id":"N","content":null}`,
+		blocked(3, "null", openBlocker+","+closedBlocker+",null"), blocked(4, `{"name":"TODO"}`, openBlocker),
+	}
+	second := []string{
+		pr, blocked(6, `{"name":"In progress"}`, openBlocker), blocked(7, "null", closedBlocker),
+		item(8, "OPEN", `,"priority":{"name":"p0"},"queue":{"number":1}`),
+	}
+	return []string{
+		answer(`{"hasNextPage":true,"endCursor":"c1"}`, "["+strings.Join(first, ",")+"]"),
+		answer(last, "["+strings.Join(second, ",")+"]"),
+	}
+}
+
+func text(s *string) string {
+	if s == nil {
+		return "-"
+	}
+	return *s
+}
+
+func refsOf(items []Item) (out []string) {
+	for _, i := range items {
+		out = append(out, i.Ref)
+	}
+	return out
+}
+
+func TestLoad(t *testing.T) {
+	b, stderr, err := load(t, pages()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stderr != "hopper: o/app#5 has more than 100 labels; only the first 100 are used.\n" {
+		t.Errorf("stderr was %q", stderr)
+	}
+	var got []string
+	for _, i := range b.Items {
+		got = append(got, fmt.Sprint(i.Position, " ", i.Ref, " ", text(i.Status), " ", text(i.BoardStatus), " ", i.Done(), " ", i.WaitingFor()))
+	}
+	want := []string{
+		"0 O/App#1 - - false []", "1 O/App#2 Done Todo true []", "4 O/App#3 Waiting - false [o/lib#8]",
+		"5 O/App#4 Waiting TODO false [o/lib#8]", "6 o/app#5 Done In review true []",
+		"7 O/App#6 In progress In progress false []", "8 O/App#7 - - false []", "9 O/App#8 - - false []",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("items are\n%q, want\n%q", got, want)
+	}
+	if got := refsOf(ByPriority(b.Items)); !slices.Equal(got, []string{
+		"O/App#8", "o/app#5", "O/App#1", "O/App#2", "O/App#3", "O/App#4", "O/App#6", "O/App#7",
+	}) {
+		t.Errorf("by priority: %q", got)
+	}
+	if got := refsOf(ByQueue(b.Items)); !slices.Equal(got, []string{"O/App#8", "o/app#5", "O/App#1"}) {
+		t.Errorf("in the queue: %q", got)
+	}
+	if len(b.Items) != 8 || b.Items[0].Ref != "O/App#1" {
+		t.Error("sorting must leave the board as it is")
+	}
+}
+
+func TestLookups(t *testing.T) {
+	b, _, err := load(t, pages()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if i, ok := b.Find(refs.Ref{Repo: "O/APP", Number: 5}); !ok || i.ItemID != "P5" || !i.Archived || i.Kind != "pr" {
+		t.Errorf("Find = %+v, %v", i, ok)
+	}
+	if _, ok := b.Find(refs.Ref{Repo: "o/app", Number: 50}); ok {
+		t.Error("there is no o/app#50")
+	}
+	if id, err := b.FieldID("Queue"); err != nil || id != "F_Q" {
+		t.Errorf("FieldID = %q, %v", id, err)
+	}
+	if _, err := b.FieldID("queue"); err == nil || err.Error() != "the project has no queue field. Run: hopper init" {
+		t.Errorf("a field that isn't there: %v", err)
+	}
+	if id, err := b.OptionID("Status", "in progress"); err != nil || id != "o_prog" {
+		t.Errorf("OptionID = %q, %v", id, err)
+	}
+	for _, field := range []string{"Status", "Nope"} {
+		if _, err := b.OptionID(field, "Gone"); err == nil || err.Error() != "the "+field+` field has no option "Gone". Run: hopper init` {
+			t.Errorf("an option that isn't there: %v", err)
+		}
+	}
+}
+
+func TestDoneByTheBoard(t *testing.T) {
+	if !(Item{State: "OPEN", Status: new("DONE")}).Done() || (Item{State: "OPEN", Status: new("Todo")}).Done() {
+		t.Error("an open item is done when the board says so")
+	}
+}
+
+// A board that wasn't read whole is an error, never an empty or a shorter one.
+func TestAReadThatIsCutOff(t *testing.T) {
+	const try = "Try again, or check: hopper doctor"
+	more := answer(`{"hasNextPage":true,"endCursor":"c1"}`, "["+item(1, "OPEN", "")+"]")
+	tests := []struct {
+		name  string
+		pages []string
+		want  string
+	}{
+		{"gh fails", nil, "can't read project 1 of o. Check: hopper doctor"},
+		{"the second page fails", []string{more}, "can't read project 1 of o. Check: hopper doctor"},
+		{"the second page is empty", []string{more, ""}, try},
+		{"cut in the middle", []string{more[:len(more)/2]}, try},
+		{"errors beside the data", []string{`{"errors":[{"message":"timed out"}],` + strings.TrimPrefix(answer(last, "[]"), "{")}, "timed out"},
+		{"no such project", []string{`{"data":{"repositoryOwner":{"projectV2":null}}}`}, "project 1 of o was not found. Check: hopper doctor"},
+		{"no such owner", []string{`{"data":{"repositoryOwner":null}}`}, "was not found"},
+		{"no data", []string{`{"data":{}}`}, "was not found"},
+		{"no items", []string{answer(last, "null")}, try},
+		{"no pageInfo", []string{answer("null", "[]")}, try},
+		{"an empty pageInfo", []string{answer("{}", "[]")}, try},
+		{"more, but no cursor", []string{answer(`{"hasNextPage":true,"endCursor":null}`, "[]")}, try},
+		{"more, with the same cursor", []string{more, more}, try},
+		{"more, with cursors in a circle", []string{more, strings.Replace(more, `"c1"`, `"c2"`, 1), more}, "not where"},
+	}
+	for _, tt := range tests {
+		if b, _, err := load(t, tt.pages...); err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%s: got %+v, %v", tt.name, b, err)
+		}
+	}
+	if b, _, err := load(t, answer(last, "[]")); err != nil || len(b.Items) != 0 {
+		t.Errorf("a board without items: %+v, %v", b, err)
+	}
+}
+
+// The shell commands that haven't moved read the board with normalize_project. Both must see the
+// same one, until #95 deletes the shell version and this test.
+func TestTheShellSeesTheSame(t *testing.T) {
+	if _, err := exec.LookPath("jq"); err != nil && os.Getenv("CI") == "" {
+		t.Skip("jq isn't installed; CI runs this")
+	}
+	b, _, err := load(t, pages()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("/bin/bash", "-c", ". ../../../lib/hopper/items.sh; normalize_project")
+	cmd.Stdin = strings.NewReader("[" + strings.Join(pages(), ",") + "]")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ours, err := json.Marshal(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shell, program any
+	for text, into := range map[string]*any{string(out): &shell, string(ours): &program} {
+		if err := json.Unmarshal([]byte(text), into); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !reflect.DeepEqual(shell, program) {
+		t.Errorf("shell:\n%s\ngo:\n%s", out, ours)
+	}
+}
