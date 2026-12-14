@@ -235,7 +235,7 @@ func (n node) item(position int) (Item, bool, error) {
 	if c == nil || c.Typename != "Issue" && c.Typename != "PullRequest" {
 		return Item{}, false, nil
 	}
-	if c.Labels == nil || c.Labels.Nodes == nil || c.Labels.TotalCount == nil {
+	if c.Labels == nil || c.Labels.Nodes == nil || c.Labels.TotalCount == nil || *c.Labels.TotalCount < 0 {
 		return Item{}, false, fmt.Errorf("the labels of %s are missing", ref(c.Repository, c.Number))
 	}
 	count, came := *c.Labels.TotalCount, len(c.Labels.Nodes)

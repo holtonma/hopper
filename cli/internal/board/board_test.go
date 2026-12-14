@@ -253,6 +253,7 @@ func TestLabelsThatAreMissing(t *testing.T) {
 			`"labels":{"totalCount":1,"nodes":[null]},`:            "a label of O/App#1 has no name",
 			`"labels":{"nodes":[]},`:                               "the labels of O/App#1 are missing",
 			`"labels":{"totalCount":null,"nodes":[]},`:             "the labels of O/App#1 are missing",
+			`"labels":{"totalCount":-1,"nodes":[]},`:               "the labels of O/App#1 are missing",
 			`"labels":{"totalCount":1,"nodes":[]},`:                "only 0 of the 1 labels of O/App#1 came",
 			`"labels":{"totalCount":2,"nodes":[{"name":"a"}]},`:    "only 1 of the 2 labels of O/App#1 came",
 			`"labels":{"totalCount":2,"nodes":[{"name":"a"},{}]},`: "a label of O/App#1 has no name",
