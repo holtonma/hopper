@@ -345,6 +345,11 @@ set, and the deploy window is open. Exit codes: 0 ok with at least one car ready
 (the reasons are listed), 3 ok but nothing ready. `train depart` will depart only on 0 and
 take only the ready cars.
 
+`check` also looks at what GitHub itself requires on the default branch, by its rulesets and its
+classic branch protection. A check in `ci.required` that GitHub doesn't require is a **warning**
+(`warnings` in the JSON): a PR could be merged without it, outside a train. A warning doesn't change
+the gate or the exit code. `hopper doctor` gives the same warning for every enabled repo.
+
 ## The registry and the kill switch
 
 hopper keeps its state in `${XDG_STATE_HOME:-~/.local/state}/hopper/trains/`:
@@ -354,6 +359,7 @@ hopper keeps its state in `${XDG_STATE_HOME:-~/.local/state}/hopper/trains/`:
 | `<owner>/<repo>/enabled` | the repo is a conductor repo; holds its default branch |
 | `<owner>/<repo>/block` | the command texts the guard reserves for `train depart` |
 | `<owner>/<repo>/stop` | departures stopped for this repo (reason, time) |
+| `<owner>/<repo>/train.lock` | a process is making, departing or abandoning a train ([the train lock](#the-train-lock)) |
 | `stop-all` | departures stopped everywhere |
 
 | Command | Who |
@@ -451,8 +457,10 @@ The guard reads command text. It stops mistakes and casual workarounds, not a se
 on getting around it: a script file that pushes, or a Python one-liner, gets past it.
 Commands the owner types with `!` skip hooks by design. The API rules cover the usual
 `gh api` endpoints, not every GitHub write (`curl` with a token, say). **Branch protection on the default
-branch is the backstop**; turn it on for every conductor repo. Sessions are told to follow
-the rule, not to test the hook.
+branch is the backstop**; turn it on for every conductor repo, with every check in `ci.required`.
+`hopper doctor` and `hopper train check` say which ones it doesn't require yet. Administrators can
+still get around classic protection, unless "Do not allow bypassing the above settings" is on.
+Sessions are told to follow the rule, not to test the hook.
 
 ## Departures
 
@@ -483,10 +491,25 @@ of a train reads the release branch:
 rex-pair open "$(hopper train worktree o/app)" --name conductor-app -- "/hopper:conductor o/app"
 ```
 
-The skill loops on `hopper train next`, reviews each train with rex-pair (a HOLD bumps the
-cars it names, or stops departures if it names none), runs `hopper train depart` in the
-background (pushing its `merging` warning meanwhile), and stops when departures stop or nothing is left. It pushes its repo's train
-outcomes to the owner's phone only when no `/desk` session is running.
+The skill loops on `hopper train next`, reviews each train with rex-pair, runs `hopper train depart`
+in the background (pushing its `merging` warning meanwhile), and stops when departures stop or
+nothing is left. It pushes its repo's train outcomes to the owner's phone only when no `/desk`
+session is running.
+
+A review HOLD sends each finding back to one car, with `hopper train bump`; the train is
+abandoned and the next one goes without the bumped cars:
+
+- With one car on the train, every finding is that car's, also when it names no car.
+- With several, a finding is the car's that it names. When it names two or more, only the one that
+  should change goes back: the one the finding says, else the last of them in merge order.
+- Only when a finding names no car do its files decide: it is the car's that touched a file it names.
+  When two or more did, the last of those goes back, and the reason says why; the others may go on
+  the next train. A car that renamed a file touched both its names, and the train's plan lists both.
+  The plan writes file names as JSON, so a name with a comma in it is still one file.
+
+On a train with several cars, the conductor stops departures only when a finding is about the
+default branch itself, or when it names no car and no car touched a file it names (or it names no
+file). Any other finding that names a car goes back to a car, even when it names no file.
 
 For the status line, add to `~/.claude/settings.json`:
 
@@ -701,6 +724,15 @@ Then it goes through the ready cars in `train check`'s order (`--skip N,N` left 
 spot of one `CHANGELOG.md`, every car conflicts with every other, and trains leave with one car each. Let
 each PR add its own small file, and gather the files into the changelog at a release. hopper does so
 with [`changes/`](../changes/README.md) and `scripts/changelog`.
+
+### The train lock
+
+`train assemble`, `train depart` and `train abandon` hold one lock per repo from start to end, so two
+conductors, or you and the conductor, never make two trains at once or deploy one twice. The second
+command changes nothing and exits 1, saying who has the lock: `train 20261214-1 of o/app is departing
+in process 123; wait until it ends.` A lock whose holder has died is taken over. When hopper is killed
+while a command from the settings runs (a deploy, say), that command goes on, and the lock is held
+until it ends: the process named is then the command's. Like the train records, the lock is per machine.
 
 ### Move a repo's trains to another machine
 

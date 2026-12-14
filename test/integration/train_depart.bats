@@ -98,9 +98,18 @@ EOF
 echo "$*" >>"$HOME/caffeinated"
 EOF
   chmod +x "$HOME/bin/pmset" "$HOME/bin/ioreg" "$HOME/bin/caffeinate"
-  # The REST API: the settings file, and the workflow runs that $HOME/runs prints as a list
-  # (none without it; a failure there is a failed read).
+  # The REST API: the settings file, the files of PR N in $HOME/pr-files/N (none without it), and
+  # the workflow runs that $HOME/runs prints as a list (none without it; a failure there is a
+  # failed read).
   cat >"$MOCK_GH_DIR/api-rest.sh" <<'EOF'
+for a in "$@"; do
+  case "$a" in */pulls/*/files\?*)
+    n="${a#*/pulls/}"
+    cat "$HOME/pr-files/${n%%/*}" 2>/dev/null || echo '[]'
+    exit 0
+    ;;
+  esac
+done
 case "$*" in
   *actions/runs/[0-9]*) # one run: $HOME/ciruns/<id>
     [ ! -f "$HOME/ciruns/hook" ] || bash "$HOME/ciruns/hook"
@@ -121,6 +130,7 @@ head=""
 while [ $# -gt 0 ]; do case "$1" in --head) head="$2"; shift 2 ;; *) shift ;; esac; done
 case "$head" in release/*) n=900 ;; *) n=901 ;; esac
 printf '%s\n' "$head" >"$HOME/prs/$n"
+cat >"$HOME/prs/$n.body" # --body-file -
 printf 'https://github.com/o/app/pull/%s\n' "$n"
 EOF
   cat >"$MOCK_GH_DIR/pr-list.sh" <<'EOF'
@@ -306,6 +316,45 @@ edit_car() { # NUMBER JQ
   answer HopperCars "$(jq -c '{data: {repository: {defaultBranchRef: {name: "main"}, pullRequests: {nodes: .}}}}' <<<"$CARS")"
 }
 
+# main gets old.txt. Then car-r renames it to NEW (new.txt) and changes its first line, and car-e
+# changes the same line under the old name, so the two conflict. car-f changes b.txt.
+mk_rename() { # [NEW]
+  local w="$HOME/seed" new="${1:-new.txt}"
+  git -C "$w" switch -q main
+  seq 1 20 >"$w/old.txt"
+  git -C "$w" add -A
+  git -C "$w" commit -q -m old.txt
+  git -C "$w" push -q "$HOME/origin.git" main
+  BASE="$(git -C "$w" rev-parse HEAD)"
+  HEAD_car_e="$(branch "$w" car-e old.txt "$(
+    echo car-e
+    seq 2 20
+  )")"
+  HEAD_car_f="$(branch "$w" car-f b.txt 'b from car-f')"
+  git -C "$w" switch -q -c car-r main
+  git -C "$w" mv old.txt "$new"
+  {
+    echo car-r
+    seq 2 20
+  } >"$w/$new"
+  git -C "$w" commit -q -am car-r
+  git -C "$w" push -q "$HOME/origin.git" car-r
+  HEAD_car_r="$(git -C "$w" rev-parse HEAD)"
+}
+
+# The car PR NUMBER for ITEM that renames old.txt to NEW (new.txt), as GitHub tells it.
+rename_car() { # NUMBER ITEM [NEW]
+  car "$1" "$2" car-r "$HEAD_car_r" "${3:-new.txt}"
+  edit_car "$1" '.files.nodes[0].changeType = "RENAMED"'
+  mkdir -p "$HOME/pr-files"
+  jq -n --arg f "${3:-new.txt}" '[{filename: $f, status: "renamed", previous_filename: "old.txt"}]' >"$HOME/pr-files/$1"
+}
+
+# The lines of a train plan's section.
+plan_section() { # PLAN HEADING
+  awk -v h="## $2" '/^## / { on = ($0 == h); next } on && NF' "$1"
+}
+
 train_id() { find "$STATE/o/app/runs" -mindepth 1 -maxdepth 1 -exec basename {} \; | sort | tail -n 1; }
 state() { cat "$STATE/o/app/runs/$(train_id)/state.json"; }
 events() { cat "$XDG_STATE_HOME/hopper/events.jsonl"; }
@@ -456,7 +505,7 @@ EOF
     "Train $id: o/app#302 PR 302
 Train $id: o/app#301 PR 301"
   grep -qx "arg=Train $id" "$MOCK_GH_LOG"
-  grep -q "^Built as ${day//-/}-1, until another train took that number" "$MOCK_GH_LOG"
+  grep -q "^Built as ${day//-/}-1, until another train took that number" "$HOME/prs/900.body"
   assert_equal "$(events | jq -r 'select(.kind == "busy" or .kind == "idle") | .text' | tail -n 2)" "train $id: assembling
 train $id: hopper stopped working on it"
   depart
@@ -704,12 +753,268 @@ EOF
   assert_equal "$rid" "train-o-app-$id"
   assert_equal "$plan" "$REX_PAIR_PLANS/train-o-app-$id.md"
   grep -q '^- o/app#301 (issue, item o/app#1): PR 301' "$plan"
-  grep -q '^- o/app#302: b.txt' "$plan"
+  grep -Fxq -- '- o/app#302: ["b.txt"]' "$plan"
   grep -q '^None by file.' "$plan"
   grep -q '^#### Plan for hopper-app-1' "$plan"
 }
 
+@test "assemble: the plan lists a renamed file under both names, so a finding about the old one has its car (#137)" {
+  mk_rename
+  rename_car 301 1
+  car 302 2 car-f "$HEAD_car_f" b.txt
+  SETTINGS="$(jq -c '.trains.review = true' <<<"$SETTINGS")"
+  settings '.'
+  assemble
+  assert_success
+  local plan
+  plan="$(jq -r .plan <<<"$output")"
+  assert_equal "$(plan_section "$plan" 'Files each car touches')" \
+    $'- o/app#301: [{"path":"new.txt","renamed_from":"old.txt"}]\n- o/app#302: ["b.txt"]'
+  assert_equal "$(plan_section "$plan" Overlaps)" 'None by file.'
+  assert_equal "$(state | jq -c '[.cars[].files]')" \
+    '[[{"path":"new.txt","change":"RENAMED","previous":"old.txt"}],[{"path":"b.txt","change":"MODIFIED"}]]'
+}
+
+@test "assemble: a train that gets another number keeps the old names of renamed files (#137)" {
+  mk_rename
+  rename_car 301 1
+  SETTINGS="$(jq -c '.trains.review = true' <<<"$SETTINGS")"
+  settings '.'
+  on_release_push '[ -f "$HOME/taken" ] || { echo "$b" >"$HOME/taken"; "$real" -C "$HOME/origin.git" branch "$b" main; }'
+  assemble
+  assert_success
+  [ -f "$HOME/taken" ]
+  [ "$(state | jq -r .release.branch)" != "$(cat "$HOME/taken")" ]
+  assert_equal "$(plan_section "$(state | jq -r .plan)" 'Files each car touches')" \
+    '- o/app#301: [{"path":"new.txt","renamed_from":"old.txt"}]'
+}
+
+@test "assemble: a car that renames a file overlaps with one that touches its old name (#137)" {
+  mk_rename
+  rename_car 301 1
+  car 302 2 car-f "$HEAD_car_f" old.txt # only GitHub's file list matters here
+  SETTINGS="$(jq -c '.trains.review = true' <<<"$SETTINGS")"
+  settings '.'
+  assemble
+  assert_success
+  assert_equal "$(plan_section "$(jq -r .plan <<<"$output")" Overlaps)" '- o/app#301 and o/app#302: ["old.txt"]'
+}
+
+@test "assemble: a car left out over a renamed file names the car it conflicts with, whichever renamed it (#137)" {
+  mk_rename
+  rename_car 301 1
+  car 302 2 car-e "$HEAD_car_e" old.txt
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, .left_out]' <<<"$output")" \
+    '[["o/app#301"],[{"pr":"o/app#302","reason":"conflicts with o/app#301 in new.txt; it waits for a later train"}]]'
+  run "$HOPPER" train abandon o/app "$(train_id)"
+  assert_success
+  CARS='[]'
+  car 302 2 car-e "$HEAD_car_e" old.txt
+  rename_car 303 3
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, .left_out]' <<<"$output")" \
+    '[["o/app#302"],[{"pr":"o/app#303","reason":"conflicts with o/app#302 in new.txt; it waits for a later train"}]]'
+}
+
+@test "assemble: a conflict in a file with a comma in its name is one path, not two (audit 1, #137)" {
+  mk_rename a,b.txt
+  car 301 1 car-e "$HEAD_car_e" old.txt
+  car 302 2 car-f "$HEAD_car_f" b.txt # not part of the conflict in a,b.txt
+  rename_car 303 3 a,b.txt
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, .left_out]' <<<"$output")" \
+    '[["o/app#301","o/app#302"],[{"pr":"o/app#303","reason":"conflicts with o/app#301 in a,b.txt; it waits for a later train"}]]'
+}
+
+@test "assemble: a comma in a file's name doesn't make it look like two files in the plan (train bump, #137)" {
+  # Only GitHub's file lists matter here.
+  car 301 1 car-a "$HEAD_car_a" 'a, b.txt'
+  car 302 2 car-b "$HEAD_car_b" b.txt
+  edit_car 302 '.files = {totalCount: 2, nodes: [{path: "a", changeType: "ADDED"}, {path: "b.txt", changeType: "ADDED"}]}'
+  SETTINGS="$(jq -c '.trains.review = true' <<<"$SETTINGS")"
+  settings '.'
+  assemble
+  assert_success
+  local plan
+  plan="$(jq -r .plan <<<"$output")"
+  assert_equal "$(plan_section "$plan" 'Files each car touches')" \
+    $'- o/app#301: ["a, b.txt"]\n- o/app#302: ["a","b.txt"]'
+  assert_equal "$(plan_section "$plan" Overlaps)" 'None by file.'
+  run "$HOPPER" train abandon o/app "$(train_id)"
+  assert_success
+  edit_car 302 '.files.nodes[0].path = "a, b.txt"'
+  assemble
+  assert_success
+  assert_equal "$(plan_section "$(jq -r .plan <<<"$output")" Overlaps)" '- o/app#301 and o/app#302: ["a, b.txt"]'
+}
+
+@test "assemble: a renamed file's two names can't be misread in the plan (train bump, #137)" {
+  mk_rename 'a, b (renamed from x).txt'
+  rename_car 301 1 'a, b (renamed from x).txt'
+  SETTINGS="$(jq -c '.trains.review = true' <<<"$SETTINGS")"
+  settings '.'
+  assemble
+  assert_success
+  assert_equal "$(plan_section "$(jq -r .plan <<<"$output")" 'Files each car touches')" \
+    '- o/app#301: [{"path":"a, b (renamed from x).txt","renamed_from":"old.txt"}]'
+}
+
+# Give the car PR NUMBER COUNT files more, named for it, with LENGTH characters in each name.
+long_names() { # NUMBER COUNT LENGTH
+  edit_car "$1" ".files.nodes += [range($2) | {path: (\"long/$1-\\(.)\" + (\"x\" * $3)), changeType: \"MODIFIED\"}]
+    | .files.totalCount = (.files.nodes | length)"
+}
+
+@test "depart: a ready car goes while a PR with 3,000 renames is open beside it (train bump, #137)" {
+  cars_ab
+  edit_car 302 '.files = {totalCount: 3000, nodes: [range(100) | {path: "new/\(.)", changeType: "RENAMED"}]}'
+  mkdir -p "$HOME/pr-files"
+  jq -n '[range(3000) | {filename: "new/\(.)", status: "renamed", previous_filename: ("old/\(.)" + ("x" * 400))}]' >"$HOME/pr-files/302"
+  assemble
+  assert_success
+  assert_equal "$(jq -c .cars <<<"$output")" '["o/app#301"]'
+  depart
+  assert_success
+  assert_equal "$(state | jq -r .status)" shipped
+}
+
+@test "depart: cars whose file names are too long together for one argument go together (train bump, #137)" {
+  cars_ab
+  long_names 301 99 850
+  long_names 302 99 850
+  SETTINGS="$(jq -c '.trains.review = true' <<<"$SETTINGS")"
+  settings '.'
+  assemble
+  assert_success
+  assert_equal "$(jq -c .cars <<<"$output")" '["o/app#301","o/app#302"]'
+  assert_equal "$(state | jq -c '[.cars[].files | length]')" '[100,100]'
+  assert_equal "$(plan_section "$(state | jq -r .plan)" 'Files each car touches' | wc -l | tr -d ' ')" 2
+  run "$HOPPER" train bump o/app 302 --train "$(train_id)" --reason 'too long'
+  assert_success
+  assert_equal "$(state | jq -c '.bumped')" '[{"pr":"o/app#302","item":"o/app#2","reason":"too long"}]'
+  run "$HOPPER" train abandon o/app "$(train_id)"
+  assert_success
+  SETTINGS="$(jq -c '.trains.review = false' <<<"$SETTINGS")"
+  settings '.'
+  assemble
+  assert_success
+  depart
+  assert_success
+  assert_equal "$(state | jq -r .status)" shipped
+}
+
+@test "assemble: cars left out or bumped keep only their reasons, however long their file names (train bump, #137)" {
+  mk_rename
+  car 301 1 car-f "$HEAD_car_f" b.txt
+  car 302 2 car-e "$HEAD_car_e" old.txt
+  rename_car 303 3
+  long_names 301 99 850
+  long_names 302 99 850
+  long_names 303 99 850
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, .left_out]' <<<"$output")" \
+    '[["o/app#301","o/app#302"],[{"pr":"o/app#303","reason":"conflicts with o/app#302 in new.txt; it waits for a later train"}]]'
+  assert_equal "$(state | jq -c .left_out)" "$(jq -c .left_out <<<"$output")"
+}
+
+@test "assemble: cars that conflict in many long paths are left out with short reasons (audit, #137)" {
+  local w="$HOME/seed" dir b n f
+  dir="$(printf 'd%.0s' {1..200})/$(printf 'e%.0s' {1..200})/$(printf 'f%.0s' {1..200})"
+  git -C "$w" switch -q main
+  mkdir -p "$w/$dir"
+  for f in {1..99}; do echo base >"$w/$dir/$f"; done
+  git -C "$w" add -A
+  git -C "$w" commit -q -m long
+  git -C "$w" push -q "$HOME/origin.git" main
+  BASE="$(git -C "$w" rev-parse HEAD)"
+  n=0
+  for b in long-1 long-2 long-3 long-4; do
+    n=$((n + 1))
+    git -C "$w" switch -q -c "$b" main
+    for f in {1..99}; do echo "$b" >"$w/$dir/$f"; done
+    git -C "$w" commit -q -am "$b"
+    git -C "$w" push -q "$HOME/origin.git" "$b"
+    car "30$n" "$n" "$b" "$(git -C "$w" rev-parse HEAD)" x
+    edit_car "30$n" ".files = {totalCount: 99, nodes: [range(1; 100) | {path: \"$dir/\\(.)\", changeType: \"MODIFIED\"}]}"
+  done
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, [.left_out[].pr]]' <<<"$output")" '[["o/app#301"],["o/app#302","o/app#303","o/app#304"]]'
+  jq -e 'all(.left_out[]; .reason | startswith("conflicts with o/app#301 in ddd") and length < 1500
+    and endswith(", and 94 more; it waits for a later train"))' <<<"$output"
+  assert_equal "$(state | jq -c '[.status, .left_out]')" "$(jq -c '["open", .left_out]' <<<"$output")"
+}
+
+@test "assemble: two cars that rename the same files differently: the other one is named (audit 2, #137)" {
+  local w="$HOME/seed" dir b n f
+  dir="$(printf 'd%.0s' {1..200})/$(printf 'e%.0s' {1..200})/$(printf 'f%.0s' {1..60})"
+  git -C "$w" switch -q main
+  mkdir -p "$w/$dir"
+  # 301 is on the train too, and has no part in it.
+  car 301 1 car-a "$HEAD_car_a" a.txt
+  for f in {1..95}; do echo "file $f" >"$w/$dir/$f"; done
+  git -C "$w" add -A
+  git -C "$w" commit -q -m long
+  git -C "$w" push -q "$HOME/origin.git" main
+  BASE="$(git -C "$w" rev-parse HEAD)"
+  mkdir -p "$HOME/pr-files"
+  n=1
+  for b in x y; do
+    n=$((n + 1))
+    git -C "$w" switch -q -c "names-$b" main
+    for f in {1..95}; do mv "$w/$dir/$f" "$w/$dir/$f$b"; done
+    git -C "$w" add -A
+    git -C "$w" commit -q -m "names-$b"
+    git -C "$w" push -q "$HOME/origin.git" "names-$b"
+    car "30$n" "$n" "names-$b" "$(git -C "$w" rev-parse HEAD)" x
+    edit_car "30$n" ".files = {totalCount: 95, nodes: [range(1; 96) | {path: \"$dir/\\(.)$b\", changeType: \"RENAMED\"}]}"
+    jq -n --arg d "$dir" --arg b "$b" \
+      '[range(1; 96) | {filename: "\($d)/\(.)\($b)", status: "renamed", previous_filename: "\($d)/\(.)"}]' >"$HOME/pr-files/30$n"
+  done
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, [.left_out[].pr]]' <<<"$output")" '[["o/app#301","o/app#302"],["o/app#303"]]'
+  jq -e '.left_out[0].reason | startswith("conflicts with o/app#302 in ddd")' <<<"$output"
+}
+
+@test "assemble: the release PR's text goes to gh on stdin, and names 20 of the cars left out (audit 2, #137)" {
+  sed -n '/^train_manifest()/,/^}/p' "$REPO_ROOT/lib/hopper/cmd_depart.sh" >"$BATS_TEST_TMPDIR/manifest.sh"
+  # shellcheck source=/dev/null
+  source "$BATS_TEST_TMPDIR/manifest.sh" # not source <(...): bash 3.2 reads nothing from it
+  local left body
+  left="$(jq -nc '[range(50) | {pr: "o/app#\(.)", reason: ("é" * 1000)}]')"
+  body="$(train_manifest o/app 20261214-1 main abcdef0123 '[{"pr": "o/app#99", "item": "o/app#9", "title": "t", "head": "0123456789"}]' '[]' "$left" '')"
+  [[ "$body" == *'- o/app#19 é'*$'\n- and 30 more\n'* ]] || false
+  [[ "$body" != *'- o/app#20 '* ]] || false
+  [ "${#body}" -lt 60000 ] # GitHub takes 65,536
+  cars_ab
+  assemble
+  assert_success
+  grep -q '^| o/app#301 | o/app#1 |' "$HOME/prs/900.body"
+  grep -A1 -x 'arg=--body-file' "$MOCK_GH_LOG" | grep -qx 'arg=-'
+}
+
 # ---- depart ----------------------------------------------------------------------------
+
+@test "depart: a train whose cars got very long reasons is still abandoned (audit, #137)" {
+  cars_ab
+  long_names 301 99 850
+  long_names 302 99 850
+  assemble
+  assert_success
+  settings '.exclusions.paths = ["long/**"]'
+  depart
+  assert_failure 1
+  assert_equal "$(state | jq -r .status)" abandoned
+  assert_equal "$(cause)" car-changed
+  [[ "$stderr" == *'o/app#301 is no longer ready: touches long/301-0xxx'*'; and 94 more; o/app#302 is no longer ready: '* ]] || false
+  [ "$(state | jq '.abandoned | length')" -lt 5000 ]
+}
 
 # The live map moves its trains by these texts: see applyEvent in map/internal/page/layout.js, and
 # its tests in test/unit/map_page.bats.
@@ -2234,7 +2539,7 @@ EOF
   assert_equal "$(jq -c '[.cars, .bumped, .left_out]' <<<"$output")" \
     '[["o/app#301","o/app#302"],[],[{"pr":"o/app#303","reason":"conflicts with o/app#301 in a.txt; it waits for a later train"}]]'
   [[ "$stderr" == *"left out: o/app#303 conflicts with o/app#301 in a.txt"* ]] || false
-  grep -q '^- o/app#303 conflicts with o/app#301' "$MOCK_GH_LOG" # in the release PR
+  grep -q '^- o/app#303 conflicts with o/app#301' "$HOME/prs/900.body"
   assert_equal "$(writes HopperSetOption)" ''
   assert_equal "$(kinds)" assembled
   depart
@@ -5321,4 +5626,257 @@ cut_after_second_start() { # RUNS
   assert_failure 1
   assert_equal "$(wc -l <"$HOME/redeploys" | tr -d ' ')" 1
   assert_equal "$(state | jq -r 'has("deploy_retry")')" false
+}
+
+# ---- the train lock (#106) -------------------------------------------------------------------
+
+lock_dir() { printf '%s' "$STATE/o/app/train.lock"; }
+released() { [ ! -e "$(lock_dir)" ] && [ -z "$(find "$STATE/o/app" -name 'train-lock.*')" ]; }
+gh_calls() { grep -c '^--- call$' "$MOCK_GH_LOG"; }
+# How many train folders, release branches on origin and release PRs there are.
+made() {
+  printf '%s %s %s' "$(find "$STATE/o/app/runs" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" \
+    "$(git -C "$HOME/origin.git" branch --list 'release/*' | wc -l | tr -d ' ')" \
+    "$(grep -c '^arg=create$' "$MOCK_GH_LOG")"
+}
+
+# A command, gate, that touches $HOME/at-gate and goes on when $HOME/go appears.
+gate_command() {
+  cat >"$HOME/bin/gate" <<'EOF'
+#!/bin/bash
+: >"$HOME/at-gate"
+for _ in {1..600}; do
+  [ ! -e "$HOME/go" ] || exit 0
+  sleep 0.1
+done
+exit 1
+EOF
+  chmod +x "$HOME/bin/gate"
+}
+
+# Start a departure that waits for its CI, and set FIRST to its pid.
+depart_to_gate() {
+  gate_command
+  echo 'exec "$HOME/bin/gate"' >"$HOME/ci/900.hook"
+  "$HOPPER" train depart o/app >"$HOME/first" 2>&1 &
+  FIRST=$!
+  wait_for_file "$HOME/at-gate"
+}
+
+# Take the train lock in a process of its own, and print how it was got.
+take_train_lock() {
+  run bash -c 'for f in common gh cmd_train cmd_depart events; do . "$1/lib/hopper/$f.sh"; done
+    train_lock o/app depart; printf "%s\n" "$LOCK_HOW"' _ "$REPO_ROOT"
+}
+
+# What train_lock does with the marks before it waits for the lock: it clears those of other programs.
+look_at_holder() {
+  run bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_depart.sh"
+    TRAIN_LOCK_DIR="$2"; train_holder' _ "$REPO_ROOT" "$(lock_dir)"
+}
+
+@test "lock: a second assemble is told which train and process are at work, and changes nothing (#106)" {
+  local first id before
+  cars_ab
+  gate_command
+  settings '.tests = [["gate"]]'
+  "$HOPPER" train assemble o/app >"$HOME/first" 2>&1 &
+  first=$!
+  wait_for_file "$HOME/at-gate"
+  id="$(train_id)"
+  before="$(gh_calls)"
+  assemble
+  assert_failure 1
+  assert_equal "$stderr" "hopper: train $id of o/app is being assembled by process $first; wait until it ends."
+  assert_equal "$(gh_calls)" "$before"
+  assert_equal "$(made)" '1 0 0'
+  : >"$HOME/go"
+  wait "$first"
+  assert_equal "$(made)" '1 1 1'
+  assert_equal "$(state | jq -r '"\(.id) \(.status)"')" "$id open"
+  released
+}
+
+@test "lock: two assembles started together make one train (#106)" {
+  local a b ra=0 rb=0
+  cars_ab
+  "$HOPPER" train assemble o/app >"$HOME/a" 2>&1 &
+  a=$!
+  "$HOPPER" train assemble o/app >"$HOME/b" 2>&1 &
+  b=$!
+  wait "$a" || ra=$?
+  wait "$b" || rb=$?
+  assert_equal "$((ra + rb))" 1
+  assert_equal "$(made)" '1 1 1'
+  released
+}
+
+@test "lock: while a train departs, a second depart, an abandon and an assemble change nothing (#106)" {
+  local id before want
+  cars_ab
+  assemble
+  assert_success
+  depart_to_gate
+  id="$(train_id)"
+  before="$(state)"
+  want="hopper: train $id of o/app is departing in process $FIRST; wait until it ends."
+  depart
+  assert_failure 1
+  assert_equal "$stderr" "$want"
+  run "$HOPPER" train abandon o/app "$id"
+  assert_failure 1
+  assert_output "$want"
+  assemble
+  assert_failure 1
+  assert_equal "$stderr" "$want"
+  assert_equal "$(state)" "$before"
+  : >"$HOME/go"
+  wait "$FIRST"
+  assert_equal "$(state | jq -r .status)" shipped
+  assert_equal "$(grep -c '^arg=merge$' "$MOCK_GH_LOG")" 1
+  assert_equal "$(wc -l <"$HOME/site/deploys" | tr -d ' ')" 1
+  released
+}
+
+@test "lock: let go after success, a refusal and nothing to do; a killed holder's is taken over (#106)" {
+  cars_ab
+  depart
+  assert_failure 3
+  released
+  assemble
+  assert_success
+  released
+  assemble # one is open
+  assert_failure 1
+  released
+  depart_to_gate
+  kill -9 "$FIRST"
+  wait "$FIRST" || true
+  [ -e "$(lock_dir)/pid.$FIRST" ]
+  : >"$HOME/go"
+  run "$HOPPER" train abandon o/app "$(train_id)"
+  assert_success
+  released
+}
+
+@test "lock: a deploy that goes on after its hopper was killed holds the train, and isn't run twice (#106)" {
+  local id child want
+  cars_ab
+  assemble
+  assert_success
+  id="$(train_id)"
+  gate_command
+  mv "$HOME/bin/deploy" "$HOME/bin/real-deploy"
+  printf '#!/bin/bash\nprintf "%%s\\n" "$$" >"$HOME/deploy-pid"\n"$HOME/bin/gate" && "$HOME/bin/real-deploy" "$@"\n: >"$HOME/deploy-over"\n' >"$HOME/bin/deploy"
+  chmod +x "$HOME/bin/deploy"
+  "$HOPPER" train depart o/app >"$HOME/first" 2>&1 &
+  FIRST=$!
+  wait_for_file "$HOME/at-gate"
+  child="$(cat "$HOME/deploy-pid")"
+  [ -e "$(lock_dir)/pid.$FIRST" ]
+  [ -e "$(lock_dir)/pid.$child" ]
+  kill -9 "$FIRST"
+  wait "$FIRST" || true
+  want="hopper: train $id of o/app is departing in process $child; wait until it ends."
+  depart
+  assert_failure 1
+  assert_equal "$stderr" "$want"
+  run "$HOPPER" train abandon o/app "$id"
+  assert_failure 1
+  assert_output "$want"
+  [ ! -e "$HOME/site/deploys" ]
+  : >"$HOME/go"
+  wait_for_file "$HOME/deploy-over"
+  for _ in {1..100}; do
+    kill -0 "$child" 2>/dev/null || break
+    sleep 0.1
+  done
+  depart
+  assert_success
+  assert_equal "$(state | jq -r .status)" shipped
+  assert_equal "$(wc -l <"$HOME/site/deploys" | tr -d ' ')" 1
+  released
+}
+
+@test "lock: a command whose hopper has died by the time it would start doesn't run (#106)" {
+  run bash -c 'for f in common cmd_depart; do . "$1/lib/hopper/$f.sh"; done
+    TRAIN_LOCK_DIR="$2" TRAIN_LOCK_DOING=depart
+    mkdir "$2"
+    kill() { return 1; } # what it sees of a dead process
+    run_argv "$HOME" "" touch "$HOME/ran"' _ "$REPO_ROOT" "$(lock_dir)"
+  assert_failure 1
+  [ ! -e "$HOME/ran" ]
+  released
+}
+
+@test "lock: a mark whose pid another program has now is cleared at once; the holder's own is kept (#106)" {
+  local pid proc
+  sleep 300 3>&- &
+  pid=$!
+  proc="$(bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_depart.sh"; proc_id "$2"' _ "$REPO_ROOT" "$pid")"
+  [[ "$proc" == ?*" "?* ]] || fail "$proc"
+  mkdir "$(lock_dir)"
+  printf '{"pid": %s, "proc": "%s an older process", "doing": "depart", "train": "20261214-1"}\n' "$pid" "${proc%% *}" >"$(lock_dir)/pid.$pid"
+  take_train_lock
+  assert_success
+  assert_output fresh
+  released
+
+  mkdir "$(lock_dir)"
+  jq -nc --arg p "$proc" --argjson pid "$pid" \
+    '{pid: $pid, proc: $p, doing: "abandon", train: "20261214-1"}' >"$(lock_dir)/pid.$pid"
+  take_train_lock
+  assert_failure 1
+  assert_output "hopper: train 20261214-1 of o/app is being abandoned by process $pid; wait until it ends."
+  [ -e "$(lock_dir)/pid.$pid" ]
+
+  # A process that can't read what Linux knows about the holder can't tell, so the lock is held.
+  local unreadable
+  for unreadable in /proc/sys/kernel/random/boot_id "/proc/$pid/stat"; do
+    printf '#!/bin/bash\n[ "$1" != %s ] || exit 1\nexec /bin/cat "$@"\n' "$unreadable" >"$HOME/bin/cat"
+    chmod +x "$HOME/bin/cat"
+    look_at_holder
+    assert_success
+    [ -e "$(lock_dir)/pid.$pid" ]
+  done
+  rm "$HOME/bin/cat"
+  # Nor when the system's name can't be read or is another one, or when the note's identity can't be.
+  local script
+  for script in 'exit 1' 'exit 0' 'echo Other'; do
+    printf '#!/bin/bash\n%s\n' "$script" >"$HOME/bin/uname"
+    chmod +x "$HOME/bin/uname"
+    look_at_holder
+    assert_success
+    [ -e "$(lock_dir)/pid.$pid" ]
+  done
+  rm "$HOME/bin/uname"
+  for script in 'exit 1' 'exit 0'; do
+    printf '#!/bin/bash\n[ "$*" != "-r .proc" ] || %s\nexec %s "$@"\n' "$script" "$(command -v jq)" >"$HOME/jq"
+    chmod +x "$HOME/jq"
+    mv "$HOME/jq" "$HOME/bin/jq"
+    look_at_holder
+    rm "$HOME/bin/jq"
+    hash -r
+    assert_success
+    [ -e "$(lock_dir)/pid.$pid" ]
+  done
+
+  : >"$(lock_dir)/pid.$pid" # it hasn't said who it is yet
+  take_train_lock
+  assert_failure 1
+  assert_output 'hopper: another hopper command is working on a train of o/app; try again in a minute.'
+  [ -e "$(lock_dir)/pid.$pid" ]
+  kill "$pid"
+}
+
+@test "lock: a repo that was never enabled gets no folder (#106)" {
+  run "$HOPPER" train assemble o/other
+  assert_failure 1
+  assert_output "hopper: o/other can't depart: not enabled: the owner runs hopper train enable o/other"
+  run "$HOPPER" train depart o/other
+  assert_failure 3
+  run "$HOPPER" train abandon o/other 20261214-1
+  assert_failure 1
+  assert_output 'hopper: no train 20261214-1 for o/other.'
+  [ ! -e "$STATE/o/other" ]
 }
