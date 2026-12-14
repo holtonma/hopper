@@ -29,6 +29,7 @@ use_mock_gh() {
   export MOCK_GH_LOG="$BATS_TEST_TMPDIR/gh.log"
   mkdir -p "$MOCK_GH_DIR"
   : >"$MOCK_GH_LOG"
+  export HOPPER_RETRY_SECONDS=0 # a failed read is tried again at once
   export PATH="$REPO_ROOT/test/fixtures/bin:$PATH"
   answer repo-view '{"nameWithOwner":"o/app"}'
   answer auth-status "github.com

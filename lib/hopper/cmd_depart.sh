@@ -138,9 +138,12 @@ now() { date +%s; }
 # ---- waiting -----------------------------------------------------------------------------
 
 # Every wait counts awake time: wait_start, then wait_tick between polls, and WAITED holds the
-# seconds so far. A gap much longer than the pause means the machine slept (or its clock was
-# set), and then only the pause counts. `wait_tick unread` is for a poll that got no answer:
-# the pause doubles, up to 4 times POLL_SECONDS, until a poll is answered again.
+# seconds so far. The time the poll itself took counts too, since reads that are tried again can
+# take minutes, but at most POLL_MAX of it: more means the machine slept. A pause that took much
+# longer than it should means the same (or the clock was set), and then only the pause counts.
+# `wait_tick unread` is for a poll that got no answer: the pause doubles, up to 4 times
+# POLL_SECONDS, until a poll is answered again.
+POLL_MAX=300
 WAITED=0
 WAIT_AT=0
 WAIT_DELAY=0
@@ -151,21 +154,42 @@ wait_start() {
 }
 
 wait_tick() { # [unread]
-  local t gap
+  local t poll pause
   [ "${1:-}" = unread ] || WAIT_DELAY="$POLL_SECONDS"
-  sleep "$WAIT_DELAY"
   t="$(now)"
-  gap=$((t - WAIT_AT))
-  WAIT_AT="$t"
-  if [ "$gap" -gt $((WAIT_DELAY + 60)) ]; then
-    printf 'hopper: %s seconds passed between two checks; this machine probably slept, so they do not count\n' "$gap" >>"${DLOG:-/dev/null}"
-    gap="$WAIT_DELAY"
+  poll=$((t - WAIT_AT))
+  sleep "$WAIT_DELAY"
+  WAIT_AT="$(now)"
+  pause=$((WAIT_AT - t))
+  if [ "$poll" -gt "$POLL_MAX" ]; then
+    wait_slept "a check" "$poll" "$POLL_MAX"
+    poll="$POLL_MAX"
   fi
-  [ "$gap" -ge "$WAIT_DELAY" ] || gap="$WAIT_DELAY"
-  WAITED=$((WAITED + gap))
+  if [ "$pause" -gt $((WAIT_DELAY + 60)) ]; then
+    wait_slept "the pause between two checks" "$pause" "$WAIT_DELAY"
+    pause="$WAIT_DELAY"
+  fi
+  [ "$poll" -ge 0 ] || poll=0
+  [ "$pause" -ge "$WAIT_DELAY" ] || pause="$WAIT_DELAY"
+  WAITED=$((WAITED + poll + pause))
   if [ "${1:-}" = unread ] && [ "$WAIT_DELAY" -lt $((POLL_SECONDS * 4)) ]; then
     WAIT_DELAY=$((WAIT_DELAY * 2))
   fi
+}
+
+# ANSWERED: the seconds waited up to now, so with what this poll has taken so far, which WAITED
+# gets only at the next tick. For a limit that runs from what a poll found out, such as a grace.
+ANSWERED=0
+wait_answered() {
+  local poll
+  poll=$(($(now) - WAIT_AT))
+  [ "$poll" -le "$POLL_MAX" ] || poll="$POLL_MAX"
+  [ "$poll" -ge 0 ] || poll=0
+  ANSWERED=$((WAITED + poll))
+}
+
+wait_slept() { # WHAT SECONDS COUNTED
+  printf 'hopper: %s took %s seconds; this machine probably slept, so only %s of them count\n' "$1" "$2" "$3" >>"${DLOG:-/dev/null}"
 }
 
 # Run a command that needs the network up to 4 times, with growing pauses.
@@ -841,6 +865,7 @@ wait_workflow() { # owner/repo WORKFLOW SHA TIMEOUT-MINUTES
   wait_start
   while :; do
     runs="$(gh_workflow_runs "$1" "$2" "$3" 2>/dev/null)" || runs=""
+    wait_answered
     st="$(jq -r 'if length == 0 then "none"
       elif any(.[]; .status != "completed") then "running"
       elif any(.[]; .conclusion == "success") then "success"
@@ -852,8 +877,8 @@ wait_workflow() { # owner/repo WORKFLOW SHA TIMEOUT-MINUTES
         return 1
         ;;
       none) # 5 minutes for it to appear, from the first answer that had none
-        [ -n "$none_since" ] || none_since="$WAITED"
-        if [ $((WAITED - none_since)) -ge 300 ]; then
+        [ -n "$none_since" ] || none_since="$ANSWERED"
+        if [ $((ANSWERED - none_since)) -ge 300 ]; then
           WHY_FAILED="no $2 run started for ${3:0:7}"
           return 1
         fi
@@ -907,7 +932,7 @@ SETTLE_NEED=""
 SETTLE_AFTER=0
 SETTLE_STALE=false
 settle_deploy() { # owner/repo SETTINGS SHA COMMIT SINCE DEFAULT MODE COMMAND-JSON DIR
-  local s="$2" sha="$3" mode="$7" why="$WHY_FAILED" url tmo grace wf runs st mark=0
+  local s="$2" sha="$3" mode="$7" why="$WHY_FAILED" url tmo grace wf runs st quiet_since=""
   local need="" after=0 proven=true none_since=""
   url="$(jq -r .deploy.verify.version_url <<<"$s")"
   tmo="$(jq -r '.deploy.timeout_minutes // 30' <<<"$s")"
@@ -944,24 +969,26 @@ settle_deploy() { # owner/repo SETTINGS SHA COMMIT SINCE DEFAULT MODE COMMAND-JS
         ;;
       esac
     fi
+    wait_answered
     case "$st" in
       failed:*)
         WHY_FAILED="the $wf run ended as ${st#failed: }"
         return 1
         ;;
-      quiet)
+      quiet) # the grace runs from the first answer that had every run finished
+        [ -n "$quiet_since" ] || quiet_since="$ANSWERED"
         ! settled "$@" || return 0
-        if [ $((WAITED - mark)) -ge $((grace * 60)) ]; then
+        if [ $((ANSWERED - quiet_since)) -ge $((grace * 60)) ]; then
           WHY_FAILED="${why:-$url did not show ${sha:0:7} within $grace minutes of the deploy finishing}"
           return 1
         fi
         ;;
       missing) # 5 minutes for the run to appear, from the first answer without it
         [ "$SETTLE_STALE" = true ] || ! settled "$@" || return 0
-        mark="$WAITED"
-        [ -n "$none_since" ] || none_since="$WAITED"
+        quiet_since=""
+        [ -n "$none_since" ] || none_since="$ANSWERED"
         # A run that can't be matched may be going on unseen, so only the timeout ends that wait.
-        if [ "$need" != change ] && [ $((WAITED - none_since)) -ge 300 ]; then
+        if [ "$need" != change ] && [ $((ANSWERED - none_since)) -ge 300 ]; then
           if [ "$need" = none ]; then
             WHY_FAILED="${why:+$why; }production may already have shown ${sha:0:7} before the command, so nothing proves it was deployed again"
           else
@@ -971,7 +998,7 @@ settle_deploy() { # owner/repo SETTINGS SHA COMMIT SINCE DEFAULT MODE COMMAND-JS
         fi
         ;;
       *)
-        mark="$WAITED"
+        quiet_since=""
         [ "$st" = unread ] || none_since=""
         ;;
     esac

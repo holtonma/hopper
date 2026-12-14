@@ -2262,6 +2262,121 @@ EOF
   assert_output '30 60 120 120 30 30 = 390'
 }
 
+# Run CODE with the waits, gh_read and a clock that is only a file: `pass N` moves it on by N
+# seconds, as sleep does, and every try of the fake gh takes 20 seconds and fails.
+with_file_clock() { # CODE
+  echo 1000 >"$BATS_TEST_TMPDIR/clock"
+  : >"$BATS_TEST_TMPDIR/log"
+  run env CLOCK="$BATS_TEST_TMPDIR/clock" DLOG="$BATS_TEST_TMPDIR/log" HOPPER_RETRY_SECONDS=2 \
+    HOPPER_POLL_SECONDS=30 HOPPER_GH=slow_gh bash -uc '
+    . "$1/lib/hopper/common.sh"; . "$1/lib/hopper/gh.sh"; . "$1/lib/hopper/cmd_depart.sh"
+    now() { cat "$CLOCK"; }
+    pass() { echo $(($(cat "$CLOCK") + $1)) >"$CLOCK"; }
+    sleep() { pass "$1"; }
+    slow_gh() { pass 20; echo "net/http: TLS handshake timeout" >&2; return 1; }
+    '"$1" _ "$REPO_ROOT"
+}
+
+@test "wait_tick: the time a poll spends on reads and retries counts (#149)" {
+  # shellcheck disable=SC2016 # the code's own variables
+  with_file_clock 'wait_start
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+      out="$(gh_read api x 2>/dev/null)"
+      wait_tick
+      [ "$i" -gt 1 ] || echo "$WAITED"
+    done
+    echo "$WAITED"'
+  assert_success
+  assert_output $'96\n960'
+  assert_equal "$(cat "$BATS_TEST_TMPDIR/clock")" 1960
+  [ ! -s "$BATS_TEST_TMPDIR/log" ] || false
+}
+
+@test "wait_tick: time asleep doesn't count, beyond 5 minutes of one poll (#149)" {
+  # shellcheck disable=SC2016 # the code's own variables
+  with_file_clock 'logged() { grep -c "probably slept" "$DLOG"; }
+    wait_start; pass 300; wait_tick; echo "whole poll $WAITED $(logged)"
+    wait_start; pass 3600; wait_tick; echo "asleep in the poll $WAITED $(logged)"
+    wait_start; pass -500; wait_tick; echo "clock set back $WAITED $(logged)"
+    sleep() { pass $(($1 + 3600)); }
+    wait_start; pass 66; wait_tick; echo "asleep in the pause $WAITED $(logged)"'
+  assert_success
+  assert_output 'whole poll 330 0
+asleep in the poll 330 1
+clock set back 30 1
+asleep in the pause 96 2'
+}
+
+@test "wait_workflow: a run has 5 minutes to appear from the first answer without it (#149)" {
+  # The first answer takes 5 minutes. The run appears 240 seconds after it, or never.
+  # shellcheck disable=SC2016 # the code's own variables
+  local code='
+    gh_workflow_runs() {
+      [ "$(now)" -gt 1000 ] || pass 300
+      [ "$(now)" -lt "$APPEARS" ] || { echo "[{\"status\": \"completed\", \"conclusion\": \"success\"}]"; return; }
+      echo "[]"
+    }
+    wait_workflow o/app deploy.yml 0123456789 30 || echo "$WHY_FAILED"
+    echo "$(($(now) - 1300))"'
+  with_file_clock "APPEARS=1540; $code"
+  assert_success
+  assert_output 240
+  with_file_clock "APPEARS=99999; $code"
+  assert_success
+  assert_output $'no deploy.yml run started for 0123456\n300'
+}
+
+# settle_deploy with a one-minute grace. RUNS prints the runs after a slow read; the version shows from
+# SHOWS on the clock.
+settles() { # SHOWS NEED RUNS-CODE
+  # shellcheck disable=SC2016 # the code's own variables
+  with_file_clock '
+    gh_runs_since() { '"$3"'; }
+    probe_live() { [ "$(now)" -ge '"$1"' ]; }
+    SETTLE_NEED="'"$2"'" WHY_FAILED=""
+    settings="{\"deploy\": {\"timeout_minutes\": 30, \"verify\": {\"version_url\": \"https://app.test/v\", \"grace_minutes\": 1}}}"
+    settle_deploy o/app "$settings" 0123456789 0123456789 1000 main deploy \
+      "[\"gh\", \"workflow\", \"run\", \"deploy.yml\"]" . && echo settled || echo "$WHY_FAILED"
+    now'
+}
+
+@test "settle_deploy: a slow read doesn't use up the grace after the deploy finished (#149)" {
+  # Running at 1066, finished at 1162 (both reads take 66 seconds): the grace ends at 1222.
+  # shellcheck disable=SC2016 # the code's own variables
+  local runs='pass 66; [ "$(now)" -lt 1100 ] && st=in_progress || st=completed
+    echo "[{\"id\": 1, \"event\": \"push\", \"path\": \"x.yml\", \"status\": \"$st\", \"conclusion\": \"success\", \"created_at\": \"1970-01-01T00:20:00Z\"}]"'
+  settles 1200 "" "$runs"
+  assert_success
+  assert_output $'settled\n1258'
+  settles 99999 "" "$runs"
+  assert_success
+  assert_output $'https://app.test/v did not show 0123456 within 1 minutes of the deploy finishing\n1258'
+}
+
+@test "settle_deploy: the command's run has 5 minutes to appear from the first answer without it (#149)" {
+  # The first answer takes 5 minutes. The run appears 240 seconds after it, or never.
+  # shellcheck disable=SC2016 # the code's own variables
+  local runs='[ "$(now)" -gt 1000 ] || pass 300
+    [ "$(now)" -ge "$APPEARS" ] || { echo "[]"; return; }
+    echo "[{\"id\": 1, \"event\": \"workflow_dispatch\", \"path\": \"a/deploy.yml\", \"status\": \"completed\", \"conclusion\": \"success\", \"created_at\": \"1970-01-01T00:20:00Z\"}]"'
+  settles 1500 own "APPEARS=1540; $runs"
+  assert_success
+  assert_line settled
+  settles 99999 own "APPEARS=99999; $runs"
+  assert_success
+  assert_output $'no new deploy.yml run of 0123456 succeeded\n1600'
+}
+
+@test "wait_ci: reads that keep failing slowly don't stretch the timeout (#149)" {
+  # shellcheck disable=SC2016 # the code's own variables
+  with_file_clock 'wait_ci o/app 900 "[]" 5 "" 2>/dev/null && exit 9
+    echo "$WHY_FAILED"'
+  assert_success
+  assert_output "CI didn't finish within 5 minutes"
+  local took=$(($(cat "$BATS_TEST_TMPDIR/clock") - 1000))
+  [ "$took" -ge 300 ] && [ "$took" -lt 600 ] || fail "it took $took seconds"
+}
+
 @test "revert: a branch and PR that an earlier try made are used (#36)" {
   cars_ab
   assemble
