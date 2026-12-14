@@ -174,6 +174,10 @@ Usage:
                                                 now, so try again in a few minutes
   hopper map [--port N] [--no-open]             the live map in your browser, on this machine
                                                 only (needs Go; port 7811 unless --port)
+  hopper map --lan [--port N]                   the same for your other devices on this network,
+                                                which need the private link it prints
+  hopper map --link [--port N]                  print that link again
+  hopper map --new-token                        make a new link; the old one stops working
   hopper map --json [--repo O/R] [--board-max-age SECS]
                                                 a snapshot of every repo's hopper and trains as
                                                 one JSON document (see docs/map.md), with a board
