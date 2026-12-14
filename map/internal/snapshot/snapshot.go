@@ -23,6 +23,7 @@ type Cache struct {
 	now     func() time.Time
 	read    func(context.Context) ([]byte, error)
 	commits func(context.Context, []string) map[string]string
+	machine string
 
 	mu       sync.Mutex
 	running  chan struct{} // closed when the refresh under way ends; nil when there is none
@@ -35,10 +36,11 @@ type Cache struct {
 }
 
 // New returns an empty Cache. read gets hopper map --json and commits the live commits by
-// version URL. Refreshes run until ctx ends, whoever asked for them.
+// version URL; machine is this machine's name, or empty. Refreshes run until ctx ends, whoever
+// asked for them.
 func New(ctx context.Context, now func() time.Time, read func(context.Context) ([]byte, error),
-	commits func(context.Context, []string) map[string]string) *Cache {
-	return &Cache{ctx: ctx, now: now, read: read, commits: commits}
+	commits func(context.Context, []string) map[string]string, machine string) *Cache {
+	return &Cache{ctx: ctx, now: now, read: read, commits: commits, machine: machine}
 }
 
 // Changed says that hopper did something. The next Get returns a snapshot read after this.
@@ -147,13 +149,14 @@ func (c *Cache) answer() ([]byte, error) {
 		s := c.err.Error()
 		problem = &s
 	}
-	out := make(map[string]any, len(c.good)+3)
+	out := make(map[string]any, len(c.good)+4)
 	for k, v := range c.good {
 		out[k] = v
 	}
 	out["age_seconds"] = max(0, int64(c.now().Sub(c.goodTime).Seconds()))
 	out["stale"] = c.err != nil
 	out["error"] = problem
+	out["machine"] = c.machine
 	return json.Marshal(out)
 }
 

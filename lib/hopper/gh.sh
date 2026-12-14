@@ -502,6 +502,38 @@ gh_pr_create() { # owner/repo BASE HEAD TITLE BODY
   "$GH" pr create -R "$1" --base "$2" --head "$3" --title "$4" --body "$5"
 }
 
+Q_RELEASE_PRS='query HopperReleasePrs($owner: String!, $name: String!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(first: 100, after: $after, orderBy: {field: CREATED_AT, direction: DESC}) {
+      pageInfo { hasNextPage endCursor }
+      nodes { createdAt headRefName isCrossRepository }
+    }
+  }
+}'
+
+# The release branches that this repo's PRs since SINCE were opened from, one per line, whatever
+# became of the PR or the branch. A failure when GitHub didn't give the whole list. It isn't a
+# search, since GitHub's search runs behind.
+gh_release_branches() { # owner/repo SINCE (like 2026-12-13T00:00:00Z)
+  local page after="" next more
+  while :; do
+    more=()
+    [ -z "$after" ] || more=(-f after="$after")
+    # Not piped into jq: that would hide a failed request whose answer still has some of the PRs.
+    page="$(gql "$Q_RELEASE_PRS" -f owner="${1%%/*}" -f name="${1#*/}" ${more[@]+"${more[@]}"})" || return 1
+    page="$(jq -ce 'select(.errors == null) | .data.repository.pullRequests | select(.nodes)' <<<"$page")" || return 1
+    jq -r '.nodes[] | select(.isCrossRepository | not) | .headRefName | select(startswith("release/"))' <<<"$page" || return 1
+    case "$(jq -r --arg since "$2" 'if any(.nodes[]; .createdAt < $since) then false else .pageInfo.hasNextPage end' <<<"$page")" in
+      false) return 0 ;;
+      true) ;;
+      *) return 1 ;;
+    esac
+    next="$(jq -r '.pageInfo.endCursor // empty' <<<"$page")"
+    [ -n "$next" ] && [ "$next" != "$after" ] || return 1
+    after="$next"
+  done
+}
+
 # Merges a PR with a merge commit, only if its head is still SHA.
 gh_pr_merge() { # owner/repo NUMBER SHA
   "$GH" pr merge "$2" -R "$1" --merge --match-head-commit "$3"
@@ -514,6 +546,20 @@ gh_pr_close() { # owner/repo NUMBER COMMENT
 # The runs of WORKFLOW for commit SHA, as JSON [{databaseId, status, conclusion}].
 gh_workflow_runs() { # owner/repo WORKFLOW SHA
   gh_read run list -R "$1" --workflow "$2" --commit "$3" --json databaseId,status,conclusion
+}
+
+# One workflow run, as {id, status, conclusion, run_attempt, path, html_url}.
+gh_run() { # owner/repo RUN-ID
+  "$GH" api "repos/$1/actions/runs/$2" | jq -ce 'select(.id) | {id, status, conclusion, run_attempt, path, html_url}'
+}
+
+# Re-run a finished run's failed jobs, and the jobs that need them.
+gh_run_rerun() { "$GH" run rerun "$2" --failed -R "$1"; } # owner/repo RUN-ID
+
+# The names of the jobs that failed in a run's last attempt, as a JSON list.
+gh_run_failed_jobs() { # owner/repo RUN-ID
+  "$GH" run view "$2" -R "$1" --json jobs |
+    jq -ce '[.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | .name]'
 }
 
 # The workflow runs that could have changed production: those on BRANCH created at or after
