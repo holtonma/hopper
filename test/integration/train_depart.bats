@@ -752,7 +752,7 @@ EOF
   assert_equal "$rid" "train-o-app-$id"
   assert_equal "$plan" "$REX_PAIR_PLANS/train-o-app-$id.md"
   grep -q '^- o/app#301 (issue, item o/app#1): PR 301' "$plan"
-  grep -q '^- o/app#302: b.txt' "$plan"
+  grep -Fxq -- '- o/app#302: ["b.txt"]' "$plan"
   grep -q '^None by file.' "$plan"
   grep -q '^#### Plan for hopper-app-1' "$plan"
 }
@@ -768,7 +768,7 @@ EOF
   local plan
   plan="$(jq -r .plan <<<"$output")"
   assert_equal "$(plan_section "$plan" 'Files each car touches')" \
-    $'- o/app#301: new.txt (renamed from old.txt)\n- o/app#302: b.txt'
+    $'- o/app#301: [{"path":"new.txt","renamed_from":"old.txt"}]\n- o/app#302: ["b.txt"]'
   assert_equal "$(plan_section "$plan" Overlaps)" 'None by file.'
   assert_equal "$(state | jq -c '[.cars[].files]')" \
     '[[{"path":"new.txt","change":"RENAMED","previous":"old.txt"}],[{"path":"b.txt","change":"MODIFIED"}]]'
@@ -784,7 +784,8 @@ EOF
   assert_success
   [ -f "$HOME/taken" ]
   [ "$(state | jq -r .release.branch)" != "$(cat "$HOME/taken")" ]
-  assert_equal "$(plan_section "$(state | jq -r .plan)" 'Files each car touches')" '- o/app#301: new.txt (renamed from old.txt)'
+  assert_equal "$(plan_section "$(state | jq -r .plan)" 'Files each car touches')" \
+    '- o/app#301: [{"path":"new.txt","renamed_from":"old.txt"}]'
 }
 
 @test "assemble: a car that renames a file overlaps with one that touches its old name (#137)" {
@@ -795,7 +796,7 @@ EOF
   settings '.'
   assemble
   assert_success
-  assert_equal "$(plan_section "$(jq -r .plan <<<"$output")" Overlaps)" '- o/app#301 and o/app#302: old.txt'
+  assert_equal "$(plan_section "$(jq -r .plan <<<"$output")" Overlaps)" '- o/app#301 and o/app#302: ["old.txt"]'
 }
 
 @test "assemble: a car left out over a renamed file names the car it conflicts with, whichever renamed it (#137)" {
@@ -826,6 +827,98 @@ EOF
   assert_success
   assert_equal "$(jq -c '[.cars, .left_out]' <<<"$output")" \
     '[["o/app#301","o/app#302"],[{"pr":"o/app#303","reason":"conflicts with o/app#301 in a,b.txt; it waits for a later train"}]]'
+}
+
+@test "assemble: a comma in a file's name doesn't make it look like two files in the plan (train bump, #137)" {
+  # Only GitHub's file lists matter here.
+  car 301 1 car-a "$HEAD_car_a" 'a, b.txt'
+  car 302 2 car-b "$HEAD_car_b" b.txt
+  edit_car 302 '.files = {totalCount: 2, nodes: [{path: "a", changeType: "ADDED"}, {path: "b.txt", changeType: "ADDED"}]}'
+  SETTINGS="$(jq -c '.trains.review = true' <<<"$SETTINGS")"
+  settings '.'
+  assemble
+  assert_success
+  local plan
+  plan="$(jq -r .plan <<<"$output")"
+  assert_equal "$(plan_section "$plan" 'Files each car touches')" \
+    $'- o/app#301: ["a, b.txt"]\n- o/app#302: ["a","b.txt"]'
+  assert_equal "$(plan_section "$plan" Overlaps)" 'None by file.'
+  run "$HOPPER" train abandon o/app "$(train_id)"
+  assert_success
+  edit_car 302 '.files.nodes[0].path = "a, b.txt"'
+  assemble
+  assert_success
+  assert_equal "$(plan_section "$(jq -r .plan <<<"$output")" Overlaps)" '- o/app#301 and o/app#302: ["a, b.txt"]'
+}
+
+@test "assemble: a renamed file's two names can't be misread in the plan (train bump, #137)" {
+  mk_rename 'a, b (renamed from x).txt'
+  rename_car 301 1 'a, b (renamed from x).txt'
+  SETTINGS="$(jq -c '.trains.review = true' <<<"$SETTINGS")"
+  settings '.'
+  assemble
+  assert_success
+  assert_equal "$(plan_section "$(jq -r .plan <<<"$output")" 'Files each car touches')" \
+    '- o/app#301: [{"path":"a, b (renamed from x).txt","renamed_from":"old.txt"}]'
+}
+
+# Give the car PR NUMBER COUNT files more, named for it, with LENGTH characters in each name.
+long_names() { # NUMBER COUNT LENGTH
+  edit_car "$1" ".files.nodes += [range($2) | {path: (\"long/$1-\\(.)\" + (\"x\" * $3)), changeType: \"MODIFIED\"}]
+    | .files.totalCount = (.files.nodes | length)"
+}
+
+@test "depart: a ready car goes while a PR with 3,000 renames is open beside it (train bump, #137)" {
+  cars_ab
+  edit_car 302 '.files = {totalCount: 3000, nodes: [range(100) | {path: "new/\(.)", changeType: "RENAMED"}]}'
+  mkdir -p "$HOME/pr-files"
+  jq -n '[range(3000) | {filename: "new/\(.)", status: "renamed", previous_filename: ("old/\(.)" + ("x" * 400))}]' >"$HOME/pr-files/302"
+  assemble
+  assert_success
+  assert_equal "$(jq -c .cars <<<"$output")" '["o/app#301"]'
+  depart
+  assert_success
+  assert_equal "$(state | jq -r .status)" shipped
+}
+
+@test "depart: cars whose file names are too long together for one argument go together (train bump, #137)" {
+  cars_ab
+  long_names 301 99 850
+  long_names 302 99 850
+  SETTINGS="$(jq -c '.trains.review = true' <<<"$SETTINGS")"
+  settings '.'
+  assemble
+  assert_success
+  assert_equal "$(jq -c .cars <<<"$output")" '["o/app#301","o/app#302"]'
+  assert_equal "$(state | jq -c '[.cars[].files | length]')" '[100,100]'
+  assert_equal "$(plan_section "$(state | jq -r .plan)" 'Files each car touches' | wc -l | tr -d ' ')" 2
+  run "$HOPPER" train bump o/app 302 --train "$(train_id)" --reason 'too long'
+  assert_success
+  assert_equal "$(state | jq -c '.bumped')" '[{"pr":"o/app#302","item":"o/app#2","reason":"too long"}]'
+  run "$HOPPER" train abandon o/app "$(train_id)"
+  assert_success
+  SETTINGS="$(jq -c '.trains.review = false' <<<"$SETTINGS")"
+  settings '.'
+  assemble
+  assert_success
+  depart
+  assert_success
+  assert_equal "$(state | jq -r .status)" shipped
+}
+
+@test "assemble: cars left out or bumped keep only their reasons, however long their file names (train bump, #137)" {
+  mk_rename
+  car 301 1 car-f "$HEAD_car_f" b.txt
+  car 302 2 car-e "$HEAD_car_e" old.txt
+  rename_car 303 3
+  long_names 301 99 850
+  long_names 302 99 850
+  long_names 303 99 850
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, .left_out]' <<<"$output")" \
+    '[["o/app#301","o/app#302"],[{"pr":"o/app#303","reason":"conflicts with o/app#302 in new.txt; it waits for a later train"}]]'
+  assert_equal "$(state | jq -c .left_out)" "$(jq -c .left_out <<<"$output")"
 }
 
 # ---- depart ----------------------------------------------------------------------------

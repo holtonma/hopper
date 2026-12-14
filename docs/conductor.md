@@ -495,6 +495,7 @@ abandoned and the next one goes without the bumped cars:
 - Only when a finding names no car do its files decide: it is the car's that touched a file it names.
   When two or more did, the last of those goes back, and the reason says why; the others may go on
   the next train. A car that renamed a file touched both its names, and the train's plan lists both.
+  The plan writes file names as JSON, so a name with a comma in it is still one file.
 
 On a train with several cars, the conductor stops departures only when a finding is about the
 default branch itself, or when it names no car and no car touched a file it names (or it names no

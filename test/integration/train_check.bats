@@ -277,6 +277,62 @@ CASES
   assert_success
 }
 
+# GitHub's list of COUNT renamed files, DIR/N.txt each, whose names are LENGTH characters longer.
+renamed_files() { # COUNT LENGTH DIR
+  jq -nc --argjson n "$1" --argjson l "$2" --arg d "$3" '("x" * $l) as $x
+    | [range($n) | {filename: "\($d)/\(.)\($x).txt", status: "renamed", previous_filename: "old/\(.)\($x).txt"}]'
+}
+
+# Make PR 250 a PR of COUNT renamed files, as GitHub's two lists (the first 100 of them, all of them).
+renames_250() { # COUNT LENGTH [DIR]
+  local all
+  all="$(renamed_files "$1" "$2" "${3:-new}")"
+  CARS="$(printf '%s\n' "$CARS" "$all" | jq -cn 'input as $cars | input as $all | $cars
+    | (.[] | select(.number == 250) | .files) = {totalCount: ($all | length),
+        nodes: [$all[:100][] | {path: .filename, changeType: "RENAMED"}]}')"
+  answer api-rest.2 "$all"
+  rm -f "$MOCK_GH_DIR/.count.api-rest"
+}
+
+@test "check: a PR with 3,000 renames isn't a car, and doesn't cost the others theirs (train bump, #137)" {
+  ready_pair
+  renames_250 3000 400
+  check
+  assert_success
+  assert_equal "$(jq -c '[.ready, [.cars[] | [.pr, .ready]]]' <<<"$output")" '[1,[["o/app#300",true],["o/app#250",false]]]'
+  assert_equal "$(reasons o/app#250)" 'too many files to check (over 100)'
+  assert_equal "$(jq -c '.cars[0] | keys' <<<"$output")" "$(jq -c '.cars[1] | keys' <<<"$output")"
+  assert_equal "$(jq '.cars[0] | has("file_count")' <<<"$output")" false
+  run ! grep -q 'pulls/250/files' "$MOCK_GH_LOG"
+}
+
+@test "check: file names too long for one argument keep only their own car back (train bump, #137)" {
+  ready_pair
+  renames_250 100 6000
+  check
+  assert_success
+  assert_equal "$(jq -c '[.ready, [.cars[] | [.pr, .ready]]]' <<<"$output")" '[1,[["o/app#300",true],["o/app#250",false]]]'
+  assert_equal "$(reasons o/app#250)" 'its file names are too long to check (over 100 KB)'
+  # With every old name missing, and every file excluded, the reasons are as long.
+  renames_250 100 6000 .github/workflows
+  answer api-rest.2 '[]'
+  check
+  assert_success
+  assert_equal "$(jq -c '[.ready, (.cars | length)]' <<<"$output")" '[1,2]'
+  assert_equal "$(jq -c '[.cars[1].reasons[] | split(" ")[0]] | group_by(.) | map([.[0], length])' <<<"$output")" \
+    "$(jq -nc '[["couldn\u0027t", 100], ["its", 1], ["touches", 100]]')"
+}
+
+@test "check: a list of renames that can't be read keeps only its own car back (train bump, #137)" {
+  ready_pair
+  renames_250 1 1
+  printf '{"path": "new' >"$MOCK_GH_DIR/api-rest.2.raw" # cut off in the middle
+  check
+  assert_success
+  assert_equal "$(jq -c '[.cars[] | [.pr, .ready]]' <<<"$output")" '[["o/app#300",true],["o/app#250",false]]'
+  assert_equal "$(reasons o/app#250)" "couldn't read the renamed files"
+}
+
 @test "check: a new migration is fine unless its added lines hold a forbidden word" {
   with_project '[{"id": "I215", "ref": "o/app#215", "status": "In review"}]'
   review hopper-app-215 SHIP SHIP "$HEAD215"

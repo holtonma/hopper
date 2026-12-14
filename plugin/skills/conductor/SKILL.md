@@ -84,7 +84,8 @@ new events (below), then run `train next` again.
   - **Audit SHIP**: the train is reviewed; `train next` will say `depart`.
   - **HOLD** (a plan round or the audit): first decide, for each finding, which car it goes back
     to. The plan lists the cars in merge order (`## Cars`) and the files of each
-    (`## Files each car touches`).
+    (`## Files each car touches`). File names there are JSON: each string is one whole name, also
+    with a comma in it, and a renamed file is `{"path": "new", "renamed_from": "old"}`.
     - **One car on the train**: every finding is that car's, whatever it names. Never stop the
       repo for it.
     - **Several cars**: the first of these that fits.
@@ -96,7 +97,7 @@ new events (below), then run `train next` again.
          it doesn't say, the last of them in merge order.
       4. It names no car: compare the files it names with each car's list. One car touched **any**
          of them: that car's. Two or more did: the last of those in merge order. A car that
-         renamed a file touched both its names (`new (renamed from old)`).
+         renamed a file touched both its names (`path` and `renamed_from`). Compare whole names.
       5. No car touched any of those files, or it names none: no car's.
 
     Then:
