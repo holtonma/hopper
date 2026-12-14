@@ -357,7 +357,7 @@ hopper keeps its state in `${XDG_STATE_HOME:-~/.local/state}/hopper/trains/`:
 | `<owner>/<repo>/enabled` | the repo is a conductor repo; holds its default branch |
 | `<owner>/<repo>/block` | the command texts the guard reserves for `train depart` |
 | `<owner>/<repo>/stop` | departures stopped for this repo (reason, time) |
-| `<owner>/<repo>/train.lock` | a process is making, departing or abandoning a train ([the train lock](#the-train-lock)) |
+| `<owner>/<repo>/train.lock` | a process is making, departing or abandoning a train, or bumping a car of one ([the train lock](#the-train-lock)) |
 | `stop-all` | departures stopped everywhere |
 
 | Command | Who |
@@ -671,8 +671,9 @@ with [`changes/`](../changes/README.md) and `scripts/changelog`.
 
 ### The train lock
 
-`train assemble`, `train depart` and `train abandon` hold one lock per repo from start to end, so two
-conductors, or you and the conductor, never make two trains at once or deploy one twice. The second
+`train assemble`, `train depart`, `train abandon` and `train bump` hold one lock per repo from start to
+end, so two conductors, or you and the conductor, never make two trains at once, deploy one twice or
+overwrite each other's record of a train. The second
 command changes nothing and exits 1, saying who has the lock: `train 20261214-1 of o/app is departing
 in process 123; wait until it ends.` A lock whose holder has died is taken over. When hopper is killed
 while a command from the settings runs (a deploy, say), that command goes on, and the lock is held
