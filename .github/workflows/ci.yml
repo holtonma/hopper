@@ -34,22 +34,75 @@ jobs:
       - run: make lint
 
   test:
-    name: test (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        # macOS runs the tool with the system bash 3.2; Linux with bash 5.
-        os: [macos-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+    # Linux runs the tool with bash 5; macOS, below, with the system bash 3.2.
+    name: test (ubuntu-latest)
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install jq
-        run: command -v jq || { if [ "$RUNNER_OS" = macOS ]; then brew install jq; else sudo apt-get install -y jq; fi; }
+        run: command -v jq || sudo apt-get install -y jq
       - run: /bin/bash --version | head -n 1
       - run: make deps
       - run: make test
+
+  test-macos-parts:
+    # The Mac tests take too long on one machine, so each part runs its share of them.
+    name: test (macos-latest) part ${{ matrix.part }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # To change the number of parts, change this list: 1 to N.
+        part: [1, 2, 3, 4]
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install jq
+        run: command -v jq || brew install jq
+      - run: /bin/bash --version | head -n 1
+      - run: make deps
+      - run: make test
+        env:
+          PART: ${{ matrix.part }}/${{ strategy.job-total }}
+          RESULTS: ${{ runner.temp }}/part-${{ matrix.part }}.tsv
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-macos-part-${{ matrix.part }}
+          path: ${{ runner.temp }}/part-${{ matrix.part }}.tsv
+          if-no-files-found: error
+          overwrite: true # for "Re-run failed jobs"
+          retention-days: 7
+
+  test-macos:
+    # The required check: every part passed, and together they ran every group of tests once.
+    name: test (macos-latest)
+    needs: test-macos-parts
+    # Without this, a failed part would skip this job, and GitHub counts a skipped check as passed.
+    if: always()
+    runs-on: ubuntu-latest # it only reads the parts' results
+    steps:
+      - name: Every part passed
+        env:
+          PARTS: ${{ needs.test-macos-parts.result }}
+        run: '[ "$PARTS" = success ] || { echo "The Mac test parts ended with: $PARTS. See the jobs named test (macos-latest) part N."; exit 1; }'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: test-macos-part-*
+          path: ${{ runner.temp }}/parts
+          merge-multiple: true
+      - name: Every group of tests ran in exactly one part, and the slowest files
+        run: |
+          rc=0
+          scripts/test-parts test "$RUNNER_TEMP"/parts/*.tsv >"$RUNNER_TEMP/report" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/report"
+          { echo '```'; cat "$RUNNER_TEMP/report"; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
+          exit "$rc"
 
   go:
     name: go (${{ matrix.os }})
