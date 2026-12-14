@@ -51,6 +51,18 @@ refused_unchecked() {
   [[ "$stderr" == *"hopper: the release-train guard couldn't check this command; ask the owner."* ]] || false
 }
 
+@test "the other train commands in Go keep their exit codes, and the guard's failures still end in 2 (#94)" {
+  local code
+  for code in 1 3; do
+    rm -rf "$BUILD"
+    program "exit $code"
+    run --separate-stderr "$COPY/bin/hopper" train validate
+    assert_equal "$status" "$code"
+    guard
+    refused_unchecked
+  done
+}
+
 @test "the guard's program gets stdin and the arguments, and its 0 and 2 come through (#94)" {
   guard
   assert_success

@@ -3,6 +3,7 @@ package jsontext
 import (
 	"errors"
 	"io"
+	"slices"
 	"testing"
 )
 
@@ -110,5 +111,47 @@ func TestClean(t *testing.T) {
 				t.Errorf("Clean = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// What jq 1.7 printed for the same input without options.
+func TestIndentIsJqs(t *testing.T) {
+	v, err := NewDecoder([]byte(`{"a":[1,{"b":[],"c":{}},[2]],"d":"x"}`)).Next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `{
+  "a": [
+    1,
+    {
+      "b": [],
+      "c": {}
+    },
+    [
+      2
+    ]
+  ],
+  "d": "x"
+}`
+	if got := Indent(v); got != want {
+		t.Errorf("got %s", got)
+	}
+	for _, empty := range []any{[]any{}, &Object{}} {
+		if got := Indent(empty); got != Compact(empty) {
+			t.Errorf("an empty one is %q", got)
+		}
+	}
+}
+
+func TestKeys(t *testing.T) {
+	var o Object
+	if o.Has("a") || len(o.Keys()) != 0 {
+		t.Error("an empty object has no keys")
+	}
+	o.Set("b", nil)
+	o.Set("a", 1)
+	o.Keys()[0] = "changed"
+	if !o.Has("b") || o.Has("c") || !slices.Equal(o.Keys(), []string{"b", "a"}) {
+		t.Errorf("keys are %q", o.Keys())
 	}
 }

@@ -204,19 +204,102 @@ without_go() { # COMMAND...
   [ ! -e "$XDG_STATE_HOME/hopper/events.jsonl" ]
 }
 
-@test "doctor says whether events can run, and never fails for it (#92)" {
+@test "train validate, window and settings are handed over, and the other train commands aren't (#93)" {
+  local sub
+  for sub in validate window settings; do
+    run --separate-stderr "$COPY/bin/hopper" train "$sub" 'a b' --json
+    assert_success
+    assert_output "built: train $sub a b --json"
+  done
+  assert_equal "$(builds)" 1
+  rm -r "$BUILD"
+  run "$COPY/bin/hopper" train validate --help
+  assert_output --partial 'hopper train validate [FILE] [--json]'
+  run "$COPY/bin/hopper" train status o/app
+  assert_output 'o/app: not enabled'
+  run "$COPY/bin/hopper" train nope validate
+  assert_failure 2
+  assert_output 'hopper: unknown train command: nope (see hopper train --help)'
+  assert_equal "$(builds)" 1
+}
+
+# o/app is enabled, and GitHub has its valid settings, with a window that is always open.
+with_train_settings() {
+  write_config owner=o project=1
+  use_mock_gh
+  with_project '[]'
+  SETTINGS="$(jq -c '.windows.open = [{"days": ["mon","tue","wed","thu","fri","sat","sun"], "from": "00:00", "to": "24:00"}]
+    | .windows.blackouts = []' "$REPO_ROOT/test/fixtures/train/conductor.json")"
+  answer HopperDefaultBranch '{"data":{"repository":{"defaultBranchRef":{"name":"main"}}}}'
+  answer HopperCars '{"data":{"repository":{"defaultBranchRef":{"name":"main"},"pullRequests":{"nodes":[]}}}}'
+  answer api-rest "$SETTINGS"
+  TRAINS="$XDG_STATE_HOME/hopper/trains/o/app"
+  mkdir -p "$TRAINS"
+  echo main >"$TRAINS/enabled"
+  echo bin/deploy >"$TRAINS/block"
+}
+
+@test "without the Go program, settings count as broken: no train departs and no repo is enabled (#93)" {
+  with_train_settings
+  local broken
+  for broken in build program; do
+    if [ "$broken" = build ]; then
+      touch "$LOG.broken"
+    else # it is built, and breaks off
+      mkdir -p "$BUILD"
+      printf '#!/bin/bash\nexit 2\n' >"$BUILD/hopper-cli"
+      chmod +x "$BUILD/hopper-cli"
+    fi
+    run --separate-stderr "$COPY/bin/hopper" train check o/app --json
+    assert_failure 1
+    assert_equal "$(jq -c '[.ok, .settings_errors, .window.open]' <<<"$output")" \
+      "[false,[\"the settings couldn't be checked\"],false]"
+    run --separate-stderr "$COPY/bin/hopper" train enable o/web
+    assert_failure 1
+    [[ "$stderr" == *"hopper: o/web's .hopper/conductor.json on main isn't valid: the settings couldn't be checked" ]] || false
+    [ ! -e "$XDG_STATE_HOME/hopper/trains/o/web" ]
+  done
+  assert_equal "$(cat "$TRAINS/block")" bin/deploy
+}
+
+@test "train status, the status line and the map never build the program, nor need it (#93)" {
+  with_train_settings
+  printf '%s\n' "$SETTINGS" >"$TRAINS/settings.json"
+  git init -q "$HOME/app"
+  git -C "$HOME/app" remote add origin git@github.com:o/app.git
+  with_go() { run --separate-stderr "$@"; }
+  local with
+  for with in with_go without_go; do # with_go would log a build
+    "$with" "$COPY/bin/hopper" train status o/app --json
+    assert_success
+    assert_equal "$(jq -c '.[0].window' <<<"$output")" '{"open":true,"reason":null}'
+    "$with" "$COPY/bin/hopper" map --json
+    assert_success
+    assert_equal "$(jq -c '.repos[0].window' <<<"$output")" '{"open":true,"reason":null}'
+    # shellcheck disable=SC2016 # for the inner shell to expand
+    "$with" bash -c 'jq -nc --arg d "$1" "{cwd: \$d}" | "$2" train statusline' _ "$HOME/app" "$COPY/bin/hopper"
+    assert_success
+    assert_output --partial 'trains o/app: '
+    assert_equal "$stderr" ''
+  done
+  assert_equal "$(builds)" 0
+  [ ! -e "$BUILD" ]
+}
+
+@test "doctor says whether events and trains can run, and never fails for it (#92)" {
   write_config owner=o project=1
   use_mock_gh
   with_project '[]'
   run "$COPY/bin/hopper" doctor
   assert_success
-  assert_line 'ok       events (built on first use)'
+  assert_line 'ok       events and trains (built on first use)'
   without_go "$COPY/bin/hopper" doctor
   assert_success
-  assert_line 'note     hopper events, and so notifications, need Go (brew install go, or https://go.dev/dl)'
+  assert_line 'note     hopper events, notifications and release trains need Go (brew install go, or https://go.dev/dl)'
+  assert_line 'note     the train guard needs Go too: where its hook is installed, it blocks every command until then'
   events
   run "$COPY/bin/hopper" doctor
-  assert_line 'ok       events (built)'
+  assert_line 'ok       events and trains (built)'
 }
 
 @test "in shell, only the statusline and the map's display read the events log (#92)" {

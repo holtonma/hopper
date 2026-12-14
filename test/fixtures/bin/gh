@@ -13,6 +13,7 @@
 #                (default 0) and prints <route>[.<n>].err to stderr.
 #                A <route>[.<n>].sh script, when there is one, answers instead: it runs
 #                with gh's arguments, and its output and exit code are the answer.
+#                A <route>[.<n>].raw file is printed byte for byte (a variable drops NUL bytes).
 #   --jq / -q    applied with the real jq, like gh does.
 set -u
 
@@ -86,6 +87,12 @@ if [ -n "$f" ]; then
     printf '%s\n' "$out"
   fi
   exit "$code"
+fi
+
+f="$(pick raw)"
+if [ -n "$f" ]; then
+  cat "$f"
+  exit
 fi
 
 code=0

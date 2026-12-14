@@ -6,7 +6,7 @@
 # The moved commands. scripts/same-output asks this too.
 go_command() { # NAME [SUBCOMMAND]
   case "$1 ${2:-}" in
-    'events '* | 'train guard') return 0 ;;
+    'events '* | 'train guard' | 'train validate' | 'train window' | 'train settings') return 0 ;;
   esac
   return 1
 }

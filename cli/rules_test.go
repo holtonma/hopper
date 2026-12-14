@@ -108,10 +108,10 @@ func TestOneLibraryForTheGuard(t *testing.T) {
 
 // Only internal/proc starts other programs: it takes an argument list, never a shell string, and
 // insists on a time limit. Elsewhere the program's name must be written out, so it is easy to see
-// what hopper runs.
+// what hopper runs, and gh is for internal/gh alone.
 func TestWhoStartsAProcess(t *testing.T) {
-	const starter = "internal/proc/"
-	started := false
+	const starter, github = "internal/proc/", "internal/gh/"
+	started, asked := false, false
 	sources(t, func(name string, file *ast.File) {
 		for _, spec := range file.Imports {
 			path, _ := strconv.Unquote(spec.Path.Value)
@@ -130,16 +130,26 @@ func TestWhoStartsAProcess(t *testing.T) {
 			}
 		}
 		ast.Inspect(file, func(n ast.Node) bool {
-			if cmd, ok := n.(*ast.CompositeLit); ok {
-				if sel, ok := cmd.Type.(*ast.SelectorExpr); ok && sel.Sel.Name == "Cmd" && programName(cmd) == "" {
-					t.Errorf("%s: write the program's name out in proc.Cmd{Name: ...}", name)
+			switch n := n.(type) {
+			case *ast.BasicLit:
+				if n.Value == `"HOPPER_GH"` {
+					asked = true
+					if !strings.HasPrefix(name, github) {
+						t.Errorf("%s names HOPPER_GH; only %s runs gh", name, github)
+					}
+				}
+			case *ast.CompositeLit:
+				if sel, ok := n.Type.(*ast.SelectorExpr); ok && sel.Sel.Name == "Cmd" && !strings.HasPrefix(name, github) {
+					if program := programName(n); program == "" || program == "gh" {
+						t.Errorf("%s runs %q; write the program's name out in proc.Cmd{Name: ...}, and leave gh to %s", name, program, github)
+					}
 				}
 			}
 			return true
 		})
 	})
-	if !started {
-		t.Errorf("no file imports os/exec, so this test checks nothing; update it")
+	if !started || !asked {
+		t.Errorf("no file imports os/exec or names HOPPER_GH, so this test checks nothing; update it")
 	}
 }
 
