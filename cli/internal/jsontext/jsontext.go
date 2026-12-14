@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -31,6 +32,15 @@ func (o *Object) Set(key string, value any) {
 
 // Get returns the value of a key, or nil.
 func (o *Object) Get(key string) any { return o.values[key] }
+
+// Has says whether there is such a key, whatever its value.
+func (o *Object) Has(key string) bool {
+	_, ok := o.values[key]
+	return ok
+}
+
+// Keys returns the keys in their order.
+func (o *Object) Keys() []string { return slices.Clone(o.keys) }
 
 // Decoder reads the JSON values of a text, one after another.
 type Decoder struct{ from *json.Decoder }
@@ -91,7 +101,14 @@ func value(tokens *json.Decoder) (any, error) {
 // Compact returns a value as JSON on one line.
 func Compact(v any) string {
 	var b strings.Builder
-	write(&b, v)
+	write(&b, v, "")
+	return b.String()
+}
+
+// Indent returns a value as jq prints it by default: over several lines, indented by two spaces.
+func Indent(v any) string {
+	var b strings.Builder
+	write(&b, v, "\n")
 	return b.String()
 }
 
@@ -103,7 +120,12 @@ func Text(v any) string {
 	return Compact(v)
 }
 
-func write(b *strings.Builder, v any) {
+// write prints v. line is "" for one line, or else what starts a new line where v is.
+func write(b *strings.Builder, v any, line string) {
+	inner, colon := "", ":"
+	if line != "" {
+		inner, colon = line+"  ", ": "
+	}
 	switch v := v.(type) {
 	case nil:
 		b.WriteString("null")
@@ -116,24 +138,30 @@ func write(b *strings.Builder, v any) {
 	case string:
 		writeString(b, v)
 	case []any:
-		b.WriteByte('[')
-		for i, item := range v {
-			if i > 0 {
-				b.WriteByte(',')
-			}
-			write(b, item)
+		if len(v) == 0 {
+			b.WriteString("[]")
+			return
 		}
+		for i, item := range v {
+			b.WriteByte("[,"[min(i, 1)])
+			b.WriteString(inner)
+			write(b, item, inner)
+		}
+		b.WriteString(line)
 		b.WriteByte(']')
 	case *Object:
-		b.WriteByte('{')
-		for i, key := range v.keys {
-			if i > 0 {
-				b.WriteByte(',')
-			}
-			writeString(b, key)
-			b.WriteByte(':')
-			write(b, v.values[key])
+		if len(v.keys) == 0 {
+			b.WriteString("{}")
+			return
 		}
+		for i, key := range v.keys {
+			b.WriteByte("{,"[min(i, 1)])
+			b.WriteString(inner)
+			writeString(b, key)
+			b.WriteString(colon)
+			write(b, v.values[key], inner)
+		}
+		b.WriteString(line)
 		b.WriteByte('}')
 	default:
 		panic(fmt.Sprintf("jsontext can't print a %T", v))

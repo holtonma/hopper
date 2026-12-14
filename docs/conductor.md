@@ -36,7 +36,10 @@ can't say whether there is such a PR, `worktree` stops rather than guess.
 
 Each conductor repo commits `.hopper/conductor.json`. hopper reads it from GitHub at the
 default branch, never from a working tree, so a car can't change the rules it is judged by.
-`hopper train validate [FILE] [--json]` checks a file offline; unknown keys are errors.
+`hopper train validate [FILE] [--json]` checks a file offline; unknown keys are errors. The rules are in
+hopper's Go program, for every command that checks settings: `train validate`, `window`, `settings`,
+`enable`, `check`, `next`, `assemble` and `depart` need Go. When it can't be built, the settings count as
+broken, so no train departs. `train status`, the status line and the map don't need it.
 
 ```json
 {
@@ -71,21 +74,24 @@ default branch, never from a working tree, so a car can't change the rules it is
 }
 ```
 
+Every number is a plain whole number of at most 9 digits: `3`, not `3.0`, `3e0` or `03`. Objects and lists are
+nested at most 16 levels deep. Anything else is refused, because the tools that read this file don't agree on it.
+
 | Field | Meaning and rule |
 |---|---|
 | `version` | must be 1 |
 | `lanes.count` | lanes working items at once, 1 to 20 |
 | `lanes.reviewer`, `lanes.fallback` | rex-pair reviewer names (`a-z`, `0-9`, `-`) |
 | `trains.cars_per_train` | 1 to 20 |
-| `trains.every_hours` | a number above 0 |
+| `trains.every_hours` | a whole number above 0 |
 | `trains.per_day` | 1 to 50 |
-| `windows.timezone` | a zone this machine knows, like `America/New_York` |
+| `windows.timezone` | a zone this machine knows, like `America/New_York`; not one with leap seconds (`right/...`) |
 | `windows.open` | when trains may depart: days `mon` to `sun`, `from` before `to`, both `HH:MM` (`to` may be `24:00`). An overnight window is two entries. |
 | `windows.blackouts` | no departures from `from` to `to`, local `YYYY-MM-DDTHH:MM` |
-| `tests`, `post_deploy` | commands as lists of words; never run through a shell |
+| `tests`, `post_deploy` | commands as lists of [words](#words-of-a-command); never run through a shell |
 | `env` | optional: the [environment](#the-environment) the repo's commands and git hooks need |
 | `ci.required` | the check names that must be green on a car |
-| `deploy.command` | the deploy command, as a list of words |
+| `deploy.command` | the deploy command, as a list of [words](#words-of-a-command) |
 | `deploy.none` | `true` for a repo with nowhere to deploy: see [Merge-only trains](#merge-only-trains). It stands alone in `deploy` |
 | `deploy.verify` | `https://` URLs checked after a deploy |
 | `exclusions.paths`, `exclusions.migrations.paths` | shell patterns; `*` matches across folders |
@@ -94,12 +100,17 @@ default branch, never from a working tree, so a car can't change the rules it is
 | `guard.block` | more command texts only `train depart` may run, besides `deploy.command` |
 | `notify.push` | push notifications for this repo's events (default true); `email_fallback` is reserved |
 | `deploy.on_merge` | optional: a workflow file (`deploy.yml`) that deploys by itself when the merge lands; depart waits for its run of the merge commit instead of running `deploy.command` |
-| `deploy.rollback` | optional: the command that deploys an earlier commit, with `{sha}` in its words. Without it, `deploy.command` is used when it has `{sha}` |
+| `deploy.rollback` | optional: the command that deploys an earlier commit, with `{sha}` in its [words](#words-of-a-command). Without it, `deploy.command` is used when it has `{sha}` |
 | `deploy.timeout_minutes` | optional, 1 to 180 (default 30): how long a deploy may take, and the wait for `version_url` after a rollback or a deployed revert. Time the machine spends asleep doesn't count, here or in `ci.timeout_minutes` |
 | `deploy.verify.grace_minutes` | optional, 1 to 180 (default 3): how long `version_url` may lag once the deploy has finished (caches, the CDN) before the train fails. A `deploy.command` that only *starts* a deploy finishes at once: use `deploy.on_merge`, or a grace as long as the deploy |
 | `ci.timeout_minutes` | optional, 1 to 240 (default 60): the wait for a release PR's required checks |
 | `trains.review` | optional (default true): review each train with rex-pair before it departs |
 | `trains.bump_after_failed` | optional, 1 to 5 (default 2): failed trains (train CI) before a car is bumped |
+
+### Words of a command
+
+A word in `tests`, `post_deploy`, `deploy.command` or `deploy.rollback` can't have a newline, a tab or
+another control character. Put a command of several lines in a script, and run that.
 
 ### Merge-only trains
 
@@ -169,7 +180,8 @@ need. Name them:
   or contain `SECRET`, `PASSWORD`, `PASSWD` or `CREDENTIAL`, are refused. Keep secrets where the
   commands can read them themselves.
 - `PATH` (use `path_prepend`), `HOME`, `HOPPER_*`, `GH_*`, `GIT_*`, `XDG_*`, `LD_*`, `DYLD_*` and
-  the shell's own names are refused too.
+  the shell's own names are refused too. hopper sets
+  [`HOPPER_SLOT`](#tests-that-run-at-the-same-time) itself.
 - The folders are those of the machine that runs the trains. There is no setting for a second
   machine.
 
@@ -183,6 +195,45 @@ time. It's for tests and for trying out a window; `train check` always uses the 
 `hopper train settings [OWNER/REPO] [--json]` reads the file from the default branch on
 GitHub and validates it: `--json` gives `{repo, branch, settings}`, so rex-pair can read
 `lanes`. Missing, unreadable or invalid settings exit 1. It doesn't need the repo enabled.
+
+### Tests that run at the same time
+
+A repo's lanes and its train run tests on one machine at the same time. When they share a test
+database, a port or a cache, they break each other's runs, and a good car gets bumped. So each has a
+name, its slot, in `HOPPER_SLOT`:
+
+- **The train's is `train`.** hopper sets it, with or without `env`, for everything that `train
+  assemble` and `train depart` run in the release folder: the commands, and git with its hooks.
+- **A lane's is `lane1`, `lane2` and so on.** hopper doesn't start lanes, so whatever starts one
+  sets it. rex-pair gives its lanes their number in `REX_PAIR_LANE`. While it doesn't set
+  `HOPPER_SLOT` too, the script that runs the repo's tests can do it:
+
+  ```sh
+  if [ -n "${REX_PAIR_LANE:-}" ] && [ "${HOPPER_SLOT:-}" != train ]; then
+    export HOPPER_SLOT="lane$REX_PAIR_LANE"
+  fi
+  ```
+
+The repo decides what the name means; one that ignores it still collides. A database, in a Rails
+app's `config/database.yml`:
+
+```yaml
+test:
+  database: app_test<%= "_#{ENV["HOPPER_SLOT"]}" unless ENV["HOPPER_SLOT"].to_s.empty? %>
+```
+
+The tests' own setup must create that database when it isn't there. A port, in a
+shell script:
+
+```sh
+case "${HOPPER_SLOT:-}" in
+  train) port=4001 ;;
+  lane[0-9]*) port=$((4001 + ${HOPPER_SLOT#lane})) ;;
+  *) port=4000 ;;
+esac
+```
+
+Deploy commands see the name as well, so use it only in what the tests read.
 
 ## Lanes: which item next
 
@@ -602,6 +653,11 @@ Then it goes through the ready cars in `train check`'s order (`--skip N,N` left 
    `train-<owner>-<repo>-<id>`. The plan round reviews the cars together (overlaps,
    behavior); then a diff audit of the release branch (`--base` the default branch commit
    it was built on) reviews the whole train.
+
+**In any repo with trains, keep one changelog file per change.** When every PR adds its entry at the same
+spot of one `CHANGELOG.md`, every car conflicts with every other, and trains leave with one car each. Let
+each PR add its own small file, and gather the files into the changelog at a release. hopper does so
+with [`changes/`](../changes/README.md) and `scripts/changelog`.
 
 ### The release folder
 
