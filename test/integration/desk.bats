@@ -194,6 +194,20 @@ files() { find "$XDG_STATE_HOME" -type f -exec cksum {} \; | sort; }
   assert_equal "$(pick '.machines[0].lanes[0] | [.ref, .pane.state]')" '["o/app#1","unknown"]'
 }
 
+@test "desk brief: a HOPPER_DESK_REX_WAIT that isn't whole seconds is refused, not every pane unknown" {
+  local v
+  for v in 10s 0 1.5; do
+    HOPPER_DESK_REX_WAIT="$v" brief
+    assert_failure 2
+    assert_output ''
+    assert_equal "$stderr" "hopper: HOPPER_DESK_REX_WAIT takes whole seconds: $v"
+  done
+  # 1 and not 2, which the other machine's brief reads as a hopper without the desk command.
+  HOPPER_DESK_REX_WAIT=10s run "$HOPPER" desk machine --json
+  assert_failure 1
+  assert_output "hopper: HOPPER_DESK_REX_WAIT takes whole seconds: 10s"
+}
+
 @test "desk brief: without rex, a pane with a current item isn't also a lane without one" {
   register a lane o/app
   claim o/app 5 lane-5 block:a # In review by now

@@ -24,6 +24,7 @@ cmd_desk() {
     cursor) cmd_desk_cursor "$@" ;;
     machine) # for desk brief on another machine; not in --help
       [ "$*" = --json ] || usage_error "usage: hopper desk machine --json"
+      desk_check_rex_wait die # a 2 would tell the other machine that this hopper has no desk command
       desk_machine_json || die "couldn't put together the state of this machine; check $(trains_dir) and $(lanes_dir)."
       ;;
     '' | --help | -h) cmd_help desk ;;
@@ -195,6 +196,12 @@ desk_lane_records() {
          block: (if (.block? | type) == "string" then .block
                  elif (.lane // "" | startswith("block:")) then .lane else null end)}' "$f" 2>/dev/null || true
   done | jq -sc 'sort_by(.claimed_at)'
+}
+
+# Ends with REFUSE, usage_error or die, unless HOPPER_DESK_REX_WAIT is whole seconds.
+desk_check_rex_wait() { # REFUSE
+  local wait="${HOPPER_DESK_REX_WAIT:-$DESK_REX_WAIT_DEFAULT}"
+  [[ "$wait" =~ ^[1-9][0-9]{0,3}$ ]] || "$1" "HOPPER_DESK_REX_WAIT takes whole seconds: $wait"
 }
 
 # PROGRAM, from PATH, with ARGS; ended when it takes longer than HOPPER_DESK_REX_WAIT seconds, so
@@ -459,6 +466,7 @@ cmd_desk_brief() {
   [ $# -eq 0 ] || json=true
   wait="${HOPPER_DESK_WAIT:-$DESK_WAIT_DEFAULT}"
   [[ "$wait" =~ ^[1-9][0-9]{0,3}$ ]] || usage_error "HOPPER_DESK_WAIT takes whole seconds: $wait"
+  desk_check_rex_wait usage_error
   hosts="$(desk_machines)" || exit
   at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   trap 'desk_cleanup' EXIT
