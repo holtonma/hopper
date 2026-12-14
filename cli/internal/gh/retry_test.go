@@ -65,6 +65,8 @@ func TestUnreachable(t *testing.T) {
 		"error connecting to api.github.com":                                                       true,
 		"gh: Something went wrong while executing your query. This may be the result of a timeout": true,
 		"gh: Not Found (HTTP 404)":                                                                 false,
+		"gh: timeout (http 403)":                                                                   false,
+		"gh: Timeout (Http 401)":                                                                   false,
 		"gh: Bad credentials (HTTP 401), timeout":                                                  false,
 		"gh: Could not resolve to a Repository with the name 'o/timeout'.":                         false,
 		"geoffrey":      false,
@@ -80,7 +82,7 @@ func TestUnreachable(t *testing.T) {
 func TestThePause(t *testing.T) {
 	for text, want := range map[string]time.Duration{
 		"": 2 * time.Second, "0": 0, "5": 5 * time.Second, "08": 2 * time.Second,
-		"x": 2 * time.Second, "-1": 2 * time.Second, "99999999999": 2 * time.Second,
+		"x": 2 * time.Second, "-1": 2 * time.Second, "9999": 9999 * time.Second, "10000": 2 * time.Second, "99999999999": 2 * time.Second,
 	} {
 		if got := New(run.Env{Getenv: func(string) string { return text }}).pause(); got != want {
 			t.Errorf("%q: %v, want %v", text, got, want)

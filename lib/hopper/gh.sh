@@ -16,20 +16,20 @@ GH_UNREACHABLE=75 # what gh_read returns when GitHub can't be reached; gh uses 1
 # Does what gh said on stderr, in FILE, mean that GitHub couldn't be reached or couldn't answer
 # now? An answer about the request itself (HTTP 4xx, no such thing) doesn't, whatever names it has.
 gh_unreachable() { # FILE
-  ! grep -qE 'HTTP 4[0-9][0-9]|Could not resolve to a' "$1" || return 1
+  ! grep -qiE 'HTTP 4[0-9][0-9]|Could not resolve to a' "$1" || return 1
   grep -qiw 'EOF' "$1" ||
     grep -qiE 'HTTP 5[0-9][0-9]|timeout|timed out|deadline exceeded|connection (reset|refused)|connection lost|broken pipe|no such host|name resolution|network is unreachable|no route to host|error connecting to|something went wrong while executing your query' "$1"
 }
 
 # gh ARGS... for a read, up to GH_TRIES times, with HOPPER_RETRY_SECONDS (2) and then twice that
-# in between. Only the last try's output is printed, byte for byte. Returns gh's exit code, or
-# GH_UNREACHABLE.
+# in between. Only the last try's output is printed, byte for byte. Returns gh's exit code,
+# GH_UNREACHABLE, or 1 when the output couldn't be written: half an answer is no answer.
 gh_read() { gh_read_input "" "$@"; }
 
 gh_read_input() { # STDIN-TEXT ARGS...
   local text="$1" pause="${HOPPER_RETRY_SECONDS:-2}" dir rc=0 try
   shift
-  case "$pause" in 0) ;; '' | *[!0-9]* | 0*) pause=2 ;; esac
+  case "$pause" in 0) ;; '' | *[!0-9]* | 0* | ?????*) pause=2 ;; esac
   dir="$(mktemp -d "${TMPDIR:-/tmp}/hopper-read.XXXXXX" 2>/dev/null)" || {
     printf "hopper: can't make a temporary folder in %s; check its space and permissions.\n" "${TMPDIR:-/tmp}" >&2
     return 1
@@ -46,7 +46,7 @@ gh_read_input() { # STDIN-TEXT ARGS...
     [ "$try" -eq "$GH_TRIES" ] || sleep $((pause * try))
   done
   cat "$dir/err" >&2
-  cat "$dir/out"
+  cat "$dir/out" || [ "$rc" -ne 0 ] || rc=1
   rm -rf "$dir"
   return "$rc"
 }

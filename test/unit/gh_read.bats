@@ -59,6 +59,8 @@ EOS
 gh: Not Found (HTTP 404)
 gh: Bad credentials (HTTP 401)
 gh: timeout (HTTP 403)
+gh: timeout (http 403)
+gh: Timeout (Http 401)
 GraphQL: Could not resolve to a Repository with the name 'o/timeout'. (repository)
 not logged in
 geoffrey
@@ -74,6 +76,21 @@ EOS
   [ ! -s "$BATS_TEST_TMPDIR/err" ]
   assert_equal "$(tries)" 2
   fail_with 'gh: HTTP 502'
+  assert_equal "$(ls -A "$TMPDIR")" ''
+}
+
+@test "an answer that can't be passed on whole is a failure" {
+  answer issue-view '{"title":"T"}'
+  # stdout is open for reading only, so every write to it fails.
+  run gh_issue_title o/app 1
+  assert_output T
+  local rc=0
+  gh_issue_title o/app 1 1</dev/null 2>/dev/null || rc=$?
+  assert_equal "$rc" 1
+  rc=0
+  answer_exit issue-view 1 'gh: HTTP 502'
+  gh_issue_title o/app 1 1</dev/null 2>/dev/null || rc=$?
+  assert_equal "$rc" 75
   assert_equal "$(ls -A "$TMPDIR")" ''
 }
 
@@ -99,10 +116,10 @@ EOS
   assert_equal "$(tries)" 3
 }
 
-@test "the waits: HOPPER_RETRY_SECONDS and then twice that; 2 when it isn't a whole number" {
+@test "the waits: HOPPER_RETRY_SECONDS and then twice that; 2 when it isn't a whole number below 10000" {
   local set
   sleep() { printf '%s ' "$1" >>"$BATS_TEST_TMPDIR/slept"; }
-  for set in 2 5 08 x ''; do
+  for set in 2 5 08 x 10000 99999999999 ''; do
     : >"$BATS_TEST_TMPDIR/slept"
     HOPPER_RETRY_SECONDS="$set" fail_with 'gh: HTTP 502'
     if [ "$set" = 5 ]; then

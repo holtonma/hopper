@@ -17,12 +17,13 @@ const tries = 3
 
 var (
 	// refused is an answer about the request itself, which would be the same again.
-	refused = regexp.MustCompile(`HTTP 4\d\d|Could not resolve to a`)
+	refused = regexp.MustCompile(`(?i)HTTP 4\d\d|Could not resolve to a`)
 	// lost is what gh says when GitHub couldn't be reached, or couldn't answer now.
 	lost = regexp.MustCompile(`(?i)HTTP 5\d\d|timeout|timed out|deadline exceeded|connection (reset|refused)|` +
 		`connection lost|broken pipe|no such host|name resolution|network is unreachable|no route to host|` +
 		`error connecting to|\bEOF\b|something went wrong while executing your query`)
-	wholeNumber = regexp.MustCompile(`^(0|[1-9]\d*)$`)
+	// seconds is a whole number of at most 4 digits: a longer wait would keep a lane's lock for hours.
+	seconds = regexp.MustCompile(`^(0|[1-9]\d{0,3})$`)
 )
 
 // unreachable says whether a read that failed with these words of gh can work a moment later.
@@ -32,8 +33,8 @@ func unreachable(said string) bool {
 
 // pause is the wait before the second try: $HOPPER_RETRY_SECONDS, or else 2 seconds.
 func (c *Client) pause() time.Duration {
-	if text := c.env.Getenv("HOPPER_RETRY_SECONDS"); wholeNumber.MatchString(text) {
-		if n, err := strconv.ParseInt(text, 10, 32); err == nil {
+	if text := c.env.Getenv("HOPPER_RETRY_SECONDS"); seconds.MatchString(text) {
+		if n, err := strconv.Atoi(text); err == nil {
 			return time.Duration(n) * time.Second
 		}
 	}
