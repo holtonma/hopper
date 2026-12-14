@@ -122,20 +122,28 @@ func (c *checker) checkScript(s *script, text string, trainsCommand bool, sc sco
 	}) {
 		return sayRefs
 	}
-	for _, st := range steps {
-		there := sc
-		there.stdin = st.stdin
-		for _, one := range st.calls {
-			if why := c.checkCall(one, text, there); why != "" {
+	// A $(...) runs before the command that it stands in. When one changes something, all are checked
+	// again with that.
+	for range 2 {
+		for _, st := range steps {
+			there := sc
+			there.stdin = st.stdin
+			for _, one := range st.calls {
+				if why := c.checkCall(one, text, there); why != "" {
+					return why
+				}
+			}
+		}
+		before := c.changed
+		for _, sub := range s.subs {
+			inner := sc
+			inner.captured = true
+			if why := c.check(sub, inner); why != "" {
 				return why
 			}
 		}
-	}
-	for _, sub := range s.subs {
-		inner := sc
-		inner.captured = true
-		if why := c.check(sub, inner); why != "" {
-			return why
+		if c.changed.equal(before) {
+			break
 		}
 	}
 	if sc.sent { // an interactive zsh runs what follows a #
@@ -377,10 +385,17 @@ func (c *checker) checkInner(one call, sc scope) string {
 		}
 		return text(args[0], sc)
 	case one.name == "." || one.name == "source":
-		if len(one.args) > 0 && one.args[0].output {
-			return unsure
+		args := one.args
+		if len(args) > 1 && args[0].text == "-p" { // bash 5.3: where to look for the file
+			args = args[2:]
 		}
-		if len(one.args) > 0 && one.args[0].isInput() {
+		args = afterDashes(args)
+		switch {
+		case len(args) == 0:
+			return ""
+		case args[0].output:
+			return unsure
+		case args[0].isInput():
 			return stdin()
 		}
 		return ""

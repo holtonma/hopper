@@ -15,7 +15,21 @@ type changes struct {
 }
 
 func (a changes) and(b changes) changes {
-	return changes{branches: slices.Concat(a.branches, b.branches), settings: a.settings || b.settings, gh: a.gh || b.gh}
+	for _, name := range b.branches {
+		a.add(name)
+	}
+	return changes{branches: a.branches, settings: a.settings || b.settings, gh: a.gh || b.gh}
+}
+
+// add adds a branch once. The list may be shared with a copy of a, so it is never written to.
+func (a *changes) add(name string) {
+	if !slices.Contains(a.branches, name) {
+		a.branches = append(slices.Clip(a.branches), name)
+	}
+}
+
+func (a changes) equal(b changes) bool {
+	return len(a.branches) == len(b.branches) && a.settings == b.settings && a.gh == b.gh
 }
 
 // branch notes a branch that may be checked out.
@@ -24,7 +38,7 @@ func (a *changes) branch(w word) {
 	if !w.known() || w.globs() || strings.HasPrefix(name, "-") || strings.Contains(name, "@{") {
 		name = ""
 	}
-	a.branches = append(a.branches, name)
+	a.add(name)
 }
 
 // noteGit notes what a git command changes for the ones after it.
@@ -44,8 +58,14 @@ func (a *changes) noteGit(name string, args []word) {
 		}) && len(names) > 0:
 			a.branch(names[len(names)-1])
 		}
-	case "symbolic-ref":
-		a.branch(word{})
+	case "symbolic-ref": // with one name it only reads
+		if flags, names := splitArgs(args, "-m"); len(names) != 1 || slices.ContainsFunc(append(flags, names...), word.splits) {
+			a.branch(word{})
+		}
+	case "bisect", "stash": // git bisect reset BRANCH, git stash branch BRANCH
+		if _, names := splitArgs(args); len(names) > 1 && (names[0].text == "reset" || names[0].text == "branch") {
+			a.branch(names[1])
+		}
 	case "rebase": // git rebase UPSTREAM BRANCH checks BRANCH out
 		if _, names := splitArgs(args, "--onto", "-s", "--strategy", "-X", "--strategy-option", "-x", "--exec", "-C"); len(names) > 1 {
 			a.branch(names[1])
@@ -86,7 +106,13 @@ func (a *changes) noteCheckout(args []word) {
 			return
 		}
 	}
-	flags, names := splitArgs(args)
+	flags, names := splitArgs(args, "--conflict")
+	for _, w := range flags { // --track origin/x makes a branch x
+		if len(names) == 1 && (w.text == "-t" || shortened(flagName(w), "--track")) {
+			_, name, _ := strings.Cut(names[0].text, "/")
+			a.branch(part(names[0], name))
+		}
+	}
 	if slices.ContainsFunc(flags, unknownFlag) || slices.ContainsFunc(names, word.splits) {
 		a.branch(word{})
 		return
@@ -121,6 +147,12 @@ func (a *changes) noteConfig(args []word) {
 			return
 		}
 	}
+	if flags, names := splitArgs(args, "--type", "-f", "--file"); len(names) == 1 && !names[0].splits() && // git config NAME reads
+		!slices.ContainsFunc(flags, func(w word) bool {
+			return unknownFlag(w) || strings.HasPrefix(w.text, "--un") || strings.HasPrefix(w.text, "--re")
+		}) {
+		return
+	}
 	for _, w := range args {
 		area, _, _ := strings.Cut(strings.ToLower(w.text), ".")
 		if strings.ContainsAny(area, "$`") ||
@@ -133,6 +165,17 @@ func (a *changes) noteConfig(args []word) {
 
 // noteGh notes the gh commands that change which repo gh or a remote means.
 func (a *changes) noteGh(args []word) {
+	if len(args) > 1 && args[0].text == "pr" && (args[1].text == "checkout" || args[1].text == "co") {
+		for i, w := range args {
+			if name, ok := strings.CutPrefix(w.text, "--branch="); ok {
+				a.branch(part(w, name))
+			} else if name, ok := strings.CutPrefix(w.text, "-b"); ok && name != "" {
+				a.branch(part(w, strings.TrimPrefix(name, "=")))
+			} else if (ok || w.text == "--branch") && i+1 < len(args) {
+				a.branch(args[i+1])
+			}
+		}
+	}
 	if len(args) < 2 || args[0].text != "repo" {
 		return
 	}

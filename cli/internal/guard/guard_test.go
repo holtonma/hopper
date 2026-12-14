@@ -599,6 +599,11 @@ func TestChangedBefore(t *testing.T) {
 		"git checkout main && git -c push.default=current push", "git checkout odd && git -c push.default=upstream push",
 		"git config push.default matching" + bare, "git config --unset remote.origin.push" + bare, "git config \"$K\" x" + bare, "git config --remove-section remote.x" + bare,
 		"git remote set-url origin https://github.com/o/solo.git && git push origin main",
+		"git checkout --conflict diff3 main" + bare, "git checkout -t origin/main" + bare, "git switch --track=direct origin/main" + head, "git bisect reset main" + bare,
+		"git stash branch main" + bare, "gh pr checkout 5 -b main" + bare, "gh pr checkout 5 -bmain" + bare, "gh pr co --branch=main 5" + head, "gh pr checkout 5 --branch main" + head,
+		"git symbolic-ref HEAD $REF" + bare, "git config $ARGS" + bare, "git config --unset push.default" + bare,
+		"x=$(git switch main)" + head, "x=`git switch main`" + bare, "echo \"$(true; echo $(git switch main))\"" + bare, "git push origin HEAD \"$(git switch main)\"",
+		"git checkout main && x=$(git push)", "x=$(git remote set-url origin y) && git push origin main", "X=$(git switch main) git push",
 	} {
 		w.refuses([]verdict{{"feature", command, pushing}})
 	}
@@ -613,12 +618,67 @@ func TestChangedBefore(t *testing.T) {
 	for _, command := range []string{
 		"git checkout -b x" + bare + " -u origin HEAD", "git checkout -b x && git push -u origin x", "git switch -c x" + bare, "git switch --create=x" + head, "git checkout topic" + bare,
 		"git checkout --quiet topic" + bare, "git push && git checkout main", "git push origin HEAD && git checkout main && git pull", "git checkout main && git push origin feature",
+		"git checkout -t origin/topic" + bare, "B=$(git symbolic-ref --short HEAD)" + head, "git config remote.origin.url" + bare, "git bisect reset" + bare, "git stash" + bare,
+		"gh pr checkout 5" + bare, "gh pr checkout 5 -b topic" + bare,
+		"x=$(git switch topic)" + head, "x=$(git rev-parse HEAD)" + bare, "git push && x=$(git status)",
 		"git checkout -- x" + bare, "git checkout main -- x" + bare, "git checkout main x" + bare, "git checkout" + bare, "git branch -d main" + bare, "git branch" + bare,
 		"git rebase main" + bare, "git rebase --onto main topic" + bare, "git config user.name x" + bare, "git config --get push.default" + bare, "git remote -v" + bare,
 		"git remote get-url origin" + bare, "git remote add fork https://github.com/x/app.git" + bare, "git config remote.x.url y && git push origin feature", "gh repo view" + bare,
 		"cd ../solo && git checkout main && git push",
 	} {
 		w.allows([]verdict{{"feature", command, ""}})
+	}
+}
+
+// Settings that send a push to another branch than its name says.
+func TestPushSettings(t *testing.T) {
+	const bare, named = "git push", "git push origin feature"
+	for _, tt := range []struct {
+		settings []string // name, value, name, value
+		refused  []string
+		allowed  []string
+	}{
+		{[]string{"remote.origin.push", "main"}, []string{bare, "git push origin"}, []string{named}},
+		{[]string{"remote.origin.push", "+refs/heads/main"}, []string{bare}, []string{named}},
+		{[]string{"remote.origin.push", "topic", "remote.origin.push", "main"}, []string{bare}, []string{named}},
+		{[]string{"remote.origin.push", "topic", "remote.origin.push", "HEAD"}, []string{"git checkout main && git push"}, []string{bare, named}},
+		{[]string{"remote.origin.push", "feature:main"}, []string{bare, named, "git push origin HEAD"}, []string{"git push origin topic", "git push origin feature:topic"}},
+		{[]string{"remote.origin.push", "refs/heads/fea*:refs/heads/x*"}, []string{bare}, []string{named}},
+		{[]string{"remote.origin.push", "refs/heads/*ature:refs/heads/main"}, []string{named}, []string{"git push origin topic"}},
+		{[]string{"remote.origin.push", ":"}, []string{bare}, []string{named}},
+		{[]string{"remote.origin.mirror", "true"}, []string{bare}, nil},
+		{[]string{"remote.origin.mirror", "false"}, nil, []string{bare, named}},
+		{[]string{"push.default", "upstream", "branch.feature.merge", "refs/heads/main"}, []string{bare, named}, []string{"git push origin topic"}},
+		{[]string{"push.default", "simple", "branch.feature.merge", "refs/heads/main"}, []string{"git -c push.default=upstream push origin feature"}, []string{named}},
+	} {
+		w := newWorld(t)
+		for i := 0; i < len(tt.settings); i += 2 {
+			w.git("feature", "config", "--add", tt.settings[i], tt.settings[i+1])
+		}
+		for _, command := range tt.refused {
+			if code, stderr := w.bash("feature", command); code != run.Usage || !strings.Contains(stderr, pushing) {
+				t.Errorf("%q, %q: want it refused, got %d and %q", tt.settings, command, code, stderr)
+			}
+		}
+		for _, command := range tt.allowed {
+			if code, stderr := w.bash("feature", command); code != run.OK {
+				t.Errorf("%q, %q: want it allowed, got %d and %q", tt.settings, command, code, stderr)
+			}
+		}
+	}
+}
+
+// What was noted must not grow with each $(...): the branches are asked about one by one.
+func TestChangesStaySmall(t *testing.T) {
+	w := newWorld(t)
+	c := &checker{ctx: t.Context(), registry: registry{branches: map[string]string{"o/app": "main"}},
+		folders: folders{home: w.home, state: w.home + "/s", trains: w.home + "/s/hopper/trains"}}
+	command := "git checkout a && git checkout b && echo" + strings.Repeat(" $(true $(git checkout c))", 12)
+	if why := c.check(command, scope{dir: w.home + "/feature"}); why != "" {
+		t.Fatal(why)
+	}
+	if len(c.changed.branches) != 3 {
+		t.Errorf("want a, b and c once each, got %d: %q", len(c.changed.branches), c.changed.branches)
 	}
 }
 
@@ -644,6 +704,7 @@ func TestShellOptions(t *testing.T) {
 		"bash <<'EOF'\necho 5\\\" a\n" + push + "\necho 6\\\" b\nEOF", "bash <<EOF\necho 5\\\" a\n" + push + "\necho 6\\\" b\nEOF",
 		"bash <<EOF\ngit pu\\\nsh origin main\nEOF", "bash <<EOF\n\\$(echo hi); " + push + "\nEOF",
 		"bash /proc/self/fd/0 <<<'" + push + "'", "source /proc/self/fd/0 <<<'" + push + "'",
+		"source -- /dev/stdin <<<'" + push + "'", ". -- /proc/self/fd/0 <<<'" + push + "'", "source -p /x -- /dev/stdin <<<'" + push + "'",
 		"trap '" + push + "' EXIT", "trap -- '" + push + "' EXIT", "eval -- '" + push + "'", "bash -euo pipefail git push origin main",
 	} {
 		if code, stderr := w.bash("app", command); code != run.Usage {
@@ -658,6 +719,7 @@ func TestShellOptions(t *testing.T) {
 		{"app", "fish -c\"$CMD\" # push", sayText},
 		{"app", "echo '" + push + "' > >(bash)", sayText},
 		{"app", "echo '" + push + "' | sudo -s", sayText},
+		{"app", "source -- <(echo '" + push + "')", sayText},
 		{"app", "bash --rcfile <(echo '" + push + "') -i", sayText},
 	})
 	w.allows([]verdict{
@@ -669,6 +731,7 @@ func TestShellOptions(t *testing.T) {
 		{"app", "fish x.fish '" + push + "'", ""},
 		{"app", "fish -d # push", ""},
 		{"app", "bash --rcfile # push", ""},
+		{"app", "source -- # push", ""},
 		{"app", "bash <<'EOF'\necho 5\\\" # push\nEOF", ""},
 		{"app", "sudo -s echo <<<'" + push + "'", ""},
 		{"app", "sudo -u bob <<<'" + push + "'", ""},

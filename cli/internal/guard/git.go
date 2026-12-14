@@ -367,7 +367,9 @@ func (c *checker) reachesDefault(g gitCall, p pushArgs, current string, defaults
 	}
 	refs := p.refs
 	if len(refs) == 0 {
-		refs = []word{plain(c.pushTarget(g, p.remote, current))}
+		for _, target := range c.pushTargets(g, p.remote, current) {
+			refs = append(refs, plain(target))
+		}
 	}
 	for _, w := range refs {
 		ref := strings.TrimPrefix(w.text, "+")
@@ -383,8 +385,12 @@ func (c *checker) reachesDefault(g gitCall, p pushArgs, current string, defaults
 		if ref == "" || strings.Contains(ref, "*") || strings.HasPrefix(ref, "@{") {
 			return true
 		}
+		mapped := []string{ref}
+		if len(p.refs) > 0 && !p.delete && !strings.Contains(w.text, ":") {
+			mapped = append(mapped, c.mapped(g, p.remote, ref)...)
+		}
 		for _, branch := range defaults {
-			if ref == branch || ref == "heads/"+branch || ref == "refs/heads/"+branch {
+			if slices.ContainsFunc(mapped, func(to string) bool { return to == "" || shortBranch(to) == branch }) {
 				return true
 			}
 		}
@@ -392,21 +398,73 @@ func (c *checker) reachesDefault(g gitCall, p pushArgs, current string, defaults
 	return false
 }
 
-// pushTarget is the branch that a push without one updates, or "" when that can't be told or is more
-// than one.
-func (c *checker) pushTarget(g gitCall, remote, current string) string {
+// shortBranch is a branch's name without refs/heads/ or heads/.
+func shortBranch(ref string) string {
+	return strings.TrimPrefix(strings.TrimPrefix(ref, "refs/"), "heads/")
+}
+
+// pushDefaultMode is push.default, or "" when it isn't set.
+func (c *checker) pushDefaultMode(g gitCall) string {
+	if g.pushDefault != "" {
+		return g.pushDefault
+	}
+	mode, _ := c.git(g.dir, "config", "--get", "push.default")
+	return strings.ToLower(mode)
+}
+
+// mapped are the branches that git's settings give a branch that is pushed by its name alone, "" for
+// one that can't be told.
+func (c *checker) mapped(g gitCall, remote, ref string) []string {
+	if g.dir == "" {
+		return nil
+	}
+	var found []string
+	ref = shortBranch(ref)
+	specs, _ := c.git(g.dir, "config", "--get-all", "remote."+remote+".push")
+	for spec := range strings.Lines(specs) {
+		from, to, ok := strings.Cut(strings.TrimPrefix(strings.TrimSpace(spec), "+"), ":")
+		if !ok || from == "" {
+			continue
+		}
+		start, end, pattern := strings.Cut(shortBranch(from), "*")
+		switch {
+		case !pattern && start == ref:
+			found = append(found, to)
+		case pattern && len(ref) >= len(start)+len(end) && strings.HasPrefix(ref, start) && strings.HasSuffix(ref, end):
+			found = append(found, strings.Replace(to, "*", ref[len(start):len(ref)-len(end)], 1))
+		}
+	}
+	if mode := c.pushDefaultMode(g); mode == "upstream" || mode == "tracking" {
+		if to, ok := c.git(g.dir, "config", "--get", "branch."+ref+".merge"); ok {
+			found = append(found, to)
+		}
+	}
+	return found
+}
+
+// pushTargets are the branches that a push without one updates, "" for what can't be told.
+func (c *checker) pushTargets(g gitCall, remote, current string) []string {
 	if g.dir == "" || g.later && current == "" {
-		return ""
+		return []string{""}
 	}
-	mode := g.pushDefault
-	if mode == "" {
-		mode, _ = c.git(g.dir, "config", "--get", "push.default")
-		mode = strings.ToLower(mode)
+	mirror, ok := c.git(g.dir, "config", "--get", "remote."+remote+".mirror")
+	if ok && !slices.Contains([]string{"false", "no", "off", "0"}, strings.ToLower(mirror)) {
+		return []string{""}
 	}
+	specs, _ := c.git(g.dir, "config", "--get-all", "remote."+remote+".push")
+	switch {
+	case strings.ContainsAny(specs, "*:"):
+		return []string{""}
+	case specs != "":
+		return strings.Split(specs, "\n")
+	}
+	return []string{c.pushTarget(g, remote, current)}
+}
+
+// pushTarget is the branch that git chooses by itself, or "" when it is more than one.
+func (c *checker) pushTarget(g gitCall, remote, current string) string {
+	mode := c.pushDefaultMode(g)
 	if mode == "matching" {
-		return ""
-	}
-	if specs, _ := c.git(g.dir, "config", "--get-all", "remote."+remote+".push"); strings.ContainsAny(specs, "*:") {
 		return ""
 	}
 	from := "@{push}"

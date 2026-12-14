@@ -220,6 +220,7 @@ case_stricter_changed_before() {
   world
   stricter feature 'git checkout main && git merge feature && git push' "$PUSH (o/app)." 'the branch that will be checked out by then'
   stricter solo 'git remote set-url origin git@github.com:o/app.git && git push origin main' "$PUSH (unknown repo)." 'a remote that the command changes'
+  stricter feature 'x=$(git switch main) && git push origin HEAD' "$PUSH (o/app)." 'a $(...) runs first'
   stricter app $'sudo -i <<\'EOF\'\ngit push origin main\nEOF' "$PUSH (unknown repo)." 'a shell that sudo starts'
 }
 
