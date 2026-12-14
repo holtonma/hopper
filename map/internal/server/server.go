@@ -77,6 +77,7 @@ func routes(files fs.FS, snapshots Snapshots, log Log, live Follower, g guard) h
 			return
 		}
 		got, err := events(r.Context(), log, since)
+		data, broken := json.Marshal(got) // before the check, since a long answer takes its time
 		if !g.still(r) {
 			g.refuse(w, r)
 			return
@@ -85,14 +86,13 @@ func routes(files fs.FS, snapshots Snapshots, log Log, live Follower, g guard) h
 			fail(w, http.StatusBadGateway, err.Error())
 			return
 		}
-		data, err := json.Marshal(got)
-		if err != nil {
-			fail(w, http.StatusInternalServerError, err.Error())
+		if broken != nil {
+			fail(w, http.StatusInternalServerError, broken.Error())
 			return
 		}
 		write(w, http.StatusOK, data)
 	})
-	mux.HandleFunc("GET /events", stream(live, g.still))
+	mux.HandleFunc("GET /events", stream(live, g))
 	return mux
 }
 

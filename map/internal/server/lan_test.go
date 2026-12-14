@@ -2,6 +2,9 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +15,7 @@ import (
 
 	"github.com/holtonma/hopper/map/internal/door"
 	"github.com/holtonma/hopper/map/internal/follow"
+	"github.com/holtonma/hopper/map/internal/hopper"
 	"github.com/holtonma/hopper/map/internal/page"
 )
 
@@ -169,6 +173,52 @@ func TestANewTokenStopsAnAnswerUnderWay(t *testing.T) {
 		slow := replacing{fakeLog{lines: 2}, func() { setToken(t, file, other) }}
 		h := NewLAN(7811, d, page.Files, slow, slow, nil)
 		refused(t, target, visit(t, h, "GET", target, door.NewCookie(token)))
+	}
+}
+
+// starting is a follower during whose start the token is replaced.
+type starting struct {
+	Follower
+	replace func()
+	err     error
+}
+
+func (f starting) Start(context.Context, int64) (follow.Position, error) {
+	f.replace()
+	return follow.Position{}, f.err
+}
+
+func TestANewTokenStopsAStreamThatIsStarting(t *testing.T) {
+	for _, err := range []error{nil, errors.New("open private/events.jsonl: permission denied")} {
+		for _, method := range []string{"GET", "HEAD"} {
+			d, file := private(t)
+			live := starting{replace: func() { setToken(t, file, other) }, err: err}
+			h := NewLAN(7811, d, page.Files, nil, nil, live)
+			refused(t, fmt.Sprintf("%s with the error %v", method, err), visit(t, h, method, "/events", door.NewCookie(token)))
+		}
+	}
+}
+
+// oneEvent is a log with one event, whose bytes the test keeps.
+type oneEvent struct{ data json.RawMessage }
+
+func (l oneEvent) EventsEnd(context.Context) (int64, error) { return 1, nil }
+
+func (l oneEvent) EventsSince(context.Context, int64) (hopper.Events, error) {
+	return hopper.Events{End: 1, Events: []json.RawMessage{l.data}}, nil
+}
+
+// The token can also be replaced while a long answer is encoded, so the check comes after that: an
+// event that changes during the check is sent as it was before.
+func TestEventsAreEncodedBeforeTheLastCheck(t *testing.T) {
+	log := oneEvent{json.RawMessage(`{"n":1}`)}
+	g := guard{still: func(*http.Request) bool {
+		copy(log.data, `{"n":2}`)
+		return true
+	}}
+	res := visit(t, headers(routes(page.Files, nil, log, nil, g)), "GET", "/events.json", nil)
+	if res.Code != 200 || !strings.Contains(res.Body.String(), `{"n":1}`) {
+		t.Errorf("%d %s", res.Code, res.Body)
 	}
 }
 
