@@ -45,6 +45,8 @@ fi
 . "$LIB_DIR/cmd_train.sh"
 # shellcheck source=../lib/hopper/cmd_depart.sh
 . "$LIB_DIR/cmd_depart.sh"
+# shellcheck source=../lib/hopper/cmd_followups.sh
+. "$LIB_DIR/cmd_followups.sh"
 # shellcheck source=../lib/hopper/events.sh
 . "$LIB_DIR/events.sh"
 # shellcheck source=../lib/hopper/cmd_wake.sh
@@ -140,6 +142,9 @@ Usage:
   hopper train status [OWNER/REPO | --all] [--json]
                                                 each repo's trains, from local state only
   hopper train report OWNER/REPO [ID]           a train's report (default: the latest)
+  hopper train followups OWNER/REPO [ID]        file what the review of a shipped train found as
+                                                issues, first in the queue (default: every
+                                                train that has some left; safe to run again)
   hopper train abandon OWNER/REPO ID            close an open train that hasn't merged
   hopper train bump OWNER/REPO PR --train ID --reason TEXT
                                                 send a car back to its lane (Todo, queue first)
