@@ -111,7 +111,8 @@ nested at most 16 levels deep. Anything else is refused, because the tools that 
 ### Merge rules
 
 Most conflicts between good cars need no judgment, like two entries added at the same spot of a
-changelog. List such files, by their exact path, with a rule for each:
+changelog. (One changelog file per change avoids that one altogether; `union` is for
+repos that keep one shared file.) List such files, by their exact path, with a rule for each:
 
 ```json
 "trains": {"merge_rules": {"CHANGELOG.md": "union", "db/schema.rb": "rails-schema"}}
@@ -667,6 +668,11 @@ Then it goes through the ready cars in `train check`'s order (`--skip N,N` left 
    `train-<owner>-<repo>-<id>`. The plan round reviews the cars together (overlaps,
    behavior); then a diff audit of the release branch (`--base` the default branch commit
    it was built on) reviews the whole train.
+
+**In any repo with trains, keep one changelog file per change.** When every PR adds its entry at the same
+spot of one `CHANGELOG.md`, every car conflicts with every other, and trains leave with one car each. Let
+each PR add its own small file, and gather the files into the changelog at a release. hopper does so
+with [`changes/`](../changes/README.md) and `scripts/changelog`.
 
 ### The release folder
 
