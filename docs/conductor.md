@@ -120,7 +120,7 @@ repos that keep one shared file.) List such files, by their exact path, with a r
 
 | Rule | What it merges | What it leaves to the lane |
 |---|---|---|
-| `union` | both sides added lines at the same spot: both are kept, those already in the train first | a conflict where a side changed or removed a line |
+| `union` | both sides added lines at the same spot: both are kept whole, those already in the train first; headings (`#`) both start with are kept once | a conflict where a side changed or removed a line, both start with the same entry, or a line could land under the wrong heading |
 | `rails-schema` | both sides changed the version in `define(version: ...)`: the higher one is kept | a conflict anywhere else in the file |
 
 - A car is merged by rule only when the rules solve **every** conflict it has. Otherwise it goes back

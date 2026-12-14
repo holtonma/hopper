@@ -3,32 +3,68 @@
 # says can be merged without judgment when git finds a conflict in them. Each rule takes only the
 # conflicts it is sure of; with any other, the car goes back to its lane as without rules.
 
-# 0 when every conflict in a --diff3 merge on stdin (markers 40 long) only adds lines: its base
-# part is empty. The markers are compared as text, since mawk doesn't know {40}. The text can hold a
-# line of 40 or more "=" too: a longer one is no separator, and a second separator is refused.
-only_additions() {
-  LC_ALL=C awk '
+# Read a --diff3 merge on stdin (markers 40 long) and print it with both sides of every conflict kept
+# whole, ours first. Fails unless each conflict only adds lines: its base part is empty. Headings
+# ("#" lines) and blank lines that both sides start with are kept once. Fails too when:
+# - both sides then go on with the same line: one entry, written twice or changed;
+# - ours has a heading, and theirs doesn't start with one as high: its lines would move under ours;
+# - both sides have the same heading further on.
+# The markers are compared as text, since mawk doesn't know {40}. A line of the files that looks
+# like a marker is refused, but a longer row of "=" is only text.
+keep_both() { # NO-NEWLINE-AT-END (1 or 0)
+  LC_ALL=C awk -v bare="$1" '
+    function out(line) { printf "%s%s", (lines++ ? "\n" : ""), line }
+    function plain(line) { sub(/\r$/, "", line); return line }
+    function level(line) { return match(line, /^#+( |$)/) ? length(substr(line, 1, RLENGTH)) - (line ~ /^#+ /) : 0 }
+    function both(   i, j, k, top, first, had) {
+      for (i = 1; i <= no && i <= nt; i++) {
+        k = plain(o[i])
+        if (k != plain(t[i])) break
+        if (k != "" && !level(k)) return 0
+        out(o[i])
+      }
+      top = 0
+      for (j = i; j <= no; j++) {
+        k = plain(o[j])
+        if (level(k)) { had[k] = 1; if (!top || level(k) < top) top = level(k) }
+        out(o[j])
+      }
+      first = 1
+      for (j = i; j <= nt; j++) {
+        k = plain(t[j])
+        if (top && first && k != "") { if (!level(k) || level(k) > top) return 0; first = 0 }
+        if (level(k) && (k in had)) return 0
+        out(t[j])
+      }
+      return 1
+    }
     BEGIN {
       for (i = 0; i < 40; i++) { l = l "<"; b = b "|"; s = s "="; r = r ">" }
-      part = 0; n = 0; bad = 0
+      part = 0; n = 0; bad = 0; lines = 0
     }
-    { sub(/\r$/, "") }
-    part == 0 && index($0, l " ") == 1 { part = 1; next }
-    part == 1 && index($0, b " ") == 1 { part = 2; next }
-    part == 2 { if ($0 == s) part = 3; else bad = 1; next }
-    part == 3 && $0 == s { bad = 1 }
-    part == 3 && index($0, r " ") == 1 { part = 0; n++ }
-    END { exit !(n > 0 && part == 0 && !bad) }'
+    { p = plain($0) }
+    part == 0 && index(p, l " ") == 1 { part = 1; no = 0; nt = 0; next }
+    part == 0 { if (index(p, r " ") == 1) bad = 1; out($0); next }
+    part == 1 && index(p, b " ") == 1 { part = 2; next }
+    part == 1 { o[++no] = $0; next }
+    part == 2 { if (p == s) part = 3; else bad = 1; next }
+    part == 3 && p == s { bad = 1 }
+    part == 3 && index(p, r " ") == 1 { part = 0; n++; if (!both()) bad = 1; next }
+    part == 3 { t[++nt] = $0 }
+    END {
+      if (!bare) printf "\n"
+      exit !(n > 0 && part == 0 && !bad)
+    }'
 }
 
-# union: both sides added lines at the same spot; keep both, ours first.
+# union: both sides added lines at the same spot; keep both, ours first. Not with git merge-file
+# --union, which keeps a line once when the entries of both sides have it.
 merge_union() { # DIR BASE OURS THEIRS OUT
-  local rc=0
-  git -C "$1" merge-file -p -q --diff3 --marker-size=40 "$3" "$2" "$4" >"$5" 2>/dev/null || rc=$?
+  local rc=0 bare=0
+  git -C "$1" merge-file -p -q --diff3 --marker-size=40 "$3" "$2" "$4" >"$5.diff3" 2>/dev/null || rc=$?
   [ "$rc" -ge 1 ] && [ "$rc" -le 127 ] || return 1
-  only_additions <"$5" || return 1
-  # Again, because --diff3 repeats the lines both sides added, like a new heading.
-  git -C "$1" merge-file -p -q --union "$3" "$2" "$4" >"$5" 2>/dev/null
+  [ "$(tail -c 1 "$5.diff3" | wc -l)" -eq 1 ] || bare=1
+  keep_both "$bare" <"$5.diff3" >"$5"
 }
 
 # The N of a schema file's one define(version: N), as written; fails without exactly one.

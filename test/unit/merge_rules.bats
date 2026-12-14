@@ -95,6 +95,93 @@ schema() { # VERSION [LINE]
   assert_line -- '- theirs'
 }
 
+@test "union: a line that both sides' entries have stays in both (#66)" {
+  three CHANGELOG.md '# Log\n' '# Log\n- ours\n  Requires restart.\n' '# Log\n- theirs\n  Requires restart.\n'
+  solved "$UNION"
+  assert_output '100644 union CHANGELOG.md
+# Log
+- ours
+  Requires restart.
+- theirs
+  Requires restart.'
+}
+
+# The union of OURS and THEIRS, added after BASE.
+union() { # BASE OURS THEIRS
+  printf "$1" >"$HOME/b"
+  printf "$2" >"$HOME/o"
+  printf "$3" >"$HOME/t"
+  run merge_union "$R" "$HOME/b" "$HOME/o" "$HOME/t" "$HOME/out"
+}
+
+@test "union: headings and blank lines both sides start with are there once, the rest is whole (#66)" {
+  union 'L\n' 'L\n\n### A\n\n- o\n\n  same\n- o2\n' 'L\n\n### A\n\n- t\n\n  same\n- t2\n'
+  assert_success
+  assert_equal "$(cat "$HOME/out")" "$(printf 'L\n\n### A\n\n- o\n\n  same\n- o2\n- t\n\n  same\n- t2')"
+  union 'L\n' 'L\n### A\n- o\n' 'L\n### B\n- t\n'
+  assert_success
+  assert_equal "$(paste -sd, "$HOME/out")" 'L,### A,- o,### B,- t'
+  # Theirs opens a new heading, and nothing of ours follows it.
+  union 'L\n' 'L\n- o\n' 'L\n- t\n### B\n- t2\n'
+  assert_success
+  assert_equal "$(paste -sd, "$HOME/out")" 'L,- o,- t,### B,- t2'
+}
+
+@test "union: an entry never moves under another heading (#66)" {
+  local ours theirs
+  while IFS='|' read -r ours theirs; do
+    union 'L\n### A\n- x\n' "L\n### A\n- x\n$ours" "L\n### A\n- x\n$theirs"
+    assert_failure
+  done <<'CASES'
+### F\n- o\n|- t\n
+- o\n### F\n- o2\n|- t\n
+### F\n- o\n|\n- t\n
+### F\n- o\n|#### G\n- t\n
+### F\n- o\n### G\n- o2\n|### F\n- t\n
+### F\n- o\n### G\n- o2\n|### H\n- t\n### G\n- t2\n
+CASES
+}
+
+@test "union: both sides going on with the same line needs judgment (#66)" {
+  union 'L\n' 'L\n- same\n  o\n' 'L\n- same\n  t\n'
+  assert_failure
+  union 'L\n' 'L\n### A\n- same\n- o\n' 'L\n### A\n- same\n- t\n'
+  assert_failure
+}
+
+@test "union: a missing newline at the end of the file stays missing (#66)" {
+  union 'L\nz' 'L\n- o\nz' 'L\n- t\nz'
+  assert_success
+  printf 'L\n- o\n- t\nz' | cmp - "$HOME/out"
+  union 'L\nz\n' 'L\n- o\nz\n' 'L\n- t\nz\n'
+  assert_success
+  printf 'L\n- o\n- t\nz\n' | cmp - "$HOME/out"
+}
+
+@test "union: text that looks like git's markers needs judgment (#66)" {
+  local c line
+  for c in '<' '|' '=' '>'; do
+    line="$(printf '%40s' '' | tr ' ' "$c")"
+    [ "$c" = = ] || line="$line x"
+    union 'L\n' 'L\n- o\n' "L\n- t\n$line\n- t2\n"
+    case "$c" in
+      '=' | '>') assert_failure ;;
+      *)
+        assert_success
+        grep -qxF -- "$line" "$HOME/out"
+        ;;
+    esac
+    union 'L\n' "L\n- o\n$line\n- o2\n" 'L\n- t\n'
+    case "$c" in
+      '|') assert_failure ;;
+      *)
+        assert_success
+        grep -qxF -- "$line" "$HOME/out"
+        ;;
+    esac
+  done
+}
+
 @test "union: a ======= underline in the text is only text" {
   three CHANGELOG.md 'Log\n=======\n' 'Log\n=======\nOurs\n=======\n' 'Log\n=======\nTheirs\n-------\n'
   solved "$UNION"
