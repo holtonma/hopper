@@ -315,24 +315,26 @@ desk_review() { # REVIEWS owner/repo
 # The state of this machine, from its own files, rex and rex-pair: never from GitHub. 1 when a part of it
 # can't be read, as a list that is empty then would say that nothing is registered.
 desk_machine_json() {
-  local cursor notes trains="[]" reg records reviews=null panes blocks r i n ref one CLI=""
+  local cursor notes trains="[]" reg records reviews=null repos panes blocks r i n ref one CLI=""
   cli_ready || return 1
   # Before everything else: an event from now on is read again later, not lost.
-  cursor="$(desk_cursor_json)"
+  cursor="$(desk_cursor_json)" || return 1
   if notes="$(desk_notes_read)"; then
-    notes="$(jq -c '{notes: [.notes[] | {n, at, text}]}' <<<"$notes")"
+    notes="$(jq -c '{notes: [.notes[] | {n, at, text}]}' <<<"$notes")" || return 1
   else
-    notes="$(jq -cn --arg f "$(desk_notes_file)" '{notes: [], notes_error: "the notes in \($f) are damaged; fix the file or move it away."}')"
+    notes="$(jq -cn --arg f "$(desk_notes_file)" '{notes: [], notes_error: "the notes in \($f) are damaged; fix the file or move it away."}')" || return 1
   fi
+  repos="$(enabled_repos)" || return 1
   while IFS= read -r r; do
     [ -n "$r" ] || continue
-    trains="$(jq -c --argjson x "$(desk_train_json "$r")" '. + [$x]' <<<"$trains")"
-  done <<<"$(enabled_repos)"
+    one="$(desk_train_json "$r")" || return 1
+    trains="$(jq -c --argjson x "$one" '. + [$x]' <<<"$trains")" || return 1
+  done <<<"$repos"
   reg="$("$CLI" wake list --json </dev/null)" || return 1
   reg="$(jq -c 'map(select(type == "object" and (.block | type) == "string"))
     | map({block, role, repo: ((.repo | strings) // null), registered: ((.registered | strings) // ""),
            paused_until: (if .paused.sent? == true then null else ((.paused.reset_local? | strings) // null) end)})' <<<"$reg")" || return 1
-  records="$(desk_lane_records)"
+  records="$(desk_lane_records)" || return 1
   # Lists go to jq on stdin: the notes or the records can be longer than an argument may be.
   blocks="$(printf '%s\n' "$reg" "$records" | jq -rs '.[0] as $reg | .[1] as $rec |
     [$rec[].block // empty, ($reg[] | select(.role == "lane" or .role == "conductor") | .block)] | unique[]')" || return 1
@@ -343,7 +345,7 @@ desk_machine_json() {
       ref="$(jq -r --argjson i "$i" '.[$i].ref' <<<"$records")"
       one="$(desk_item_runs "$reviews" "$ref" | desk_review "$reviews" "${ref%#*}")"
       [ -n "$one" ] || one='{"review":null}'
-      records="$(jq -c --argjson i "$i" --argjson x "$one" '.[$i] += $x' <<<"$records")"
+      records="$(jq -c --argjson i "$i" --argjson x "$one" '.[$i] += $x' <<<"$records")" || return 1
     done
     n="$(jq length <<<"$trains")"
     for ((i = 0; i < n; i++)); do
@@ -353,7 +355,7 @@ desk_machine_json() {
       one=""
       [ -z "$ref" ] || one="$(desk_review "$reviews" "$r" <<<"$ref")"
       [ -n "$one" ] || one='{"review":null}'
-      trains="$(jq -c --argjson i "$i" --argjson x "$one" '.[$i] += $x' <<<"$trains")"
+      trains="$(jq -c --argjson i "$i" --argjson x "$one" '.[$i] += $x' <<<"$trains")" || return 1
     done
   else
     reviews=null

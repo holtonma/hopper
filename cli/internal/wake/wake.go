@@ -90,10 +90,13 @@ func paneFile(dir, block string) string {
 }
 
 // paneFiles are the files of all registered panes.
-func paneFiles(dir string) []string {
+func paneFiles(dir string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil // no pane was ever registered
+	}
 	if err != nil {
-		return nil // no pane was ever registered
+		return nil, fmt.Errorf("can't read the registered panes (%w); check %s", err, dir)
 	}
 	var found []string
 	for _, entry := range entries {
@@ -102,7 +105,7 @@ func paneFiles(dir string) []string {
 			found = append(found, file)
 		}
 	}
-	return found
+	return found, nil
 }
 
 func isFile(path string) bool {
@@ -241,9 +244,13 @@ func list(args []string, env run.Env) int {
 	if err != nil {
 		return env.Fail(run.Error, err.Error()+".")
 	}
+	registered, err := paneFiles(dir)
+	if err != nil {
+		return env.Fail(run.Error, err.Error()+".")
+	}
 	all := []any{}
 	var lines strings.Builder
-	for _, file := range paneFiles(dir) {
+	for _, file := range registered {
 		v, err := readJSON(file)
 		if err != nil {
 			continue // wake run clears it away

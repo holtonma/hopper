@@ -47,9 +47,10 @@ func newBanners(pattern string) (*banners, error) {
 }
 
 // match says whether a line, all of it, is a limit banner: the pattern and a reset time, or a "limit
-// reached" (or the owner's own wake_pattern) alone. Limit words in a sentence or in quotes don't match.
+// reached" (or the owner's own wake_pattern) alone. Limit words in a sentence or in quotes don't match, nor
+// does an empty line, whatever the owner's pattern is.
 func (b *banners) match(line string) bool {
-	return b != nil && (b.timed.MatchString(line) || b.alone.MatchString(line))
+	return b != nil && line != "" && (b.timed.MatchString(line) || b.alone.MatchString(line))
 }
 
 // configured returns the banners that the config asks for. With a pattern that can't be read there are

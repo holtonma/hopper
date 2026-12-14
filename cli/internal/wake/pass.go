@@ -82,7 +82,11 @@ func runPass(ctx context.Context, args []string, env run.Env) int {
 		}
 	}()
 	p.banners = configured(env)
-	for _, file := range paneFiles(dir) {
+	registered, err := paneFiles(dir)
+	if err != nil {
+		return env.Fail(run.Error, err.Error()+".")
+	}
+	for _, file := range registered {
 		p.pane(ctx, file)
 		if ctx.Err() != nil {
 			return stopped(ctx)
@@ -182,15 +186,18 @@ func (p *pass) pane(ctx context.Context, file string) {
 	}
 	if !limit || scr.auto || busy(status) {
 		working := sent && !limit && (status == "working" || scr.interrupt)
-		p.goingOn(ctx, file, st, scr, who, working)
+		// The banner that "continue" was sent for can stay in view for a while: the proof comes after it.
+		pending := sent && limit && p.sameBanner(paused, scr.line)
+		p.goingOn(ctx, file, st, scr, who, working, pending)
 		return
 	}
 	p.atLimit(ctx, file, st, scr, who)
 }
 
-// goingOn is for a pane that isn't stopped at a limit: it forgets the pause. working says that
-// "continue" was sent and that the session shows it is working again.
-func (p *pass) goingOn(ctx context.Context, file string, st *jsontext.Object, scr screen, who string, working bool) {
+// goingOn is for a pane that isn't stopped at a limit: it forgets the pause, unless that is pending: then
+// "continue" was sent, and its banner is still there. working says that "continue" was sent and that the
+// session shows it is working again.
+func (p *pass) goingOn(ctx context.Context, file string, st *jsontext.Object, scr screen, who string, working, pending bool) {
 	before := jsontext.Compact(st)
 	near := ""
 	if scr.near != "" {
@@ -207,7 +214,9 @@ func (p *pass) goingOn(ctx context.Context, file string, st *jsontext.Object, sc
 			p.say(who + ": limit words on screen, but not a limit banner over an empty, idle prompt; left alone: " + oneLine(scr.near))
 		}
 	}
-	st.Set("paused", nil)
+	if !pending {
+		st.Set("paused", nil)
+	}
 	for _, key := range []string{"screen", "screen_at", "near"} {
 		st.Delete(key)
 	}
@@ -262,27 +271,28 @@ func (p *pass) atLimit(ctx context.Context, file string, st *jsontext.Object, sc
 // another says whether a banner is for another limit than the pause that was noted. A pause belongs to its
 // banner: another text is a new limit, sent or not.
 func (p *pass) another(paused *jsontext.Object, line string, onDate bool) bool {
-	reset, _ := number(paused.Get("reset"))
-	switch noted := text(paused.Get("line")); noted {
-	case "":
-		// Noted by an older hopper, which didn't keep the text: the same limit only if it resets at the
-		// same time.
-		seen, _ := number(paused.Get("seen"))
-		again, ok := resetTime(line, seen, p.zone)
-		if paused.Get("guessed") == true || !ok || again != reset {
-			return true
-		}
-	case line:
-	default:
+	if !p.sameBanner(paused, line) {
 		return true
 	}
 	// The same text still there an hour after "continue" was sent is a new limit at the same clock time, a
 	// day later.
 	from, ok := number(paused.Get("sent_at"))
 	if !ok {
-		from = reset
+		from, _ = number(paused.Get("reset"))
 	}
 	return paused.Get("sent") == true && !onDate && p.now >= from+sameAgain
+}
+
+// sameBanner says whether a pause was noted for this banner.
+func (p *pass) sameBanner(paused *jsontext.Object, line string) bool {
+	if noted := text(paused.Get("line")); noted != "" {
+		return noted == line
+	}
+	// Noted by an older hopper, which didn't keep the text: the same limit only if it resets at the same time.
+	reset, _ := number(paused.Get("reset"))
+	seen, _ := number(paused.Get("seen"))
+	again, ok := resetTime(line, seen, p.zone)
+	return paused.Get("guessed") != true && ok && again == reset
 }
 
 // note notes a new limit.

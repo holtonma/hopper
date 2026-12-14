@@ -679,6 +679,16 @@ sh -c '\''PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/local/go/
   assert_output --partial "o/web: its train state on this machine can't be read."
 }
 
+@test "desk brief: when the registered panes can't be read, it says so, not that none is registered (#98)" {
+  enable o/app
+  printf 'not a folder' >"$XDG_STATE_HOME/hopper/wake"
+  brief --json
+  assert_success
+  assert_equal "$(pick '.machines[0] | [(.error | test("can.t be read")), has("conductors")]')" '[true,false]'
+  assert_equal "$(pick '.repos[0].needs_you[0].ref')" '"o/app#2"'
+  [[ "$stderr" == *"can't read the registered panes"* ]] || false
+}
+
 @test "desk brief: notes with the same number twice are damaged, not shown as good (#154)" {
   mkdir -p "$XDG_STATE_HOME/hopper/desk"
   printf '{"next":2,"notes":[{"n":1,"at":"x","text":"a"},{"n":1,"at":"x","text":"b"}]}\n' >"$XDG_STATE_HOME/hopper/desk/notes.json"

@@ -76,6 +76,44 @@ func TestFromLimitToResumed(t *testing.T) {
 	}
 }
 
+// Right after the send the session works, with the banner still the last message.
+func TestWorkingUnderTheBanner(t *testing.T) {
+	for name, after := range map[string]struct{ screen, status, kinds string }{
+		"then it goes on":   {"⏺ On it.", `{"records":[{"state":"working"}]}`, "paused,continued,resumed"},
+		"then it is idle":   {"⏺ Done.", `{"records":[{"state":"idle"}]}`, "paused,continued"},
+		"then it is as now": {limit, "", "paused,continued"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBox(t)
+			b.register()
+			b.show(limit)
+			b.at(0, "", "")
+			b.at(300, noted, "")
+			b.at(3720, continued, "")
+			b.write("status", `{"records":[{"state":"working"}]}`)
+			b.at(4020, "", "")
+			b.at(4320, "", "")
+			b.wantKinds("paused,continued")
+			b.show(after.screen)
+			b.write("status", after.status)
+			b.at(4620, "", "")
+			b.at(4920, "", "")
+			b.wantKinds(after.kinds)
+		})
+	}
+}
+
+// A pattern that matches nothing at all is no banner on an empty screen.
+func TestAnEmptyScreenIsNoBanner(t *testing.T) {
+	b := newBox(t)
+	b.write(".config/hopper/config", "wake_pattern=(Usage limit reached)?\n")
+	b.register()
+	b.write("screen", "────────\n❯ \n────────\n")
+	b.at(0, "", "")
+	b.at(300, "", "")
+	b.wantKinds("")
+}
+
 func TestWhatIsNotResumed(t *testing.T) {
 	b := newBox(t)
 	for _, status := range []string{
@@ -178,12 +216,12 @@ func TestPanesThatCantBeRead(t *testing.T) {
 	b.register()
 	b.write("rex-capture", "echo 'Error: refused' >&2; exit 1\n")
 	b.at(0, "", "hopper: couldn't read block:a with rex (Error: refused); it stays registered, trying again next run.\n")
-	if got := paneFiles(stateDir); len(got) != 1 {
+	if got, err := paneFiles(stateDir); err != nil || len(got) != 1 {
 		t.Errorf("only the good pane must stay: %q", got)
 	}
 	b.remove("rex-capture")
 	b.at(0, "block:a is gone; unregistered it\n", "")
-	if got := paneFiles(stateDir); len(got) != 0 {
+	if got, err := paneFiles(stateDir); err != nil || len(got) != 0 {
 		t.Errorf("left: %q", got)
 	}
 }

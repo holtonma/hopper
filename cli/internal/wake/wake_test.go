@@ -246,6 +246,29 @@ func TestList(t *testing.T) {
 		`{"block":"b","role":"desk","repo":"o/b","paused":{"reset_local":"16:00"}},7]`+"\n", "", "list", "--json")
 }
 
+// An empty answer would say that nothing is registered.
+func TestPanesFolderThatCantBeRead(t *testing.T) {
+	b := newBox(t)
+	b.want(run.OK, "[]\n", "", "list", "--json")
+	b.write(stateDir, "not a folder")
+	b.says(run.Error, "can't read the registered panes", "list", "--json")
+	if b.stdout.String() != "" {
+		t.Errorf("list printed %q", &b.stdout)
+	}
+	if os.Geteuid() == 0 {
+		return // root can read everything
+	}
+	b.remove(stateDir)
+	b.register()
+	if err := os.Chmod(stateDir, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	b.says(run.Error, "can't read the registered panes", "run")
+	if err := os.Chmod(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestLog(t *testing.T) {
 	b := newBox(t)
 	const log = "state/hopper/wake.log"
