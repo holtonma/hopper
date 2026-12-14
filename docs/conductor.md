@@ -286,7 +286,9 @@ lane held the lock when, set `HOPPER_LANE_TRACE` to a file: each step is appende
 
 A claim (here or with `hopper claim`) also records who has the item, in
 `~/.local/state/hopper/lanes/<owner>/<repo>/<number>.json` (lower case):
-`{"lane": "lane-2", "ref": "o/app#12", "claimed_at": "2026-12-12T15:04:05Z"}`. The lane's name
+`{"lane": "lane-2", "ref": "o/app#12", "claimed_at": "2026-12-12T15:04:05Z", "block": "block:..."}`.
+`block` is the Rex pane (`REX_BLOCK`) that claimed it for itself, or null; `hopper desk brief` uses it
+to say what the pane is doing. The lane's name
 is the first of `--lane`, `lane-N` from `REX_PAIR_LANE`, `REX_BLOCK` and `HOPPER_LANE` that is
 1 to 64 letters, digits, `.`, `_`, `:` or `-`; with none, `lane` is null. A lane's next claim in
 the same repo replaces its record, and `done`, `shipped` and `status` with anything but
@@ -516,6 +518,40 @@ lists them).
 When the owner answers a parked item in the desk (from the phone, over Remote Control), the
 desk runs `hopper status REF todo --comment "Owner answer: …"` and `hopper queue add REF`, so
 the next lane that takes it reads the answer.
+
+The desk can be cleared or restarted at any time, because what it knows is on disk: `/clear`, then
+`/hopper:desk`, is a full refresh. It starts from three commands:
+
+- `hopper desk brief [--json]` says where everything stands, and changes nothing:
+  - for each machine: every enabled repo's trains (running, or stopped and why, the open train and its
+    phase, the last 3 trains, the budget), every lane and conductor with its item, its newest rex-pair
+    round or audit, and its pane, the desk's open notes, and the event to go on from;
+  - for each repo on the board: what needs you, with links, what is next, and what waits for other issues.
+
+  A pane is `working`, `idle`, `waiting` (at a prompt), `gone` or `unknown` (also when Rex
+  doesn't answer within 10 seconds, `HOPPER_DESK_REX_WAIT`), as Rex reports it; without
+  Rex that part is left out, and so are the reviews without rex-pair. A lane shows its pane once it
+  has claimed an item with this version, or is registered with `hopper wake`.
+- `hopper desk note "TEXT"` keeps a line that no other command knows: a promise, a reason, an order of
+  steps. `hopper desk note --done N` drops it. A number is never used twice.
+- `hopper desk cursor N` saves how far in the events log the desk is; the next brief goes on from there.
+  It refuses a number past the log's end. When the saved one is damaged, the brief says so and goes on from
+  the log's beginning: a push may come twice, but none is lost. Without N it prints the saved one (exit 3 when there is none).
+
+Notes and cursor are in `${XDG_STATE_HOME:-~/.local/state}/hopper/desk/`, on the desk's machine.
+
+**Other machines.** The brief is of this machine, and of each one named in `~/.config/hopper/config`:
+
+```ini
+# what you would type after ssh; repeatable
+machine=mini
+```
+
+They are asked all at once with `ssh` (it must work without a password prompt) for their local state;
+hopper must be installed there, in the same version. One that can't be reached, or doesn't answer
+within 30 seconds (`HOPPER_DESK_WAIT`), is one line in the brief, not an error. The board is read once,
+here; if it can't be read, that is one line too. The desk's loop still hears only the events of its own
+machine ([#72](https://github.com/holtonma/hopper/issues/72)).
 
 ### Resuming after usage limits
 
@@ -830,6 +866,7 @@ These are the contract with rex-pair lanes (holtonma/rex-pair#42):
 | `hopper train worktree [OWNER/REPO]` | the release folder, `<checkout>-train` (a clone), made if needed; prints its path |
 | `hopper train statusline` | one line for Claude Code's status line (reads its JSON on stdin) |
 | `hopper train budget OWNER/REPO (N \| --clear)` | fewer trains today than `per_day` (it can only go down); it ends at local midnight |
+| `hopper desk brief [--json]`, `desk note`, `desk cursor` | what a new desk session starts from; see [The owner's desk](#the-owners-desk) |
 | `hopper events [--since N] [--wait SECS] [--repo O/R] [--kind K,K] [--as desk] [--json]` | the events log; `--end` prints the current cursor, `--desk-alive` says whether a desk is running |
 
 Train state lives in the trains folder (`runs/<id>/state.json`, `train.log`, `report.md`),

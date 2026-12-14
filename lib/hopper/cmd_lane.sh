@@ -71,8 +71,9 @@ lane_lock() { # owner/repo
 }
 
 # ---- who has what --------------------------------------------------------------------------
-# One file per claimed item, <lanes_dir>/<owner>/<repo>/<number>.json: {lane, ref, claimed_at}.
-# Written by a claim, removed when the item leaves In progress. For hopper map.
+# One file per claimed item, <lanes_dir>/<owner>/<repo>/<number>.json: {lane, ref, claimed_at,
+# block}. block is the Rex pane that claimed it for itself, or null. Written by a claim, removed
+# when the item leaves In progress. For hopper map, and block for hopper desk brief.
 
 valid_lane() { # NAME
   [ "${#1}" -le 64 ] || return 1
@@ -97,11 +98,14 @@ lane_records_dir() { printf '%s/%s' "$(lanes_dir)" "$(lower "$1")"; } # owner/re
 # The lock keeps two claims under one name from removing each other's record. Never fails the
 # caller: a problem is a note on stderr.
 lane_record_set() { # REF LANE
-  local dir own f line
+  local dir own f line block=""
+  # A claim for another lane (--lane) says nothing about this pane.
+  if [ "$2" = "$(lane_name)" ] && valid_lane "${REX_BLOCK:-}"; then block="$REX_BLOCK"; fi
   dir="$(lane_records_dir "${1%#*}")"
   own="$dir/${1##*#}.json"
-  line="$(jq -cn --arg lane "$2" --arg ref "$1" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    '{lane: (if $lane == "" then null else $lane end), ref: $ref, claimed_at: $at}')"
+  line="$(jq -cn --arg lane "$2" --arg ref "$1" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg block "$block" \
+    '{lane: (if $lane == "" then null else $lane end), ref: $ref, claimed_at: $at,
+      block: (if $block == "" then null else $block end)}')"
   if [ -z "$line" ] || ! mkdir -p "$dir" 2>/dev/null || ! lock_take "$dir/.lock" 45; then
     printf "hopper: couldn't record which lane has %s in %s.\n" "$1" "$dir" >&2
     return 0
