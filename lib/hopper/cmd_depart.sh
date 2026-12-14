@@ -561,18 +561,21 @@ run_tests() { # DIR LOG COMMANDS-JSON SET RUN-FOLDER
     [ "$ok" = false ] || continue
     count="$(jq -Rs '[split("\n")[] | select(test("[^[:space:]]"))] | length' "$list")" || return 1
     [ "$count" -ge 1 ] && [ "$count" -le "$RETRY_MAX" ] || return 1
+    # For the report, and now, because the runner may change the list. On stdin, since a line of it
+    # can be too long for an argument.
+    flaky="$(jq -Rsc '[split("\n")[] | select(test("[^[:space:]]"))
+        | .[:1000] | gsub("\t"; ": ") | gsub("[[:cntrl:]]"; "") | .[:300]]' "$list")" &&
+      flaky="$(printf '%s\n' "$FLAKY" "$cmd" "$flaky" | jq -nc --arg w "$set" '
+        input as $all | input as $c | input as $t | $all + [{command: ($c | join(" ")), with: $w, tests: $t}]')" ||
+      flaky=""
     printf -- '--- %s failed test(s) once more\n' "$count" >>"$log"
     ok=true
     RETRY_TESTS="$list"
     run_commands "$dir" "$log" "[$cmd]" || ok=false
     RETRY_TESTS=""
     [ "$ok" = true ] || return 1
-    # On stdin, since a runner's line can be too long for an argument. The tests passed, whatever
-    # happens to this note of them.
-    if flaky="$(jq -Rsc '[split("\n")[] | select(test("[^[:space:]]"))
-        | .[:1000] | gsub("\t"; ": ") | gsub("[[:cntrl:]]"; "") | .[:300]]' "$list")" &&
-      flaky="$(printf '%s\n' "$FLAKY" "$cmd" "$flaky" | jq -nc --arg w "$set" '
-        input as $all | input as $c | input as $t | $all + [{command: ($c | join(" ")), with: $w, tests: $t}]')"; then
+    # The tests passed, whatever happened to the note of them.
+    if [ -n "$flaky" ]; then
       FLAKY="$flaky"
     else
       printf "hopper: couldn't note the flaky tests for the train's report; see %s.\n" "$log" >&2

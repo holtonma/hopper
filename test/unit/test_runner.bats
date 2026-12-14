@@ -457,6 +457,25 @@ failing_suite() {
   done
 }
 
+@test "once more: a test is told from a setup_file by whether it started, not by its name" {
+  LIST="$BATS_TEST_TMPDIR/list"
+  sample a 'setup_file failed' 'false'
+  many a 2
+  run outside env HOPPER_FAILED_TESTS="$LIST" scripts/test test --print-output-on-failure
+  assert_failure 1
+  assert_equal "$(cat "$LIST")" $'test/a.bats\tsetup_file failed'
+  assert_line 'not ok 1 setup_file failed'
+  refute_line --regexp '^(begin|suite) '
+  # The same name, and now it is the setup_file that fails.
+  rm "$REPO/test/a.bats" "$LIST"
+  sample a 'setup_file failed' 'true'
+  printf 'setup_file() { false; }\n' >>"$REPO/test/a.bats"
+  run outside env HOPPER_FAILED_TESTS="$LIST" scripts/test test
+  assert_failure 1
+  [ -e "$LIST" ]
+  [ ! -s "$LIST" ]
+}
+
 @test "once more: a folder that the list doesn't name runs whole" {
   mkdir "$REPO/test/unit" "$REPO/test/unit_extra"
   many unit/a 3

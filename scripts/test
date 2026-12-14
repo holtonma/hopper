@@ -249,7 +249,9 @@ export TMPDIR="$work/tmp" HOPPER_TEST_SHARED="$work/shared"
 mkdir "$TMPDIR" "$HOPPER_TEST_SHARED" || exit 2
 
 worker() {
-  local i file count regex status start
+  local i file count regex status start begins=()
+  # What bats has inside: the same output, with a line before each test that starts.
+  [ -z "$failed_list" ] || begins=(--formatter cat)
   for i in "${mine[@]}"; do
     # Not mkdir, which can report success to two at once (#51).
     (set -C && : >"$work/claim.$i") 2>/dev/null || continue
@@ -259,7 +261,7 @@ worker() {
       IFS= read -r regex
     } <"$work/group.$i"
     start="$SECONDS"
-    "$bats" ${flags[@]+"${flags[@]}"} --filter "$regex" "$file" >"$work/out.$i" 2>&1
+    "$bats" ${flags[@]+"${flags[@]}"} ${begins[@]+"${begins[@]}"} --filter "$regex" "$file" >"$work/out.$i" 2>&1
     status=$?
     printf '%s %s\n' "$status" "$((SECONDS - start))" >"$work/exit.$i.new"
     mv "$work/exit.$i.new" "$work/exit.$i"
@@ -295,13 +297,17 @@ show_group() { # N
     IFS= read -r regex
   } <"$work/group.$1"
   read -r status seconds <"$work/exit.$1"
-  # Number the tests through the whole run; bats starts every group at 1. It also reports its own
-  # failures as a test's, such as a setup_file's, with a name that only says so: 0 stands for those.
-  LC_ALL=C awk -v n="$ran" -v counts="$work/counts" -v failures="$work/failed.new" -v nths="$work/nths" '
+  # Number the tests through the whole run; bats starts every group at 1. It also numbers
+  # failures that are no test's, such as a setup_file's: 0 stands for those. A test's own comes after
+  # its "begin", which bats prints only for the list of failed tests (see worker).
+  LC_ALL=C awk -v n="$ran" -v counts="$work/counts" -v failures="$work/failed.new" -v nths="$work/nths" -v list="$failed_list" '
     /^1\.\.[0-9]+$/ { next }
-    /^ok [0-9]+/ { ran++; sub(/^ok [0-9]+/, "ok " (n + ran)) }
+    list != "" && /^suite / { next }
+    list != "" && /^begin [0-9]+ / { begun[$2] = 1; next }
+    /^ok [0-9]+/ { ran++; delete begun[$2]; sub(/^ok [0-9]+/, "ok " (n + ran)) }
     /^not ok [0-9]+/ { ran++; bad++
-      print (/^not ok [0-9]+ ((setup|teardown)_file failed|(setup|teardown)_suite|bats-gather-tests)$/ ? 0 : $3) >nths
+      print (($3 in begun) ? $3 : 0) >nths
+      delete begun[$3]
       sub(/^not ok [0-9]+/, "not ok " (n + ran)); print >failures }
     { print }
     END { print ran + 0, bad + 0 >counts }' "$work/out.$1"
@@ -309,7 +315,7 @@ show_group() { # N
   if [ -e "$work/failed.new" ]; then
     cat "$work/failed.new" >>"$work/failed"
     rm "$work/failed.new"
-    while read -r nth; do
+    while [ -n "$failed_list" ] && read -r nth; do
       name=""
       [ "$nth" -eq 0 ] || name="$(sed -n "${nth}p" "$work/names.$1")"
       if [ -n "$name" ]; then

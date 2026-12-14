@@ -788,6 +788,16 @@ broken first"
     '[["o/app#301","o/app#302"],[],[300]]'
 }
 
+@test "assemble: a runner that empties its list the second time still has its tests named (audit 2, #187)" {
+  cars_ab
+  tester flaky 'if $again; then : >"$HOPPER_RETRY_TESTS"; else echo "a test" >"$HOPPER_FAILED_TESTS"; exit 1; fi'
+  SETTINGS="$(jq -c '.tests = [["flaky"]]' <<<"$SETTINGS")"
+  settings '.'
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, (.flaky_tests | map(.tests))]' <<<"$output")" '[["o/app#301","o/app#302"],[["a test"]]]'
+}
+
 @test "assemble: only the tests see the list of failed tests, never the deploy or a hook (#187)" {
   slots
   export HOPPER_FAILED_TESTS="$HOME/outer" HOPPER_RETRY_TESTS="$HOME/outer"
