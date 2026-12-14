@@ -438,6 +438,22 @@ branch_checks_problem() { # owner/repo DEFAULT SETTINGS
   fi
 }
 
+# What GitHub's own protection of BRANCH, the backstop behind the guard, lacks: a JSON list with one
+# sentence when it doesn't require every check in ci.required, else an empty one. Only a warning: it
+# never stops a train. gh's own words are dropped, as a repo without rulesets can answer with an error.
+protection_warnings() { # owner/repo BRANCH SETTINGS
+  local rules classic unread=false
+  rules="$(gh_rule_checks "$1" "$2" 2>/dev/null)" || unread=true
+  classic="$(gh_protection_checks "$1" "$2" 2>/dev/null)" || unread=true
+  jq -c --arg b "$2" --arg has "$rules"$'\n'"$classic" --argjson unread "$unread" '
+    (.ci.required - ($has | split("\n"))) as $missing
+    | ($missing | join(", ")) as $m
+    | if $missing == [] then []
+      elif $unread then ["couldn'"'"'t read all of GitHub'"'"'s rules for \($b), so not checked whether it requires \($m)"]
+      else ["GitHub doesn'"'"'t require \($m) on \($b), so a PR can be merged without \(if ($missing | length) > 1 then "them" else "it" end); add \(if ($missing | length) > 1 then "them" else "it" end) to the branch protection of \($b)"]
+      end' <<<"$3"
+}
+
 cmd_train_check() {
   local repo="" json=false
   while [ $# -gt 0 ]; do
@@ -461,12 +477,16 @@ cmd_train_check() {
   fi
 
   train_gate "$repo"
+  local warnings="[]"
+  [ -z "$GATE_SETTINGS" ] || warnings="$(protection_warnings "$repo" "$GATE_DEF" "$GATE_SETTINGS")" || warnings="[]"
+  GATE_JSON="$(jq --argjson w "$warnings" '. + {warnings: $w}' <<<"$GATE_JSON")"
   if [ "$json" = true ]; then
     printf '%s\n' "$GATE_JSON"
   else
     jq -r '
       (if .ok then "\(.repo): ok to depart; \(.ready) of \(.cars | length) cars ready"
        else "\(.repo): not ok to depart: \(.problems | join("; "))" end),
+      (.warnings[] | "warning: \(.)"),
       (.cars[] | "\(if .ready then "ready     " else "not ready " end) \(.pr)"
         + (if .item != null and .item != (.pr | ascii_downcase) then " (closes \(.item))" else "" end)
         + "  \(.title)"

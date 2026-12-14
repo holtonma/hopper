@@ -5025,3 +5025,169 @@ cut_after_second_start() { # RUNS
   assert_equal "$(wc -l <"$HOME/redeploys" | tr -d ' ')" 1
   assert_equal "$(state | jq -r 'has("deploy_retry")')" false
 }
+
+# ---- the train lock (#106) -------------------------------------------------------------------
+
+lock_dir() { printf '%s' "$STATE/o/app/train.lock"; }
+released() { [ ! -e "$(lock_dir)" ] && [ -z "$(find "$STATE/o/app" -name 'train-lock.*')" ]; }
+gh_calls() { grep -c '^--- call$' "$MOCK_GH_LOG"; }
+# How many train folders, release branches on origin and release PRs there are.
+made() {
+  printf '%s %s %s' "$(find "$STATE/o/app/runs" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" \
+    "$(git -C "$HOME/origin.git" branch --list 'release/*' | wc -l | tr -d ' ')" \
+    "$(grep -c '^arg=create$' "$MOCK_GH_LOG")"
+}
+
+# A command, gate, that touches $HOME/at-gate and goes on when $HOME/go appears.
+gate_command() {
+  cat >"$HOME/bin/gate" <<'EOF'
+#!/bin/bash
+: >"$HOME/at-gate"
+for _ in {1..600}; do
+  [ ! -e "$HOME/go" ] || exit 0
+  sleep 0.1
+done
+exit 1
+EOF
+  chmod +x "$HOME/bin/gate"
+}
+
+# Start a departure that waits for its CI, and set FIRST to its pid.
+depart_to_gate() {
+  gate_command
+  echo 'exec "$HOME/bin/gate"' >"$HOME/ci/900.hook"
+  "$HOPPER" train depart o/app >"$HOME/first" 2>&1 &
+  FIRST=$!
+  wait_for_file "$HOME/at-gate"
+}
+
+# Take the train lock in a process of its own, and print how it was got.
+take_train_lock() {
+  run bash -c 'for f in common gh cmd_train cmd_depart events; do . "$1/lib/hopper/$f.sh"; done
+    train_lock o/app depart; printf "%s\n" "$LOCK_HOW"' _ "$REPO_ROOT"
+}
+
+@test "lock: a second assemble is told which train and process are at work, and changes nothing (#106)" {
+  local first id before
+  cars_ab
+  gate_command
+  settings '.tests = [["gate"]]'
+  "$HOPPER" train assemble o/app >"$HOME/first" 2>&1 &
+  first=$!
+  wait_for_file "$HOME/at-gate"
+  id="$(train_id)"
+  before="$(gh_calls)"
+  assemble
+  assert_failure 1
+  assert_equal "$stderr" "hopper: train $id of o/app is being assembled by process $first; wait until it ends."
+  assert_equal "$(gh_calls)" "$before"
+  assert_equal "$(made)" '1 0 0'
+  : >"$HOME/go"
+  wait "$first"
+  assert_equal "$(made)" '1 1 1'
+  assert_equal "$(state | jq -r '"\(.id) \(.status)"')" "$id open"
+  released
+}
+
+@test "lock: two assembles started together make one train (#106)" {
+  local a b ra=0 rb=0
+  cars_ab
+  "$HOPPER" train assemble o/app >"$HOME/a" 2>&1 &
+  a=$!
+  "$HOPPER" train assemble o/app >"$HOME/b" 2>&1 &
+  b=$!
+  wait "$a" || ra=$?
+  wait "$b" || rb=$?
+  assert_equal "$((ra + rb))" 1
+  assert_equal "$(made)" '1 1 1'
+  released
+}
+
+@test "lock: while a train departs, a second depart, an abandon and an assemble change nothing (#106)" {
+  local id before want
+  cars_ab
+  assemble
+  assert_success
+  depart_to_gate
+  id="$(train_id)"
+  before="$(state)"
+  want="hopper: train $id of o/app is departing in process $FIRST; wait until it ends."
+  depart
+  assert_failure 1
+  assert_equal "$stderr" "$want"
+  run "$HOPPER" train abandon o/app "$id"
+  assert_failure 1
+  assert_output "$want"
+  assemble
+  assert_failure 1
+  assert_equal "$stderr" "$want"
+  assert_equal "$(state)" "$before"
+  : >"$HOME/go"
+  wait "$FIRST"
+  assert_equal "$(state | jq -r .status)" shipped
+  assert_equal "$(grep -c '^arg=merge$' "$MOCK_GH_LOG")" 1
+  assert_equal "$(wc -l <"$HOME/site/deploys" | tr -d ' ')" 1
+  released
+}
+
+@test "lock: let go after success, a refusal and nothing to do; a killed holder's is taken over (#106)" {
+  cars_ab
+  depart
+  assert_failure 3
+  released
+  assemble
+  assert_success
+  released
+  assemble # one is open
+  assert_failure 1
+  released
+  depart_to_gate
+  kill -9 "$FIRST"
+  wait "$FIRST" || true
+  [ -e "$(lock_dir)/pid.$FIRST" ]
+  : >"$HOME/go"
+  run "$HOPPER" train abandon o/app "$(train_id)"
+  assert_success
+  released
+}
+
+@test "lock: a mark whose pid another program has now is cleared at once; the holder's own is kept (#106)" {
+  local pid proc
+  sleep 300 3>&- &
+  pid=$!
+  mkdir "$(lock_dir)"
+  printf '{"pid": %s, "proc": "an older process", "doing": "depart", "train": "20261214-1"}\n' "$pid" >"$(lock_dir)/pid.$pid"
+  take_train_lock
+  assert_success
+  assert_output fresh
+  released
+
+  proc="$(bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_depart.sh"; proc_id "$2"' _ "$REPO_ROOT" "$pid")"
+  [ -n "$proc" ]
+  mkdir "$(lock_dir)"
+  jq -nc --arg p "$proc" --argjson pid "$pid" \
+    '{pid: $pid, proc: $p, doing: "abandon", train: "20261214-1"}' >"$(lock_dir)/pid.$pid"
+  take_train_lock
+  assert_failure 1
+  assert_output "hopper: train 20261214-1 of o/app is being abandoned by process $pid; wait until it ends."
+  [ -e "$(lock_dir)/pid.$pid" ]
+
+  : >"$(lock_dir)/pid.$pid" # it hasn't said who it is yet
+  take_train_lock
+  assert_failure 1
+  assert_output 'hopper: another hopper command is working on a train of o/app; try again in a minute.'
+  [ -e "$(lock_dir)/pid.$pid" ]
+  kill "$pid"
+}
+
+@test "lock: a repo that was never enabled gets no folder (#106)" {
+  run "$HOPPER" train assemble o/other
+  assert_failure 1
+  assert_output "hopper: o/other can't depart: not enabled: the owner runs hopper train enable o/other"
+  run "$HOPPER" train depart o/other
+  assert_failure 3
+  run "$HOPPER" train abandon o/other 20261214-1
+  assert_failure 1
+  assert_output 'hopper: no train 20261214-1 for o/other.'
+  [ ! -e "$STATE/o/other" ]
+}

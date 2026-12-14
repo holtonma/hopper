@@ -363,6 +363,25 @@ gh_pr_renames() { # owner/repo NUMBER
 
 gh_pr_diff() { gh_read pr diff "$2" -R "$1"; } # owner/repo NUMBER
 
+# The checks that GitHub requires before anything gets into BRANCH, one per line: by its rulesets, and
+# by its classic protection. Each fails when the answer can't be read, or isn't what it should be.
+gh_rule_checks() { # owner/repo BRANCH
+  local branch page
+  branch="$(jq -rn --arg b "$2" '$b | @uri')" || return 1
+  page="$(gh_read api --paginate "repos/$1/rules/branches/$branch?per_page=100")" || return 1
+  jq -rs 'if length > 0 and all(.[]; type == "array") then add else error("not a list of rules") end
+    | .[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context' <<<"$page"
+}
+
+gh_protection_checks() { # owner/repo BRANCH
+  local branch page
+  branch="$(jq -rn --arg b "$2" '$b | @uri')" || return 1
+  page="$(gh_read api "repos/$1/branches/$branch")" || return 1
+  jq -rs 'if length == 1 and (.[0].protection | type) == "object" then .[0].protection else error("no protection in it") end
+    | select(.enabled == true) | .required_status_checks // empty | select(.enforcement_level != "off")
+    | [.contexts[]?, .checks[]?.context] | unique[]' <<<"$page"
+}
+
 # ---- lanes -------------------------------------------------------------------------------
 
 # Open, closed or merged PRs that would close an issue: the fields lane next and worktree
