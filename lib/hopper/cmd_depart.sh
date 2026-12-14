@@ -105,9 +105,10 @@ train_busy_json() { # owner/repo
 }
 
 # ---- the train lock ----------------------------------------------------------------------
-# One process at a time makes, departs or abandons a train of a repo: assemble, depart and abandon
-# hold <repo dir>/train.lock (lock_take, in common.sh) from before they read any train's state until
-# they end. Two departs of one train would deploy twice. The holder's mark in it has a note that says
+# One process at a time makes, departs or abandons a train of a repo, or bumps a car of one: assemble,
+# depart, abandon and bump hold <repo dir>/train.lock (lock_take, in common.sh) from before they read any train's
+# state until they end. Two departs of one train would deploy twice, and a bump beside a departure could
+# put back a state from before its merge. The holder's mark in it has a note that says
 # who it is, {pid, proc, doing, train, command}, for whoever comes second. Per machine, as the train records are.
 # A command from the train's settings (a deploy, say) has a mark of its own while it runs: it goes on
 # when hopper is killed, and the lock is held until it ends.
@@ -195,13 +196,14 @@ train_held() { # owner/repo
   fi
   jq -r --arg r "$1" '
     (if .train then "train \(.train) of \($r)" else "a train of \($r)" end) + " is "
-    + ({assemble: "being assembled by", depart: "departing in", abandon: "being abandoned by"}[.doing] // "held by")
+    + ({assemble: "being assembled by", depart: "departing in", abandon: "being abandoned by",
+        bump: "having a car bumped by"}[.doing] // "held by")
     + " process \(.pid); wait until it ends."' <<<"$TRAIN_HOLDER"
 }
 
 # Take the train lock for the rest of this process, or die saying who has it. A repo without a folder
 # was never enabled and has no train: there is nothing to lock, and nothing is written.
-train_lock() { # owner/repo assemble|depart|abandon
+train_lock() { # owner/repo assemble|depart|abandon|bump
   [ -d "$(repo_dir "$1")" ] || return 0
   TRAIN_LOCK_DIR="$(repo_dir "$1")/train.lock"
   TRAIN_LOCK_DOING="$2"
@@ -221,7 +223,7 @@ train_lock() { # owner/repo assemble|depart|abandon
   train_lock_note
 }
 
-# The exit trap of assemble, depart and abandon. It keeps the exit status. The lock goes last, so that
+# The exit trap of assemble, depart, abandon and bump. It keeps the exit status. The lock goes last, so that
 # the next holder's busy event comes after our idle one.
 train_exit() {
   [ -z "$BUSY_FILE" ] || busy_end
@@ -3333,12 +3335,14 @@ active_items() { # owner/repo
 }
 
 review_done() { # owner/repo STATE
-  local rid plans dir
+  local rid plans dir why
   rid="$(jq -r .review_id <<<"$2")"
   plans="${REX_PAIR_PLANS:-$HOME/.claude/plans}/rex-pair-reviews"
   for dir in "$plans"/*/runs/"$rid"; do
     [ -d "$dir" ] || continue
-    [ -n "$(run_problem "$dir" "$1" "$(jq -r .release.head <<<"$2")" "$(jq -r .default_branch <<<"$2")" "$(jq -r .worktree <<<"$2")")" ] || return 0
+    # Nothing and a failure means that nobody looked, as in depart_review.
+    why="$(run_problem "$dir" "$1" "$(jq -r .release.head <<<"$2")" "$(jq -r .default_branch <<<"$2")" "$(jq -r .worktree <<<"$2")")" || continue
+    [ -n "$why" ] || return 0
   done
   return 1
 }
@@ -3564,6 +3568,8 @@ cmd_train_bump() {
   [[ "$pr" =~ ^[0-9]+$ ]] || usage_error "PR is a number: $pr"
   [[ "$id" =~ ^[0-9]{8}-[0-9]+$ ]] || usage_error "a train ID looks like 20261210-1: $id"
   repo="$(lower "$repo")"
+  train_lock "$repo" bump
+  train_lock_note "$id"
   st="$(state_read "$repo" "$id")" || die "no train $id for $repo."
   car="$(jq -c --argjson n "$pr" '.cars[] | select(.number == $n)' <<<"$st")"
   [ -n "$car" ] || die "$repo#$pr isn't a car of train $id."
