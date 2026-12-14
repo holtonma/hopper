@@ -34,6 +34,8 @@ restart it at any time: `/clear`, then `/desk`, is a full refresh.
    say you're watching with `hopper train status --all`, and go to the loop without saving a cursor.
 3. `CURSOR` is the number on that last line (in `--json`, the first machine's `cursor.from`). Save
    it: `hopper desk cursor <CURSOR>`. If the brief couldn't read the events log, tell the owner.
+   If it says the saved cursor is damaged, tell the owner too and go on from 0 as it says, never from
+   the log's end: that would hide what no desk pushed yet.
 4. Sum the brief up in a few lines: what is in flight, what is stopped or looks stuck (a lane or
    conductor whose pane is gone or waiting), what waits on the owner with its links, and the open
    notes. A machine that can't be reached is one line. Then carry on with what the notes promise.

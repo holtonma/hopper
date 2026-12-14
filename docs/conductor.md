@@ -535,7 +535,8 @@ The desk can be cleared or restarted at any time, because what it knows is on di
 - `hopper desk note "TEXT"` keeps a line that no other command knows: a promise, a reason, an order of
   steps. `hopper desk note --done N` drops it. A number is never used twice.
 - `hopper desk cursor N` saves how far in the events log the desk is; the next brief goes on from there.
-  It refuses a number past the log's end. Without N it prints the saved one (exit 3 when there is none).
+  It refuses a number past the log's end. When the saved one is damaged, the brief says so and goes on from
+  the log's beginning: a push may come twice, but none is lost. Without N it prints the saved one (exit 3 when there is none).
 
 Notes and cursor are in `${XDG_STATE_HOME:-~/.local/state}/hopper/desk/`, on the desk's machine.
 

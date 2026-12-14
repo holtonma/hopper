@@ -25,6 +25,7 @@ cmd_desk() {
     machine) # for desk brief on another machine; not in --help
       [ "$*" = --json ] || usage_error "usage: hopper desk machine --json"
       desk_check_rex_wait die # a 2 would tell the other machine that this hopper has no desk command
+      desk_tmp
       desk_machine_json || die "couldn't put together the state of this machine; check $(trains_dir) and $(lanes_dir)."
       ;;
     '' | --help | -h) cmd_help desk ;;
@@ -152,17 +153,21 @@ cmd_desk_cursor() {
   say "saved: go on from event $1"
 }
 
-# {saved, end, from}, and error when the log's end can't be read.
+# {saved, end, from}, and error when the log's end or the saved cursor can't be read. With a damaged
+# cursor the desk starts at the log's beginning: it may repeat a push, but never lose one.
 desk_cursor_json() {
-  local saved end err=""
-  saved="$(desk_cursor_read)" || saved=null
+  local saved end err="" rc=0 damaged=""
+  saved="$(desk_cursor_read)" || rc=$?
+  [ "$rc" -eq 0 ] || saved=null
+  [ "$rc" -ne 2 ] || damaged="the saved cursor in $(desk_cursor_file) is damaged, so go on from event 0, the log's beginning, and save a new one with hopper desk cursor N."
   end="$(desk_log_end 2>/dev/null)" || {
     end=null
     err="can't read the events log; run hopper events --end on that machine to see why."
   }
-  jq -cn --argjson saved "$saved" --argjson end "$end" --arg err "$err" '
+  [ -z "$damaged" ] || err="$damaged${err:+ Also: $err}"
+  jq -cn --argjson saved "$saved" --argjson end "$end" --arg err "$err" --arg damaged "$damaged" '
     {saved: $saved, end: $end,
-     from: (if $end == null then $saved elif $saved == null or $saved > $end then $end else $saved end)}
+     from: (if $damaged != "" then 0 elif $end == null then $saved elif $saved == null or $saved > $end then $end else $saved end)}
     + (if $err == "" then {} else {error: $err} end)'
 }
 
@@ -204,24 +209,42 @@ desk_check_rex_wait() { # REFUSE
   [[ "$wait" =~ ^[1-9][0-9]{0,3}$ ]] || "$1" "HOPPER_DESK_REX_WAIT takes whole seconds: $wait"
 }
 
+# End the child PID, whatever it does with a TERM: after a second it gets a KILL.
+desk_end() { # PID
+  local i
+  kill "$1" 2>/dev/null
+  for ((i = 0; i < 20; i++)); do
+    kill -0 "$1" 2>/dev/null || return 0
+    sleep 0.05
+  done
+  kill -KILL "$1" 2>/dev/null
+  return 0
+}
+
 # PROGRAM, from PATH, with ARGS; ended when it takes longer than HOPPER_DESK_REX_WAIT seconds, so
-# one that hangs can't hold up the brief.
+# one that hangs can't hold up the brief. Its output goes through files: a process that it leaves
+# behind would keep a pipe open, and the reader waiting.
 desk_limited() { # PROGRAM ARGS...
-  local path pid end
+  local path pid end out rc=0
   path="$(type -P "$1")" || return 127
   shift
-  "$path" "$@" </dev/null &
+  out="$(mktemp -d "${DESK_TMP:-${TMPDIR:-/tmp}}/hopper-desk.XXXXXX")" || return 1
+  "$path" "$@" </dev/null >"$out/stdout" 2>"$out/stderr" &
   pid=$!
   end=$((SECONDS + ${HOPPER_DESK_REX_WAIT:-$DESK_REX_WAIT_DEFAULT}))
   while kill -0 "$pid" 2>/dev/null; do
     if [ "$SECONDS" -ge "$end" ]; then
-      kill "$pid" 2>/dev/null
-      wait "$pid" 2>/dev/null
-      return 124
+      desk_end "$pid"
+      rc=124
+      break
     fi
     sleep 0.05
   done
-  wait "$pid"
+  if [ "$rc" -eq 0 ]; then wait "$pid" || rc=$?; else wait "$pid" 2>/dev/null; fi
+  cat "$out/stdout"
+  cat "$out/stderr" >&2
+  rm -rf "$out"
+  return "$rc"
 }
 
 desk_pane_state() { # BLOCK
@@ -310,7 +333,8 @@ desk_machine_json() {
            paused_until: (if .paused.sent? == true then null else ((.paused.reset_local? | strings) // null) end)})')"
   [ -n "$reg" ] || reg="[]"
   records="$(desk_lane_records)"
-  panes="$(jq -rn --argjson reg "$reg" --argjson rec "$records" '
+  # Lists go to jq on stdin: the notes or the records can be longer than an argument may be.
+  panes="$(printf '%s\n' "$reg" "$records" | jq -rs '.[0] as $reg | .[1] as $rec |
     [$rec[].block // empty, ($reg[] | select(.role == "lane" or .role == "conductor") | .block)] | unique[]' | desk_panes_json)"
   if reviews="$(desk_reviews)"; then
     n="$(jq length <<<"$records")"
@@ -332,8 +356,9 @@ desk_machine_json() {
   else
     reviews=null
   fi
-  jq -cn --argjson cursor "$cursor" --argjson notes "$notes" --argjson trains "$trains" --argjson reg "$reg" \
-    --argjson rec "$records" --argjson panes "$panes" --argjson pair "$([ "$reviews" = null ] && echo false || echo true)" '
+  printf '%s\n' "$cursor" "$notes" "$trains" "$reg" "$records" "$panes" |
+    jq -cs --argjson pair "$([ "$reviews" = null ] && echo false || echo true)" '
+    . as [$cursor, $notes, $trains, $reg, $rec, $panes] |
     def pane($b): if $panes == null then {}
       else {pane: (if $b == null then null
                    else {block: $b, state: $panes[$b], paused_until: ([$reg[] | select(.block == $b)][0].paused_until)} end)} end;
@@ -460,8 +485,16 @@ desk_cleanup() {
   [ -z "$DESK_TMP" ] || rm -rf "$DESK_TMP"
 }
 
+# A temp folder in DESK_TMP, removed when hopper ends.
+desk_tmp() {
+  trap 'desk_cleanup' EXIT
+  trap 'desk_cleanup; exit 130' INT
+  trap 'desk_cleanup; exit 143' TERM
+  DESK_TMP="$(mktemp -d "${TMPDIR:-/tmp}/hopper-desk.XXXXXX")" || die "can't make a temp folder."
+}
+
 cmd_desk_brief() {
-  local json=false hosts wait at names=() i rc end err machines
+  local json=false hosts wait at names=() i rc end err
   [ $# -eq 0 ] || { [ $# -eq 1 ] && [ "$1" = --json ]; } || usage_error "usage: hopper desk brief [--json]"
   [ $# -eq 0 ] || json=true
   wait="${HOPPER_DESK_WAIT:-$DESK_WAIT_DEFAULT}"
@@ -469,10 +502,7 @@ cmd_desk_brief() {
   desk_check_rex_wait usage_error
   hosts="$(desk_machines)" || exit
   at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  trap 'desk_cleanup' EXIT
-  trap 'desk_cleanup; exit 130' INT
-  trap 'desk_cleanup; exit 143' TERM
-  DESK_TMP="$(mktemp -d "${TMPDIR:-/tmp}/hopper-desk.XXXXXX")" || die "can't make a temp folder."
+  desk_tmp
 
   while IFS= read -r i; do
     [ -n "$i" ] || continue
@@ -485,24 +515,27 @@ cmd_desk_brief() {
 
   err=""
   (desk_machine_json) >"$DESK_TMP/0.out" || err="its state can't be read; check $(trains_dir) and $(lanes_dir)."
-  machines="[$(desk_machine_entry "$(uname -n | cut -d . -f 1)" true "$DESK_TMP/0.out" "$err")]"
+  # Into a file, one after the other: they can be longer than an argument may be.
+  desk_machine_entry "$(uname -n | cut -d . -f 1)" true "$DESK_TMP/0.out" "$err" >"$DESK_TMP/machines" ||
+    die "couldn't put the brief together."
   for ((i = 0; i < ${#names[@]}; i++)); do
     rc=0
     err=""
     while kill -0 "${DESK_PIDS[i]}" 2>/dev/null && [ "$SECONDS" -lt "$end" ]; do sleep 0.1; done
     if kill -0 "${DESK_PIDS[i]}" 2>/dev/null; then
-      kill "${DESK_PIDS[i]}" 2>/dev/null
+      desk_end "${DESK_PIDS[i]}"
       err="it didn't answer within $wait seconds."
     fi
     wait "${DESK_PIDS[i]}" 2>/dev/null || rc=$?
     [ -n "$err" ] || [ "$rc" -eq 0 ] || err="$(desk_ssh_error "${names[i]}" "$rc" "$DESK_TMP/$((i + 1)).err")"
-    machines="$(jq -c --argjson x "$(desk_machine_entry "${names[i]}" false "$DESK_TMP/$((i + 1)).out" "$err")" '. + [$x]' <<<"$machines")"
+    desk_machine_entry "${names[i]}" false "$DESK_TMP/$((i + 1)).out" "$err" >>"$DESK_TMP/machines" ||
+      die "couldn't put the brief together."
   done
   DESK_PIDS=()
 
   # In a subshell, since load_project dies; without the board the rest still counts.
   err=""
-  jq -c '[.[] | .trains[]?.repo]' <<<"$machines" >"$DESK_TMP/enabled"
+  jq -cs '[.[] | .trains[]?.repo]' "$DESK_TMP/machines" >"$DESK_TMP/enabled" || die "couldn't put the brief together."
   if (desk_board_json "$(cat "$DESK_TMP/enabled")") >"$DESK_TMP/board" 2>"$DESK_TMP/board.err"; then
     cat "$DESK_TMP/board.err" >&2
   else
@@ -512,7 +545,6 @@ cmd_desk_brief() {
     [ -n "$err" ] || err="can't read the board. Check: hopper doctor"
   fi
   # From files: a board can be longer than an argument may be.
-  printf '%s\n' "$machines" >"$DESK_TMP/machines"
   jq -n --arg t "$at" --arg err "$err" --slurpfile board "$DESK_TMP/board" --slurpfile machines "$DESK_TMP/machines" '
     # A record can outlive its claim, so only the board says what a lane still has. A lane pane
     # whose record is stale is still a lane.
@@ -523,7 +555,7 @@ cmd_desk_brief() {
             | .ref = null | .claimed_at = null | if has("review") then .review = null else . end]
           | unique_by(.block));
     {v: 1, generated_at: $t, board: (if $err != "" then {error: $err} else null end),
-     machines: ($machines[0] | if $err != "" then . else map(if .error then . else current($board[-1].in_progress) end) end),
+     machines: ($machines | if $err != "" then . else map(if .error then . else current($board[-1].in_progress) end) end),
      repos: $board[:-1]}' >"$DESK_TMP/brief" || die "couldn't put the brief together."
   if [ "$json" = true ]; then cat "$DESK_TMP/brief"; else desk_text <"$DESK_TMP/brief"; fi
 }

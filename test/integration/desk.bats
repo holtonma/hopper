@@ -194,6 +194,38 @@ files() { find "$XDG_STATE_HOME" -type f -exec cksum {} \; | sort; }
   assert_equal "$(pick '.machines[0].lanes[0] | [.ref, .pane.state]')" '["o/app#1","unknown"]'
 }
 
+@test "desk brief: a program that ignores TERM, or leaves a child behind, holds up nothing (#154)" {
+  local started=$SECONDS
+  # Neither the program nor its child ends by itself within the test.
+  # shellcheck disable=SC2016 # for the script to expand
+  fake rex-pair 'trap "" TERM
+sleep 120 3>&- &
+echo $! >"$HOME/child"
+while :; do sleep 1 3>&-; done'
+  claim o/app 1 lane-1
+  HOPPER_DESK_REX_WAIT=1 brief --json
+  kill "$(cat "$HOME/child")" || true
+  assert_success
+  [ $((SECONDS - started)) -lt 100 ]
+  assert_equal "$(pick '.machines[0] | [.error, .lanes[0].ref, (.lanes[0] | has("review"))]')" '[null,"o/app#1",false]'
+  assert_equal "$stderr" ''
+}
+
+@test "desk brief: a machine's state can be longer than an argument may be (#154)" {
+  # More than macOS takes for all arguments together, and Linux for one.
+  mkdir -p "$XDG_STATE_HOME/hopper/desk"
+  jq -nc '{next: 3001, notes: [range(1; 3001) | {n: ., at: "2026-12-12T01:00:00Z", text: ("x" * 500)}]}' \
+    >"$XDG_STATE_HOME/hopper/desk/notes.json"
+  "$HOPPER" desk machine --json >"$HOME/answer"
+  printf 'machine=mini\nmachine=gone\n' >>"$HOME/.config/hopper/config"
+  # shellcheck disable=SC2016 # for the script to expand
+  fake ssh 'case "$*" in *" mini "*) cat "$HOME/answer" ;; *) echo "no such host" >&2; exit 255 ;; esac'
+  brief --json
+  assert_success
+  assert_equal "$(pick '[.machines[] | [.local, (.notes | length), (.error | type)]]')" \
+    '[[true,3000,"null"],[false,3000,"null"],[false,0,"string"]]'
+}
+
 @test "desk brief: a HOPPER_DESK_REX_WAIT that isn't whole seconds is refused, not every pane unknown" {
   local v
   for v in 10s 0 1.5; do
@@ -392,6 +424,7 @@ sh -c '\''PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/local/go/
   mkdir -p "$XDG_STATE_HOME/hopper/desk" "$XDG_STATE_HOME/hopper/lanes/o/app"
   printf 'junk' >"$XDG_STATE_HOME/hopper/desk/notes.json"
   printf 'junk' >"$XDG_STATE_HOME/hopper/desk/cursor"
+  printf '{"kind":"parked"}\n' >"$XDG_STATE_HOME/hopper/events.jsonl"
   printf 'junk' >"$XDG_STATE_HOME/hopper/lanes/o/app/7.json"
   claim o/app 1 lane-1
   register a lane o/app
@@ -400,12 +433,16 @@ sh -c '\''PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/local/go/
   brief --json
   assert_success
   assert_equal "$(pick '[.machines[0].lanes[] | select(.ref == null) | .block]')" '["block:a","block:c"]'
-  assert_equal "$(pick '.machines[0] | [.error, .cursor, .notes, (.notes_error | test("damaged")), [.lanes[].ref | strings]]')" \
-    '[null,{"saved":null,"end":0,"from":0},[],true,["o/app#1"]]'
+  # From the log's beginning: its end would hide events that nobody pushed.
+  assert_equal "$(pick '.machines[0].cursor | [.saved, .end, .from, (.error | test("damaged"))]')" '[null,1,0,true]'
+  assert_equal "$(pick '.machines[0] | [.error, .notes, (.notes_error | test("damaged")), [.lanes[].ref | strings]]')" \
+    '[null,[],true,["o/app#1"]]'
   assert_equal "$(pick '.machines[0].trains[0].recent | map(.id)')" '["20261211-2"]'
   brief
   assert_success
   assert_output --partial 'notes.json are damaged'
+  assert_output --partial 'hopper/desk/cursor is damaged, so go on from event 0'
+  assert_output --partial 'Go on from event 0.'
   assert_output --partial "o/web: its train state on this machine can't be read."
 }
 
