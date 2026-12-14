@@ -3491,12 +3491,16 @@ cmd_train_budget() {
 }
 
 cmd_train_bump() {
-  local repo="" pr="" id="" reason="" st car notify more
+  local repo="" pr="" id="" reason="" keys="[]" st car notify more
   while [ $# -gt 0 ]; do
     case "$1" in
-      --train | --reason)
-        [ $# -ge 2 ] || usage_error "$1 needs a value."
-        if [ "$1" = --train ]; then id="$2"; else reason="$2"; fi
+      --train | --reason | --finding)
+        [ $# -ge 2 ] && [ -n "$2" ] || usage_error "$1 needs a value."
+        case "$1" in
+          --train) id="$2" ;;
+          --reason) reason="$2" ;;
+          *) keys="$(jq -c --arg k "$2" '. + [$k] | unique' <<<"$keys")" || die "couldn't read --finding $2." ;;
+        esac
         shift 2
         ;;
       -*) usage_error "unknown option for train bump: $1" ;;
@@ -3505,13 +3509,13 @@ cmd_train_bump() {
           repo="$1"
         elif [ -z "$pr" ]; then
           pr="$1"
-        else usage_error "usage: hopper train bump OWNER/REPO PR --train ID --reason TEXT"; fi
+        else usage_error "usage: hopper train bump OWNER/REPO PR --train ID --reason TEXT [--finding KEY]..."; fi
         shift
         ;;
     esac
   done
   valid_repo "$repo" && [ -n "$pr" ] && [ -n "$id" ] && [ -n "$reason" ] ||
-    usage_error "usage: hopper train bump OWNER/REPO PR --train ID --reason TEXT"
+    usage_error "usage: hopper train bump OWNER/REPO PR --train ID --reason TEXT [--finding KEY]..."
   [[ "$pr" =~ ^[0-9]+$ ]] || usage_error "PR is a number: $pr"
   [[ "$id" =~ ^[0-9]{8}-[0-9]+$ ]] || usage_error "a train ID looks like 20261210-1: $id"
   repo="$(lower "$repo")"
@@ -3519,8 +3523,9 @@ cmd_train_bump() {
   car="$(jq -c --argjson n "$pr" '.cars[] | select(.number == $n)' <<<"$st")"
   [ -n "$car" ] || die "$repo#$pr isn't a car of train $id."
   notify="$(jq -r '.settings.notify.push != false' <<<"$st")"
+  [ "$keys" = "[]" ] || check_bump_keys "$repo" "$id" "$st" "$keys"
   # The follow-ups in the comment are the lane's now. Without the comment they stay kept (#184).
-  more="$(bump_followups "$repo" "$id" "$st" "$car" "$reason")"
+  more="$(bump_followups "$repo" "$id" "$st" "$car" "$reason" "$keys")"
   bump_car "$repo" "$id" "$car" "$reason" "$notify" "$(jq -r .text <<<"$more")"
   [ "$BUMP_POSTED" = true ] || more='{"listed": []}'
   state_edit "$repo" "$id" '.bumped += [($c[0] | {pr, item}) + {reason: $r}

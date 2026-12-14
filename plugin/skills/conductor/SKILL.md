@@ -111,8 +111,9 @@ new events (below), then run `train next` again.
 
     Then:
     - Bump each car that got a finding that holds, once, with all of those: `hopper train bump
-      OWNER/REPO <PR> --train <train> --reason "<the findings, one line>"`. hopper adds that car's
-      follow-ups to the comment itself. `<PR>` is the car's PR
+      OWNER/REPO <PR> --train <train> --reason "<the findings, one line>"`, with a
+      `--finding <key>` for each of those that hopper lists (its `key`), so hopper knows which findings
+      this lane got. hopper adds that car's follow-ups to the comment itself. `<PR>` is the car's PR
       number, never its item's. When you chose the car over another one, the reason also says
       why (`o/app#12 touches lib/a.sh too; this car merges later, so it changes`). Don't bump
       the other one for that finding: it may go on the next train.

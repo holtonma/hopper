@@ -1439,7 +1439,11 @@ The review found these and let the train ship.
 
 # The audit of the train that ride or reviewed_train made says HOLD.
 hold_it() { jq '.verdict = "HOLD"' "$REVIEWS/diff-1.status.json" >"$HOME/x" && mv "$HOME/x" "$REVIEWS/diff-1.status.json"; }
-bump() { run --separate-stderr "$HOPPER" train bump o/app "$1" --train "$(train_id)" --reason "$2"; }
+bump() { # NUMBER REASON [--finding KEY]...
+  local n="$1" why="$2"
+  shift 2
+  run --separate-stderr "$HOPPER" train bump o/app "$n" --train "$(train_id)" --reason "$why" "$@"
+}
 abandon() { run --separate-stderr "$HOPPER" train abandon o/app "$(train_id)"; }
 train_findings() { "$HOPPER" train findings o/app "$(train_id)" --json | jq -r "$1"; }
 board_status() { jq -r --arg r "o/app#$1" '.[] | select(.ref == $r) | .status' "$HOME/board.json"; }
@@ -1865,6 +1869,66 @@ $(long 3 'too long' 41000)"
   followups
   assert_success
   assert_equal "$(jq -r .title "$HOME"/issues/*.json)" 'only in a'
+}
+
+@test "held: a bump for another finding doesn't retire one that goes to another lane, whose comment fails (audit, #184)" {
+  issue_fakes
+  reviewed_train '' "$HOLD_A
+2. **Low — b must change**
+   Holds the train: no
+   o/app#302"
+  hold_it
+  local first
+  first="$(train_id)"
+  abandon
+  ride '' "$HOLD_A
+2. **Medium — b must change**
+   Holds the train: yes
+   o/app#301 and o/app#302: b should change."
+  hold_it
+  bump 301 'a.txt loses data'
+  assert_success
+  assert_equal "$(state | jq -c '.bumped[0].listed')" "[\"$(train_id) diff-1.1\"]"
+  answer_exit issue-comment 1
+  bump 302 'b must change'
+  rm "$MOCK_GH_DIR/issue-comment.exit"
+  assert_equal "$(state | jq -c '.bumped[1] | has("listed")')" false
+  # Its comment gets there the second time.
+  bump 302 'b must change'
+  assert_success
+  assert_equal "$(state | jq -c '.bumped[2].listed')" "[\"$first diff-1.2\",\"$(train_id) diff-1.2\"]"
+}
+
+@test "held: --finding says which findings a car goes back for, also against merge order (audit, #184)" {
+  issue_fakes
+  reviewed_train '' "$HOLD_A
+2. **Low — a must change**
+   Holds the train: no
+   o/app#301"
+  hold_it
+  local first
+  first="$(train_id)"
+  abandon
+  ride '' "$HOLD_A
+2. **Medium — a must change**
+   Holds the train: yes
+   o/app#301 and o/app#302: a should change.
+$NOTE_B"
+  hold_it
+  # A key that isn't there, or is a follow-up's, changes nothing.
+  local key
+  for key in diff-1.9 "$(train_findings '.findings[] | select(.holds | not) | .key')"; do
+    : >"$MOCK_GH_LOG"
+    bump 301 x --finding diff-1.1 --finding "$key"
+    assert_failure 1
+    [[ "$stderr" == *"has the key $key; take the keys from hopper train findings o/app $(train_id) --json."* ]] || false
+    assert_equal "$(comments)$(state | jq -c '.bumped // []')" '[]'
+  done
+  bump 301 x --finding ''
+  assert_failure 2
+  bump 301 'a must change' --finding diff-1.1 --finding diff-1.2
+  assert_success
+  assert_equal "$(state | jq -c '.bumped[0].listed')" "[\"$(train_id) diff-1.1\",\"$first diff-1.2\",\"$(train_id) diff-1.2\"]"
 }
 
 @test "held: without train reviews, and after a refused depart, a kept follow-up is still filed once (#184)" {

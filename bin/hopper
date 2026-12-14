@@ -148,8 +148,9 @@ Usage:
                                                 issues, first in the queue (default: every
                                                 train that has some left; safe to run again)
   hopper train abandon OWNER/REPO ID            close an open train that hasn't merged
-  hopper train bump OWNER/REPO PR --train ID --reason TEXT
-                                                send a car back to its lane (Todo, queue first)
+  hopper train bump OWNER/REPO PR --train ID --reason TEXT [--finding KEY]...
+                                                send a car back to its lane (Todo, queue first);
+                                                KEY: a finding it goes back for (train findings)
   hopper train budget OWNER/REPO (N | --clear)  fewer trains today than the settings allow
   hopper train worktree [OWNER/REPO]            the release folder (<checkout>-train, a clone),
                                                 made if needed: open the /conductor session there

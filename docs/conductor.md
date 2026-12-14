@@ -497,7 +497,8 @@ session is running.
 A review HOLD sends each finding that [holds the train](#what-holds-a-train) back to one car, with
 `hopper train bump`; the train is abandoned and the next one goes without the bumped cars. A car whose
 findings are all follow-ups isn't sent back: it stays In review and goes on the next train at the same
-head. `hopper train findings` says which findings hold. Of those:
+head. `hopper train findings` says which findings hold, and the `key` of each. The conductor names those that a
+car goes back for with `hopper train bump ... --finding KEY`; without it, hopper goes by `send_back`. Of those that hold:
 
 - With one car on the train, every finding is that car's, also when it names no car.
 - With several, a finding is the car's that it names. When it names two or more, only the one that

@@ -2,6 +2,7 @@
 
 - `hopper train findings OWNER/REPO ID [--json]` (#184): what a train's reviews found, which findings hold
   the train, and the car that each of those sends back.
+- `hopper train bump --finding KEY` (#184): which of those findings the car goes back for.
 
 ### Fixed
 
