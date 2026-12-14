@@ -131,7 +131,7 @@ func TestWindow(t *testing.T) {
 
 func TestSettings(t *testing.T) {
 	b := newBox(t)
-	const line = "o/app (main): valid; lanes 5, reviewer codex, fallback agy\n"
+	const line = "o/app (main): valid; lanes 5, reviewers codex, agy\n"
 	b.want(0, line, "", "settings")
 	b.want(0, strings.Replace(line, "o/app", "O/App", 1), "", "settings", "O/App")
 	if code := Run(t.Context(), []string{"settings", "--json"}, b.env()); code != run.OK ||

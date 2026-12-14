@@ -45,7 +45,7 @@ broken, so no train departs. `train status`, the status line and the map don't n
 {
   "version": 1,
   "why": "Optional: a note to whoever edits this file.",
-  "lanes":   {"count": 5, "reviewer": "codex", "fallback": ["agy"]},
+  "lanes":   {"count": 5, "reviewers": ["codex", "agy"]},
   "trains":  {"cars_per_train": 5, "every_hours": 3, "per_day": 10},
   "windows": {
     "timezone": "America/New_York",
@@ -81,7 +81,8 @@ nested at most 16 levels deep. Anything else is refused, because the tools that 
 |---|---|
 | `version` | must be 1 |
 | `lanes.count` | lanes working items at once, 1 to 20 |
-| `lanes.reviewer`, `lanes.fallback` | rex-pair reviewer names (`a-z`, `0-9`, `-`) |
+| `lanes.reviewers` | the [order of rex-pair's reviewers](#the-order-of-reviewers), for lanes and trains: one or more of `agy`, `agy-claude`, `claude` and `codex`, each once |
+| `lanes.reviewer`, `lanes.fallback` | the older way to write the same list: the first reviewer, and a list of those after it (may be left out). Not together with `lanes.reviewers` |
 | `trains.cars_per_train` | 1 to 20 |
 | `trains.every_hours` | a whole number above 0 |
 | `trains.per_day` | 1 to 50 |
@@ -195,7 +196,8 @@ time. It's for tests and for trying out a window; `train check` always uses the 
 
 `hopper train settings [OWNER/REPO] [--json]` reads the file from the default branch on
 GitHub and validates it: `--json` gives `{repo, branch, settings}`, so rex-pair can read
-`lanes`. Missing, unreadable or invalid settings exit 1. It doesn't need the repo enabled.
+`lanes`. There `lanes.reviewers` is always the whole order, whichever way the file has it, and
+`lanes.reviewer` and `lanes.fallback` say the same for a rex-pair that doesn't know it yet. Missing, unreadable or invalid settings exit 1. It doesn't need the repo enabled.
 
 ### Tests that run at the same time
 
@@ -308,6 +310,22 @@ times, and the newest 100 are read.
 A lane that can't go on only because another issue must ship first runs `hopper hold REF --until
 REF2 [REF3...]`, not `hopper status REF needs-you`: the owner has nothing to answer. The item is
 Todo again by itself when the last of them ships, and `shipped` or the train comments on it.
+
+### The order of reviewers
+
+`lanes.reviewers` is one order for every review in the repo: the plan rounds and audits of lanes, and
+those of trains. Each runs on the first reviewer that can run now.
+
+- A usage limit of one reviewer never parks an item and never holds a train while another can run:
+  the same round runs on the next in the order, also when the review used that one before. A
+  reviewer whose reset has passed is back in its place.
+- Only when all that can run are at their limits does the lane or the conductor wait, for the earliest
+  reset. That is a wait, not a park: the item stays In progress, the train stays open, and nobody is
+  asked. `hopper status REF needs-you` is never for a limit.
+- A conductor gives up on a review only when a round fails twice for another reason, or when no
+  reviewer can run and none of them is only at its limit.
+
+rex-pair is to make this choice by itself (holtonma/rex-pair#53). Until then the sessions follow it.
 
 `--claim` takes a lock in `~/.local/state/hopper/lanes/` (or `$XDG_STATE_HOME`), reads the
 board inside it, claims the item (In progress, assigned to you, as `hopper claim`) and lets
@@ -530,6 +548,9 @@ in the background (pushing its `merging` warning meanwhile), and stops when depa
 nothing is left. It pushes its repo's train outcomes to the owner's phone only when no `/desk`
 session is running.
 
+It reviews on the first reviewer of [the repo's order](#the-order-of-reviewers) that can run, and waits
+only when all of them are at their limits.
+
 A review HOLD sends each finding back to one car, with `hopper train bump`; the train is
 abandoned and the next one goes without the bumped cars:
 
@@ -631,7 +652,8 @@ machine ([#72](https://github.com/holtonma/hopper/issues/72)).
 
 Lanes, conductors and the desk share one plan's usage limits. When a session stops at a
 limit, `hopper wake` resumes it after the reset, so a night of trains doesn't stop at the
-first limit. It needs Rex: each session runs in a Rex pane.
+first limit. It needs Rex: each session runs in a Rex pane. This is about the sessions themselves; for
+a reviewer at its limit, see [The order of reviewers](#the-order-of-reviewers).
 
 - `hopper wake register --role lane|conductor|desk` (the conductor and desk skills run it)
   records the pane (`REX_BLOCK`, or `--block`). It refuses a block Rex can't find or read.

@@ -65,6 +65,8 @@ func TestValid(t *testing.T) {
 
 // Every rule, with all it says. scripts/same-output compared far more inputs with the shell version.
 func TestProblems(t *testing.T) {
+	const together = "lanes.reviewers can't be combined with lanes.reviewer or lanes.fallback; use lanes.reviewers alone"
+	const names = "lanes.reviewers must be a non-empty list of reviewer names, first choice first"
 	const command = `deploy.command must be a list of words like ["bin/deploy"]`
 	tests := []struct {
 		path, value string
@@ -74,8 +76,20 @@ func TestProblems(t *testing.T) {
 		{"version", `"1"`, []string{"version must be 1"}},
 		{"b", "1", []string{`settings: unknown key "b"`}},
 		{"lanes", "{\"z\": 1, \"a\": 1}", []string{
-			`lanes: unknown key "a"`, `lanes: unknown key "z"`, `lanes: missing "count"`, `lanes: missing "reviewer"`,
+			`lanes: unknown key "a"`, `lanes: unknown key "z"`, `lanes: missing "count"`, `lanes: missing "reviewers"`,
 		}},
+		{"lanes", `{"count": 1, "fallback": ["agy"]}`, []string{`lanes: missing "reviewer"`}},
+		{"lanes", `{"count": 1, "reviewers": ["agy"], "reviewer": "agy"}`, []string{together}},
+		{"lanes", `{"count": 1, "reviewers": ["agy"], "fallback": []}`, []string{together}},
+		{"lanes", `{"count": 1, "reviewers": []}`, []string{names}},
+		{"lanes", `{"count": 1, "reviewers": "agy"}`, []string{names}},
+		{"lanes", `{"count": 1, "reviewers": ["agy", 5]}`, []string{names}},
+		{"lanes", `{"count": 1, "reviewers": ["agy", "gemini", "agy", "agy\n"]}`, []string{
+			"lanes: gemini is not a reviewer that rex-pair has; use agy, agy-claude, claude, codex",
+			"lanes: the reviewer agy is there more than once; name each reviewer once",
+		}},
+		{"lanes.fallback", `["agy", "codex"]`, []string{"lanes: the reviewer codex is there more than once; name each reviewer once"}},
+		{"lanes.reviewer", `"gpt"`, []string{"lanes: gpt is not a reviewer that rex-pair has; use agy, agy-claude, claude, codex"}},
 		{"lanes", "[]", []string{"lanes must be an object"}},
 		{"lanes.count", "2.5", []string{
 			"lanes.count must be a whole number from 1 to 20", "numbers in the settings must be plain whole numbers of at most 9 digits, like 3 (see line 1)",
@@ -252,11 +266,31 @@ func parsed(t *testing.T, edits ...string) *Settings {
 }
 
 func TestLanes(t *testing.T) {
-	if l := parsed(t).Lanes(); l.Count != "5" || l.Reviewer != "codex" || !slices.Equal(l.Fallback, []string{"agy"}) {
-		t.Errorf("got %+v", l)
-	}
-	if s := parsed(t, "why", `[12, "\u00e9"]`); jsontext.Compact(s.JSON().Get("why")) != `[12,"é"]` {
-		t.Error("the settings stay as they were written")
+	for _, test := range []struct{ lanes, reviewers, resolved string }{
+		{
+			`{"count": 5, "reviewer": "codex", "fallback": ["agy", "claude"]}`, "codex agy claude",
+			`{"count":5,"reviewer":"codex","fallback":["agy","claude"],"reviewers":["codex","agy","claude"]}`,
+		},
+		{
+			`{"count": 5, "reviewers": ["codex\n", "agy", "claude"]}`, "codex agy claude",
+			`{"count":5,"reviewers":["codex","agy","claude"],"reviewer":"codex","fallback":["agy","claude"]}`,
+		},
+		{`{"count": 5, "reviewer": "agy-claude"}`, "agy-claude", `{"count":5,"reviewer":"agy-claude","reviewers":["agy-claude"],"fallback":[]}`},
+	} {
+		s := parsed(t, "lanes", test.lanes, "why", `[12, "\u00e9"]`)
+		if l := s.Lanes(); l.Count != "5" || strings.Join(l.Reviewers, " ") != test.reviewers {
+			t.Errorf("%s: got %+v", test.lanes, l)
+		}
+		before := jsontext.Compact(s.doc)
+		if got := jsontext.Compact(s.Resolved().Get("lanes")); got != test.resolved {
+			t.Errorf("%s: got %s", test.lanes, got)
+		}
+		if jsontext.Compact(s.doc) != before {
+			t.Errorf("%s: Resolved changed the settings", test.lanes)
+		}
+		if jsontext.Compact(s.Resolved().Get("why")) != `[12,"é"]` || !slices.Equal(s.Resolved().Keys(), s.doc.Keys()) {
+			t.Error("the other settings stay as they were written")
+		}
 	}
 }
 

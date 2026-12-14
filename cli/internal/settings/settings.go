@@ -117,24 +117,42 @@ func timezone(doc *jsontext.Object) (string, bool) {
 	return strings.TrimRight(name, "\n"), name != ""
 }
 
-// JSON returns the settings as they were written. Don't change them.
-func (s *Settings) JSON() *jsontext.Object { return s.doc }
+// Resolved returns the settings with one order of reviewers in lanes, whichever way it was
+// written: reviewers has all of them. reviewer (the first) and fallback (the others) say the same
+// to a rex-pair that doesn't know reviewers yet. The rest is as it was written; don't change it.
+func (s *Settings) Resolved() *jsontext.Object {
+	order := []any{}
+	for _, name := range s.Lanes().Reviewers {
+		order = append(order, name)
+	}
+	lanes := shallow(object(s.doc.Get("lanes")))
+	lanes.Set("reviewers", order)
+	lanes.Set("reviewer", order[0]) // the rules want at least one
+	lanes.Set("fallback", order[1:])
+	doc := shallow(s.doc)
+	doc.Set("lanes", lanes)
+	return doc
+}
+
+// shallow returns a copy of an object, with the same values.
+func shallow(o *jsontext.Object) *jsontext.Object {
+	c := &jsontext.Object{}
+	for _, key := range o.Keys() {
+		c.Set(key, o.Get(key))
+	}
+	return c
+}
 
 // Lanes is what the settings say about a repo's lanes.
 type Lanes struct {
-	Count    string // a whole number, as it was written
-	Reviewer string
-	Fallback []string
+	Count     string   // a whole number, as it was written
+	Reviewers []string // the order to try them in, for lanes and trains; at least one
 }
 
 // Lanes returns the settings for lanes.
 func (s *Settings) Lanes() Lanes {
 	lanes := object(s.doc.Get("lanes"))
-	l := Lanes{Count: jsontext.Text(lanes.Get("count")), Reviewer: jsontext.Text(lanes.Get("reviewer"))}
-	for _, name := range list(lanes.Get("fallback")) {
-		l.Fallback = append(l.Fallback, jsontext.Text(name))
-	}
-	return l
+	return Lanes{Count: jsontext.Text(lanes.Get("count")), Reviewers: reviewers(lanes)}
 }
 
 // Window says whether trains may depart.

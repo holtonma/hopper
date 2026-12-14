@@ -226,3 +226,29 @@ enable_app() {
   [[ "$plan" == *'"## Cars"'*'"## Files each car touches"'* ]] || false
   [[ "$plan" == *'{path, renamed_from: .previous}'* ]] || false
 }
+
+@test "skills: a reviewer's usage limit never ends a train's review or parks an item (#218)" {
+  local review limits other skill docs
+  # shellcheck disable=SC2016 # Markdown backticks, not expansions
+  review="$(sed -n '/^- \*\*`review`\*\*/,/^- \*\*`depart`\*\*/p' "$REPO_ROOT/plugin/skills/conductor/SKILL.md" | tr -s ' \n' ' ')"
+  # One order, from the settings, for rounds and audits.
+  # shellcheck disable=SC2016
+  [[ "$review" == *'one order for plan rounds and audits alike, `.settings.lanes.reviewers`'*'`--reviewer NAME`'* ]] || false
+  limits="${review#*'**A reviewer at its usage limit**'}"
+  other="${limits#*'**A round that failed for another reason**'}"
+  limits="${limits%%'**A round that failed for another reason**'*}"
+  # shellcheck disable=SC2016
+  [[ "$limits" == *'also after `fallback: none left`'*'also when this review used that one before'* ]] || false
+  # One limited and the others unable to run is still a wait, and the train may be gone after it.
+  [[ "$limits" == *'None can run now, and at least one only because of its limit'*"don't abandon it, and don't stop"* ]] || false
+  # shellcheck disable=SC2016
+  [[ "$limits" == *'only when it still says `review` for the same train'* ]] || false
+  [[ "$limits" != *'train abandon'* && "$limits" != *'train stop'* ]] || false
+  # shellcheck disable=SC2016
+  [[ "$other" == *'none of them is only at its limit, `hopper train abandon` the train'* ]] || false
+  skill="$(tr -s ' \n' ' ' <"$REPO_ROOT/skill/hopper/SKILL.md")"
+  [[ "$skill" == *"A reviewer's usage limit is no reason for needs-you"* ]] || false
+  docs="$(tr -s ' \n' ' ' <"$REPO_ROOT/docs/conductor.md")"
+  # shellcheck disable=SC2016
+  [[ "$docs" == *'`hopper status REF needs-you` is never for a limit'* ]] || false
+}
