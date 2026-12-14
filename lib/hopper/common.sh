@@ -41,9 +41,17 @@ publish() {
 # other live process has one: of two contenders, at least the later writer sees the other.
 # Marks are named by pid so that clearing a dead holder can't hit a live one: only the dead
 # process's own mark is deleted, and rmdir refuses a folder with a mark in it.
-# Marks use $$: not reentrant, and one lock attempt per process at a time.
+# Not reentrant, and one lock attempt per process at a time.
 
 LOCK_HOW=""
+
+# The pid in this process's marks. In a subshell $$ is still the pid of the hopper that started it,
+# and a subshell can outlive that one: the lock is held until the process that took it ends.
+LOCK_PID=$$
+lock_pid() {
+  LOCK_PID="$(exec /bin/sh -c 'echo "$PPID"')" # bash 3.2 has no BASHPID
+  [ -n "$LOCK_PID" ] || LOCK_PID=$$
+}
 
 # 0: no other process has a mark in DIR. 1: a live one has. 2: only dead ones had; cleared.
 # 3: one that can't be cleared, as DIR isn't ours to write in.
@@ -52,7 +60,7 @@ lock_others() { # DIR
   for f in "$1"/pid.*; do
     [ -e "$f" ] || continue
     pid="${f##*/pid.}"
-    [ "$pid" != "$$" ] || continue
+    [ "$pid" != "$LOCK_PID" ] || continue
     if kill -0 "$pid" 2>/dev/null; then return 1; fi
     rm -f "$f" 2>/dev/null || return 3
     rc=2
@@ -61,10 +69,10 @@ lock_others() { # DIR
 }
 
 # Let go. Without our mark in DIR this does nothing: an empty folder may be another
-# process's, just made.
+# process's, just made. An empty DIR is a lock never asked for.
 lock_drop() { # DIR
-  [ -e "$1/pid.$$" ] || return 0
-  rm -f "$1/pid.$$"
+  [ -n "$1" ] && [ -e "$1/pid.$LOCK_PID" ] || return 0
+  rm -f "$1/pid.$LOCK_PID"
   rmdir "$1" 2>/dev/null || true
 }
 
@@ -74,13 +82,14 @@ lock_drop() { # DIR
 lock_take() { # DIR TRIES
   local polls=0 empty=0 failed=0 how=fresh pause others
   LOCK_HOW=""
-  rm -f "$1/pid.$$" # from a dead process that had our pid
+  lock_pid
+  rm -f "$1/pid.$LOCK_PID" # from a dead process that had our pid
   while :; do
     pause=0.2
     others=0
     if mkdir "$1" 2>/dev/null; then
       empty=0
-      if { : >"$1/pid.$$"; } 2>/dev/null; then
+      if { : >"$1/pid.$LOCK_PID"; } 2>/dev/null; then
         failed=0
         lock_others "$1" || others=$?
         [ "$others" -ne 2 ] || how=dead
