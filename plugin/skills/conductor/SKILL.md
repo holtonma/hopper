@@ -70,7 +70,8 @@ new events (below), then run `train next` again.
   poll and don't sleep in the foreground.
 - **`assemble`**: `hopper train assemble OWNER/REPO`. It prints JSON: the train, its release
   PR, `cars`, `bumped` (conflicts, failing tests), `left_out` (cars that conflict with one
-  in this train; they wait for a later one), `ci_failed` and `conflicts` (cars sent back
+  in this train; they wait for a later one), `flaky_tests` (tests that failed once and passed when run
+  again; no car was bumped for them, so name them to the owner once), `ci_failed` and `conflicts` (cars sent back
   because their CI failed or they conflict with the default branch), and `parked` (cars the repo's
   exclusions keep off every train; they are the owner's to merge or close). Exit 3 means no train
   was made, and there is no JSON: stderr says what was sent back or parked. Go on. When stderr says
@@ -140,9 +141,10 @@ new events (below), then run `train next` again.
     production once more with `hopper train depart OWNER/REPO --train <train>`, report what it
     says, and stop. For a merge-only train it looks whether the revert has merged instead; the
     default branch still holds the train until then. Never add `--revert` or `--redeploy` unless the owner asks for it.
-- When `assemble`, `depart` or `abandon` is refused because another process is working on a train of
-  this repo ("is being assembled by process N", "is departing in process N", "is being abandoned by
-  process N" or "another hopper command is working on a train"), another conductor or the owner is at
+- When `assemble`, `depart`, `abandon` or `bump` is refused because another process is working on a
+  train of this repo ("is being assembled by process N", "is departing in process N", "is being
+  abandoned by process N", "is having a car bumped by process N" or "another hopper command is working
+  on a train"), another conductor or the owner is at
   work, and nothing was changed. Tell the owner what it said and stop: trying again would only be
   refused again.
 - **`stopped`**: tell the owner the reason (`reason`) and stop. When it says the train's revert
