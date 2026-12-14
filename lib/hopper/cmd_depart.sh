@@ -1956,7 +1956,9 @@ cmd_train_assemble() {
   [ -z "$why" ] || die "$why"
   notify="$(jq -r '.notify.push != false' <<<"$s")"
   per="$(jq -r .trains.cars_per_train <<<"$s")"
-  local back
+  local back reviewed
+  reviewed="$(jq -r '.trains.review != false' <<<"$s")" ||
+    die "couldn't read whether $repo reviews its trains; run hopper train assemble $repo again."
   back="$(bump_send_back "$repo" "$s")"
   jq -r '(.ci_failed | select(length > 0) | "sent back to their lanes (CI failed): \(join(", "))"),
     (.conflicts | select(length > 0) | "sent back to their lanes (conflict with the default branch): \(join(", "))")' <<<"$back" >&2
@@ -2118,7 +2120,7 @@ $tail
   pr="${url##*/}"
   [[ "$pr" =~ ^[0-9]+$ ]] || die "couldn't read the release PR's number from: $url"
 
-  if [ "$(jq -r '.trains.review != false' <<<"$s")" = true ]; then
+  if [ "$reviewed" = true ]; then
     review_id="$(train_review_id "$repo" "$id")"
     plan="${REX_PAIR_PLANS:-$HOME/.claude/plans}/train-$(slug_part "${repo%%/*}")-$(slug_part "${repo##*/}")-$id.md"
     mkdir -p "$(dirname "$plan")" || die "can't create $(dirname "$plan")"
@@ -2416,15 +2418,18 @@ depart_push_check() { # owner/repo ID
 
 depart_review() { # owner/repo ID
   local repo="$1" id="$2" st rid plans dir why="" first=""
-  st="$(state_read "$repo" "$id")"
-  rid="$(jq -r '.review_id // empty' <<<"$st")"
+  # No review ID means no review, so a failed read must not look like one.
+  local unread="couldn't read whether train $id needs a review; run hopper train depart $repo again."
+  st="$(state_read "$repo" "$id")" || die "$unread"
+  rid="$(jq -r '.review_id // empty' <<<"$st")" || die "$unread"
   [ -n "$rid" ] || return 0
   state_phase "$repo" "$id" review
   plans="${REX_PAIR_PLANS:-$HOME/.claude/plans}/rex-pair-reviews"
   for dir in "$plans"/*/runs/"$rid"; do
     [ -d "$dir" ] || continue
     # The release head is only in the release folder.
-    why="$(run_problem "$dir" "$repo" "$(jq -r .release.head <<<"$st")" "$(jq -r .default_branch <<<"$st")" "$(jq -r .worktree <<<"$st")")"
+    why="$(run_problem "$dir" "$repo" "$(jq -r .release.head <<<"$st")" "$(jq -r .default_branch <<<"$st")" "$(jq -r .worktree <<<"$st")")" ||
+      [ -n "$why" ] || why="couldn't check the review"
     if [ -z "$why" ]; then
       keep_findings "$repo" "$id" "$dir"
       return 0
