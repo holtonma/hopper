@@ -326,7 +326,9 @@ be In progress with no lane on it.
 
 A claim (here or with `hopper claim`) also records who has the item, in
 `~/.local/state/hopper/lanes/<owner>/<repo>/<number>.json` (lower case):
-`{"lane": "lane-2", "ref": "o/app#12", "claimed_at": "2026-12-12T15:04:05Z"}`. The lane's name
+`{"lane": "lane-2", "ref": "o/app#12", "claimed_at": "2026-12-12T15:04:05Z", "block": "block:..."}`.
+`block` is the Rex pane (`REX_BLOCK`) that claimed it for itself, or null; `hopper desk brief` uses it
+to say what the pane is doing. The lane's name
 is the first of `--lane`, `lane-N` from `REX_PAIR_LANE`, `REX_BLOCK` and `HOPPER_LANE` that is
 1 to 64 letters, digits, `.`, `_`, `:` or `-`; with none, `lane` is null. A lane's next claim in
 the same repo replaces its record, and `done`, `shipped` and `status` with anything but
@@ -366,11 +368,11 @@ itself or the one board issue it closes. A car is **ready** when all of these ho
     `forbid` word;
   - a major Dependabot bump, or a Dependabot title hopper can't read.
 
-  When hopper can't read the car's files, or can't check its migrations, the car isn't ready, and
-  the reason says so. That isn't an exclusion, so nothing is parked: the next check looks again.
-
   No train ever takes such a car: the owner reviews and merges it, or closes it. `check` only
   lists it; `train assemble` [parks it](#hopper-train-assemble) for the owner.
+
+  When hopper can't read the car's files, or can't check its migrations, the car isn't ready, and
+  the reason says so. That isn't an exclusion, so nothing is parked: the next check looks again.
 
 The **gate** is ok when the repo is enabled, its settings are valid, neither kill switch is
 set, and the deploy window is open. Exit codes: 0 ok with at least one car ready, 1 refused
@@ -391,7 +393,7 @@ hopper keeps its state in `${XDG_STATE_HOME:-~/.local/state}/hopper/trains/`:
 | `<owner>/<repo>/enabled` | the repo is a conductor repo; holds its default branch |
 | `<owner>/<repo>/block` | the command texts the guard reserves for `train depart` |
 | `<owner>/<repo>/stop` | departures stopped for this repo (reason, time) |
-| `<owner>/<repo>/train.lock` | a process is making, departing or abandoning a train ([the train lock](#the-train-lock)) |
+| `<owner>/<repo>/train.lock` | a process is making, departing or abandoning a train, or bumping a car of one ([the train lock](#the-train-lock)) |
 | `stop-all` | departures stopped everywhere |
 
 | Command | Who |
@@ -585,7 +587,49 @@ lists them).
 
 When the owner answers a parked item in the desk (from the phone, over Remote Control), the
 desk runs `hopper status REF todo --comment "Owner answer: …"` and `hopper queue add REF`, so
-the next lane that takes it reads the answer.
+the next lane that takes it reads the answer. It writes the answer down with `hopper desk note` first, and
+drops that note only once the item is queued. So when the queue is busy, or the desk is cleared halfway, a
+fresh desk looks at the item and does only what is left, without posting the answer twice: the note and
+the comment, which ends with `(desk answer ID)`, share an ID that no other answer has.
+
+The desk can be cleared or restarted at any time, because what it knows is on disk: `/clear`, then
+`/hopper:desk`, is a full refresh. A fresh desk first catches up on the events since the saved cursor, and
+sums up only those that are older than its brief and that the brief shows as settled. Everything newer, and a
+failed revert that isn't settled, is pushed like any other event, unless the repo has `notify.push: false`. It starts from three commands:
+
+- `hopper desk brief [--json]` says where everything stands, and changes nothing:
+  - for each machine: every enabled repo's trains (running, or stopped and why, the open train and its
+    phase, the last 3 trains, the budget), every lane and conductor with its item, its newest rex-pair
+    round or audit, and its pane, the desk's open notes, and the event to go on from;
+  - for each repo on the board: what needs you, with links, what is next, in the order that lanes take it
+    (an item that a train sent back comes first), and what waits for other issues. When the comments on the
+    items can't be read, that order can be wrong, and one line says so.
+
+  A pane is `working`, `idle`, `waiting` (at a prompt), `gone` or `unknown` (also when Rex
+  doesn't answer within 10 seconds, `HOPPER_DESK_REX_WAIT`), as Rex reports it; without
+  Rex that part is left out, and so are the reviews without rex-pair. A lane shows its pane once it
+  has claimed an item with this version, or is registered with `hopper wake`. Reviews are looked for among
+  rex-pair's 50 newest; when one isn't there but can be older, the brief says "no review among the newest 50".
+- `hopper desk note "TEXT"` keeps a line that no other command knows: a promise, a reason, an order of
+  steps. `hopper desk note --done N` drops it. A number is never used twice.
+- `hopper desk cursor N` saves how far in the events log the desk is; the next brief goes on from there.
+  It refuses a number past the log's end. When the saved one is damaged, the brief says so and goes on from
+  the log's beginning: a push may come twice, but none is lost. Without N it prints the saved one (exit 3 when there is none).
+
+Notes and cursor are in `${XDG_STATE_HOME:-~/.local/state}/hopper/desk/`, on the desk's machine.
+
+**Other machines.** The brief is of this machine, and of each one named in `~/.config/hopper/config`:
+
+```ini
+# what you would type after ssh; repeatable
+machine=mini
+```
+
+They are asked all at once with `ssh` (it must work without a password prompt) for their local state;
+hopper must be installed there, in the same version. One that can't be reached, or doesn't answer
+within 30 seconds (`HOPPER_DESK_WAIT`), is one line in the brief, not an error. The board is read once,
+here; if it can't be read, that is one line too. The desk's loop still hears only the events of its own
+machine ([#72](https://github.com/holtonma/hopper/issues/72)).
 
 ### Resuming after usage limits
 
@@ -725,8 +769,9 @@ with [`changes/`](../changes/README.md) and `scripts/changelog`.
 
 ### The train lock
 
-`train assemble`, `train depart` and `train abandon` hold one lock per repo from start to end, so two
-conductors, or you and the conductor, never make two trains at once or deploy one twice. The second
+`train assemble`, `train depart`, `train abandon` and `train bump` hold one lock per repo from start to
+end, so two conductors, or you and the conductor, never make two trains at once, deploy one twice or
+overwrite each other's record of a train. The second
 command changes nothing and exits 1, saying who has the lock: `train 20261214-1 of o/app is departing
 in process 123; wait until it ends.` A lock whose holder has died is taken over. When hopper is killed
 while a command from the settings runs (a deploy, say), that command goes on, and the lock is held
@@ -979,6 +1024,7 @@ These are the contract with rex-pair lanes (holtonma/rex-pair#42):
 | `hopper train worktree [OWNER/REPO]` | the release folder, `<checkout>-train` (a clone), made if needed; prints its path |
 | `hopper train statusline` | one line for Claude Code's status line (reads its JSON on stdin) |
 | `hopper train budget OWNER/REPO (N \| --clear)` | fewer trains today than `per_day` (it can only go down); it ends at local midnight |
+| `hopper desk brief [--json]`, `desk note`, `desk cursor` | what a new desk session starts from; see [The owner's desk](#the-owners-desk) |
 | `hopper events [--since N] [--wait SECS] [--repo O/R] [--kind K,K] [--as desk] [--json]` | the events log; `--end` prints the current cursor, `--desk-alive` says whether a desk is running |
 
 Train state lives in the trains folder (`runs/<id>/state.json`, `train.log`, `report.md`),

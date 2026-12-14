@@ -117,7 +117,7 @@ not_ran() { # `! ran` would not fail a test
 go $PROBE
 gofmt -l .
 go vet ./...
-go test -race -coverprofile=.cover.map ./...
+go test -count=1 -race -coverprofile=.cover.map ./...
 go list -f {{.Name}} {{.ImportPath}} ./...
 go9.8.7 install honnef.co/go/tools/cmd/staticcheck@v0.8.2
 staticcheck ./...
@@ -125,7 +125,7 @@ go9.8.7 install golang.org/x/vuln/cmd/govulncheck@v1.11.0
 govulncheck ./...
 cli: gofmt -l .
 cli: go vet ./...
-cli: go test -race -coverprofile=.cover.cli ./...
+cli: go test -count=1 -race -coverprofile=.cover.cli ./...
 cli: go list -f {{.Name}} {{.ImportPath}} ./...
 cli: staticcheck ./...
 cli: govulncheck ./..."
@@ -178,17 +178,17 @@ cli: govulncheck ./..."
   broken 'go vet ./...' 1
   run make_map test-map
   assert_failure
-  not_ran 'go test -race -coverprofile=.cover.map ./...'
+  not_ran 'go test -count=1 -race -coverprofile=.cover.map ./...'
 }
 
 @test "test-map: a failing race test fails, and is not run again without -race" {
   fake_go
-  broken 'go test -race -coverprofile=.cover.map ./...' 1
+  broken 'go test -count=1 -race -coverprofile=.cover.map ./...' 1
   run make_map test-map
   assert_failure
   assert_output --partial 'go test failed'
-  ran 'go test -race -coverprofile=.cover.map ./...'
-  not_ran 'go test -coverprofile=.cover.map ./...'
+  ran 'go test -count=1 -race -coverprofile=.cover.map ./...'
+  not_ran 'go test -count=1 -coverprofile=.cover.map ./...'
   not_ran 'staticcheck ./...'
 }
 
@@ -198,19 +198,19 @@ cli: govulncheck ./..."
   run make_map test-map
   assert_success
   assert_output --partial 'the race detector needs cgo and a C compiler; running the tests without it'
-  ran 'go test -coverprofile=.cover.map ./...'
-  not_ran 'go test -race -coverprofile=.cover.map ./...'
+  ran 'go test -count=1 -coverprofile=.cover.map ./...'
+  not_ran 'go test -count=1 -race -coverprofile=.cover.map ./...'
   : >"$GO_LOG"
   CI=true run make_map test-map
   assert_failure
   assert_output --partial 'go: -race requires cgo'
-  not_ran 'go test -coverprofile=.cover.map ./...'
+  not_ran 'go test -count=1 -coverprofile=.cover.map ./...'
 }
 
 @test "test-map: the plain tests failing without race support fails" {
   fake_go
   broken "go $PROBE" 2
-  broken 'go test -coverprofile=.cover.map ./...' 1
+  broken 'go test -count=1 -coverprofile=.cover.map ./...' 1
   run make_map test-map
   assert_failure
 }

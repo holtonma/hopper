@@ -137,13 +137,14 @@ which agrees with Hopper. "Item reopened" sets a Status of its own (often Todo) 
 reopen, which can overwrite the Status Hopper just set. Turn it off, or point it at the value you
 want, in the project's Workflows settings.
 
-The only local file is `~/.config/hopper/config`:
+The only file you may want to edit is `~/.config/hopper/config`:
 
 ```ini
 owner=your-login               # written by hopper init
 project=3                      # written by hopper init
 root=~/git                     # where to look for local checkouts (repeatable)
 checkout.owner/repo=~/work/x   # an exact path for one repo
+machine=mini                   # another machine for hopper desk brief, as ssh knows it (repeatable)
 ```
 
 `hopper where` looks one level deep in each root for a folder whose `origin` is the repo.
@@ -180,7 +181,8 @@ The hopper plugin (`/plugin marketplace add holtonma/hopper`) adds the guard and
 See [docs/conductor.md](docs/conductor.md).
 
 `hopper map` opens a live, read-only view of every repo: its hopper, its platform of cars, its
-trains and the commit that is live (it needs Go). `hopper map --json` prints a snapshot of it. See
+trains and the commit that is live (it needs Go). `hopper map --lan` opens it to your phone too, behind a private link.
+`hopper map --json` prints a snapshot of it. See
 [docs/map.md](docs/map.md).
 
 ## Development

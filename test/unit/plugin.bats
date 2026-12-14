@@ -108,7 +108,7 @@ enable_app() {
 
 @test "skills: the desk waits for exactly the kinds its table pushes (#41)" {
   local skill="$REPO_ROOT/plugin/skills/desk/SKILL.md" waits pushes
-  waits="$(sed -n '/--as desk --json --kind/{n;p;}' "$skill" | tr -d ' ' | tr ',' '\n' | sort)"
+  waits="$(sed -n '/^## The loop/,$p' "$skill" | sed -n '/--as desk --json --kind/{n;p;}' | tr -d ' ' | tr ',' '\n' | sort)"
   # shellcheck disable=SC2016 # Markdown backticks, not expansions
   pushes="$(grep -E '^\| `.*\| yes' "$skill" | cut -d '|' -f 2 | tr -d ' `' | tr ',' '\n' | sort)"
   [ -n "$waits" ]
@@ -153,6 +153,71 @@ enable_app() {
   # With every finding holding, there is nothing to mark.
   plan="$(bash -c '. "$1/lib/hopper/cmd_followups.sh"; train_hold_rule "{\"trains\": {\"hold_on\": \"any\"}}"' _ "$REPO_ROOT")"
   [[ "$plan" == *'for every finding'* && "$plan" != *'Holds the train'* ]] || false
+}
+
+@test "skills: the desk starts from the brief, saves its cursor after the pushes, and writes notes (#154)" {
+  local skill="$REPO_ROOT/plugin/skills/desk/SKILL.md" start loop
+  start="$(sed -n '/^## Start/,/^## The loop/p' "$skill")"
+  loop="$(sed -n '/^## The loop/,/^## When the owner/p' "$skill")"
+  [[ "$start" == *'hopper desk brief'*'hopper desk cursor <CURSOR>'* ]] || false
+  [[ "$loop" == *'handle each event, save the cursor'*'hopper desk cursor <CURSOR>'* ]] || false
+  grep -q 'hopper desk note "TEXT"' "$skill"
+  grep -q 'hopper desk note --done N' "$skill"
+}
+
+@test "skills: a fresh desk sums up only history, and never an event that its loop brings (#154)" {
+  local skill="$REPO_ROOT/plugin/skills/desk/SKILL.md" start loop flat
+  start="$(sed -n '/^## Start/,/^## The loop/p' "$skill")"
+  loop="$(sed -n '/^## The loop/,/^## When the owner/p' "$skill")"
+  # The catch-up asks for the loop's kinds, and doesn't wait.
+  grep -q 'hopper events --since <CURSOR> --as desk --json --kind' <<<"$start"
+  run ! grep -q -- --wait <<<"$start"
+  assert_equal "$(sed -n '/--as desk --json --kind/{n;p;}' <<<"$start" | tr -d ' ')" \
+    "$(sed -n '/--as desk --json --kind/{n;p;}' <<<"$loop" | tr -d ' ')"
+  flat="$(tr -s ' \n' ' ' <<<"$start")"
+  # shellcheck disable=SC2016 # Markdown backticks, not expansions
+  [[ "$flat" == *'`time` is before `BRIEF_TIME`, **and** the brief shows them settled'* ]] || false
+  # shellcheck disable=SC2016
+  [[ "$flat" == *'a `revert-failed` that isn'"'"'t shown as settled'* ]] || false
+  # A failed revert is pushed at the start as its repo wants it, and as what it is.
+  # shellcheck disable=SC2016
+  [[ "$flat" == *'with `(pushes off)`, that repo wants no pushes'*'with `(merge-only)`, there is no production'* ]] || false
+  # shellcheck disable=SC2016
+  [[ "$flat" == *'Skip an event whose `notify` is false'*'Sum up in one push only'* ]] || false
+  flat="$(tr -s ' \n' ' ' <<<"$loop")"
+  [[ "$flat" == *'Every event the loop brings is news, also in its first wait'* ]] || false
+  [[ "$flat" != *'first read after a start'* ]] || false
+}
+
+@test "skills: the desk notes an answer before it applies it, and finishes one that was cut off (#154)" {
+  local skill="$REPO_ROOT/plugin/skills/desk/SKILL.md" answer cut start loop
+  answer="$(sed -n '/^## When the owner answers/,/^### An answer that was cut off/p' "$skill" | tr -s ' \n' ' ')"
+  cut="$(sed -n '/^### An answer that was cut off/,/^### Parks that need/p' "$skill")"
+  start="$(sed -n '/^## Start/,/^## The loop/p' "$skill" | tr -s ' \n' ' ')"
+  loop="$(sed -n '/^## The loop/,/^## When the owner/p' "$skill" | tr -s ' \n' ' ')"
+  # shellcheck disable=SC2016 # Markdown backticks, not expansions
+  [[ "$answer" == *'1. Write the answer down before anything else, with an ID of its own'*'hopper desk note "Answer $ID to REF, not applied yet: $(jq -n '*'When any of these notes can'"'"'t be written, stop here: change nothing on GitHub'*'2. `hopper status REF todo --comment '*'3. `hopper queue add REF`'*'4. Only when step 3 exited 0: `hopper desk note --done N`'* ]] || false
+  [[ "$answer" == *'try only step 3 again'* ]] || false
+  grep -q '^| Todo or Waiting | no | steps 2 to 4' <<<"$cut"
+  grep -q '^| Todo or Waiting | yes | only steps 3 and 4: never post the answer again |$' <<<"$cut"
+  grep -q '^| In progress | no | .*Only when that exits 0' <<<"$cut"
+  # Only a status that the board gave may drop a note.
+  grep -q '^| not in Hopper | either | .*keep the note' <<<"$cut"
+  run ! grep -q 'anything else' <<<"$cut"
+  # shellcheck disable=SC2016
+  [[ "$start" == *'Of the notes of `(this machine)`, finish each `Answer ID to REF, not applied yet` first'* ]] || false
+  # The same words twice are two answers: the ID tells them apart, on every machine.
+  # shellcheck disable=SC2016
+  [[ "$answer" == *'--comment "Owner answer: $ANSWER (desk answer ID)"'* ]] || false
+  # shellcheck disable=SC2016
+  [[ "$(tr -s ' \n' ' ' <<<"$cut")" == *'only when a comment starts with `Owner answer:` and ends with `(desk answer ID)`, with this note'"'"'s ID'*'go by the table even when some of its notes are gone'* ]] || false
+  # A board that wasn't read settles nothing.
+  # shellcheck disable=SC2016
+  [[ "$start" == *'counts only when the board was read: when the brief has a line `The board: ...`'* ]] || false
+  # shellcheck disable=SC2016
+  [[ "$start" == *'an open `Answer ID to REF` note counts as settled when the event is older than the note'* ]] || false
+  # shellcheck disable=SC2016
+  [[ "$loop" == *'After each wait, also when it brought nothing, finish what an `Answer ID to REF, not applied yet` note'* ]] || false
 }
 
 @test "skills: a review HOLD goes back to the car it is about, and stops the repo only when it is no car's (#137)" {

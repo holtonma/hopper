@@ -209,6 +209,21 @@ issue=C_o/app#1 blocker=C_o/web#4"
   assert_equal "$(comments)" ""
 }
 
+@test "shipped: the comments on what waited can be longer than an argument may be (#154)" {
+  with_project '[{"id": "I1", "ref": "o/app#1", "blocked_by": [{"ref": "o/app#2"}]},
+    {"id": "I3", "ref": "o/app#3", "blocked_by": [{"ref": "o/app#2"}]}, {"id": "I2", "ref": "o/app#2"}]'
+  # More than macOS takes for all arguments together, and Linux for one. #3 has its comment already.
+  jq -nc '{data: {nodes: [
+    {id: "C_o/app#1", comments: {nodes: [range(20) | {body: ("x" * 60000), createdAt: "2026-12-12T10:00:00Z"}]}},
+    {id: "C_o/app#3", comments: {nodes: [{body: "No longer waiting: o/app#2 shipped.", createdAt: "2026-12-12T10:00:00Z"}]}}]}}' \
+    >"$MOCK_GH_DIR/HopperLaneItems.out"
+  run --separate-stderr "$HOPPER" shipped 2
+  assert_success
+  assert_equal "$stderr" ''
+  assert_line 'o/app#1: no longer waiting, back to Todo'
+  assert_equal "$(comments)" 'No longer waiting: o/app#2 shipped.'
+}
+
 @test "shipped: a release that can't be noted is a warning, not a failure" {
   with_project '[{"id": "I1", "ref": "o/app#1", "blocked_by": [{"ref": "o/app#2"}]},
     {"id": "I2", "ref": "o/app#2", "state": "CLOSED", "status": "Done"}]'

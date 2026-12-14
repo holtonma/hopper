@@ -155,9 +155,10 @@ new events (below), then run `train next` again.
     production once more with `hopper train depart OWNER/REPO --train <train>`, report what it
     says, and stop. For a merge-only train it looks whether the revert has merged instead; the
     default branch still holds the train until then. Never add `--revert` or `--redeploy` unless the owner asks for it.
-- When `assemble`, `depart` or `abandon` is refused because another process is working on a train of
-  this repo ("is being assembled by process N", "is departing in process N", "is being abandoned by
-  process N" or "another hopper command is working on a train"), another conductor or the owner is at
+- When `assemble`, `depart`, `abandon` or `bump` is refused because another process is working on a
+  train of this repo ("is being assembled by process N", "is departing in process N", "is being
+  abandoned by process N", "is having a car bumped by process N" or "another hopper command is working
+  on a train"), another conductor or the owner is at
   work, and nothing was changed. Tell the owner what it said and stop: trying again would only be
   refused again.
 - **`stopped`**: tell the owner the reason (`reason`) and stop. When it says the train's revert
