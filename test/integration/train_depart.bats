@@ -1296,6 +1296,37 @@ depart_review_with() { # STUBS
   assert_output --partial "review train $id first (rex-pair review ID $rid): couldn't check the review."
 }
 
+# review_done on its own, with the assembled train's state; STUB replaces run_problem.
+review_done_with() { # STUB
+  run bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_train.sh"; . "$1/lib/hopper/cmd_depart.sh"
+    '"$1"'
+    if review_done o/app "$2"; then echo finished; else echo unfinished; fi' _ "$REPO_ROOT" "$(state)"
+  assert_success
+}
+
+@test "next: a look at the review that fails without a word isn't a finished review (#211)" {
+  cars_ab
+  review_on
+  assemble
+  assert_success
+  local rid runs
+  rid="$(state | jq -r .review_id)"
+  runs="$REX_PAIR_PLANS/rex-pair-reviews"
+  mkdir -p "$runs/abc/runs/$rid"
+  review_done_with 'run_problem() { return 1; }'
+  assert_output unfinished
+  review_done_with 'run_problem() { printf "no diff audit"; return 1; }'
+  assert_output unfinished
+  review_done_with 'run_problem() { printf "no diff audit"; }'
+  assert_output unfinished
+  review_done_with 'run_problem() { :; }'
+  assert_output finished
+  # Another folder with the same review ID still counts.
+  mkdir -p "$runs/def/runs/$rid"
+  review_done_with 'run_problem() { case "$1" in */abc/*) return 1 ;; esac; }'
+  assert_output finished
+}
+
 @test "depart: a train with no review yet waits, open" {
   cars_ab
   SETTINGS="$(jq -c '.trains.review = true' <<<"$SETTINGS")"

@@ -3333,12 +3333,14 @@ active_items() { # owner/repo
 }
 
 review_done() { # owner/repo STATE
-  local rid plans dir
+  local rid plans dir why
   rid="$(jq -r .review_id <<<"$2")"
   plans="${REX_PAIR_PLANS:-$HOME/.claude/plans}/rex-pair-reviews"
   for dir in "$plans"/*/runs/"$rid"; do
     [ -d "$dir" ] || continue
-    [ -n "$(run_problem "$dir" "$1" "$(jq -r .release.head <<<"$2")" "$(jq -r .default_branch <<<"$2")" "$(jq -r .worktree <<<"$2")")" ] || return 0
+    # Nothing and a failure means that nobody looked, as in depart_review.
+    why="$(run_problem "$dir" "$1" "$(jq -r .release.head <<<"$2")" "$(jq -r .default_branch <<<"$2")" "$(jq -r .worktree <<<"$2")")" || continue
+    [ -n "$why" ] || return 0
   done
   return 1
 }
