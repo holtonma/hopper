@@ -56,11 +56,16 @@ couldn't look for the local checkout: fix what hopper where o/app says, before i
     assert_failure 1
     assert_output ''
     assert_equal "$stderr" "$why"
+    run --separate-stderr "$HOPPER" worktree o/app#1 --dir "$HOME/git/$odd"
+    assert_failure 1
+    assert_output ''
+    assert_equal "$stderr" "$why"
     run --separate-stderr "$HOPPER" train enable o/app
     assert_success
     assert_line --index 1 --partial "couldn't look for the local checkout"
     rm -rf "$HOME/git/$odd"
   done
+  assert_equal "$(git -C "$HOME/git/app" worktree list | wc -l | tr -d ' ')" 1
   [ ! -e "$HOME/git/app-train" ]
   [ ! -e "$HOME/other-train" ]
 }
