@@ -9,6 +9,7 @@ import (
 	"github.com/holtonma/hopper/cli/internal/queue"
 	"github.com/holtonma/hopper/cli/internal/run"
 	"github.com/holtonma/hopper/cli/internal/train"
+	"github.com/holtonma/hopper/cli/internal/wake"
 )
 
 // Env is what a command gets from outside.
@@ -27,6 +28,7 @@ var commands = map[string]func(context.Context, []string, Env) int{
 	"where":                 queue.RunWhere,
 	"train":                 train.Run,
 	"train-settings-errors": train.RunErrors,
+	"wake":                  wake.Run,
 }
 
 // Run runs the command that args name and returns its exit code.

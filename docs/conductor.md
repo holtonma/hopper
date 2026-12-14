@@ -539,6 +539,9 @@ While it runs, conductors leave the pushes to it.
 | `assembled`, `shipped`, `bumped`, `abandoned`, `reverted`, `revert-failed`, `post-deploy-failed` | `train assemble`, `train depart`, `train bump` |
 | `stop` | `train depart`, the first time a train comes to each stop (not pushed) |
 | `busy`, `idle` | `train assemble` and `train depart`: what they start to work on, and that they stopped, however they ended, for the live map (not pushed) |
+| `paused` | `hopper wake run`, when it notes a usage limit |
+| `continued` | `hopper wake run`, when it typed `continue` after the reset (not pushed) |
+| `resumed` | `hopper wake run`, when a session it sent `continue` to is working again |
 | `ready` | any check of a repo (`train check`, `next`, `assemble`, `depart`) that finds another number of ready cars than the last one (not pushed) |
 
 An event that can't be written never fails the command; it is a note on stderr.
@@ -587,7 +590,10 @@ first limit. It needs Rex: each session runs in a Rex pane.
   tried 30 minutes after it was seen. `wake_pattern=` in the config replaces the words a banner
   starts with (an extended regular expression); the other rules still hold.
 - Two minutes after the reset, if the pane still shows the same banner, it sends `continue` and
-  Enter, once per limit, and records `resumed`. Another banner is a new limit with its own reset.
+  Enter, once per limit, and records `continued`. Another banner is a new limit with its own reset.
+- `resumed` is recorded by a later run, about 5 minutes after, once the session shows that it is
+  working again: Rex reports it as working, or `esc to interrupt` is on screen, and the banner is no
+  longer the last message. Without that there is only `continued`: look at the pane.
 - A pane Rex says doesn't exist is unregistered. After any other Rex error it stays registered.
 - The session then carries on from hopper's state: the conductor starts again at
   `hopper train next`, and an interrupted depart resumes where it stopped.

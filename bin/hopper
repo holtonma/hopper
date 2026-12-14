@@ -49,8 +49,6 @@ fi
 . "$LIB_DIR/cmd_followups.sh"
 # shellcheck source=../lib/hopper/events.sh
 . "$LIB_DIR/events.sh"
-# shellcheck source=../lib/hopper/cmd_wake.sh
-. "$LIB_DIR/cmd_wake.sh"
 # shellcheck source=../lib/hopper/cmd_map.sh
 . "$LIB_DIR/cmd_map.sh"
 # shellcheck source=../lib/hopper/guard.sh
@@ -218,10 +216,14 @@ main() {
     review-id) cmd_review_id "$@" ;; # for the skill; not in --help
     install-skill) cmd_install_skill "$@" ;;
     train) cmd_train "$@" ;; # before need_basics: the guard must never fail open
-    wake) cmd_wake "$@" ;;   # local only, and run by a timer: never needs gh
+    wake)
+      # Its commands have moved to Go; what is left is no command, or an unknown one.
+      [ -n "${1:-}" ] || cmd_help wake
+      usage_error "unknown wake command: $1 (see hopper wake --help)"
+      ;;
   esac
   case "$cmd" in
-    review-id | install-skill | train | wake) return 0 ;;
+    review-id | install-skill | train) return 0 ;;
   esac
   need_basics
   case "$cmd" in

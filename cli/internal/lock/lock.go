@@ -39,8 +39,14 @@ var (
 	ErrUnwritable = errors.New("the lock can't be written")
 )
 
-// process lets one goroutine at a time hold or wait for a lock: marks are named by process.
-var process sync.Mutex
+// folders has a *sync.Mutex for each lock's folder. It lets one goroutine at a time hold or wait for
+// that lock, because marks are named by process. Another lock can be taken while one is held.
+var folders sync.Map
+
+func goroutines(dir string) *sync.Mutex {
+	mutex, _ := folders.LoadOrStore(filepath.Clean(dir), new(sync.Mutex))
+	return mutex.(*sync.Mutex)
+}
 
 // made runs between making the folder and marking it, where tests let another process come in.
 var made = func() {}
@@ -50,10 +56,10 @@ type Lock struct{ dir, mark string }
 
 // Take takes the lock at dir, waiting up to limit for it.
 func Take(ctx context.Context, c clock.Clock, dir string, limit time.Duration) (*Lock, error) {
-	process.Lock()
+	goroutines(dir).Lock()
 	l := &Lock{dir: dir, mark: filepath.Join(dir, "pid."+strconv.Itoa(os.Getpid()))}
 	if err := l.take(ctx, c, limit); err != nil {
-		process.Unlock()
+		goroutines(dir).Unlock()
 		return nil, err
 	}
 	return l, nil
@@ -61,7 +67,7 @@ func Take(ctx context.Context, c clock.Clock, dir string, limit time.Duration) (
 
 // Drop lets go of the lock.
 func (l *Lock) Drop() error {
-	defer process.Unlock()
+	defer goroutines(l.dir).Unlock()
 	return l.clear()
 }
 
