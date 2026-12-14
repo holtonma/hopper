@@ -66,10 +66,16 @@ func (c *Client) pages(ctx context.Context, args ...string) (string, error) {
 
 // once runs gh and returns what it printed, without the line ends at the end. Reads use call.
 func (c *Client) once(ctx context.Context, limit time.Duration, stderr io.Writer, args ...string) (string, error) {
-	out, err := proc.Run(ctx, proc.Cmd{Name: c.program, Args: args, Stderr: stderr, Timeout: limit})
+	out, err := c.quiet(ctx, limit, stderr, args...)
 	if errors.Is(err, proc.ErrTimeout) {
 		c.env.Note(fmt.Sprintf("gh didn't answer in %s; check your network and try again.", limit))
 	}
+	return out, err
+}
+
+// quiet is once without a word to the user about a gh that takes too long.
+func (c *Client) quiet(ctx context.Context, limit time.Duration, stderr io.Writer, args ...string) (string, error) {
+	out, err := proc.Run(ctx, proc.Cmd{Name: c.program, Args: args, Stderr: stderr, Timeout: limit})
 	return strings.TrimRight(string(out), "\n"), err
 }
 
