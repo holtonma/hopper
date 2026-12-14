@@ -6,6 +6,8 @@
 
 DESK_RECENT=3            # trains listed under recent
 DESK_NOTE_MAX=500        # characters in a note
+DESK_NOTE_LAST=999999999 # the highest number of a note, as --done takes 9 digits
+DESK_REVIEWS=50          # rex-pair's newest reviews that are searched; more take too long to ask for
 DESK_WAIT_DEFAULT=30     # seconds for another machine's answer
 DESK_REX_WAIT_DEFAULT=10 # seconds for each question to rex or rex-pair
 # What another machine runs. Its login shell may not be a POSIX one, and a shell that ssh starts
@@ -39,7 +41,8 @@ cmd_desk() {
 
 desk_notes_file() { printf '%s/notes.json' "$(desk_dir)"; }
 
-# The notes file as JSON, an empty one when there is none yet, or 1 when it is damaged.
+# The notes file as JSON, an empty one when there is none yet, or 1 when it is damaged: also when two
+# notes have the same number, or the next number is already in use.
 desk_notes_read() {
   local f
   f="$(desk_notes_file)"
@@ -47,9 +50,13 @@ desk_notes_read() {
     printf '{"next":1,"notes":[]}\n'
     return 0
   fi
-  jq -ce 'select(type == "object" and (.next | type) == "number" and (.notes | type) == "array"
-    and all(.notes[]; type == "object" and (.n | type) == "number" and (.at | type) == "string"
-                      and (.text | type) == "string"))' "$f" 2>/dev/null
+  jq -cse --argjson last "$DESK_NOTE_LAST" '
+    def whole($max): type == "number" and . == floor and . >= 1 and . <= $max;
+    select(length == 1) | .[0]
+    | select(type == "object" and (.next | whole($last + 1)) and (.notes | type) == "array")
+    | select(all(.notes[]; type == "object" and (.n | whole($last)) and (.at | type) == "string"
+                           and (.text | type) == "string"))
+    | select(([.notes[].n] | length == (unique | length)) and (.next as $next | all(.notes[]; .n < $next)))' "$f" 2>/dev/null
 }
 
 cmd_desk_note() {
@@ -102,7 +109,8 @@ cmd_desk_note() {
       nothing "there is no open note $done_n; hopper desk brief lists them."
     new="$(jq -c --argjson n "$done_n" '.notes |= map(select(.n != $n))' <<<"$notes")"
   else
-    n="$(jq -r .next <<<"$notes")"
+    n="$(jq -r '.next | floor' <<<"$notes")"
+    [ "$n" -le "$DESK_NOTE_LAST" ] || die "the notes in $f have used every number; move the file away to start again."
     new="$(jq -c --arg t "$text" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
       .notes += [{n: .next, at: $at, text: $t}] | .next += 1' <<<"$notes")"
   fi
@@ -285,39 +293,58 @@ desk_panes_json() {
   } | jq -sc 'add // {}'
 }
 
-# rex-pair's newest reviews, each with the repo its checkout is of. 1: there is no rex-pair, or
-# it has no answer.
+# {full, list}: rex-pair's newest reviews, each with the repo its checkout is of, and whether there
+# can be older ones that it left out. 1: there is no rex-pair, or it has no answer.
 desk_reviews() {
   local out d origins="{}"
   command -v rex-pair >/dev/null 2>&1 || return 1
   # Only the fields used here: a review's messages can be longer than an argument of jq may be.
-  out="$(desk_limited rex-pair status --json --limit 50 2>/dev/null | jq -ce 'select(type == "array")
-    | map(select(type == "object" and (.run | type) == "string" and (.item | type) == "object")
-          | {run, repo, reviewer, item: (.item | {kind, n, outcome, verdict, reviewer, started_at})})' 2>/dev/null)" || return 1
+  out="$(desk_limited rex-pair status --json --limit "$DESK_REVIEWS" 2>/dev/null |
+    jq -ce --argjson limit "$DESK_REVIEWS" 'select(type == "array")
+    | {full: (length >= $limit),
+       list: map(select(type == "object" and (.run | type) == "string" and (.item | type) == "object")
+          | {run, repo, reviewer, item: (.item | {kind, n, outcome, verdict, reviewer, started_at})})}' 2>/dev/null)" || return 1
   while IFS= read -r d; do
     [ -n "$d" ] || continue
     origins="$(jq -c --arg d "$d" \
       --arg r "$(lower "$(origin_repo "$(git -C "$d" config --get remote.origin.url 2>/dev/null)")")" \
       '.[$d] = $r' <<<"$origins")"
-  done <<<"$(jq -r '[.[].repo | strings] | unique[]' <<<"$out")"
-  jq -c --argjson o "$origins" 'map(.origin = ($o[.repo | strings] // ""))' <<<"$out"
+  done <<<"$(jq -r '[.list[].repo | strings] | unique[]' <<<"$out")"
+  jq -c --argjson o "$origins" '.list |= map(.origin = ($o[.repo | strings] // ""))' <<<"$out"
 }
 
-# The newest of REVIEWS that is one of the IDs on stdin, or null. And of REPO: two repos can have the
-# same review ID, as a-b/c and a/b-c do.
+# The runs in REVIEWS that are reviews of the item REF, one per line. review_id says what the first
+# one and the K-th one are called.
+desk_item_runs() { # REVIEWS owner/repo#N
+  local repo="${2%#*}" n="${2##*#}" first run k
+  first="$(review_id "$repo" "$n")" || return 0
+  while IFS= read -r run; do
+    if [ "$run" != "$first" ]; then
+      k="${run##*-}"
+      [[ "$run" == *"-$n-$k" && "$k" =~ ^[1-9][0-9]{0,8}$ ]] || continue
+      [ "$run" = "$(review_id "$repo" "$n" "$k" 2>/dev/null)" ] || continue
+    fi
+    printf '%s\n' "$run"
+  done <<<"$(jq -r --arg repo "$(lower "$repo")" '.list[] | select(.origin == $repo) | .run' <<<"$1")"
+}
+
+# {review, review_limit}: the newest of REVIEWS that is one of the IDs on stdin, or null. And of REPO:
+# two repos can have the same review ID, as a-b/c and a/b-c do. review_limit is there when none was
+# found but older ones weren't searched.
 desk_review() { # REVIEWS owner/repo
-  jq -Rsc --argjson all "$1" --arg repo "$(lower "$2")" '
+  jq -Rsc --argjson all "$1" --arg repo "$(lower "$2")" --argjson limit "$DESK_REVIEWS" '
     (split("\n") | map(select(. != ""))) as $ids
-    | [$all[] | select(.run as $r | $ids | index([$r]) != null) | select(.origin == $repo)]
+    | [$all.list[] | select(.run as $r | $ids | index([$r]) != null) | select(.origin == $repo)]
     | sort_by(.item.started_at // "") | last
-    | if . == null then null
-      else {run, kind: .item.kind, n: .item.n, outcome: .item.outcome, verdict: .item.verdict,
-            reviewer: (.item.reviewer // .reviewer)} end'
+    | if . != null then
+        {review: {run, kind: .item.kind, n: .item.n, outcome: .item.outcome, verdict: .item.verdict,
+                  reviewer: (.item.reviewer // .reviewer)}}
+      else {review: null} + (if $all.full then {review_limit: $limit} else {} end) end'
 }
 
 # The state of this machine, from its own files, rex and rex-pair: never from GitHub.
 desk_machine_json() {
-  local cursor notes trains="[]" reg records reviews=null panes r i n k ref one
+  local cursor notes trains="[]" reg records reviews=null panes r i n ref one
   # Before everything else: an event from now on is read again later, not lost.
   cursor="$(desk_cursor_json)"
   if notes="$(desk_notes_read)"; then
@@ -341,18 +368,19 @@ desk_machine_json() {
     n="$(jq length <<<"$records")"
     for ((i = 0; i < n; i++)); do
       ref="$(jq -r --argjson i "$i" '.[$i].ref' <<<"$records")"
-      one="$(for ((k = 1; k <= 20; k++)); do review_id "${ref%#*}" "${ref##*#}" "$k"; done | desk_review "$reviews" "${ref%#*}")"
-      [ -n "$one" ] || one=null
-      records="$(jq -c --argjson i "$i" --argjson x "$one" '.[$i].review = $x' <<<"$records")"
+      one="$(desk_item_runs "$reviews" "$ref" | desk_review "$reviews" "${ref%#*}")"
+      [ -n "$one" ] || one='{"review":null}'
+      records="$(jq -c --argjson i "$i" --argjson x "$one" '.[$i] += $x' <<<"$records")"
     done
     n="$(jq length <<<"$trains")"
     for ((i = 0; i < n; i++)); do
       r="$(jq -r --argjson i "$i" '.[$i].repo' <<<"$trains")"
       ref="$(jq -r --argjson i "$i" '.[$i].open_train.id // empty' <<<"$trains")"
-      one=null
-      [ -z "$ref" ] || one="$(state_read "$r" "$ref" | jq -r '.review_id // empty' | desk_review "$reviews" "$r")"
-      [ -n "$one" ] || one=null
-      trains="$(jq -c --argjson i "$i" --argjson x "$one" '.[$i].review = $x' <<<"$trains")"
+      [ -z "$ref" ] || ref="$(state_read "$r" "$ref" | jq -r '.review_id // empty')"
+      one=""
+      [ -z "$ref" ] || one="$(desk_review "$reviews" "$r" <<<"$ref")"
+      [ -n "$one" ] || one='{"review":null}'
+      trains="$(jq -c --argjson i "$i" --argjson x "$one" '.[$i] += $x' <<<"$trains")"
     done
   else
     reviews=null
@@ -363,20 +391,20 @@ desk_machine_json() {
     def pane($b): if $panes == null then {}
       else {pane: (if $b == null then null
                    else {block: $b, state: $panes[$b], paused_until: ([$reg[] | select(.block == $b)][0].paused_until)} end)} end;
-    def review($r): if $pair then {review: $r} else {} end;
+    def review: if $pair then {review} + (if .review_limit then {review_limit} else {} end) else {} end;
     ($reg | map(select(.role == "lane"))) as $lanes
     | {v: 1, cursor: $cursor} + $notes + {
-        trains: ($trains | map(del(.review))),
+        trains: ($trains | map(del(.review, .review_limit))),
         lanes: ([$rec[] | .block as $b
                  | {repo, lane, ref, claimed_at, block: $b, registered: ($b != null and any($lanes[]; .block == $b))}
-                   + pane($b) + review(.review)]
+                   + pane($b) + review]
                 + [$lanes[] | .block as $b | select(any($rec[]; .block == $b) | not)
-                   | {repo, lane: null, ref: null, claimed_at: null, block: $b, registered: true} + pane($b) + review(null)]),
+                   | {repo, lane: null, ref: null, claimed_at: null, block: $b, registered: true} + pane($b) + ({} | review)]),
         conductors: [$trains[] | .repo as $r
           | ([$reg[] | select(.role == "conductor" and ((.repo // "") | ascii_downcase) == $r)]
              | sort_by([($panes == null or $panes[.block] != "gone"), .registered]) | last) as $c
           | {repo: $r, registered: ($c != null), train: (.open_train.id // null), phase: (.open_train.phase // null)}
-            + pane($c.block) + review(.review)]
+            + pane($c.block) + review]
       }'
 }
 
@@ -421,9 +449,9 @@ DESK_CHECK_JQ='
           and (.open_train | on((.id | s) and (.phase | sn) and (.hold | . == null or b)))
           and (.recent | list(train)) end))))
     and (.lanes | list(o((.repo | sn) and (.lane | sn) and (.ref | sn) and (.claimed_at | sn) and (.block | sn) and (.registered | b)
-          and (.pane | pane) and (.review | review))))
+          and (.pane | pane) and (.review | review) and (.review_limit | nn))))
     and (.conductors | list(o((.repo | s) and (.registered | b) and (.train | sn) and (.phase | sn)
-          and (.pane | pane) and (.review | review)))));
+          and (.pane | pane) and (.review | review) and (.review_limit | nn)))));
 '
 
 # One machine of the brief, from its answer in FILE, or with ERROR.
@@ -453,18 +481,28 @@ desk_ssh_error() { # HOST RC STDERR-FILE
   esac
 }
 
-# The board's part of the brief: one line for each repo, then {in_progress}. ENABLED-JSON lists the repos with trains
-# on some machine. Dies like load_project when the board can't be read.
+# The board's part of the brief: one line for each repo, then {in_progress, next_error}. ENABLED-JSON
+# lists the repos with trains on some machine. Dies like load_project when the board can't be read.
 desk_board_json() { # ENABLED-JSON
-  local repos r next
+  local repos r next ids='[]' one info next_error=""
   need_basics
   load_project
   repos="$(pj '
     [.items[] | select(.archived | not) | select(isdone | not) | .repo] + $on
     | reduce .[] as $r ({}; .[$r | ascii_downcase] //= $r) | to_entries | sort_by(.key)[].value' -r --argjson on "$1")" || exit
+  # The comments say which items a train sent back, and lanes take those first. All repos at once.
   while IFS= read -r r; do
     [ -n "$r" ] || continue
-    next="$(lane_order "$r" '[]' | jq -c --argjson n "$MAP_NEXT_MAX" '[.[:$n][] | {ref, title, why, url}]')" &&
+    one="$(lane_candidate_ids "$r")" || exit
+    ids="$(printf '%s\n' "$ids" "$one" | jq -sc add)" || exit
+  done <<<"$repos"
+  info="$(lane_item_info "$ids" "the board" 2>/dev/null)" || {
+    info="[]"
+    next_error="the order under Next may be wrong: the items' comments can't be read, and an item that a train sent back comes first. Check gh auth status."
+  }
+  while IFS= read -r r; do
+    [ -n "$r" ] || continue
+    next="$(lane_order "$r" "$info" | jq -c --argjson n "$MAP_NEXT_MAX" '[.[:$n][] | {ref, title, why, url}]')" &&
       [ -n "$next" ] || die "couldn't order the items of $r."
     pj '
       [.items[] | select(.archived | not) | select(isdone | not)
@@ -475,7 +513,8 @@ desk_board_json() { # ENABLED-JSON
           in_review: ([$a[] | select(statusname == "in review")] | length)}
       ' --arg repo "$r" --argjson next "$next" || exit
   done <<<"$repos"
-  pj '{in_progress: [.items[] | select(.archived | not) | select(statusname == "in progress") | .ref | ascii_downcase]}'
+  pj '{in_progress: [.items[] | select(.archived | not) | select(statusname == "in progress") | .ref | ascii_downcase],
+       next_error: (if $e == "" then null else $e end)}' --arg e "$next_error"
 }
 
 DESK_TMP=""
@@ -553,11 +592,11 @@ cmd_desk_brief() {
       | [$l[] | select(.ref == null or (.ref | ascii_downcase | IN($doing[])))] as $kept
       | .lanes = $kept + ([$l[] | select(.ref != null and (.ref | ascii_downcase | IN($doing[]) | not) and .registered)
             | .block as $b | select(any($kept[]; .block == $b) | not)
-            | .ref = null | .claimed_at = null | if has("review") then .review = null else . end]
+            | .ref = null | .claimed_at = null | del(.review_limit) | if has("review") then .review = null else . end]
           | unique_by(.block));
     {v: 1, generated_at: $t, board: (if $err != "" then {error: $err} else null end),
      machines: ($machines | if $err != "" then . else map(if .error then . else current($board[-1].in_progress) end) end),
-     repos: $board[:-1]}' >"$DESK_TMP/brief" || die "couldn't put the brief together."
+     next_error: $board[-1].next_error, repos: $board[:-1]}' >"$DESK_TMP/brief" || die "couldn't put the brief together."
   if [ "$json" = true ]; then cat "$DESK_TMP/brief"; else desk_text <"$DESK_TMP/brief"; fi
 }
 
@@ -568,7 +607,7 @@ desk_text() {
     def pane: if has("pane") | not then ""
       elif .pane == null then ", no pane known"
       else ", pane \(.pane.state)" + (if .pane.paused_until then " (usage limit until \(.pane.paused_until))" else "" end) end;
-    def review: if .review == null then ""
+    def review: if .review == null then (if .review_limit then ", no review among the newest \(.review_limit)" else "" end)
       else .review | ", \(if .kind == "audit" then "audit" else "review round" end) \(.n // "?") "
         + (.verdict // .outcome // "?") + (if .reviewer then " (\(.reviewer))" else "" end) end;
     def result: if .merge_only and .status == "shipped" then "merged" else .status // "?" end;
@@ -599,6 +638,7 @@ desk_text() {
              elif .local then empty else "  Events: at \(.cursor.from) of \(.cursor.end)" end)),
          ""),
       (if .board then "The board: \(.board.error)", "" else empty end),
+      (if .next_error then "The board: \(.next_error)", "" else empty end),
       (.repos[]
        | "\(.repo): \(.needs_you | length) need you, \(.waiting | length) waiting, \(.in_review) in review",
          (.needs_you | items("Needs you"; "\(.ref)  \(.title)  \(.url)")),

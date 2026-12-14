@@ -162,7 +162,8 @@ lane_item_info() { # IDS-JSON owner/repo
       ! jq -e '.data.nodes | type == "array"' >/dev/null 2>&1 <<<"$out"; then
       die "can't read the comments of $2's candidates; check gh auth status and try again."
     fi
-    all="$(jq -c --argjson out "$out" '. + [$out.data.nodes[] | select(. != null)]' <<<"$all")" || return 1
+    # On stdin: comments can be longer than an argument may be.
+    all="$(printf '%s\n' "$all" "$out" | jq -sc '.[0] + [.[1].data.nodes[] | select(. != null)]')" || return 1
     i=$((i + 100))
   done
   printf '%s\n' "$all"
@@ -211,7 +212,7 @@ lane_order() { # owner/repo INFO-JSON
           pr: (if $it.kind == "issue" then ($n.closedByPullRequestsReferences // {}) | open_pr($repo)
                else null end)
         };
-    ($info | map({key: (.id // ""), value: .}) | from_entries) as $by
+    ($info[0] | map({key: (.id // ""), value: .}) | from_entries) as $by
     | [lane_todo($repo) | select(lane_hold == null)
        | annotate($by[.content_id // ""] // {})
        | .why = (if .bump != null then "bump"
@@ -221,7 +222,7 @@ lane_order() { # owner/repo INFO-JSON
        | .claimed = false]
     | sort_by([({"bump": 0, "queue": 1, "ready-for-claude": 2, "priority": 3}[.why]),
                (.queue == null), (.queue // 0), prank, .position])
-  ' --arg repo "$1" --argjson info "$2"
+  ' --arg repo "$1" --slurpfile info <(printf '%s\n' "$2")
 }
 
 lane_public() {

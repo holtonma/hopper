@@ -22,6 +22,7 @@ setup() {
     {"id": "I4", "ref": "o/app#4", "title": "Four", "status": "Todo", "blocked_by": [{"ref": "o/app#3"}]},
     {"id": "I5", "ref": "o/app#5", "title": "Five", "status": "In review"},
     {"id": "I6", "ref": "o/old#6", "title": "Six", "status": "Done"}]'
+  answer HopperLaneItems '{"data":{"nodes":[]}}'
   # Only what a test puts in BIN is there of rex and rex-pair.
   BIN="$HOME/bin"
   mkdir -p "$BIN" "$HOME/basics" "$HOME/hosts" "$HOME/panes"
@@ -324,6 +325,116 @@ checkout() { # DIR REPO
   assert_equal "$(pick '.machines[0].lanes[0].review.n')" 3
 }
 
+@test "desk brief: an item's 21st review is found, one whose count is its number, and no other item's (#154)" {
+  checkout app o/app
+  checkout two o/app-2
+  with_project '[{"id": "I1", "ref": "o/app#1", "status": "In Progress"}, {"id": "I2", "ref": "o/app#2", "status": "In Progress"},
+    {"id": "I3", "ref": "o/app-2#2", "status": "In Progress"}, {"id": "I4", "ref": "o/app#4", "status": "In Progress"}]'
+  claim o/app 1 lane-1
+  claim o/app 2 lane-2
+  claim o/app-2 2 lane-3
+  claim o/app 4 lane-4
+  use_rex_pair "[
+    [\"hopper-app-1-21\", \"$HOME/app\", \"2026-12-12T01:00:00Z\", 21, \"SHIP\"],
+    [\"hopper-app-2-2\", \"$HOME/app\", \"2026-12-12T01:00:00Z\", 22, \"SHIP\"],
+    [\"hopper-app-2-2\", \"$HOME/two\", \"2026-12-12T01:00:00Z\", 23, \"SHIP\"],
+    [\"hopper-app-4-01\", \"$HOME/app\", \"2026-12-12T01:00:00Z\", 24, \"SHIP\"],
+    [\"hopper-app-4-1\", \"$HOME/app\", \"2026-12-12T01:00:00Z\", 25, \"SHIP\"],
+    [\"hopper-web-4-2\", \"$HOME/app\", \"2026-12-12T01:00:00Z\", 26, \"SHIP\"],
+    [\"hopper-app-14\", \"$HOME/app\", \"2026-12-12T01:00:00Z\", 27, \"SHIP\"],
+    [\"hopper-app-4-1234567890123456789012345\", \"$HOME/app\", \"2026-12-12T01:00:00Z\", 28, \"SHIP\"]]"
+  brief --json
+  assert_success
+  assert_equal "$stderr" ''
+  assert_equal "$(pick '[.machines[0].lanes[] | [.lane, .review.n, .review_limit]] | sort')" \
+    '[["lane-1",21,null],["lane-2",22,null],["lane-3",23,null],["lane-4",null,null]]'
+}
+
+@test "desk brief: no review among rex-pair's newest 50 is said, as an older one isn't searched (#154)" {
+  local n
+  use_rex
+  checkout app o/app
+  enable o/app
+  enable o/web
+  train o/app 20261211-5 '{"status": "open", "phase": "review", "review_id": "train-o-app-20261211-5"}'
+  train o/web 20261211-5 '{"status": "open", "phase": "ci"}'
+  claim o/app 1 lane-1
+  # A stale record, whose registered pane stays as a lane without an item.
+  pane a idle
+  register a lane o/app
+  claim o/app 5 lane-5 block:a
+  for n in 49 50; do
+    use_rex_pair "$(jq -nc --argjson n "$n" --arg d "$HOME/app" '[range($n) | ["hopper-app-\(. + 100)", $d, "2026-12-12T01:00:00Z", 1, "SHIP"]]')"
+    brief --json
+    assert_success
+    if [ "$n" = 49 ]; then
+      assert_equal "$(pick '[.. | objects | select(has("review_limit"))]')" '[]'
+    else
+      assert_equal "$(pick '[.machines[0].lanes[] | [.ref, .review, .review_limit]]')" '[["o/app#1",null,50],[null,null,null]]'
+      assert_equal "$(pick '[.machines[0].conductors[] | [.repo, .review, .review_limit]]')" '[["o/app",null,50],["o/web",null,null]]'
+    fi
+  done
+  brief
+  assert_output --partial 'lane-1 (o/app): o/app#1, no review among the newest 50'
+  assert_output --partial 'train 20261211-5 at review, no review among the newest 50'
+  # Found among the 50: it is the newest, so nothing is missing.
+  use_rex_pair "$(jq -nc --arg d "$HOME/app" '[range(50) | ["hopper-app-\(. + 1)", $d, "2026-12-12T01:00:00Z", 1, "SHIP"]]')"
+  brief --json
+  assert_equal "$(pick '.machines[0].lanes[0] | [.review.run, .review_limit]')" '["hopper-app-1",null]'
+}
+
+# A HopperLaneItems answer: [REF, COMMENT...]...
+comments() { # JSON
+  jq -c '{data: {nodes: map({__typename: "Issue", id: "C_\(.[0])",
+    comments: {nodes: [.[1:][] | {body: ., createdAt: "2026-12-10T10:00:00Z"}]}})}}' <<<"$1" >"$MOCK_GH_DIR/HopperLaneItems.out"
+}
+# The brief's first item under Next is the one that lane next takes.
+same_as_lane_next() { # REF WHY
+  brief --json
+  assert_success
+  assert_equal "$(pick '.repos[] | select(.repo == "o/app") | .next[0] | [.ref, .why]')" "[\"$1\",\"$2\"]"
+  run --separate-stderr "$HOPPER" lane next o/app --json
+  assert_equal "$(pick '[.ref, .why]')" "[\"$1\",\"$2\"]"
+}
+
+@test "desk brief: Next starts with what lane next takes, a bumped item before the queue (#154)" {
+  with_project '[
+    {"id": "I1", "ref": "o/app#1", "priority": "P0", "status": "Todo"},
+    {"id": "I4", "ref": "o/app#4", "priority": "P3", "status": "Todo", "queue": 1},
+    {"id": "I5", "ref": "o/app#5", "priority": "P3", "status": "Todo"},
+    {"id": "I6", "ref": "o/web#6", "priority": "P0", "status": "Todo"},
+    {"id": "I7", "ref": "o/web#7", "priority": "P3", "status": "Todo"}]'
+  comments '[["o/app#5", "Implemented in o/app#9.", "Train bump: t-3\n\nCI failed."], ["o/web#7", "Train bump: t-4"]]'
+  brief --json
+  assert_equal "$(pick '[.next_error, (.repos[] | [.next[] | [.ref, .why]])]')" \
+    '[null,[["o/app#5","bump"],["o/app#4","queue"],["o/app#1","priority"]],[["o/web#7","bump"],["o/web#6","priority"]]]'
+  # One question for all repos.
+  assert_equal "$(grep -c '^input=.*HopperLaneItems' "$MOCK_GH_LOG")" 1
+  same_as_lane_next o/app#5 bump
+  # A bump that isn't the newest comment no longer counts.
+  comments '[["o/app#5", "Train bump: t-3", "Implemented in o/app#9."]]'
+  same_as_lane_next o/app#4 queue
+}
+
+@test "desk brief: comments that can't be read cost only the order, and that is said (#154)" {
+  answer HopperLaneItems '{"data":{}}'
+  brief --json
+  assert_success
+  assert_equal "$stderr" ''
+  assert_equal "$(pick '[.board, (.next_error | type), (.repos[0] | (.needs_you | length), .next[0].ref), .machines[0].error]')" \
+    '[null,"string",1,"o/app#3",null]'
+  brief
+  assert_success
+  assert_line --partial 'The board: the order under Next may be wrong'
+}
+
+@test "desk brief, lane next: comments can be longer than an argument may be (#154)" {
+  with_project '[{"id": "I4", "ref": "o/app#4", "status": "Todo", "queue": 1}, {"id": "I5", "ref": "o/app#5", "status": "Todo"}]'
+  # More than macOS takes for all arguments together, and Linux for one.
+  comments "$(jq -nc '[["o/app#4", ("x" * 60000 | ., ., ., ., ., ., ., ., ., ., ., ., ., ., ., ., ., ., ., .)], ["o/app#5", "Train bump: t-3"]]')"
+  same_as_lane_next o/app#5 bump
+}
+
 # An ssh that logs its arguments and runs $HOME/hosts/HOST.
 use_ssh() {
   # shellcheck disable=SC2016 # for the script to expand
@@ -399,7 +510,7 @@ sh -c '\''PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/local/go/
   brief --json
   assert_equal "$(pick '.machines[1].error')" null
   for edit in '.lanes[0] = 5' '.lanes[0].ref = 5' '.trains[0].repo = null' '.trains[0].stopped = "x"' \
-    '.trains[0].recent = [1]' '.notes[0].text = {}' '.conductors[0].repo = []' '.cursor.from = "1"' '.v = 2' '[.]'; do
+    '.lanes[0].review_limit = "x"' '.conductors[0].review_limit = []' '.trains[0].recent = [1]' '.notes[0].text = {}' '.conductors[0].repo = []' '.cursor.from = "1"' '.v = 2' '[.]'; do
     jq -c "$edit" <<<"$good" >"$HOME/answer"
     brief --json
     assert_success
@@ -459,6 +570,14 @@ sh -c '\''PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/local/go/
   assert_output --partial 'hopper/desk/cursor is damaged, so go on from event 0'
   assert_output --partial 'Go on from event 0.'
   assert_output --partial "o/web: its train state on this machine can't be read."
+}
+
+@test "desk brief: notes with the same number twice are damaged, not shown as good (#154)" {
+  mkdir -p "$XDG_STATE_HOME/hopper/desk"
+  printf '{"next":2,"notes":[{"n":1,"at":"x","text":"a"},{"n":1,"at":"x","text":"b"}]}\n' >"$XDG_STATE_HOME/hopper/desk/notes.json"
+  brief --json
+  assert_success
+  assert_equal "$(pick '.machines[0] | [.notes, (.notes_error | test("damaged"))]')" '[[],true]'
 }
 
 @test "desk brief: a log shorter than the saved cursor goes on from its end; an unreadable one is said" {

@@ -526,12 +526,15 @@ The desk can be cleared or restarted at any time, because what it knows is on di
   - for each machine: every enabled repo's trains (running, or stopped and why, the open train and its
     phase, the last 3 trains, the budget), every lane and conductor with its item, its newest rex-pair
     round or audit, and its pane, the desk's open notes, and the event to go on from;
-  - for each repo on the board: what needs you, with links, what is next, and what waits for other issues.
+  - for each repo on the board: what needs you, with links, what is next, in the order that lanes take it
+    (an item that a train sent back comes first), and what waits for other issues. When the comments on the
+    items can't be read, that order can be wrong, and one line says so.
 
   A pane is `working`, `idle`, `waiting` (at a prompt), `gone` or `unknown` (also when Rex
   doesn't answer within 10 seconds, `HOPPER_DESK_REX_WAIT`), as Rex reports it; without
   Rex that part is left out, and so are the reviews without rex-pair. A lane shows its pane once it
-  has claimed an item with this version, or is registered with `hopper wake`.
+  has claimed an item with this version, or is registered with `hopper wake`. Reviews are looked for among
+  rex-pair's 50 newest; when one isn't there but can be older, the brief says "no review among the newest 50".
 - `hopper desk note "TEXT"` keeps a line that no other command knows: a promise, a reason, an order of
   steps. `hopper desk note --done N` drops it. A number is never used twice.
 - `hopper desk cursor N` saves how far in the events log the desk is; the next brief goes on from there.

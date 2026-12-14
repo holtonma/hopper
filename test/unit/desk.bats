@@ -80,6 +80,43 @@ events() { # COUNT
   assert_equal "$(cat "$DESK/notes.json")" '{"next": 2, "notes": [{"n": "1"}]}'
 }
 
+@test "desk note: a number used twice, or a next number that is in use, is damage, and nothing is written (#154)" {
+  local bad a='"at":"x","text":"a"'
+  mkdir -p "$DESK"
+  for bad in "{\"next\":2,\"notes\":[{\"n\":1,$a},{\"n\":1,$a}]}" "{\"next\":1,\"notes\":[{\"n\":1,$a}]}" \
+    "{\"next\":2,\"notes\":[{\"n\":1,$a},{\"n\":3,$a}]}" "{\"next\":2,\"notes\":[{\"n\":0,$a},{\"n\":1,$a}]}" \
+    "{\"next\":3,\"notes\":[{\"n\":1,$a},{\"n\":1.5,$a}]}" "{\"next\":2,\"notes\":[{\"n\":-1,$a},{\"n\":1,$a}]}" \
+    "{\"next\":2.5,\"notes\":[{\"n\":1,$a}]}" '{"next":0,"notes":[]}' \
+    "{\"next\":2,\"notes\":[{\"n\":1,$a}]} {\"next\":2,\"notes\":[{\"n\":1,$a}]}"; do
+    printf '%s\n' "$bad" >"$DESK/notes.json"
+    desk note more
+    assert_failure 1
+    [[ "$stderr" == *"$DESK/notes.json are damaged"* ]] || {
+      echo "taken as good: $bad"; return 1
+    }
+    desk note --done 1
+    assert_failure 1
+    [[ "$stderr" == *"$DESK/notes.json are damaged"* ]] || {
+      echo "taken as good: $bad"; return 1
+    }
+    assert_equal "$(cat "$DESK/notes.json")" "$bad"
+  done
+}
+
+@test "desk note: after the last number no note is added, and the last one can still be dropped (#154)" {
+  mkdir -p "$DESK"
+  printf '{"next":999999999,"notes":[]}\n' >"$DESK/notes.json"
+  desk note last
+  assert_success
+  assert_output 'note 999999999: last'
+  desk note more
+  assert_failure 1
+  [[ "$stderr" == *'have used every number'* ]] || false
+  desk note --done 999999999
+  assert_success
+  assert_equal "$(texts)" '[]'
+}
+
 @test "desk note: notes written at the same time are all kept" {
   local i pids=()
   for i in 1 2 3 4; do
