@@ -658,9 +658,10 @@ Train records are local, so only one machine should run a repo's trains at a tim
 
 1. On the old machine, end the repo's conductor session and run `hopper train stop OWNER/REPO`.
 2. Wait for an open train to finish there: its records, and what a revert needs, are only there.
-   `hopper train status OWNER/REPO` shows it. One that has merged finishes after the stop too, with
-   `hopper train depart OWNER/REPO`. One that hasn't merged can't leave any more: close it with
-   `hopper train abandon OWNER/REPO ID`.
+   `hopper train status OWNER/REPO` shows it. Run `hopper train depart OWNER/REPO` first: a train that
+   was interrupted while merging may have merged, and only depart asks GitHub. It finishes one that has
+   merged, also after the stop. One that hasn't merged can't leave any more, and depart says so: then
+   close it with `hopper train abandon OWNER/REPO ID`.
 3. With no train open there, run `hopper train disable OWNER/REPO` on the old machine, so that it no
    longer counts as a conductor repo there. That also ends the [guard](#the-guard) for the repo on
    that machine. The stop stays, in case it is enabled there again.

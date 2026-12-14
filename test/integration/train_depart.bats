@@ -510,6 +510,31 @@ EOF
   assert_equal "$(jq -r .train <<<"$output")" "${day//-/}-4"
 }
 
+@test "assemble: a train of the same date in another time zone still counts (train audit, #113)" {
+  cars_ab
+  settings '.windows.timezone = "Pacific/Pago_Pago"'
+  local real now at day
+  real="$(command -v date)"
+  # It is 23:30 in Pago Pago, which is 10:30 UTC.
+  now="$("$real" +%s)"
+  at=$((now - now % 86400 + 37800))
+  [ "$at" -ge "$now" ] || at=$((at + 86400))
+  day="$(TZ=UTC jq -nr --argjson t "$((at - 39600))" '$t | strftime("%Y-%m-%d")')"
+  cat >"$HOME/bin/date" <<EOF
+#!/bin/bash
+if [ "\$*" = +%s ]; then echo \$((\$("$real" +%s) + $((at - now)))); else exec "$real" "\$@"; fi
+EOF
+  chmod +x "$HOME/bin/date"
+  # -1 left at 00:01 in Kiritimati, 48h29m ago, and its branch is gone. The page before it already
+  # has a PR that is more than 48 hours old.
+  jq -n --argjson t "$at" --arg b "release/$day-1" '[{headRefName: "x", createdAt: ($t - 60 | todate)},
+    {headRefName: "y", createdAt: ($t - 173400 | todate)}, {headRefName: $b, createdAt: ($t - 174540 | todate)}]' \
+    >"$HOME/release-prs"
+  assemble
+  assert_success
+  assert_equal "$(jq -r .train <<<"$output")" "${day//-/}-2"
+}
+
 @test "assemble: the same cars at the same second never make the same commit twice (#113)" {
   cars_ab
   export GIT_AUTHOR_DATE='2026-12-13T12:00:00Z' GIT_COMMITTER_DATE='2026-12-13T12:00:00Z'
@@ -1129,6 +1154,26 @@ EOF
   jq '.phase = "ci"' "$f" >"$f.x" && mv "$f.x" "$f"
   run "$HOPPER" train abandon o/app "$(train_id)"
   assert_success
+}
+
+@test "moving: a train interrupted while merging is abandoned after depart (train audit, #113)" {
+  cars_ab
+  assemble
+  local id f
+  id="$(train_id)"
+  f="$STATE/o/app/runs/$id/state.json"
+  jq '.phase = "merge"' "$f" >"$f.x" && mv "$f.x" "$f"
+  "$HOPPER" train stop o/app
+  run "$HOPPER" train abandon o/app "$id"
+  assert_failure 1
+  assert_output --partial "only hopper train depart o/app can finish it"
+  depart
+  assert_failure 1
+  [[ "$stderr" == *"train $id can't depart: stopped"* ]] || false
+  refute grep -qx 'arg=merge' "$MOCK_GH_LOG"
+  run "$HOPPER" train abandon o/app "$id"
+  assert_success
+  assert_equal "$(state | jq -r .status)" abandoned
 }
 
 @test "depart: an interrupted deploy that finished isn't run again (audit 1)" {

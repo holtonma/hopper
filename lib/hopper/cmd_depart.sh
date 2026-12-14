@@ -1572,8 +1572,9 @@ cmd_train_assemble() {
   started="$(now)"
   day="$(local_day "$started" "$tz")"
   # Every look at the day's release PRs goes back to the same time, however long this takes (a Mac
-  # may sleep for days): 2 days, since a day starts less than 26 hours ago in any time zone.
-  since="$(jq -nr --argjson t "$((started - 172800))" '$t | todate')" || die "couldn't work out the time; run hopper train assemble $repo again."
+  # may sleep for days). 3 days: a date lasts 50 hours from the first time zone to the last, and
+  # windows.timezone can change between two trains of the same date.
+  since="$(jq -nr --argjson t "$((started - 259200))" '$t | todate')" || die "couldn't work out the time; run hopper train assemble $repo again."
   free_train_number "$repo" "$wt" "$day" "$since" /dev/null ||
     die "couldn't see on GitHub which trains $repo had today; check your network and access, then run hopper train assemble $repo again."
   id="${day//-/}-$TRAIN_N"
