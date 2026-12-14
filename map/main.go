@@ -102,8 +102,12 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return errors.Join(errors.New("couldn't tell which port the map got"), listener.Close())
 	}
 
+	machine, err := os.Hostname()
+	if err != nil {
+		machine = "" // the page then says "This machine"
+	}
 	client := hopper.New(*command)
-	cache := snapshot.New(ctx, wallClock, client.Snapshot, version.New(wallClock).Commits)
+	cache := snapshot.New(ctx, wallClock, client.Snapshot, version.New(wallClock).Commits, machine)
 	log := follow.New(*events, cache.Changed)
 	go log.Run(ctx)
 	handler := server.New(address.Port, page.Files, cache, client, log)

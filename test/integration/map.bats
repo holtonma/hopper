@@ -68,7 +68,7 @@ pick() { jq -c "$1" <<<"$output"; }
     train: {id: "20261211-2", phase: "ci", since: null, working: false, release_pr: 90,
       cars: [{pr: 10, title: null, item: null, url: null}, {pr: 12, title: null, item: null, url: null}]},
     assembling: null,
-    last_train: {id: "20261211-1", status: "shipped", when: "2026-12-11T10:09:00Z", merge_only: false, cars: []},
+    last_train: {id: "20261211-1", status: "shipped", when: "2026-12-11T10:09:00Z", merge_only: false, cars: [], cause: null},
     merge_only: false,
     destination: {host: "app.example.com", version_url: "https://app.example.com/version", commit: null}}')"
   assert_equal "$(grep -c '^--- call' "$MOCK_GH_LOG")" 1
@@ -192,6 +192,18 @@ EOF
   map
   assert_success
   [[ "$(jq -r .generated_at <<<"$output")" < "$(cat "$HOME/read")" ]] || fail "generated_at is too late"
+}
+
+@test "last_train: why it was called off, and null when nothing says so (#157)" {
+  enable o/app
+  cause() { # STATE-JSON
+    train o/app 20261211-1 "$1"
+    map
+    pick '.repos[0].last_train.cause'
+  }
+  assert_equal "$(cause '{"status": "abandoned", "abandoned": "w", "abandoned_for": "review"}')" '"review"'
+  assert_equal "$(cause '{"status": "abandoned", "abandoned": "w"}')" null
+  assert_equal "$(cause '{"status": "shipped", "abandoned_for": "review"}')" null
 }
 
 @test "a stopped repo, and stop --all" {
@@ -417,7 +429,7 @@ lane_record() {                                                          # owner
   map
   assert_success
   assert_equal "$(pick '.repos[0] | [.destination.host, .last_train]')" \
-    '[null,{"id":"20261211-1","status":"revert-failed","when":"2026-12-11T10:00:00Z","merge_only":false,"cars":[]}]'
+    '[null,{"id":"20261211-1","status":"revert-failed","when":"2026-12-11T10:00:00Z","merge_only":false,"cars":[],"cause":null}]'
 }
 
 @test "a damaged train state fails, naming the repo, with nothing on stdout" {

@@ -161,10 +161,11 @@ func (c *checker) lanes(v any) {
 }
 
 func (c *checker) trains(v any) {
-	o := c.object("trains", v, keys("cars_per_train", "every_hours", "per_day", "review", "bump_after_failed"),
+	o := c.object("trains", v, keys("cars_per_train", "every_hours", "per_day", "review", "hold_on", "bump_after_failed"),
 		keys("cars_per_train", "every_hours", "per_day"))
 	c.whole(o, "trains", "cars_per_train", 1, 20)
 	c.has(o, "review", isBool, "trains.review must be true or false")
+	c.has(o, "hold_on", func(v any) bool { return v == "danger" || v == "any" }, `trains.hold_on must be "danger" or "any"`)
 	c.whole(o, "trains", "bump_after_failed", 1, 5)
 	c.whole(o, "trains", "per_day", 1, 50)
 	c.has(o, "every_hours", func(v any) bool { return number(v) > 0 }, "trains.every_hours must be a number above 0")

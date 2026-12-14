@@ -40,9 +40,13 @@ nothing. This machine needs the link too while `--lan` runs. With `--port N`, gi
 
 - **The map**: your desk in the middle and one line per repo that has something going on, dashed when its
   trains are off. A line runs from the hopper (its queued items) past the platform, review, CI, merge, deploy and verify to
-  the live site. Trains slide to their station the moment hopper moves them. Ready cars wait at the
+  the live site. The grey zones say where that happens: on GitHub, or on the machine the map runs on, by its name.
+  Trains slide to their station the moment hopper moves them. Ready cars wait at the
   platform; parked ones stand on the siding. "N need you" in red
   counts the items whose status is Needs you. A car bumped while you watch rolls back to the hopper.
+- **Under a repo's name**: what is live and where, `Live: 3ea3f82 at you.github.io/hopper`, and how its last
+  train ended, `Last train: sent back in review, 17:47. Nothing merged.` A train that was called off before its
+  merge is grey: production is as it was, and nothing needs you. Red means it was reverted, or the revert failed.
 - **What a car is**: point at a car, or go to it with Tab, for its title, its PR and issue, and its state:
   ready, parked and why, being tested, or on which train and where. Escape closes it. A click opens the PR.
 - **What moves**: only what a hopper process works on now. While `train depart` runs, the track towards the
@@ -132,7 +136,7 @@ It reads the board once and otherwise only local train state and lane records (s
              "cars": [{"pr": 255, "title": "...", "item": "o/app#166", "url": "..."}], "release_pr": 290},
    "assembling": null,
    "last_train": {"id": "20261211-7", "status": "shipped", "when": "2026-12-11T22:10:00Z", "merge_only": false,
-                  "cars": [250, 251]},
+                  "cars": [250, 251], "cause": null},
    "merge_only": false,
    "destination": {"host": "app.example.com", "version_url": "https://app.example.com/version",
                    "commit": null}}]}
@@ -161,7 +165,7 @@ gives one entry, even for a repo hopper knows nothing about.
 | `platform` | the cars at the last `train check`, made at `checked_at` (null: never): `ready` to depart, or `parked` with the reasons. `title` is the PR's, null when unknown, and `item` its hopper item, null when it has none. Empty when off. A car that has since boarded or shipped stays listed until the next check |
 | `train` | the open train: its phase, `since` when it is there (null: unknown), its cars and its release PR. `working`: a `train depart` process works on it now, on this machine. Null when there is none |
 | `assembling` | the train that a `train assemble` process puts together now: `{id, since, testing}`, where `testing` has the numbers of the PRs whose tests run at this moment. Null when there is none, or a train is open |
-| `last_train` | the latest finished train: `shipped`, `reverted`, `abandoned`, or `revert-failed` (production may be broken, and the owner must act). `merge_only`: it deployed nothing. `cars`: the numbers of its PRs. Null when there is none |
+| `last_train` | the latest finished train: `shipped`, `reverted`, `abandoned`, or `revert-failed` (production may be broken, and the owner must act). `merge_only`: it deployed nothing. `when`: when it shipped or was called off; for a `reverted` or `revert-failed` train, when it merged. `cars`: the numbers of its PRs. `cause`: why an abandoned train was called off: `review` (a car of it was bumped before CI), `ci`, `car-changed`, `base-moved` (the default branch moved) or `conductor` (by hand); null for other trains, and for those abandoned before hopper kept it. `last_train` is null when there is none |
 | `merge_only` | the repo has nowhere to deploy (`deploy.none`), so its trains end when they merge |
 | `destination` | where the repo deploys, from its settings. `host` is null when the URL has none, and `commit` is always null here. Null when no settings are known, and for a merge-only repo |
 
@@ -185,6 +189,7 @@ the last read failed. With no good board yet, the command fails.
   has both letters and digits and no `-` beside it, so a date or a part of a UUID isn't taken for
   one (nor is the short commit in `main-abc1234`). Null when there is none or the site doesn't
   answer within 5 seconds.
+- `machine`: the name of the machine the server runs on, empty when it has none.
 - `age_seconds`, `stale` and `error`: how old the snapshot is, and whether and why the last refresh
   failed. The last good one is served until a refresh works.
 

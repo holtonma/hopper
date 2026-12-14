@@ -296,7 +296,7 @@ map_repo_json() { # owner/repo
       def title: .title | if type == "string" and . != "" then . else null end;
       def item: .item | if . == null then null else $refs[ascii_downcase] // . end;
       def car: {pr: (.pr | split("#")[1] | tonumber), title: title, item: item, url};
-      (if $st.enabled then $check.cars // [] else [] end) as $platform
+      (if $st.enabled then $check[0].cars // [] else [] end) as $platform
     | {
         repo: $repo, enabled: $st.enabled,
         signal: (if $st.enabled | not then "off"
@@ -328,13 +328,13 @@ map_repo_json() { # owner/repo
             cars: [$train.cars[] | {pr: .number, title: title, item: item, url}], release_pr} end),
         assembling: (if $st.enabled and $st.open_train == null
                      then [$busy[] | select(.doing == "assemble") | {id: .train, since, testing}][0] else null end),
-        last_train: ($st.last_train | if . == null then null else {id, status, when, merge_only, cars} end),
+        last_train: ($st.last_train | if . == null then null else {id, status, when, merge_only, cars, cause} end),
         merge_only: ($settings.deploy.none? == true),
         destination: ($settings.deploy.verify.version_url? // null
           | if . == null then null
             else {host: ([capture("^https://(?<h>[^/?#]+)").h][0]), version_url: ., commit: null} end)
       }
-  ' --arg repo "$1" --argjson st "$st" --argjson train "$train" --argjson busy "$busy" --argjson check "$check" \
+  ' --arg repo "$1" --argjson st "$st" --argjson train "$train" --argjson busy "$busy" --slurpfile check <(printf '%s\n' "$check") \
     --argjson settings "$settings" --argjson next "$next" --argjson lanes "$lanes" ||
     die "couldn't put together the map of $1 from its train state in $d."
 }

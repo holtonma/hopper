@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -40,9 +39,10 @@ func Load(env run.Env) (*Config, error) {
 		if home == "" {
 			return nil, errors.New("neither XDG_CONFIG_HOME nor HOME is set, so there is no place for hopper's config; set HOME")
 		}
-		base = filepath.Join(home, ".config")
+		base = home + "/.config"
 	}
-	c := &Config{File: filepath.Join(base, "hopper", "config"), getenv: env.Getenv}
+	// Not filepath.Join, which takes a .. after a link for the wrong folder.
+	c := &Config{File: base + "/hopper/config", getenv: env.Getenv}
 	text, err := os.ReadFile(c.File)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("can't read hopper's config; check the file: %w", err)
@@ -61,9 +61,8 @@ func (c *Config) Get(key string) (value string, found bool) {
 	return value, found
 }
 
-// Project returns the project, which HOPPER_OWNER and HOPPER_PROJECT can override. An error is the
-// sentence for the user.
-func (c *Config) Project() (Project, error) {
+// project returns the project as it is set. Parts of it can be empty.
+func (c *Config) project() Project {
 	p := Project{Owner: c.getenv("HOPPER_OWNER"), Number: c.getenv("HOPPER_PROJECT")}
 	if p.Owner == "" {
 		p.Owner, _ = c.Get("owner")
@@ -71,6 +70,19 @@ func (c *Config) Project() (Project, error) {
 	if p.Number == "" {
 		p.Number, _ = c.Get("project")
 	}
+	return p
+}
+
+// HasProject says whether a project is set up, right or wrong.
+func (c *Config) HasProject() bool {
+	p := c.project()
+	return p.Owner != "" && p.Number != ""
+}
+
+// Project returns the project, which HOPPER_OWNER and HOPPER_PROJECT can override. An error is the
+// sentence for the user.
+func (c *Config) Project() (Project, error) {
+	p := c.project()
 	if p.Owner == "" || p.Number == "" {
 		return Project{}, errors.New("no Hopper project is set up yet. Run: hopper init")
 	}

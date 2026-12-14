@@ -10,8 +10,10 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/holtonma/hopper/cli/internal/config"
@@ -65,6 +67,7 @@ type Item struct {
 	Status      *string   `json:"status"`
 	BoardStatus *string   `json:"board_status"` // what the board itself says
 	Queue       *float64  `json:"queue"`        // its place in the queue, or nil
+	QueueText   string    `json:"-"`            // the same as GitHub wrote it (2.0), for printing
 	Archived    bool      `json:"archived"`     // still on the project, but hidden
 	Position    int       `json:"position"`     // in the board's own order, counted before any filter
 	Blockers    []Blocker `json:"blockers"`
@@ -102,6 +105,9 @@ type page struct {
 	}
 }
 
+// labelsRead is how many labels of an item a page has at most: labels(first: 100) in gh/project.go.
+const labelsRead = 100
+
 type named struct{ Name *string }
 
 type node struct {
@@ -115,9 +121,9 @@ type node struct {
 		URL        string
 		State      string
 		Repository repository
-		Labels     struct {
-			TotalCount int
-			Nodes      []struct{ Name string }
+		Labels     *struct {
+			TotalCount *int
+			Nodes      []named
 		}
 		BlockedBy struct {
 			Nodes []*struct {
@@ -129,10 +135,25 @@ type node struct {
 		}
 	}
 	Priority, Status named
-	Queue            struct{ Number *float64 }
+	Queue            struct{ Number *number }
 }
 
 type repository struct{ NameWithOwner string }
+
+// number is a JSON number and how it was written. Text isn't one: json.Number would take "2".
+type number struct {
+	value float64
+	text  string
+}
+
+func (n *number) UnmarshalJSON(text []byte) error {
+	value, err := strconv.ParseFloat(string(text), 64)
+	if err != nil {
+		return fmt.Errorf("%s isn't a number", text)
+	}
+	*n = number{value, string(text)}
+	return nil
+}
 
 // Load reads the whole project. An error is the sentence for the user; what gh said about it is on
 // stderr already.
@@ -142,6 +163,10 @@ func Load(ctx context.Context, env run.Env, client *gh.Client, project config.Pr
 	used := map[string]bool{"": true} // a cursor that comes back would have us read for ever
 	for {
 		text, err := client.ProjectPage(ctx, project.Owner, project.Number, cursor)
+		if errors.Is(err, gh.ErrUnreachable) {
+			//lint:ignore ST1005 the user reads it as it is, and load_project in lib/hopper/items.sh says the same
+			return nil, fmt.Errorf("can't reach GitHub to read project %s of %s; try again in a few minutes.", project.Number, project.Owner)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("can't read project %s of %s. Check: hopper doctor", project.Number, project.Owner)
 		}
@@ -160,6 +185,9 @@ func Load(ctx context.Context, env run.Env, client *gh.Client, project config.Pr
 			return nil, incomplete(project, "a part of GitHub's answer is missing")
 		}
 		if cursor == "" {
+			if read.Fields.Nodes == nil {
+				return nil, incomplete(project, "the project's fields are missing")
+			}
 			b.ProjectID, b.Title, b.URL = read.ID, read.Title, read.URL
 			for _, f := range read.Fields.Nodes {
 				if f.ID != "" {
@@ -168,7 +196,11 @@ func Load(ctx context.Context, env run.Env, client *gh.Client, project config.Pr
 			}
 		}
 		for _, n := range read.Items.Nodes {
-			if item, ok := n.item(position); ok {
+			item, ok, err := n.item(position)
+			if err != nil {
+				return nil, incomplete(project, err.Error())
+			}
+			if ok {
 				b.Items = append(b.Items, item)
 			}
 			position++
@@ -196,24 +228,38 @@ func incomplete(project config.Project, why string) error {
 	return fmt.Errorf("can't read all of project %s of %s: %s. Try again, or check: hopper doctor", project.Number, project.Owner, why)
 }
 
-// item returns a node as an Item. A draft, or something we may not see, is none.
-func (n node) item(position int) (Item, bool) {
+// item returns a node as an Item. A draft, or something we may not see, is none. An error says what
+// GitHub left out: without all its labels, an item would be missing from what --label finds.
+func (n node) item(position int) (Item, bool, error) {
 	c := n.Content
 	if c == nil || c.Typename != "Issue" && c.Typename != "PullRequest" {
-		return Item{}, false
+		return Item{}, false, nil
+	}
+	if c.Labels == nil || c.Labels.Nodes == nil || c.Labels.TotalCount == nil || *c.Labels.TotalCount < 0 {
+		return Item{}, false, fmt.Errorf("the labels of %s are missing", ref(c.Repository, c.Number))
+	}
+	count, came := *c.Labels.TotalCount, len(c.Labels.Nodes)
+	if came < min(count, labelsRead) {
+		return Item{}, false, fmt.Errorf("only %d of the %d labels of %s came", came, count, ref(c.Repository, c.Number))
 	}
 	item := Item{
 		ItemID: n.ID, ContentID: c.ID, Kind: "issue", Repo: c.Repository.NameWithOwner, Number: c.Number,
 		Ref: ref(c.Repository, c.Number), Title: c.Title, URL: c.URL, State: c.State,
-		Labels: []string{}, LabelsCut: c.Labels.TotalCount > len(c.Labels.Nodes),
-		Priority: n.Priority.Name, Status: n.Status.Name, BoardStatus: n.Status.Name, Queue: n.Queue.Number,
+		Labels: []string{}, LabelsCut: count > came,
+		Priority: n.Priority.Name, Status: n.Status.Name, BoardStatus: n.Status.Name,
 		Archived: n.IsArchived, Position: position, Blockers: []Blocker{},
 	}
 	if c.Typename == "PullRequest" {
 		item.Kind = "pr"
 	}
+	if place := n.Queue.Number; place != nil {
+		item.Queue, item.QueueText = &place.value, place.text
+	}
 	for _, label := range c.Labels.Nodes {
-		item.Labels = append(item.Labels, label.Name)
+		if label.Name == nil {
+			return Item{}, false, fmt.Errorf("a label of %s has no name", item.Ref)
+		}
+		item.Labels = append(item.Labels, *label.Name)
 	}
 	for _, b := range c.BlockedBy.Nodes {
 		if b != nil { // null for one that we may not see
@@ -225,7 +271,7 @@ func (n node) item(position int) (Item, bool) {
 	} else if (n.Status.Name == nil || strings.EqualFold(*n.Status.Name, "todo")) && len(item.openBlockers()) > 0 {
 		item.Status = new("Waiting")
 	}
-	return item, true
+	return item, true, nil
 }
 
 func ref(repo repository, number int) string {

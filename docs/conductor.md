@@ -38,7 +38,7 @@ Each conductor repo commits `.hopper/conductor.json`. hopper reads it from GitHu
 default branch, never from a working tree, so a car can't change the rules it is judged by.
 `hopper train validate [FILE] [--json]` checks a file offline; unknown keys are errors. The rules are in
 hopper's Go program, for every command that checks settings: `train validate`, `window`, `settings`,
-`enable`, `check`, `next`, `assemble` and `depart` need Go. When it can't be built, the settings count as
+`enable`, `check`, `next`, `assemble` and `depart` need Go, and so does `worktree`, which looks for the checkout. When it can't be built, the settings count as
 broken, so no train departs. `train status`, the status line and the map don't need it.
 
 ```json
@@ -105,6 +105,7 @@ nested at most 16 levels deep. Anything else is refused, because the tools that 
 | `deploy.verify.grace_minutes` | optional, 1 to 180 (default 3): how long `version_url` may lag once the deploy has finished (caches, the CDN) before the train fails. A `deploy.command` that only *starts* a deploy finishes at once: use `deploy.on_merge`, or a grace as long as the deploy |
 | `ci.timeout_minutes` | optional, 1 to 240 (default 60): the wait for a release PR's required checks |
 | `trains.review` | optional (default true): review each train with rex-pair before it departs |
+| `trains.hold_on` | optional: what the review holds a train for, `"danger"` (default) or `"any"` finding (see [What holds a train](#what-holds-a-train)) |
 | `trains.bump_after_failed` | optional, 1 to 5 (default 2): failed trains (train CI) before a car is bumped |
 
 ### Words of a command
@@ -284,6 +285,14 @@ then sees its claim and takes another item. A lock whose holder has died is take
 lock is per machine: run a repo's lanes on one machine. Nothing to take exits 3. To see which
 lane held the lock when, set `HOPPER_LANE_TRACE` to a file: each step is appended to it.
 
+Every read from GitHub is tried up to 3 times when the network fails, GitHub takes too long or it
+answers with a 5xx error, after 2 and then 4 seconds (`HOPPER_RETRY_SECONDS` sets the first wait, up
+to 9999; the second is twice that). When `lane next` still can't reach GitHub, or another lane holds the lock for too
+long, it exits **4**: nothing is wrong with the item or the sign-in and nothing was claimed, so a lane
+hands off and asks again at its next check. Exit 1 still means stop and look. That includes a claim
+whose write failed: writes aren't tried again, since GitHub may have made the change, so the item can
+be In progress with no lane on it.
+
 A claim (here or with `hopper claim`) also records who has the item, in
 `~/.local/state/hopper/lanes/<owner>/<repo>/<number>.json` (lower case):
 `{"lane": "lane-2", "ref": "o/app#12", "claimed_at": "2026-12-12T15:04:05Z"}`. The lane's name
@@ -311,7 +320,7 @@ itself or the one board issue it closes. A car is **ready** when all of these ho
   - the run is for this repo (when its checkout still exists).
   
   These git checks run in the repo's main checkout (`hopper where`), fetched first. With no
-  local checkout, no car is ready.
+  local checkout, no car is ready. When hopper couldn't look for it, that is a problem of its own.
 - **CI is green:** every `ci.required` check ran and succeeded (skipped, neutral, stale or
   pending isn't green), and no check failed.
 - It **merges cleanly**, and has 100 files or fewer.
@@ -334,6 +343,11 @@ set, and the deploy window is open. Exit codes: 0 ok with at least one car ready
 (the reasons are listed), 3 ok but nothing ready. `train depart` will depart only on 0 and
 take only the ready cars.
 
+`check` also looks at what GitHub itself requires on the default branch, by its rulesets and its
+classic branch protection. A check in `ci.required` that GitHub doesn't require is a **warning**
+(`warnings` in the JSON): a PR could be merged without it, outside a train. A warning doesn't change
+the gate or the exit code. `hopper doctor` gives the same warning for every enabled repo.
+
 ## The registry and the kill switch
 
 hopper keeps its state in `${XDG_STATE_HOME:-~/.local/state}/hopper/trains/`:
@@ -343,6 +357,7 @@ hopper keeps its state in `${XDG_STATE_HOME:-~/.local/state}/hopper/trains/`:
 | `<owner>/<repo>/enabled` | the repo is a conductor repo; holds its default branch |
 | `<owner>/<repo>/block` | the command texts the guard reserves for `train depart` |
 | `<owner>/<repo>/stop` | departures stopped for this repo (reason, time) |
+| `<owner>/<repo>/train.lock` | a process is making, departing or abandoning a train ([the train lock](#the-train-lock)) |
 | `stop-all` | departures stopped everywhere |
 
 | Command | Who |
@@ -440,8 +455,10 @@ The guard reads command text. It stops mistakes and casual workarounds, not a se
 on getting around it: a script file that pushes, or a Python one-liner, gets past it.
 Commands the owner types with `!` skip hooks by design. The API rules cover the usual
 `gh api` endpoints, not every GitHub write (`curl` with a token, say). **Branch protection on the default
-branch is the backstop**; turn it on for every conductor repo. Sessions are told to follow
-the rule, not to test the hook.
+branch is the backstop**; turn it on for every conductor repo, with every check in `ci.required`.
+`hopper doctor` and `hopper train check` say which ones it doesn't require yet. Administrators can
+still get around classic protection, unless "Do not allow bypassing the above settings" is on.
+Sessions are told to follow the rule, not to test the hook.
 
 ## Departures
 
@@ -472,10 +489,25 @@ of a train reads the release branch:
 rex-pair open "$(hopper train worktree o/app)" --name conductor-app -- "/hopper:conductor o/app"
 ```
 
-The skill loops on `hopper train next`, reviews each train with rex-pair (a HOLD bumps the
-cars it names, or stops departures if it names none), runs `hopper train depart` in the
-background (pushing its `merging` warning meanwhile), and stops when departures stop or nothing is left. It pushes its repo's train
-outcomes to the owner's phone only when no `/desk` session is running.
+The skill loops on `hopper train next`, reviews each train with rex-pair, runs `hopper train depart`
+in the background (pushing its `merging` warning meanwhile), and stops when departures stop or
+nothing is left. It pushes its repo's train outcomes to the owner's phone only when no `/desk`
+session is running.
+
+A review HOLD sends each finding back to one car, with `hopper train bump`; the train is
+abandoned and the next one goes without the bumped cars:
+
+- With one car on the train, every finding is that car's, also when it names no car.
+- With several, a finding is the car's that it names. When it names two or more, only the one that
+  should change goes back: the one the finding says, else the last of them in merge order.
+- Only when a finding names no car do its files decide: it is the car's that touched a file it names.
+  When two or more did, the last of those goes back, and the reason says why; the others may go on
+  the next train. A car that renamed a file touched both its names, and the train's plan lists both.
+  The plan writes file names as JSON, so a name with a comma in it is still one file.
+
+On a train with several cars, the conductor stops departures only when a finding is about the
+default branch itself, or when it names no car and no car touched a file it names (or it names no
+file). Any other finding that names a car goes back to a car, even when it names no file.
 
 For the status line, add to `~/.claude/settings.json`:
 
@@ -633,7 +665,14 @@ Then it goes through the ready cars in `train check`'s order (`--skip N,N` left 
    the next one or, if it now conflicts with the default branch, is bumped;
 2. runs `tests`. If they fail, the last car merged is bumped. The rest must pass on their own
    before the train is filled again, so a new car isn't blamed for an older one's fault;
-3. pushes `release/<date>-<n>` and opens its PR, `Train <id>`;
+3. pushes `release/<date>-<n>` and opens its PR, `Train <id>`. The number is the first above every
+   train of that day in this machine's records and on GitHub (release branches, and release PRs in
+   any state), so assemble needs GitHub's answer before it starts. The push only ever creates the
+   branch. When another train has taken the name by then, this one gets the next number, without
+   running the tests again, and its PR says which number it had. After the push it looks at the
+   release PRs once more. If another train used the number and its branch is already gone, or GitHub
+   doesn't answer, assemble stops without opening a PR. The branch it pushed stays and can be deleted;
+   run assemble again. Numbers go up to 999999;
 4. with `trains.review`, writes the train's plan for rex-pair:
    `~/.claude/plans/train-<owner>-<repo>-<id>.md`, with review ID
    `train-<owner>-<repo>-<id>`. The plan round reviews the cars together (overlaps,
@@ -644,6 +683,39 @@ Then it goes through the ready cars in `train check`'s order (`--skip N,N` left 
 spot of one `CHANGELOG.md`, every car conflicts with every other, and trains leave with one car each. Let
 each PR add its own small file, and gather the files into the changelog at a release. hopper does so
 with [`changes/`](../changes/README.md) and `scripts/changelog`.
+
+### The train lock
+
+`train assemble`, `train depart` and `train abandon` hold one lock per repo from start to end, so two
+conductors, or you and the conductor, never make two trains at once or deploy one twice. The second
+command changes nothing and exits 1, saying who has the lock: `train 20261214-1 of o/app is departing
+in process 123; wait until it ends.` A lock whose holder has died is taken over. When hopper is killed
+while a command from the settings runs (a deploy, say), that command goes on, and the lock is held
+until it ends: the process named is then the command's. Like the train records, the lock is per machine.
+
+### Move a repo's trains to another machine
+
+Train records are local, so only one machine should run a repo's trains at a time.
+
+1. On the old machine, end the repo's conductor session and run `hopper train stop OWNER/REPO`.
+2. Wait for an open train to finish there: its records, and what a revert needs, are only there.
+   `hopper train status OWNER/REPO` shows it. Run `hopper train depart OWNER/REPO` first: a train that
+   was interrupted while merging may have merged, and only depart asks GitHub. It finishes one that has
+   merged, also after the stop. One that hasn't merged can't leave any more, and depart says so: then
+   close it with `hopper train abandon OWNER/REPO ID`.
+3. With no train open there, run `hopper train disable OWNER/REPO` on the old machine, so that it no
+   longer counts as a conductor repo there. That also ends the [guard](#the-guard) for the repo on
+   that machine. The stop stays, in case it is enabled there again.
+4. On the new machine, clone the repo and run `hopper train enable OWNER/REPO`.
+5. Start the [conductor session](#the-conductor-session) there.
+
+Train numbers go on from those on GitHub, but the rest starts fresh on
+the new machine:
+
+- the daily count, so up to `per_day` more trains can leave that day (`hopper train budget` lowers
+  it), and the `every_hours` timer;
+- rex-pair's review records, which `train check` reads from the machine it runs on. A PR that was
+  reviewed only on the old machine isn't ready until it is reviewed again on the new one.
 
 ### The release folder
 
@@ -674,6 +746,39 @@ repo, else the first by name; never a release folder. To choose another, set
 `checkout.OWNER/REPO=<dir>` in hopper's config. `hopper train enable` prints the checkout and the
 release folder it will use.
 
+### What holds a train
+
+Every car has passed its own reviews before it is ready, and lanes still fix every valid finding
+there. The review of the train stops it only for real danger. The rule is in the plan that assemble
+writes, so the plan round and the diff audit both judge by it. They say HOLD for:
+
+- any High finding;
+- any finding, of any severity, that touches security, sign-in, permissions, secrets, people's data,
+  data loss or money;
+- any finding caused by combining the cars (an overlap, a conflict in behavior, a broken order);
+- anything that could break the deploy, the checks after it, or the revert.
+
+Otherwise they say SHIP and still list every finding. When the reviewer can't tell which side a finding
+is on, it says HOLD. With `"hold_on": "any"` in `trains`, every finding holds the train.
+
+A conductor never overrules a HOLD, whatever the severity, and `train depart` still needs a SHIP of both
+at the exact head. A SHIP that lists a High finding broke the rule, so the conductor treats it as a HOLD.
+
+**Follow-ups.** When depart accepts the reviews, it keeps their findings in the train's state. After the
+train has shipped, the conductor runs `hopper train followups OWNER/REPO [ID]`:
+
+- Each finding becomes one issue: the reviewer's text, the file and line, the car it came from and the
+  train. One that both reviews list under the same headline becomes one issue.
+- The issues go on the board as Todo, first in the queue, the most severe first.
+- It is safe to run again. The state keeps what was filed, and an issue that an interrupted run filed is
+  found by the mark at its end, when the account that `gh` uses wrote it. Without an ID it goes
+  through every shipped train that has some left. Exit 3 means there was nothing to file.
+- The text is quoted in a code block, so nothing in it notifies anyone, links to another issue or is
+  an instruction. In a public repo the issue is public too, as the PR is.
+- The [report](#other-commands) lists them, also the ones not filed yet.
+
+Trains that departed before hopper kept the findings have none to file.
+
 ### `hopper train depart`
 
 1. **gate**: `train check` must pass, every car must still be ready at the same head, and
@@ -694,7 +799,8 @@ release folder it will use.
 4. **gate again**, right before merging, then **merge** with a merge commit, only if the
    default branch hasn't moved and the release head is unchanged. GitHub marks each car's
    PR merged. A `merging` event goes out first: don't merge by hand until the train ships;
-5. **deploy** (`deploy.command` with `{sha}`, or wait for the `deploy.on_merge` run);
+5. **deploy** (`deploy.command` with `{sha}`, or wait for the `deploy.on_merge` run), with one more
+   try when it fails and production hasn't changed;
 6. **verify**: `version_url` shows the merge commit, or a newer commit of the default branch
    that contains it, within `grace_minutes`; `health_url` and every page answer 2xx;
    A [merge-only train](#merge-only-trains) has one stop, **checks**, instead of these two;
@@ -729,9 +835,21 @@ after the grace, not at once.
 
 **Keeping the Mac awake.** depart runs `caffeinate` while it works, and won't merge a train while
 the Mac could sleep anyway (see `train next`). A train that has merged always goes on. Waits try
-again after network errors, with longer pauses, and don't count time spent asleep.
+again after network errors, with longer pauses. The time spent on reads and their retries counts
+towards a timeout; time spent asleep doesn't, except up to 5 minutes when the Mac sleeps in the middle
+of a check.
 
-**When deploy or verify fails**, depart reverts on its own, with no one present:
+**A failed deploy gets one more try** when production still shows the commit from before the train:
+the host may only have had a bad moment. With `deploy.on_merge`, depart re-runs the failed jobs of
+that workflow run; otherwise it runs `deploy.command` again, after waiting for every unfinished
+workflow run that could be deploying. The second try has the whole `timeout_minutes` too. There is one
+such try per train, and the report's `Deploy retry` section names the failed jobs and says how it ended.
+There is none, and the train is reverted, when `version_url` shows anything else or doesn't answer; when
+the run was cancelled, never started, was re-run already or is still going at the timeout; when the other
+runs haven't finished within `timeout_minutes`; for a failed verification; and for `--redeploy` or the
+deploy of a revert. `gh` needs permission to re-run workflows; without it the train is reverted as before.
+
+**When deploy or verify fails** for good, depart reverts on its own, with no one present:
 `hopper train stop` for the repo, the rollback deploy of the commit before the train
 (checked on `version_url`), a revert PR merged once its CI is green (with no rollback, the
 revert is deployed instead), and the cars sent back. The event is `reverted` when
@@ -796,6 +914,7 @@ These are the contract with rex-pair lanes (holtonma/rex-pair#42):
 |---|---|
 | `hopper train status [OWNER/REPO \| --all] [--json]` | each repo's state from local files only: stopped, the window now (by the settings last read), ready cars at the last check, the open train, the last train, trains today out of the budget |
 | `hopper train report OWNER/REPO [ID]` | a train's report, with how long each stop took and each car PR's verification steps |
+| `hopper train followups OWNER/REPO [ID]` | file the findings a shipped train left with as issues, first in the queue (see [What holds a train](#what-holds-a-train)) |
 | `hopper train abandon OWNER/REPO ID` | close a train that hasn't merged |
 | `hopper train worktree [OWNER/REPO]` | the release folder, `<checkout>-train` (a clone), made if needed; prints its path |
 | `hopper train statusline` | one line for Claude Code's status line (reads its JSON on stdin) |

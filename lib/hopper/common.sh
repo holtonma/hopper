@@ -2,7 +2,8 @@
 # Sourced by bin/hopper. Basics shared by every command: messages, config, issue refs,
 # atomic writes, locks, review IDs. Nothing here talks to GitHub (that is gh.sh).
 
-# Exit codes: 0 ok, 1 error, 2 usage, 3 nothing to do.
+# Exit codes: 0 ok, 1 error, 2 usage, 3 nothing to do, 4 try again later (lane next only).
+LATER_EXIT=1
 die() {
   printf 'hopper: %s\n' "$*" >&2
   exit 1
@@ -14,6 +15,11 @@ usage_error() {
 nothing() {
   printf 'hopper: %s\n' "$*" >&2
   exit 3
+}
+# Nothing is wrong here, and the same command can work in a few minutes.
+try_later() {
+  printf 'hopper: %s\n' "$*" >&2
+  exit "$LATER_EXIT"
 }
 say() { printf '%s\n' "$*"; }
 
@@ -158,22 +164,6 @@ config_get() { # KEY
   [ "$found" -eq 0 ] && printf '%s' "$val"
 }
 
-# The folder set with checkout.REPO=DIR, whatever case either is written in (GitHub ignores it);
-# the last one wins. Fails when there is none.
-checkout_override() { # owner/repo
-  local f line want val="" found=1
-  want="$(lower "checkout.$1")"
-  f="$(config_file)"
-  [ -f "$f" ] || return 1
-  while IFS= read -r line || [ -n "$line" ]; do
-    case "$line" in checkout.*=*) ;; *) continue ;; esac
-    [ "$(lower "${line%%=*}")" = "$want" ] || continue
-    val="${line#*=}"
-    found=0
-  done <"$f"
-  [ "$found" -eq 0 ] && printf '%s' "$val"
-}
-
 # Set KEY=VALUE in the config, replacing any KEY= lines and keeping the rest.
 config_set() { # KEY VALUE
   local f dir line out=""
@@ -186,24 +176,6 @@ config_set() { # KEY VALUE
     done <"$f"
   fi
   printf '%s%s=%s\n' "$out" "$1" "$2" | publish "$f"
-}
-
-# The checkout roots, one per line (default ~/git).
-config_roots() {
-  local f line any=1
-  f="$(config_file)"
-  if [ -f "$f" ]; then
-    while IFS= read -r line || [ -n "$line" ]; do
-      case "$line" in
-        root=?*)
-          expand_tilde "${line#root=}"
-          printf '\n'
-          any=0
-          ;;
-      esac
-    done <"$f"
-  fi
-  [ "$any" -eq 0 ] || printf '%s/git\n' "$HOME"
 }
 
 # Sets CFG_OWNER and CFG_PROJECT, or dies saying to run init.

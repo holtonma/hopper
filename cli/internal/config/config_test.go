@@ -53,6 +53,36 @@ func TestWhereItIs(t *testing.T) {
 	}
 }
 
+// A .. after a link is the parent of the folder that the link leads to, as it is for the shell.
+func TestAParentAfterALink(t *testing.T) {
+	dir := t.TempDir()
+	for file, owner := range map[string]string{
+		"far/hopper/config": "real", "hopper/config": "other", "far/.config/hopper/config": "real", ".config/hopper/config": "other",
+	} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, file)), 0o777); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, file), []byte("owner="+owner+"\n"), 0o666); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(dir, "far", "in"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "far", "in"), filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"XDG_CONFIG_HOME": "/link/../hopper/config", "HOME": "/link/../.config/hopper/config"} {
+		c, err := Load(run.Env{Getenv: func(v string) string { return map[string]string{name: dir + "/link/.."}[v] }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if owner, _ := c.Get("owner"); owner != "real" || c.File != dir+want {
+			t.Errorf("%s: read %s, owner %q", name, c.File, owner)
+		}
+	}
+}
+
 func TestProject(t *testing.T) {
 	const text = "# owner=x\nowner=first\nowner=o=1\nother=1\nproject=7" // no last line end
 	tests := []struct {
@@ -73,6 +103,17 @@ func TestProject(t *testing.T) {
 		if got != tt.want || (err == nil) != (tt.err == "") || err != nil && !strings.Contains(err.Error(), tt.err) {
 			t.Errorf("%s: %+v, %v", tt.name, got, err)
 		}
+	}
+}
+
+func TestHasProject(t *testing.T) {
+	for text, want := range map[string]bool{"": false, "owner=o": false, "owner=\nproject=1": false, "owner=o\nproject=x": true} {
+		if got := load(t, text, nil).HasProject(); got != want {
+			t.Errorf("%q: %v", text, got)
+		}
+	}
+	if !load(t, "owner=o", map[string]string{"HOPPER_PROJECT": "1"}).HasProject() {
+		t.Error("a variable counts")
 	}
 }
 

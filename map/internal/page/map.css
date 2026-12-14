@@ -5,7 +5,7 @@
   --muted: light-dark(#5b6470, #9aa3ad);
   --rule: light-dark(#dde1e6, #2c3138);
   --github: light-dark(#f3f5f7, #1b1e23);
-  --mac: light-dark(#e6eaee, #24282f);
+  --here: light-dark(#e6eaee, #24282f);
   --go: light-dark(#1a7f37, #4ac26b);
   --wait: light-dark(#8a5a00, #e0a83a);
   --stop: light-dark(#c1272d, #ff7b72);
@@ -61,14 +61,13 @@ svg .middle { text-anchor: middle; }
 svg .end { text-anchor: end; }
 svg .small { font-size: 11px; }
 svg .mono { font-size: 11px; }
-svg .host { font-size: 17px; font-weight: 700; }
 svg text.muted { fill: var(--muted); }
 svg .go { fill: var(--go); }
 svg .wait { fill: var(--wait); }
 svg .stop { fill: var(--stop); font-weight: 700; }
 svg text.white { fill: #fff; font-weight: 700; }
 .zone { fill: var(--github); }
-.zone.mac { fill: var(--mac); }
+.zone.here { fill: var(--here); }
 .desk, .loco { fill: #1b1f24; stroke: #fff; }
 svg .desk-words { fill: #fff; font-size: 18px; font-weight: 700; }
 svg .desk-note { fill: #c8ced6; }
