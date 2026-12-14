@@ -284,6 +284,14 @@ then sees its claim and takes another item. A lock whose holder has died is take
 lock is per machine: run a repo's lanes on one machine. Nothing to take exits 3. To see which
 lane held the lock when, set `HOPPER_LANE_TRACE` to a file: each step is appended to it.
 
+Every read from GitHub is tried up to 3 times when the network fails, GitHub takes too long or it
+answers with a 5xx error, after 2 and then 4 seconds (`HOPPER_RETRY_SECONDS` sets the first wait, up
+to 9999; the second is twice that). When `lane next` still can't reach GitHub, or another lane holds the lock for too
+long, it exits **4**: nothing is wrong with the item or the sign-in and nothing was claimed, so a lane
+hands off and asks again at its next check. Exit 1 still means stop and look. That includes a claim
+whose write failed: writes aren't tried again, since GitHub may have made the change, so the item can
+be In progress with no lane on it.
+
 A claim (here or with `hopper claim`) also records who has the item, in
 `~/.local/state/hopper/lanes/<owner>/<repo>/<number>.json` (lower case):
 `{"lane": "lane-2", "ref": "o/app#12", "claimed_at": "2026-12-12T15:04:05Z"}`. The lane's name
@@ -647,7 +655,14 @@ Then it goes through the ready cars in `train check`'s order (`--skip N,N` left 
    the next one or, if it now conflicts with the default branch, is bumped;
 2. runs `tests`. If they fail, the last car merged is bumped. The rest must pass on their own
    before the train is filled again, so a new car isn't blamed for an older one's fault;
-3. pushes `release/<date>-<n>` and opens its PR, `Train <id>`;
+3. pushes `release/<date>-<n>` and opens its PR, `Train <id>`. The number is the first above every
+   train of that day in this machine's records and on GitHub (release branches, and release PRs in
+   any state), so assemble needs GitHub's answer before it starts. The push only ever creates the
+   branch. When another train has taken the name by then, this one gets the next number, without
+   running the tests again, and its PR says which number it had. After the push it looks at the
+   release PRs once more. If another train used the number and its branch is already gone, or GitHub
+   doesn't answer, assemble stops without opening a PR. The branch it pushed stays and can be deleted;
+   run assemble again. Numbers go up to 999999;
 4. with `trains.review`, writes the train's plan for rex-pair:
    `~/.claude/plans/train-<owner>-<repo>-<id>.md`, with review ID
    `train-<owner>-<repo>-<id>`. The plan round reviews the cars together (overlaps,
@@ -658,6 +673,30 @@ Then it goes through the ready cars in `train check`'s order (`--skip N,N` left 
 spot of one `CHANGELOG.md`, every car conflicts with every other, and trains leave with one car each. Let
 each PR add its own small file, and gather the files into the changelog at a release. hopper does so
 with [`changes/`](../changes/README.md) and `scripts/changelog`.
+
+### Move a repo's trains to another machine
+
+Train records are local, so only one machine should run a repo's trains at a time.
+
+1. On the old machine, end the repo's conductor session and run `hopper train stop OWNER/REPO`.
+2. Wait for an open train to finish there: its records, and what a revert needs, are only there.
+   `hopper train status OWNER/REPO` shows it. Run `hopper train depart OWNER/REPO` first: a train that
+   was interrupted while merging may have merged, and only depart asks GitHub. It finishes one that has
+   merged, also after the stop. One that hasn't merged can't leave any more, and depart says so: then
+   close it with `hopper train abandon OWNER/REPO ID`.
+3. With no train open there, run `hopper train disable OWNER/REPO` on the old machine, so that it no
+   longer counts as a conductor repo there. That also ends the [guard](#the-guard) for the repo on
+   that machine. The stop stays, in case it is enabled there again.
+4. On the new machine, clone the repo and run `hopper train enable OWNER/REPO`.
+5. Start the [conductor session](#the-conductor-session) there.
+
+Train numbers go on from those on GitHub, but the rest starts fresh on
+the new machine:
+
+- the daily count, so up to `per_day` more trains can leave that day (`hopper train budget` lowers
+  it), and the `every_hours` timer;
+- rex-pair's review records, which `train check` reads from the machine it runs on. A PR that was
+  reviewed only on the old machine isn't ready until it is reviewed again on the new one.
 
 ### The release folder
 
@@ -708,7 +747,8 @@ release folder it will use.
 4. **gate again**, right before merging, then **merge** with a merge commit, only if the
    default branch hasn't moved and the release head is unchanged. GitHub marks each car's
    PR merged. A `merging` event goes out first: don't merge by hand until the train ships;
-5. **deploy** (`deploy.command` with `{sha}`, or wait for the `deploy.on_merge` run);
+5. **deploy** (`deploy.command` with `{sha}`, or wait for the `deploy.on_merge` run), with one more
+   try when it fails and production hasn't changed;
 6. **verify**: `version_url` shows the merge commit, or a newer commit of the default branch
    that contains it, within `grace_minutes`; `health_url` and every page answer 2xx;
    A [merge-only train](#merge-only-trains) has one stop, **checks**, instead of these two;
@@ -743,9 +783,21 @@ after the grace, not at once.
 
 **Keeping the Mac awake.** depart runs `caffeinate` while it works, and won't merge a train while
 the Mac could sleep anyway (see `train next`). A train that has merged always goes on. Waits try
-again after network errors, with longer pauses, and don't count time spent asleep.
+again after network errors, with longer pauses. The time spent on reads and their retries counts
+towards a timeout; time spent asleep doesn't, except up to 5 minutes when the Mac sleeps in the middle
+of a check.
 
-**When deploy or verify fails**, depart reverts on its own, with no one present:
+**A failed deploy gets one more try** when production still shows the commit from before the train:
+the host may only have had a bad moment. With `deploy.on_merge`, depart re-runs the failed jobs of
+that workflow run; otherwise it runs `deploy.command` again, after waiting for every unfinished
+workflow run that could be deploying. The second try has the whole `timeout_minutes` too. There is one
+such try per train, and the report's `Deploy retry` section names the failed jobs and says how it ended.
+There is none, and the train is reverted, when `version_url` shows anything else or doesn't answer; when
+the run was cancelled, never started, was re-run already or is still going at the timeout; when the other
+runs haven't finished within `timeout_minutes`; for a failed verification; and for `--redeploy` or the
+deploy of a revert. `gh` needs permission to re-run workflows; without it the train is reverted as before.
+
+**When deploy or verify fails** for good, depart reverts on its own, with no one present:
 `hopper train stop` for the repo, the rollback deploy of the commit before the train
 (checked on `version_url`), a revert PR merged once its CI is green (with no rollback, the
 revert is deployed instead), and the cars sent back. The event is `reverted` when

@@ -1,6 +1,7 @@
 package gh
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/holtonma/hopper/cli/internal/clock"
 	"github.com/holtonma/hopper/cli/internal/run"
 )
 
@@ -18,6 +20,7 @@ type fake struct {
 	t      *testing.T
 	log    string
 	stderr strings.Builder
+	slept  []time.Duration
 }
 
 // newFake's script sees gh's arguments, and $N, the number of the call.
@@ -34,6 +37,10 @@ func newFake(t *testing.T, script string) *fake {
 	f.Client = New(run.Env{
 		Getenv: func(name string) string { return map[string]string{"HOPPER_GH": program}[name] },
 		Stderr: &f.stderr,
+		Clock: clock.Clock{Sleep: func(ctx context.Context, d time.Duration) error {
+			f.slept = append(f.slept, d)
+			return ctx.Err()
+		}},
 	})
 	return f
 }
@@ -151,6 +158,10 @@ func TestASlowAnswer(t *testing.T) {
 	if _, err := f.call(t.Context(), 300*time.Millisecond, nil, "api"); err == nil ||
 		f.stderr.String() != "hopper: gh didn't answer in 300ms; check your network and try again.\n" {
 		t.Errorf("got %v, %q", err, &f.stderr)
+	}
+	// hopper's own limit was a long wait already.
+	if len(f.calls()) != 1 || len(f.slept) != 0 {
+		t.Errorf("asked %d times, slept %v", len(f.calls()), f.slept)
 	}
 }
 
