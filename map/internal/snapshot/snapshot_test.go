@@ -43,7 +43,7 @@ func TestCommitsAreFilledInAndTheRestIsKept(t *testing.T) {
 	c := New(t.Context(), time.Now, fixed(printed), func(_ context.Context, urls []string) map[string]string {
 		asked = urls
 		return map[string]string{address: "abc1234"}
-	})
+	}, "box")
 	got, err := c.Get(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -52,7 +52,7 @@ func TestCommitsAreFilledInAndTheRestIsKept(t *testing.T) {
 		t.Errorf("asked for %q, want %q", asked, want)
 	}
 	want := decode(t, []byte(strings.Replace(printed, `"commit": null, "extra"`, `"commit": "abc1234", "extra"`, 1)))
-	want["age_seconds"], want["stale"], want["error"] = 0.0, false, nil
+	want["age_seconds"], want["stale"], want["error"], want["machine"] = 0.0, false, nil, "box"
 	if have := decode(t, got); !reflect.DeepEqual(have, want) {
 		t.Errorf("snapshot = %v\nwant %v", have, want)
 	}
@@ -68,7 +68,7 @@ func TestRefreshAfterFiveSecondsAndStaleOnFailure(t *testing.T) {
 	c := New(t.Context(), func() time.Time { return now }, func(context.Context) ([]byte, error) {
 		reads++
 		return []byte(printed), fail
-	}, noCommits)
+	}, noCommits, "box")
 	check := func(after time.Duration, wantReads int, wantAge float64, wantError any) {
 		t.Helper()
 		now = now.Add(after)
@@ -80,6 +80,9 @@ func TestRefreshAfterFiveSecondsAndStaleOnFailure(t *testing.T) {
 		if reads != wantReads || got["age_seconds"] != wantAge || got["error"] != wantError || got["stale"] != (wantError != nil) {
 			t.Errorf("after %d reads: age %v, stale %v, error %v; want %d reads, age %v, error %v",
 				reads, got["age_seconds"], got["stale"], got["error"], wantReads, wantAge, wantError)
+		}
+		if got["machine"] != "box" { // in a stale one too
+			t.Errorf("after %d reads: machine %v", reads, got["machine"])
 		}
 	}
 	check(0, 1, 0, nil)
@@ -104,7 +107,7 @@ func TestNoSnapshotYet(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := New(t.Context(), time.Now, fixed(tt.text), noCommits).Get(t.Context())
+			_, err := New(t.Context(), time.Now, fixed(tt.text), noCommits, "box").Get(t.Context())
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("error = %v, want %q", err, tt.want)
 			}
@@ -119,7 +122,7 @@ func TestOneRefreshAtATime(t *testing.T) {
 			reads.Add(1)
 			time.Sleep(3 * time.Second)
 			return []byte(printed), nil
-		}, noCommits)
+		}, noCommits, "box")
 		var wg sync.WaitGroup
 		for range 10 {
 			wg.Go(func() {
@@ -146,7 +149,7 @@ func TestAClosedTabDoesNotStopTheRefresh(t *testing.T) {
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}
-		}, noCommits)
+		}, noCommits, "box")
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
 		if _, err := c.Get(ctx); !errors.Is(err, context.DeadlineExceeded) {
@@ -167,7 +170,7 @@ func TestWaitIsForTheRefresh(t *testing.T) {
 			time.Sleep(time.Second) // killing it takes a moment
 			ended = true
 			return nil, ctx.Err()
-		}, noCommits)
+		}, noCommits, "box")
 		if err := c.Wait(t.Context()); err != nil {
 			t.Errorf("Wait with no refresh: %v", err)
 		}
@@ -196,7 +199,7 @@ func TestAfterAChangeGetWaitsForANewerSnapshot(t *testing.T) {
 			n := reads
 			time.Sleep(10 * time.Second)
 			return fmt.Appendf(nil, `{"v": 2, "n": %d, "repos": []}`, n), nil
-		}, noCommits)
+		}, noCommits, "box")
 		began := time.Now()
 		get := func(name string, wantN float64, wantAfter time.Duration) func() {
 			done := make(chan struct{})
@@ -238,7 +241,7 @@ func TestAFailedRefreshAfterAChangeIsNotRepeated(t *testing.T) {
 		c := New(t.Context(), time.Now, func(context.Context) ([]byte, error) {
 			reads++
 			return nil, errors.New("hopper: no network")
-		}, noCommits)
+		}, noCommits, "box")
 		c.Changed()
 		for range 3 {
 			if _, err := c.Get(t.Context()); err == nil || err.Error() != "hopper: no network" {
@@ -253,7 +256,7 @@ func TestAFailedRefreshAfterAChangeIsNotRepeated(t *testing.T) {
 
 func TestThePauseBeforeARefreshEndsWithItsRequest(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := New(t.Context(), time.Now, fixed(printed), noCommits)
+		c := New(t.Context(), time.Now, fixed(printed), noCommits, "box")
 		if _, err := c.Get(t.Context()); err != nil {
 			t.Fatal(err)
 		}
