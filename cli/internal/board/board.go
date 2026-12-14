@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/holtonma/hopper/cli/internal/config"
@@ -130,10 +131,25 @@ type node struct {
 		}
 	}
 	Priority, Status named
-	Queue            struct{ Number *json.Number }
+	Queue            struct{ Number *number }
 }
 
 type repository struct{ NameWithOwner string }
+
+// number is a JSON number and how it was written. Text isn't one: json.Number would take "2".
+type number struct {
+	value float64
+	text  string
+}
+
+func (n *number) UnmarshalJSON(text []byte) error {
+	value, err := strconv.ParseFloat(string(text), 64)
+	if err != nil {
+		return fmt.Errorf("%s isn't a number", text)
+	}
+	*n = number{value, string(text)}
+	return nil
+}
 
 // Load reads the whole project. An error is the sentence for the user; what gh said about it is on
 // stderr already.
@@ -169,11 +185,6 @@ func Load(ctx context.Context, env run.Env, client *gh.Client, project config.Pr
 			}
 		}
 		for _, n := range read.Items.Nodes {
-			if number := n.Queue.Number; number != nil {
-				if _, err := number.Float64(); err != nil {
-					return nil, incomplete(project, "a Queue that isn't a number")
-				}
-			}
 			if item, ok := n.item(position); ok {
 				b.Items = append(b.Items, item)
 			}
@@ -218,10 +229,8 @@ func (n node) item(position int) (Item, bool) {
 	if c.Typename == "PullRequest" {
 		item.Kind = "pr"
 	}
-	if number := n.Queue.Number; number != nil {
-		if place, err := number.Float64(); err == nil { // Load has checked it
-			item.Queue, item.QueueText = &place, number.String()
-		}
+	if place := n.Queue.Number; place != nil {
+		item.Queue, item.QueueText = &place.value, place.text
 	}
 	for _, label := range c.Labels.Nodes {
 		item.Labels = append(item.Labels, label.Name)

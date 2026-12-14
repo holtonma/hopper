@@ -211,8 +211,13 @@ func TestQueue(t *testing.T) {
 	if _, out, _ := w.run(RunQueue, "--json"); !strings.Contains(out, `"queue": 1.5,`) || !strings.Contains(out, `"queue": 2.0,`) {
 		t.Errorf("the queue must be as GitHub wrote it: %s", out)
 	}
-	w.board(node("Issue", "o/app", "1", "OPEN", "", "", `,"queue":{"number":1e999}`))
-	w.want(RunQueue, "", 1, "", "hopper: can't read all of project 1 of o: a Queue that isn't a number. Try again, or check: hopper doctor\n")
+	for _, odd := range []string{`1e999`, `"2.0"`, `"x"`, `true`} {
+		w.board(node("Issue", "o/app", "1", "OPEN", "", "", `,"queue":{"number":`+odd+`}`))
+		const all = "hopper: can't read all of project 1 of o: "
+		for args, c := range map[string]command{"--json": RunQueue, "--all --json": RunNext} {
+			w.want(c, args, 1, "", all+odd+" isn't a number. Try again, or check: hopper doctor\n")
+		}
+	}
 }
 
 func TestNoBoard(t *testing.T) {
@@ -263,6 +268,15 @@ func TestBrief(t *testing.T) {
 	"isCrossRepository":true,"files":[{"path":"a b","changeType":"ADDED"},{"path":"c"}]}`)
 	w.want(RunBrief, "3", 0, "o/app#3: PR\nPull request: fix -> ? (draft) (from a fork)\n"+start+"-   Status: not in Hopper\nLabels: -\n"+
 		"Opened by unknown on ?\n\n(no description)\n\n--- Files (2)\nadded  a b\n?  c\n\n--- Comments (0)\n", "")
+	// A null, or an answer without its comments, isn't an issue without any.
+	for _, kind := range []string{"Issue", "PullRequest"} {
+		w.write("kind", kind+" X\n")
+		for _, odd := range []string{`null`, `{}`, `{"title":"T","comments":null}`} {
+			w.write("issue", odd)
+			w.write("pull", odd)
+			w.want(RunBrief, "3", 1, "", "hopper: can't read o/app#3: gh's answer isn't what hopper expects (it has no comments list). Try again, or update gh.\n")
+		}
+	}
 	w.write("pull", "")
 	if code, out, said := w.run(RunBrief, "3"); code != 1 || out != "" || !strings.Contains(said, "can't read o/app#3: gh's answer isn't") {
 		t.Errorf("an empty answer: %d, %q, %q", code, out, said)

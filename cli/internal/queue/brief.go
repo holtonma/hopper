@@ -3,6 +3,7 @@ package queue
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -64,7 +65,11 @@ func RunBrief(ctx context.Context, args []string, env run.Env) int {
 		return env.Fail(run.Error, cantRead(ref))
 	}
 	var v view
-	if err := json.Unmarshal([]byte(text), &v); err != nil {
+	err = json.Unmarshal([]byte(text), &v)
+	if err == nil && v.Comments == nil { // gh gives an empty list when there are none
+		err = errors.New("it has no comments list")
+	}
+	if err != nil {
 		return env.Fail(run.Error, fmt.Sprintf("can't read %s: gh's answer isn't what hopper expects (%v). Try again, or update gh.", ref, err))
 	}
 	priority, standing, err := inHopper(ctx, env, client, ref)

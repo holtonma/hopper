@@ -1,6 +1,9 @@
 package gh
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestIsPull(t *testing.T) {
 	f := newFake(t, "echo 'PullRequest P_1'")
@@ -16,6 +19,14 @@ func TestIsPull(t *testing.T) {
 		if f.IsPull(t.Context(), "o/app", "7") || f.stderr.Len() > 0 {
 			t.Errorf("%s: taken for a pull request, or said %q", script, &f.stderr)
 		}
+	}
+}
+
+// The caller goes on without the answer, so the user isn't told about a slow one either.
+func TestIsPullThatTakesTooLong(t *testing.T) {
+	f := newFake(t, "exec sleep 60")
+	if f.isPull(t.Context(), 300*time.Millisecond, "o/app", "7") || f.stderr.Len() > 0 {
+		t.Errorf("taken for a pull request, or said %q", &f.stderr)
 	}
 }
 

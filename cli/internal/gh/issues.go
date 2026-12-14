@@ -3,6 +3,7 @@ package gh
 import (
 	"context"
 	"strings"
+	"time"
 )
 
 const itemID = `query HopperItemId($owner: String!, $name: String!, $number: Int!) {
@@ -19,8 +20,12 @@ const itemID = `query HopperItemId($owner: String!, $name: String!, $number: Int
 // issue and the user isn't told: gh issue view also opens a pull request, just without its branches
 // and files.
 func (c *Client) IsPull(ctx context.Context, repo, number string) bool {
+	return c.isPull(ctx, oneCall, repo, number)
+}
+
+func (c *Client) isPull(ctx context.Context, limit time.Duration, repo, number string) bool {
 	owner, name, _ := strings.Cut(repo, "/")
-	answer, err := c.call(ctx, oneCall, nil, "api", "graphql", "-f", "query="+itemID,
+	answer, err := c.quiet(ctx, limit, nil, "api", "graphql", "-f", "query="+itemID,
 		"-f", "owner="+owner, "-f", "name="+name, "-F", "number="+number,
 		"--jq", `.data.repository.issueOrPullRequest | select(. != null) | "\(.__typename) \(.id)"`)
 	return err == nil && strings.HasPrefix(answer, "PullRequest ")
