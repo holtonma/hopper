@@ -139,7 +139,39 @@ union() { # BASE OURS THEIRS
 ### F\n- o\n|#### G\n- t\n
 ### F\n- o\n### G\n- o2\n|### F\n- t\n
 ### F\n- o\n### G\n- o2\n|### H\n- t\n### G\n- t2\n
+F\n---\n- o\n|- t\n
+F\n===\n- o\n|G\n---\n- t\n
+- o\n|---\n- t\n
 CASES
+}
+
+@test "union: a new heading never takes in what the other side added elsewhere (#66)" {
+  local base='## U\n- a\n- b\n- c\n- d\n- e\n' more='- a\n- b\n- c\n- d\n- e\n- late\n'
+  local old='- a\n- b\n- c\n- d\n- e\n' new
+  for new in '- new\n## R\n' '- new\n\nR\n---\n'; do
+    # A clean addition further down, on either side.
+    union "$base" "## U\n- o\n$more" "## U\n$new$old"
+    assert_failure
+    union "$base" "## U\n$new$old" "## U\n- t\n$more"
+    assert_failure
+    # A second conflict further down.
+    union "$base" "## U\n- o\n$more" "## U\n$new$old- t2\n"
+    assert_failure
+    # Nothing else changed.
+    union "$base" "## U\n- o\n$old" "## U\n$new$old"
+    assert_success
+    assert_equal "$(cat "$HOME/out")" "$(printf "## U\n- o\n$new$old")"
+  done
+  # No new heading: additions elsewhere are fine.
+  union "$base" "## U\n- o\n$more" "## U\n- t\n$old"
+  assert_success
+  assert_equal "$(cat "$HOME/out")" "$(printf "## U\n- o\n- t\n$more")"
+}
+
+@test "union: an underlined heading both sides start with is there once (#66)" {
+  union 'L\n' 'L\nFixed\n-----\n\n- o\n' 'L\nFixed\n-----\n\n- t\n'
+  assert_success
+  assert_equal "$(paste -sd, "$HOME/out")" 'L,Fixed,-----,,- o,- t'
 }
 
 @test "union: both sides going on with the same line needs judgment (#66)" {
@@ -173,7 +205,8 @@ CASES
     esac
     union 'L\n' "L\n- o\n$line\n- o2\n" 'L\n- t\n'
     case "$c" in
-      '|') assert_failure ;;
+      # A row of = under our entry makes it a heading, which theirs can't follow.
+      '=' | '|') assert_failure ;;
       *)
         assert_success
         grep -qxF -- "$line" "$HOME/out"
@@ -183,7 +216,7 @@ CASES
 }
 
 @test "union: a ======= underline in the text is only text" {
-  three CHANGELOG.md 'Log\n=======\n' 'Log\n=======\nOurs\n=======\n' 'Log\n=======\nTheirs\n-------\n'
+  three CHANGELOG.md 'Log\n=======\n' 'Log\n=======\nOurs\n=======\n' 'Log\n=======\nTheirs\n=======\n'
   solved "$UNION"
   assert_line Ours
   assert_line Theirs

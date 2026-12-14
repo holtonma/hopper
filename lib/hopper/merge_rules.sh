@@ -5,7 +5,8 @@
 
 # Read a --diff3 merge on stdin (markers 40 long) and print it with both sides of every conflict kept
 # whole, ours first. Fails unless each conflict only adds lines: its base part is empty. Headings
-# ("#" lines) and blank lines that both sides start with are kept once. Fails too when:
+# ("#" lines, or a line over a row of "=" or "-") and blank lines that both sides start with are kept
+# once. Fails too when:
 # - both sides then go on with the same line: one entry, written twice or changed;
 # - ours has a heading, and theirs doesn't start with one as high: its lines would move under ours;
 # - both sides have the same heading further on.
@@ -15,25 +16,36 @@ keep_both() { # NO-NEWLINE-AT-END (1 or 0)
   LC_ALL=C awk -v bare="$1" '
     function out(line) { printf "%s%s", (lines++ ? "\n" : ""), line }
     function plain(line) { sub(/\r$/, "", line); return line }
-    function level(line) { return match(line, /^#+( |$)/) ? length(substr(line, 1, RLENGTH)) - (line ~ /^#+ /) : 0 }
-    function both(   i, j, k, top, first, had) {
+    function row(line) { return line ~ /^(==+|--+) *$/ }
+    # The level of heading that LINE is, with NEXT-LINE under it; 0 for other text.
+    function level(line, below) {
+      sub(/^ ? ? ?/, "", line)
+      if (match(line, /^#+/) && substr(line, RLENGTH + 1) ~ /^( |$)/) return RLENGTH
+      if (line == "" || row(line) || !row(below)) return 0
+      return below ~ /^=/ ? 1 : 2
+    }
+    function both(   i, j, k, h, top, first, had) {
+      o[no + 1] = t[nt + 1] = ""
       for (i = 1; i <= no && i <= nt; i++) {
         k = plain(o[i])
         if (k != plain(t[i])) break
-        if (k != "" && !level(k)) return 0
+        if (k != "" && !level(k, plain(o[i + 1])) && !row(k)) return 0
         out(o[i])
       }
+      if (i <= no && i <= nt && row(plain(t[i]))) return 0 # it would underline our last line
       top = 0
       for (j = i; j <= no; j++) {
         k = plain(o[j])
-        if (level(k)) { had[k] = 1; if (!top || level(k) < top) top = level(k) }
+        h = level(k, plain(o[j + 1]))
+        if (h) { had[k] = 1; if (!top || h < top) top = h }
         out(o[j])
       }
       first = 1
       for (j = i; j <= nt; j++) {
         k = plain(t[j])
-        if (top && first && k != "") { if (!level(k) || level(k) > top) return 0; first = 0 }
-        if (level(k) && (k in had)) return 0
+        h = level(k, plain(t[j + 1]))
+        if (top && first && k != "") { if (!h || h > top) return 0; first = 0 }
+        if (h && (k in had)) return 0
         out(t[j])
       }
       return 1
@@ -57,6 +69,21 @@ keep_both() { # NO-NEWLINE-AT-END (1 or 0)
     }'
 }
 
+# The lines of a file that make headings, and rows that may underline one.
+heading_lines() { # FILE
+  LC_ALL=C awk '{ sub(/\r$/, "") } /^ ? ? ?#/ || /^(==+|--+) *$/ { print }' "$1"
+}
+
+# Print a --diff3 merge on stdin without its conflict; fails when there are more.
+outside_conflict() {
+  LC_ALL=C awk '
+    BEGIN { for (i = 0; i < 40; i++) { l = l "<"; r = r ">" } }
+    !inside && index($0, l " ") == 1 { inside = 1; n++; next }
+    inside { if (index($0, r " ") == 1) inside = 0; next }
+    { print }
+    END { exit n != 1 }'
+}
+
 # union: both sides added lines at the same spot; keep both, ours first. Not with git merge-file
 # --union, which keeps a line once when the entries of both sides have it.
 merge_union() { # DIR BASE OURS THEIRS OUT
@@ -64,7 +91,14 @@ merge_union() { # DIR BASE OURS THEIRS OUT
   git -C "$1" merge-file -p -q --diff3 --marker-size=40 "$3" "$2" "$4" >"$5.diff3" 2>/dev/null || rc=$?
   [ "$rc" -ge 1 ] && [ "$rc" -le 127 ] || return 1
   [ "$(tail -c 1 "$5.diff3" | wc -l)" -eq 1 ] || bare=1
-  keep_both "$bare" <"$5.diff3" >"$5"
+  keep_both "$bare" <"$5.diff3" >"$5" || return 1
+  # A new heading also takes in what the other side added further down, where git saw no conflict. So
+  # when a side changed the headings, the one conflict must be all that either side changed.
+  heading_lines "$2" >"$5.headings"
+  if ! heading_lines "$3" | cmp -s - "$5.headings" || ! heading_lines "$4" | cmp -s - "$5.headings"; then
+    outside_conflict <"$5.diff3" >"$5.rest" || return 1
+    LC_ALL=C awk '{ print }' "$2" | cmp -s - "$5.rest" || return 1
+  fi
 }
 
 # The N of a schema file's one define(version: N), as written; fails without exactly one.
