@@ -545,6 +545,7 @@ SH
   [ -f "$APP/a.txt" ]
   prune --remove "$APP-main"
   assert_success
+  assert_output --partial "; the branch main stays: it is the default branch"
   [ ! -e "$APP-main" ]
   has_branch main
   has_branch side

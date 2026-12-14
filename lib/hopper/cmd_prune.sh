@@ -540,7 +540,11 @@ prune_extra() {
 # branch that is in origin/DEF, say so for this one command. Sets deleted and note.
 prune_branch() { # BRANCH
   local b="$1" conf=()
-  [ -n "$b" ] && [ "$b" != "$def" ] || return 0
+  [ -n "$b" ] || return 0
+  if [ "$b" = "$def" ]; then
+    note="the branch $b stays: it is the default branch"
+    return 0
+  fi
   if [ "$in_default" = true ] && ! git -C "$main" rev-parse -q --verify "$b@{upstream}" >/dev/null 2>&1; then
     case "$b" in
       *=*) ;; # -c can't name it
