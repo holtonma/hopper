@@ -108,3 +108,22 @@ enable_app() {
   # shellcheck disable=SC2016 # Markdown backticks, not expansions
   [[ "$telling" == *'`Train exclusion:`'* ]] || false
 }
+
+@test "skills: a train is held for real danger only, a HOLD is never overruled, and findings become follow-ups (#171)" {
+  local skill docs plan rule
+  skill="$(tr -s ' \n' ' ' <"$REPO_ROOT/plugin/skills/conductor/SKILL.md")"
+  docs="$(tr -s ' \n' ' ' <"$REPO_ROOT/docs/conductor.md")"
+  [[ "$skill" == *'Never overrule a HOLD yourself, whatever the severity'* ]] || false
+  [[ "$docs" == *'A conductor never overrules a HOLD, whatever the severity'* ]] || false
+  # At the start, after a train shipped, and after a usage limit.
+  assert_equal "$(grep -o 'hopper train followups OWNER/REPO' <<<"$skill" | wc -l | tr -d ' ')" 3
+  [[ "$skill" == *'Exit 0: the train shipped.'*'hopper train followups OWNER/REPO'*'Exit 1: it refused'* ]] || false
+  # The docs have the rule as the train's plan has it, and the skill names the plan's section.
+  plan="$(bash -c '. "$1/lib/hopper/cmd_followups.sh"; train_hold_rule "{}"' _ "$REPO_ROOT" | tr -s ' \n' ' ')"
+  # shellcheck disable=SC2016 # Markdown backticks, not expansions
+  [[ "$plan" == *'## When to hold the train'* && "$skill" == *'`## When to hold the train`'* ]] || false
+  rule="${plan#*"Say **HOLD** for: "}"
+  rule="${rule%%" Otherwise"*}"
+  [ "${#rule}" -gt 100 ]
+  [[ "$docs" == *"$rule"* ]] || false
+}

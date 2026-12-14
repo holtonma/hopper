@@ -311,6 +311,17 @@ gh_pr_renames() { # owner/repo NUMBER
 
 gh_pr_diff() { "$GH" pr diff "$2" -R "$1"; } # owner/repo NUMBER
 
+# Files an issue and prints its URL.
+gh_issue_create() { "$GH" issue create -R "$1" --title "$2" --body "$3"; } # owner/repo TITLE BODY
+
+# The issues that LOGIN opened and that changed since then (every page; pull requests left out), newest
+# first: one JSON object {ref, author, body} per line.
+gh_own_issues() { # owner/repo LOGIN SINCE
+  "$GH" api --paginate -X GET "repos/$1/issues" -f state=all -f creator="$2" -f since="$3" -f per_page=100 \
+    --jq '.[] | select(.pull_request == null)
+      | {ref: "\(.html_url | split("/") | .[-4:-2] | join("/"))#\(.number)", author: .user.login, body} | tojson'
+}
+
 # ---- lanes -------------------------------------------------------------------------------
 
 # Open, closed or merged PRs that would close an issue: the fields lane next and worktree

@@ -170,7 +170,8 @@ In a repo the owner made a conductor repo, finished PRs ship in trains (see
   car: ready, or its reasons.
 - "How are the trains doing" across repos: `hopper train status --all --json`, one line per
   repo (stopped or running, ready cars, the open train, the last train, trains today).
-- "Show the last train": `hopper train report owner/repo`.
+- "Show the last train": `hopper train report owner/repo`. It lists the follow-up issues of what its
+  review found; the conductor files them with `hopper train followups owner/repo`.
 - "Only 3 trains today for o/app": `hopper train budget o/app 3` (it can only go down;
   `--clear` ends it).
 - "Run the trains for o/app": that's the conductor. Tell the user to open it in the release
