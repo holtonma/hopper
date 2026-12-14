@@ -175,11 +175,12 @@ END_OF_NOTE
 | Todo or Waiting | yes | only steps 3 and 4: never post the answer again |
 | In progress | no | `hopper status REF in-progress --comment "Owner answer: $ANSWER (desk answer ID)"`. Only when that exits 0, tell the owner that its lane may have started without the answer, and drop the note |
 | In progress | yes | nothing to queue: drop the note |
-| anything else | either | nothing to queue: drop the note. If the answer isn't there, tell the owner |
+| not in Hopper | either | the board wasn't seen, so nothing is known: keep the note, and tell the owner that this session has no project set, or that REF isn't on the board. Try again after the next wait |
+| In review or Done | either | nothing to queue: drop the note. If the answer isn't there, tell the owner |
 
 If a long answer's notes aren't all there (1/2 without 2/2) and its ID isn't in the comments, never post
-a part: ask the owner again, then drop those notes. If `hopper brief` fails, leave the note and try again after
-the next wait.
+a part: ask the owner again, then drop those notes. If `hopper brief` fails, or shows a status
+that isn't in the table, leave the note and try again after the next wait.
 
 ### Parks that need no answer
 

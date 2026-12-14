@@ -174,6 +174,9 @@ enable_app() {
   grep -q '^| Todo or Waiting | no | steps 2 to 4' <<<"$cut"
   grep -q '^| Todo or Waiting | yes | only steps 3 and 4: never post the answer again |$' <<<"$cut"
   grep -q '^| In progress | no | .*Only when that exits 0' <<<"$cut"
+  # Only a status that the board gave may drop a note.
+  grep -q '^| not in Hopper | either | .*keep the note' <<<"$cut"
+  run ! grep -q 'anything else' <<<"$cut"
   # shellcheck disable=SC2016
   [[ "$start" == *'Of the notes of `(this machine)`, finish each `Answer ID to REF, not applied yet` first'* ]] || false
   # The same words twice are two answers: the ID tells them apart, on every machine.

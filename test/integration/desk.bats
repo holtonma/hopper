@@ -775,6 +775,20 @@ ANSWERED='[{"id": "I2", "ref": "o/app#2", "title": "Two", "status": "Todo"}]'
   [ ! -s "$MOCK_GH_LOG" ]
 }
 
+@test "desk: without a project, an item's status is unknown, and its answer's note stays (#154)" {
+  "$HOPPER" desk note 'Answer 5ac1 to o/app#2, not applied yet: "use v2"'
+  rm "$XDG_CONFIG_HOME/hopper/config"
+  answer issue-view '{"number": 2, "title": "Two", "state": "OPEN", "url": "https://github.com/o/app/issues/2", "body": "B",
+    "labels": [], "author": {"login": "a"}, "createdAt": "2026-12-12T01:00:00Z",
+    "comments": [{"author": {"login": "a"}, "createdAt": "2026-12-12T02:00:00Z", "body": "Owner answer: use v2 (desk answer 5ac1)"}]}'
+  # The comment is there and the command succeeds, but this says nothing about the board.
+  run "$HOPPER" brief o/app#2
+  assert_success
+  assert_output --partial 'Status: not in Hopper'
+  assert_output --partial '(desk answer 5ac1)'
+  assert_equal "$(jq -c '[.notes[].n]' "$XDG_STATE_HOME/hopper/desk/notes.json")" '[1]'
+}
+
 @test "desk: a long answer whose notes were half dropped still has its ID (#154)" {
   "$HOPPER" desk note 'Answer 5ac1 1/2 to o/app#2, not applied yet: "use v2, "'
   "$HOPPER" desk note 'Answer 5ac1 2/2 to o/app#2, not applied yet: "not v1"'
