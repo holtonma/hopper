@@ -551,8 +551,8 @@ When the owner answers a parked item in the desk (from the phone, over Remote Co
 desk runs `hopper status REF todo --comment "Owner answer: …"` and `hopper queue add REF`, so
 the next lane that takes it reads the answer. It writes the answer down with `hopper desk note` first, and
 drops that note only once the item is queued. So when the queue is busy, or the desk is cleared halfway, a
-fresh desk looks at the item and does only what is left, without posting the answer twice: the comment ends
-with the note's number, `(desk note N)`.
+fresh desk looks at the item and does only what is left, without posting the answer twice: the note and
+the comment, which ends with `(desk answer ID)`, share an ID that no other answer has.
 
 The desk can be cleared or restarted at any time, because what it knows is on disk: `/clear`, then
 `/hopper:desk`, is a full refresh. A fresh desk first catches up on the events since the saved cursor, and

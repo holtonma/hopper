@@ -169,25 +169,25 @@ enable_app() {
   start="$(sed -n '/^## Start/,/^## The loop/p' "$skill" | tr -s ' \n' ' ')"
   loop="$(sed -n '/^## The loop/,/^## When the owner/p' "$skill" | tr -s ' \n' ' ')"
   # shellcheck disable=SC2016 # Markdown backticks, not expansions
-  [[ "$answer" == *'1. Write the answer down'*'hopper desk note "Answer to REF, not applied yet: $(jq -n '*'2. `hopper status REF todo --comment '*'3. `hopper queue add REF`'*'4. Only when step 3 exited 0: `hopper desk note --done N`'* ]] || false
+  [[ "$answer" == *'1. Write the answer down before anything else, with an ID of its own'*'hopper desk note "Answer $ID to REF, not applied yet: $(jq -n '*'When any of these notes can'"'"'t be written, stop here: change nothing on GitHub'*'2. `hopper status REF todo --comment '*'3. `hopper queue add REF`'*'4. Only when step 3 exited 0: `hopper desk note --done N`'* ]] || false
   [[ "$answer" == *'try only step 3 again'* ]] || false
   grep -q '^| Todo or Waiting | no | steps 2 to 4' <<<"$cut"
   grep -q '^| Todo or Waiting | yes | only steps 3 and 4: never post the answer again |$' <<<"$cut"
   grep -q '^| In progress | no | .*Only when that exits 0' <<<"$cut"
   # shellcheck disable=SC2016
-  [[ "$start" == *'Of the notes of `(this machine)`, finish each `Answer to REF, not applied yet` first'* ]] || false
-  # The same words twice are two answers: the note's number tells them apart.
+  [[ "$start" == *'Of the notes of `(this machine)`, finish each `Answer ID to REF, not applied yet` first'* ]] || false
+  # The same words twice are two answers: the ID tells them apart, on every machine.
   # shellcheck disable=SC2016
-  [[ "$answer" == *'--comment "Owner answer: $ANSWER (desk note N)"'* ]] || false
+  [[ "$answer" == *'--comment "Owner answer: $ANSWER (desk answer ID)"'* ]] || false
   # shellcheck disable=SC2016
-  [[ "$(tr -s ' \n' ' ' <<<"$cut")" == *'only when a comment starts with `Owner answer:` and ends with this note'"'"'s `(desk note N)`'* ]] || false
+  [[ "$(tr -s ' \n' ' ' <<<"$cut")" == *'only when a comment starts with `Owner answer:` and ends with `(desk answer ID)`, with this note'"'"'s ID'*'go by the table even when some of its notes are gone'* ]] || false
   # A board that wasn't read settles nothing.
   # shellcheck disable=SC2016
   [[ "$start" == *'counts only when the board was read: when the brief has a line `The board: ...`'* ]] || false
   # shellcheck disable=SC2016
-  [[ "$start" == *'an open `Answer to REF` note counts as settled when the event is older than the note'* ]] || false
+  [[ "$start" == *'an open `Answer ID to REF` note counts as settled when the event is older than the note'* ]] || false
   # shellcheck disable=SC2016
-  [[ "$loop" == *'After each wait, also when it brought nothing, finish what an `Answer to REF, not applied yet` note'* ]] || false
+  [[ "$loop" == *'After each wait, also when it brought nothing, finish what an `Answer ID to REF, not applied yet` note'* ]] || false
 }
 
 @test "skills: a review HOLD goes back to the car it is about, and stops the repo only when it is no car's (#137)" {
