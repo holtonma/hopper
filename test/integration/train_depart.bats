@@ -261,10 +261,12 @@ main_gets() { # FILE TEXT
   git -C "$m" rev-parse HEAD
 }
 
-# Time passes only when hopper sleeps: sleep N moves `date +%s` on by N seconds at once.
+# Time passes only when hopper sleeps: sleep N moves `date +%s` on by N seconds at once. The real
+# clock is read once, here, so a busy machine's slow polls don't use up a wait.
 fake_clock() {
   export HOPPER_POLL_SECONDS=30
   echo 0 >"$HOME/slept"
+  /bin/date +%s >"$HOME/clock-start"
   cat >"$HOME/bin/sleep" <<'EOF'
 #!/bin/bash
 echo $(($(cat "$HOME/slept") + $1)) >"$HOME/slept"
@@ -272,9 +274,19 @@ EOF
   cat >"$HOME/bin/date" <<'EOF'
 #!/bin/bash
 [ "$*" = +%s ] || exec /bin/date "$@"
-echo $(($(/bin/date +%s) + $(cat "$HOME/slept")))
+echo $(($(cat "$HOME/clock-start") + $(cat "$HOME/slept")))
 EOF
   chmod +x "$HOME/bin/sleep" "$HOME/bin/date"
+}
+
+@test "fake_clock: real time doesn't move it, only sleep does (regression: slow polls used up a wait)" {
+  fake_clock
+  local t
+  t="$(date +%s)"
+  /bin/sleep 1.1
+  assert_equal "$(date +%s)" "$t"
+  sleep 30
+  assert_equal "$(date +%s)" "$((t + 30))"
 }
 
 # A deploy that steps aside, as golfmajors' does, when main has moved past its commit. The

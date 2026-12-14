@@ -4,8 +4,9 @@
 
 ### Changed
 
-- `hopper claim` refuses an item that another lane has In progress, and says which lane. It needs
-  its state folder (`~/.local/state/hopper`) to be writable, as `hopper lane next --claim` does (#179).
+- `hopper claim` refuses an item that another lane has In progress, and says which lane (#179).
+- `hopper claim`, `queue add`, `queue rm`, `queue clear` and `move` need the state folder
+  (`~/.local/state/hopper`) to be writable, as `hopper lane next --claim` does (#179).
 
 ### Fixed
 
