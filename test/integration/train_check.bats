@@ -319,11 +319,16 @@ renames_250() { # COUNT LENGTH [DIR]
   check
   assert_success
   assert_equal "$(jq -c '[.ready, (.cars | length)]' <<<"$output")" '[1,2]'
-  # The record of the check, which status and the map read, has the reasons cut short.
-  assert_equal "$(jq -c '.cars[1].reasons | [length, .[-1], (map(length) | max)]' "$STATE/o/app/last-check.json")" \
-    '[6,"and 196 more",203]'
   assert_equal "$(jq -c '[.cars[1].reasons[] | split(" ")[0]] | group_by(.) | map([.[0], length])' <<<"$output")" \
     "$(jq -nc '[["couldn\u0027t", 100], ["its", 1], ["touches", 100]]')"
+  # Status and the map read the record of the check, which is as long.
+  [ "$(wc -c <"$STATE/o/app/last-check.json")" -gt 1200000 ] || false
+  run --separate-stderr "$HOPPER" train status o/app --json
+  assert_success
+  assert_equal "$(jq -c '.[0] | [.ready, .checked_at > 0]' <<<"$output")" '[1,true]'
+  run --separate-stderr "$HOPPER" map --json
+  assert_success
+  assert_equal "$(jq -c '.repos[0].platform | [(.ready | length), [.parked[].reasons | length]]' <<<"$output")" '[1,[201]]'
 }
 
 @test "check: a list of renames that can't be read keeps only its own car back (train bump, #137)" {

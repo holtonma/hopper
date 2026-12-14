@@ -949,6 +949,56 @@ long_names() { # NUMBER COUNT LENGTH
   assert_equal "$(state | jq -c '[.status, .left_out]')" "$(jq -c '["open", .left_out]' <<<"$output")"
 }
 
+@test "assemble: two cars that rename the same files differently: the other one is named (audit 2, #137)" {
+  local w="$HOME/seed" dir b n f
+  dir="$(printf 'd%.0s' {1..200})/$(printf 'e%.0s' {1..200})/$(printf 'f%.0s' {1..60})"
+  git -C "$w" switch -q main
+  mkdir -p "$w/$dir"
+  # 301 is on the train too, and has no part in it.
+  car 301 1 car-a "$HEAD_car_a" a.txt
+  for f in {1..95}; do echo "file $f" >"$w/$dir/$f"; done
+  git -C "$w" add -A
+  git -C "$w" commit -q -m long
+  git -C "$w" push -q "$HOME/origin.git" main
+  BASE="$(git -C "$w" rev-parse HEAD)"
+  mkdir -p "$HOME/pr-files"
+  n=1
+  for b in x y; do
+    n=$((n + 1))
+    git -C "$w" switch -q -c "names-$b" main
+    for f in {1..95}; do mv "$w/$dir/$f" "$w/$dir/$f$b"; done
+    git -C "$w" add -A
+    git -C "$w" commit -q -m "names-$b"
+    git -C "$w" push -q "$HOME/origin.git" "names-$b"
+    car "30$n" "$n" "names-$b" "$(git -C "$w" rev-parse HEAD)" x
+    edit_car "30$n" ".files = {totalCount: 95, nodes: [range(1; 96) | {path: \"$dir/\\(.)$b\", changeType: \"RENAMED\"}]}"
+    jq -n --arg d "$dir" --arg b "$b" \
+      '[range(1; 96) | {filename: "\($d)/\(.)\($b)", status: "renamed", previous_filename: "\($d)/\(.)"}]' >"$HOME/pr-files/30$n"
+  done
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, [.left_out[].pr]]' <<<"$output")" '[["o/app#301","o/app#302"],["o/app#303"]]'
+  jq -e '.left_out[0].reason | startswith("conflicts with o/app#302 in ddd")' <<<"$output"
+}
+
+@test "assemble: the release PR's text goes to gh on stdin, and names 20 of the cars left out (audit 2, #137)" {
+  # shellcheck source=/dev/null
+  source <(sed -n '/^train_manifest()/,/^}/p' "$REPO_ROOT/lib/hopper/cmd_depart.sh")
+  local left body
+  left="$(jq -nc '[range(50) | {pr: "o/app#\(.)", reason: ("é" * 1000)}]')"
+  body="$(train_manifest o/app 20261214-1 main abcdef0123 '[{"pr": "o/app#99", "item": "o/app#9", "title": "t", "head": "0123456789"}]' '[]' "$left" '')"
+  [[ "$body" == *'- o/app#19 é'*$'\n- and 30 more\n'* ]] || false
+  [[ "$body" != *'- o/app#20 '* ]] || false
+  [ "${#body}" -lt 60000 ] # GitHub takes 65,536
+  cars_ab
+  mv "$MOCK_GH_DIR/pr-create.sh" "$MOCK_GH_DIR/create"
+  printf 'cat >"$HOME/body"\nexec bash "$MOCK_GH_DIR/create" "$@"\n' >"$MOCK_GH_DIR/pr-create.sh"
+  assemble
+  assert_success
+  grep -q '^| o/app#301 | o/app#1 |' "$HOME/body"
+  grep -A1 -x 'arg=--body-file' "$MOCK_GH_LOG" | grep -qx 'arg=-'
+}
+
 # ---- depart ----------------------------------------------------------------------------
 
 @test "depart: a train whose cars got very long reasons is still abandoned (audit, #137)" {

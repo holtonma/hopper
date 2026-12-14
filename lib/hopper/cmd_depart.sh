@@ -1682,6 +1682,11 @@ checks_unproven() { # owner/repo ID COMMIT
 
 # ---- assemble -----------------------------------------------------------------------------
 
+# A list of texts cut short: the first 5, each at most 200 characters, and how many more there are.
+# For messages, which go to gh and jq as arguments: 100 long paths don't fit.
+JQ_BRIEF='def brief: (.[:5] | map(if length > 200 then .[:200] + "..." else . end))
+  + (if length > 5 then ["and \(length - 5) more"] else [] end);'
+
 # Merge HEAD into DIR's current branch. On a conflict, undo it, set CONFLICT_LIST (the paths, a
 # JSON array) and CONFLICT_PATHS (the same for a message, cut short), fail.
 CONFLICT_LIST="[]"
@@ -1880,10 +1885,11 @@ cmd_train_assemble() {
       fi
       if [ "$merged" != "[]" ]; then
         # git may give a renamed file's new name, whichever of the two renamed it.
-        with="$(jq -r --argjson new "$CONFLICT_LIST" --argjson car "$car" '
-          ($new + [$car.files[]? | select(.path as $f | $new | index($f)) | .previous // empty]) as $ps
+        with="$(printf '%s\n' "$CONFLICT_LIST" "$car" "$merged" | jq -rn '
+          input as $new | input as $car | input
+          | ($new + [$car.files[]? | select(.path as $f | $new | index($f)) | .previous // empty]) as $ps
           | [.[] | select(any(.files[]? | .path, (.previous // empty); . as $f | $ps | index($f))) | .pr]
-          | join(", ")' <<<"$merged")"
+          | join(", ")')" || die "couldn't work out which car $(jq -r .pr <<<"$car") conflicts with; run hopper train assemble $repo again."
         reason="conflicts with ${with:-the cars before it}${CONFLICT_PATHS:+ in $CONFLICT_PATHS}; it waits for a later train"
         if ! conflicts_alone "$wt" "$def" "$head" "$branch" "$log"; then
           printf 'left out %s: %s\n' "$(jq -r .pr <<<"$car")" "$reason" >>"$log"
@@ -2007,7 +2013,8 @@ train_manifest() { # owner/repo ID DEFAULT BASE CARS BUMPED LEFT-OUT WAS
     ($cars[] | "| \(.pr) | \(.item) | \(.title | gsub("\\|"; "/")) | \(.head[:7]) |"),
     "",
     (if ($bumped | length) > 0 then "Bumped: \($bumped | map(.pr) | join(", "))", "" else empty end),
-    (if ($left | length) > 0 then "Left for a later train:", ($left[] | "- \(.pr) \(.reason)"), "" else empty end),
+    (if ($left | length) > 0 then "Left for a later train:", ($left[:20][] | "- \(.pr) \(.reason)"),
+       (if ($left | length) > 20 then "- and \(($left | length) - 20) more" else empty end), "" else empty end),
     (if $was != "" then "Built as \($was), until another train took that number. Bump comments from then still name it.", "" else empty end),
     "Built and departed by `hopper train depart`. Each car keeps its own PR; GitHub marks them merged when this merges."'
 }
@@ -3209,7 +3216,8 @@ repo_status_json() { # owner/repo
   d="$(repo_dir "$r")"
   stopped="$(stop_json "$r")"
   check="$(cat "$d/last-check.json" 2>/dev/null)" || check=null
-  jq -e 'type == "object"' >/dev/null 2>&1 <<<"$check" || check=null
+  # Without its cars: their reasons can be too long for an argument.
+  check="$(jq -ce 'select(type == "object") | del(.cars)' 2>/dev/null <<<"$check")" || check=null
   window="$(jq -c 'if . then .window else null end' <<<"$check")"
   s="$(cat "$d/settings.json" 2>/dev/null)" || s=""
   id="$(open_train "$r")"
