@@ -358,54 +358,66 @@ func (c *checker) checkInner(one call, sc scope) string {
 	}
 	switch {
 	case one.name == "eval":
-		line := word{text: join(one.args)}
-		for _, w := range one.args {
+		args := afterDashes(one.args)
+		line := word{text: join(args)}
+		for _, w := range args {
 			line.pieces = append(line.pieces, w.pieces...)
 		}
 		return text(line, sc)
+	case one.name == "trap":
+		args := afterDashes(one.args)
+		if len(args) == 0 || len(args) == len(one.args) && args[0].isFlag() || args[0].text == "-" {
+			return ""
+		}
+		return text(args[0], sc)
 	case one.name == "." || one.name == "source":
 		if len(one.args) > 0 && one.args[0].output {
 			return unsure
 		}
-		if strings.HasPrefix(one.arg(0), "/dev/") {
+		if len(one.args) > 0 && one.args[0].isInput() {
 			return stdin()
 		}
 		return ""
 	case !one.is("su") && !slices.Contains(shells, one.name):
 		return ""
 	}
-	reads := false // -s: it reads its input, and the other words are only arguments
-	for i := 0; i < len(one.args); i++ {
-		w := one.args[i]
-		switch {
-		case strings.HasPrefix(w.text, "--"):
-		case slices.Contains([]string{"-o", "+o", "-O", "+O"}, w.text):
-			i++
-		case w.isFlag() && strings.Contains(w.text, "c"):
-			if i+1 < len(one.args) {
-				return text(one.args[i+1], sc)
-			}
-			return ""
-		case w.isFlag(), strings.HasPrefix(w.text, "+"):
-			reads = reads || w.isFlag() && strings.Contains(w.text, "s")
-		case one.name == "su": // the user; -c may follow
-		case reads && !one.guess:
-			return stdin()
-		case w.output:
-			return unsure
-		case strings.HasPrefix(w.text, "/dev/"):
-			return stdin()
-		default: // a script file, which may be one of ours
-			if name, _ := w.program(); !one.guess && slices.Contains([]string{"hopper", "git", "gh"}, name) {
-				return c.checkWords(one.args[i:], sc)
-			}
-			return ""
+	run := readShell(one)
+	for _, w := range run.texts {
+		if why := text(w, sc); why != "" {
+			return why
 		}
 	}
-	if one.guess || one.name == "su" {
+	if run.input {
+		return stdin()
+	}
+	if len(run.script) == 0 {
 		return ""
 	}
-	return stdin()
+	file := run.script[0]
+	switch {
+	case file.output:
+		return unsure
+	case file.isInput():
+		return stdin()
+	}
+	// The file may be one of our programs.
+	if name, _ := file.program(); !one.guess && slices.Contains([]string{"hopper", "git", "gh"}, name) {
+		return c.checkWords(run.script, sc)
+	}
+	return ""
+}
+
+// afterDashes drops the -- that ends the options.
+func afterDashes(args []word) []word {
+	if len(args) > 0 && args[0].text == "--" {
+		return args[1:]
+	}
+	return args
+}
+
+// isInput says that the file's name may stand for a descriptor, such as /dev/stdin or /proc/self/fd/0.
+func (w word) isInput() bool {
+	return strings.HasPrefix(w.text, "/dev/") || strings.HasPrefix(w.text, "/proc/")
 }
 
 // checkWords checks words that are a command by themselves.

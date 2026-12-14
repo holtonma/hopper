@@ -49,7 +49,7 @@ var wrappers = map[string]wrapper{
 var (
 	shells   = []string{"bash", "sh", "zsh", "dash", "ksh", "fish"}
 	removers = []string{"rm", "rmdir", "mv", "cp", "ln", "rsync", "find", "chmod", "chown", "unlink", "trash"}
-	known    = slices.Concat([]string{"git", "gh", "hopper", "hopper-cli", "rex", "tmux", "eval", "su", ".", "source",
+	known    = slices.Concat([]string{"git", "gh", "hopper", "hopper-cli", "rex", "tmux", "eval", "trap", "su", ".", "source",
 		"cd", "pushd", "popd"}, shells, removers)
 )
 

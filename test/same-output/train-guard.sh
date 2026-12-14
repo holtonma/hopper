@@ -204,6 +204,18 @@ case_stricter_gh_and_git() {
   stricter solo "git submodule foreach 'git push origin main'" "$PUSH (unknown repo)." 'commands that git runs'
 }
 
+case_stricter_shell_options() {
+  world
+  local say="$PUSH (o/app)."
+  stricter app "bash -euo pipefail -c 'git push origin main'" "$say" "the value of -o isn't a script"
+  stricter app "bash --rcfile x -c 'git push origin main'" "$say" "the value of --rcfile isn't a script"
+  stricter app "bash -c -- 'git push origin main'" "$say" 'the text of -c comes after all options'
+  stricter app "fish --command='git push origin main'" "$say" "fish's long options"
+  stricter app "su --command='git push origin main' bob" "$say" "su's long options"
+  stricter app "trap 'git push origin main' EXIT" "$say" 'what trap runs later'
+  stricter app "eval -- 'git push origin main'" "$say" 'the -- before the text'
+}
+
 case_stricter_files() {
   world
   stricter plain "cat $XDG_STATE_HOME/hopper/t*/stop-all" "$TRAINS" 'patterns that reach the folder'

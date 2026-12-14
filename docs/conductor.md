@@ -459,7 +459,8 @@ before the guard was installed aren't seen.
 ### Limits
 
 The guard reads command text. It stops mistakes and casual workarounds, not a session set
-on getting around it: a script file that pushes, or a Python one-liner, gets past it.
+on getting around it: a script file that pushes, or a Python one-liner, gets past it. So does a command behind a program that the guard doesn't know
+to start others (`flock`, `watch`, `strace`, `parallel`, `ssh`) or behind a shell alias.
 Commands the owner types with `!` skip hooks by design. The API rules cover the usual
 `gh api` endpoints, not every GitHub write (`curl` with a token, say). **Branch protection on the default
 branch is the backstop**; turn it on for every conductor repo. Sessions are told to follow

@@ -583,6 +583,53 @@ func TestFolder(t *testing.T) {
 	})
 }
 
+// The options of shells: which word is the text, a value, or a script.
+func TestShellOptions(t *testing.T) {
+	w := newWorld(t)
+	const push = "git push origin main"
+	for _, command := range []string{
+		"bash -euo pipefail -c '" + push + "'", "bash -c -euo pipefail '" + push + "'", "bash +o posix -c '" + push + "'", "bash -oO pipefail extglob -c '" + push + "'",
+		"bash --rcfile x -c '" + push + "'", "bash --init-file x -c '" + push + "'", "bash --rcfile=x -c '" + push + "'", "bash -norc -rcfile x -c '" + push + "'",
+		"bash -c -- '" + push + "'", "bash -c - '" + push + "'", "bash -c -e '" + push + "'", "bash $OPTS -c '" + push + "'", "bash -c $OPTS '" + push + "'",
+		"bash -euo pipefail <<'EOF'\n" + push + "\nEOF", "bash -eo pipefail <<<'" + push + "'", "bash --rcfile x -i <<<'" + push + "'", "bash -norc <<<'" + push + "'",
+		"bash $OPTS <<<'" + push + "'", "bash - <<<'" + push + "'", "bash +c <<<'" + push + "'", "bash -$X <<<'" + push + "'",
+		"zsh -oshwordsplit -c '" + push + "'", "zsh -euo pipefail -c '" + push + "'", "zsh -oshwordsplit <<<'" + push + "'",
+		"fish -c'" + push + "'", "fish -ic '" + push + "'", "fish -lC '" + push + "'", "fish --command='" + push + "'", "fish --command '" + push + "'",
+		"fish --init-command='" + push + "' x.fish", "fish -d 3 -c '" + push + "'", "fish -d3 --profile x -c '" + push + "'", "fish -C true <<<'" + push + "'",
+		"fish $OPTS -c '" + push + "'", "fish <<<'" + push + "'", "fish -i -- git push origin main", "fish -c $OPTS '" + push + "'",
+		"su -c'" + push + "' bob", "su -lc '" + push + "' bob", "su bob -c '" + push + "'", "su - bob --command='" + push + "'", "su -s /bin/sh --session-command '" + push + "' bob",
+		"bash /proc/self/fd/0 <<<'" + push + "'", "source /proc/self/fd/0 <<<'" + push + "'",
+		"trap '" + push + "' EXIT", "trap -- '" + push + "' EXIT", "eval -- '" + push + "'", "bash -euo pipefail git push origin main",
+	} {
+		if code, stderr := w.bash("app", command); code != run.Usage {
+			t.Errorf("%q: want it refused, got %d and %q", command, code, stderr)
+		}
+	}
+	w.refuses([]verdict{
+		{"app", "bash -c $CMD # push", sayText},
+		{"app", "bash -c $CMD 'echo hi' # push", sayText},
+		{"app", "eval -- \"$CMD\" # push", sayText},
+		{"app", "su -c \"$CMD\" bob # push", sayText},
+		{"app", "fish -c\"$CMD\" # push", sayText},
+		{"app", "echo '" + push + "' > >(bash)", sayText},
+	})
+	w.allows([]verdict{
+		{"app", "bash -euo pipefail -c 'echo hi' # push", ""},
+		{"app", "bash -euo pipefail x.sh '" + push + "'", ""},
+		{"app", "bash $DIR/x.sh '" + push + "'", ""},
+		{"app", "bash -c 'echo \"$1\"' _ '" + push + "'", ""},
+		{"app", "fish -c 'echo hi' '" + push + "'", ""},
+		{"app", "fish x.fish '" + push + "'", ""},
+		{"app", "fish -d # push", ""},
+		{"app", "su -c", ""},
+		{"app", "echo hi > >(tee log) # push", ""},
+		{"app", "trap - EXIT # push", ""},
+		{"app", "trap -- - EXIT # push", ""},
+		{"app", "trap -p # push", ""},
+		{"app", "trap # push", ""},
+	})
+}
+
 func TestNothingEnabled(t *testing.T) {
 	w := newWorld(t)
 	if err := os.RemoveAll(w.home + "/.local/state/hopper/trains/o"); err != nil {

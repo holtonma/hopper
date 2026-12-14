@@ -132,6 +132,7 @@ func (f *flattener) collect(file *syntax.File) {
 		case *syntax.ProcSubst:
 			f.subs = append(f.subs, f.inside(node, false))
 			f.compound = true
+			f.fed = f.fed || node.Op == syntax.CmdOut // >(...) reads what the command writes
 			return false
 		case *syntax.Word:
 			f.words = append(f.words, f.read.words(node)...)
