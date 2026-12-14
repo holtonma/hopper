@@ -4466,13 +4466,28 @@ EOF
   assert_equal "$(state | jq -r '[.status, has("deploy_retry")] | join(" ")')" 'reverted false'
 }
 
-@test "deploy retry: after a cut-off second try, the first try's failed run still doesn't count (#130)" {
+@test "deploy retry: when the branch moves on during the wait, the newer head is deployed instead (#130)" {
   # shellcheck disable=SC2016 # the script's own variables
-  lost_dispatches 'a_run 5 deploy.yml completed failure
-    if [ "$starts" -ge 3 ] && [ "$ago" -ge 120 ]; then
-      cat "$HOME/prs/900.merged" >"$HOME/site/version"
-      a_run 6 deploy.yml completed success
-    fi'
+  lost_dispatches 'if [ "$starts" -ge 2 ]; then
+      cp "$HOME/hand" "$HOME/site/version"
+      a_run 7 deploy.yml completed success
+    elif [ "$ago" -lt 240 ]; then
+      a_run 5 deploy.yml completed failure
+      a_run 6 publish.yml in_progress ""
+      [ "$ago" -lt 60 ] || [ -f "$HOME/hand" ] || main_gets d.txt hand >"$HOME/hand"
+    else a_run 5 deploy.yml completed failure; fi'
+  export -f main_gets
+  assemble
+  depart
+  assert_success
+  assert_equal "$(wc -l <"$HOME/started" | tr -d ' ')" 2
+  assert_equal "$(state | jq -r '[.status, has("deploy_retry"), .deploying] | join(" ")')" "shipped false $(cat "$HOME/hand")"
+}
+
+# Cut depart off right after the second command has started a run, and go on with a new depart. RUNS is
+# as for lost_dispatches.
+cut_after_second_start() { # RUNS
+  lost_dispatches "$1"
   # shellcheck disable=SC2016 # the script's own variables
   echo '[ "$(wc -l <"$HOME/started")" -ne 2 ] || kill -9 "$(cat "$HOME/depart-pid")"' >"$HOME/on-start"
   assemble
@@ -4480,6 +4495,47 @@ EOF
   assert_failure
   assert_equal "$(state | jq -c '[.status, .deploy_retry.result]')" '["open",null]'
   depart
+}
+
+@test "deploy retry: a cut-off second command whose run is still going isn't run again, and ships (#130)" {
+  # shellcheck disable=SC2016 # the script's own variables
+  cut_after_second_start 'a_run 5 deploy.yml completed failure
+    if [ "$starts" -ge 2 ] && [ "$ago" -lt 240 ]; then a_run 6 deploy.yml in_progress ""
+    elif [ "$starts" -ge 2 ]; then
+      cat "$HOME/prs/900.merged" >"$HOME/site/version"
+      a_run 6 deploy.yml completed success
+    fi'
+  assert_success
+  assert_equal "$(wc -l <"$HOME/started" | tr -d ' ')" 2
+  assert_equal "$(state | jq -r '[.status, .deploy_retry.result] | join(" ")')" 'shipped success'
+}
+
+@test "deploy retry: a cut-off second command whose run failed isn't run again (#130)" {
+  # shellcheck disable=SC2016 # the script's own variables
+  cut_after_second_start 'a_run 5 deploy.yml completed failure
+    if [ "$starts" -ge 2 ] && [ "$ago" -lt 240 ]; then a_run 6 deploy.yml in_progress ""
+    elif [ "$starts" -ge 2 ]; then a_run 6 deploy.yml completed failure; fi'
+  assert_failure 1
+  assert_equal "$(wc -l <"$HOME/started" | tr -d ' ')" 2
+  assert_equal "$(state | jq -r '[.status, .deploy_retry.result] | join(" ")')" 'reverted failure'
+}
+
+@test "deploy retry: a cut-off second command isn't run again while other runs never finish (#130)" {
+  # shellcheck disable=SC2016 # the script's own variables
+  cut_after_second_start 'a_run 5 deploy.yml completed failure
+    [ "$starts" -lt 2 ] || a_run 6 publish.yml in_progress ""'
+  assert_failure 1
+  assert_equal "$(wc -l <"$HOME/started" | tr -d ' ')" 2
+  assert_equal "$(state | jq -r '[.status, .deploy_retry.result] | join(" ")')" 'reverted failure'
+}
+
+@test "deploy retry: after a cut-off second try, the first try's failed run still doesn't count (#130)" {
+  # shellcheck disable=SC2016 # the script's own variables
+  cut_after_second_start 'a_run 5 deploy.yml completed failure
+    if [ "$starts" -ge 3 ] && [ "$ago" -ge 120 ]; then
+      cat "$HOME/prs/900.merged" >"$HOME/site/version"
+      a_run 6 deploy.yml completed success
+    fi'
   assert_success
   assert_equal "$(wc -l <"$HOME/started" | tr -d ' ')" 3
   assert_equal "$(state | jq -r '[.status, .deploy_retry.result] | join(" ")')" 'shipped success'

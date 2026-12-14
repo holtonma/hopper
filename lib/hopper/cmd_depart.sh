@@ -915,9 +915,12 @@ JQ_DEPLOY_RUNS='map(select(.event as $e | ["schedule", "pull_request", "pull_req
 # proves nothing either. SETTLE_NEED then says what would: a run of the command's own workflow
 # newer than run SETTLE_AFTER that succeeded (own), or nothing (none). Production that changed to
 # SHA since proves it as well; for a command whose run can't be matched, only that does (change).
+# SETTLE_IDLE is true after a 1 that found no sign of a deploy: nothing is running, and no run of the
+# command's workflow succeeded or failed (a script's runs can't be told from others).
 SETTLE_NEED=""
 SETTLE_AFTER=0
 SETTLE_STALE=false
+SETTLE_IDLE=false
 settle_deploy() { # owner/repo SETTINGS SHA COMMIT SINCE DEFAULT MODE COMMAND-JSON DIR
   local s="$2" sha="$3" mode="$7" why="$WHY_FAILED" url tmo grace wf runs st mark=0
   local need="" after=0 proven=true none_since=""
@@ -931,6 +934,7 @@ settle_deploy() { # owner/repo SETTINGS SHA COMMIT SINCE DEFAULT MODE COMMAND-JS
     after="$SETTLE_AFTER"
   fi
   [ -z "$need" ] || proven=false
+  SETTLE_IDLE=false
   printf 'hopper: checking on GitHub and %s what really happened\n' "$url" >>"$DLOG"
   settled() {
     if [ "$mode" = deploy ]; then probe_live "$url" "$sha" "$6" "$9"; else probe_version "$url" "$sha"; fi
@@ -969,6 +973,7 @@ settle_deploy() { # owner/repo SETTINGS SHA COMMIT SINCE DEFAULT MODE COMMAND-JS
         if [ $((WAITED - mark)) -ge $((grace * 60)) ]; then
           WHY_FAILED="${why:-$url did not show ${sha:0:7} within $grace minutes of the deploy finishing}"
           DEPLOY_OVER=true
+          [ -n "$wf" ] || SETTLE_IDLE=true
           return 1
         fi
         ;;
@@ -983,6 +988,7 @@ settle_deploy() { # owner/repo SETTINGS SHA COMMIT SINCE DEFAULT MODE COMMAND-JS
           else
             WHY_FAILED="${why:+$why; }no new $wf run of ${sha:0:7} succeeded"
           fi
+          SETTLE_IDLE=true
           return 1
         fi
         ;;
@@ -1194,12 +1200,14 @@ deploy_retry() { # owner/repo ID SETTINGS SHA DIR DEFAULT SINCE
   shows_before "$3" "$4" "$5" "$6" "$before" || return 1
   if [ "$r" = null ]; then
     # Another workflow may still be deploying: two at once could go live in any order. The site is
-    # looked at again after the wait, right before the retry.
+    # looked at again after the wait, right before the retry. If the branch moved on meanwhile, the
+    # caller deploys the newer head instead.
     wait_runs_over "$1" "$6" "$7" "$4" "$(jq -r '.deploy.timeout_minutes // 30' <<<"$3")" &&
+      ! newer_head "$1" "$6" "$4" "$5" >/dev/null &&
       shows_before "$3" "$4" "$5" "$6" "$before" || return 1
   fi
   # Noted first, so that an interrupted depart starts no other retry: the next one waits for the
-  # re-run, or runs the interrupted command again.
+  # re-run, or looks what came of the command (resume_command).
   state_edit "$1" "$2" '.deploy_retry = {sha: $sha, why: $why, at: $t, run: $r.id, url: $r.html_url, jobs: $jobs, after: $after, result: null}' \
     --argjson after "$SETTLE_LAST" \
     --arg sha "$4" --arg why "$WHY_FAILED" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson r "$r" --argjson jobs "$jobs"
@@ -1233,6 +1241,26 @@ rerun_pending() { # owner/repo ID SHA
   retry_pending "$@" && state_read "$1" "$2" | jq -e '.deploy_retry.run != null' >/dev/null
 }
 
+# An interrupted depart ran the deploy command a second time. Find out what came of it before running
+# it again, since its deploy may still be going. 0 when SHA is live, 1 when the second try failed or
+# running it again isn't safe, 2 when nothing was started and the command can run again.
+resume_command() { # owner/repo ID SETTINGS SHA DIR DEFAULT
+  local retry cmd before
+  retry="$(state_read "$1" "$2" | jq -c '.deploy_retry + {before: (.before // "")}')"
+  cmd="$(jq -c .deploy.command <<<"$3")"
+  before="$(jq -r .before <<<"$retry")"
+  SETTLE_AFTER="$(jq -r '.after // 0' <<<"$retry")" # the first try's run proves nothing about the second
+  [ -z "$(command_workflow "$1" "$cmd" "$6")" ] || SETTLE_NEED=own
+  WHY_FAILED=""
+  say "an interrupted depart ran the deploy command a second time; checking what came of it"
+  ! settle_deploy "$1" "$3" "$4" "$4" "$(jq -r '.at | fromdateiso8601' <<<"$retry")" "$6" deploy "$cmd" "$5" || return 0
+  SETTLE_NEED=""
+  [ "$SETTLE_IDLE" = true ] || return 1
+  ! newer_head "$1" "$6" "$4" "$5" >/dev/null || return 1
+  [ -n "$before" ] && shows_before "$3" "$4" "$5" "$6" "$before" || return 1
+  return 2
+}
+
 # Deploy SHA. When that fails but the default branch has moved on and still contains SHA, the
 # deploy was most likely superseded by the newer push's: deploy (or wait for) the newer head
 # instead. Tries again only while the branch keeps moving. A failed deploy.command is believed
@@ -1240,7 +1268,7 @@ rerun_pending() { # owner/repo ID SHA
 # try (deploy_retry). Sets DEPLOYED_SHA.
 DEPLOYED_SHA=""
 deploy_current() { # owner/repo ID SETTINGS SHA DIR DEFAULT
-  local s="$3" target="$4" head since cmd commit ok
+  local s="$3" target="$4" head since cmd commit ok resumed
   cmd="$(jq -c .deploy.command <<<"$s")"
   while :; do
     state_edit "$1" "$2" '.deploying = $h' --arg h "$target"
@@ -1257,12 +1285,17 @@ deploy_current() { # owner/repo ID SETTINGS SHA DIR DEFAULT
         [ "$(state_read "$1" "$2" | jq -r '.redeploy_off // false')" != true ] || SETTLE_STALE=false
       fi
     fi
-    since="$(now)"
     ok=false
-    # The first try's run proves nothing about an interrupted second one either.
-    ! retry_pending "$1" "$2" "$target" || SETTLE_AFTER="$(state_read "$1" "$2" | jq -r '.deploy_retry.after // 0')"
+    resumed=2
+    if retry_pending "$1" "$2" "$target" && ! rerun_pending "$1" "$2" "$target"; then
+      resumed=0
+      resume_command "$1" "$2" "$s" "$target" "$5" "$6" || resumed=$?
+    fi
+    since="$(now)"
     if rerun_pending "$1" "$2" "$target"; then
       ! finish_rerun "$1" "$2" "$s" || ok=true
+    elif [ "$resumed" -ne 2 ]; then
+      [ "$resumed" -ne 0 ] || ok=true
     elif deploy_sha "$1" "$s" "$target" "$5" "$DLOG"; then
       ok=true
       # A redeploy has no on-merge run to wait for, and its command may only start one.
@@ -1283,7 +1316,7 @@ deploy_current() { # owner/repo ID SETTINGS SHA DIR DEFAULT
       DEPLOYED_SHA="$target"
       return 0
     fi
-    # The command of an interrupted second try ran again just now, and failed.
+    # An interrupted second try of the command has failed.
     ! retry_pending "$1" "$2" "$target" || retry_ended "$1" "$2" failure
     if ! head="$(newer_head "$1" "$6" "$target" "$5")"; then
       if deploy_retry "$1" "$2" "$s" "$target" "$5" "$6" "$since"; then
