@@ -217,3 +217,16 @@ real() { (cd -P "$1" && pwd -P); }
   run "$HOPPER" review-id o/hopper
   assert_failure 2
 }
+
+@test "where: a config folder with .. after a link is the one that the link leads to (train audit, #95)" {
+  mkrepo "$HOME/right/app" git@github.com:o/app.git
+  mkrepo "$HOME/wrong/app" git@github.com:o/app.git
+  mkdir -p "$HOME/far/in" "$HOME/far/hopper" "$HOME/hopper"
+  ln -s far/in "$HOME/link"
+  printf 'root=~/right\n' >"$HOME/far/hopper/config"
+  printf 'root=~/wrong\n' >"$HOME/hopper/config"
+  export XDG_CONFIG_HOME="$HOME/link/.."
+  run "$HOPPER" where o/app
+  assert_success
+  assert_output "$(real "$HOME/right/app")"
+}

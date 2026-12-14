@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -40,9 +39,10 @@ func Load(env run.Env) (*Config, error) {
 		if home == "" {
 			return nil, errors.New("neither XDG_CONFIG_HOME nor HOME is set, so there is no place for hopper's config; set HOME")
 		}
-		base = filepath.Join(home, ".config")
+		base = home + "/.config"
 	}
-	c := &Config{File: filepath.Join(base, "hopper", "config"), getenv: env.Getenv}
+	// Not filepath.Join, which takes a .. after a link for the wrong folder.
+	c := &Config{File: base + "/hopper/config", getenv: env.Getenv}
 	text, err := os.ReadFile(c.File)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("can't read hopper's config; check the file: %w", err)

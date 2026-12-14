@@ -214,8 +214,51 @@ func TestAReadThatIsCutOff(t *testing.T) {
 			t.Errorf("%s: got %+v, %v", tt.name, b, err)
 		}
 	}
+	whole := answer(last, "[]")
+	start, end := strings.Index(whole, `"fields":`), strings.Index(whole, `"items":`)
+	for fields, want := range map[string]string{
+		``: "the project's fields are missing", `"fields":null,`: "the project's fields are missing",
+		`"fields":{},`: "the project's fields are missing", `"fields":{"nodes":null},`: "the project's fields are missing",
+		`"fields":{"nodes":[]},`: "",
+	} {
+		b, _, err := load(t, whole[:start]+fields+whole[end:])
+		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("with %q: %+v, %v", fields, b, err)
+		}
+	}
 	if b, _, err := load(t, answer(last, "[]")); err != nil || len(b.Items) != 0 {
 		t.Errorf("a board without items: %+v, %v", b, err)
+	}
+}
+
+// Labels that GitHub left out are an error: taken for none, --label would pass the item over.
+func TestLabelsThatAreMissing(t *testing.T) {
+	const labels = `"labels":{"totalCount":1,"nodes":[{"name":"bug"}]},`
+	issue := item(1, "OPEN", "")
+	for _, kind := range []string{"Issue", "PullRequest"} {
+		whole := strings.Replace(issue, `"Issue"`, `"`+kind+`"`, 1)
+		for with, want := range map[string]string{
+			``: "the labels of O/App#1 are missing", `"labels":null,`: "the labels of O/App#1 are missing",
+			`"labels":{"totalCount":0},`:                       "the labels of O/App#1 are missing",
+			`"labels":{"totalCount":1,"nodes":null},`:          "the labels of O/App#1 are missing",
+			`"labels":{"totalCount":1,"nodes":[null]},`:        "a label of O/App#1 has no name",
+			`"labels":{"nodes":[{"name":"a"},{}]},`:            "a label of O/App#1 has no name",
+			`"labels":{"totalCount":0,"nodes":[]},`:            "",
+			`"labels":{"totalCount":1,"nodes":[{"name":""}]},`: "",
+		} {
+			b, _, err := load(t, answer(last, "["+strings.Replace(whole, labels, with, 1)+"]"))
+			if want == "" {
+				if err != nil || len(b.Items) != 1 {
+					t.Errorf("%s with %s: %+v, %v", kind, with, b, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "can't read all of project 1 of o: "+want+". Try again") {
+				t.Errorf("%s with %q: %+v, %v", kind, with, b, err)
+			}
+		}
+	}
+	none := `[{"id":"D","content":{"__typename":"DraftIssue","labels":null}},{"id":"N","content":null}]`
+	if b, _, err := load(t, answer(last, none)); err != nil || len(b.Items) != 0 {
+		t.Errorf("a draft and a hidden item have no labels to miss: %+v, %v", b, err)
 	}
 }
 

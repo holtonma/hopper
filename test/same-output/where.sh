@@ -94,6 +94,33 @@ case_config() {
   rm -rf src else link
 }
 
+# The folder of the config is where the link leads, and up from there.
+case_config_after_a_link() {
+  gits
+  mkrepo right/app git@github.com:o/app.git
+  mkrepo wrong/app git@github.com:o/app.git
+  mkdir -p far/in far/hopper far/.config/hopper hopper .config/hopper
+  ln -s far/in link
+  printf 'root=~/right\n' | tee far/hopper/config >far/.config/hopper/config
+  printf 'root=~/wrong\n' | tee hopper/config >.config/hopper/config
+  local home="$HOME"
+  export XDG_CONFIG_HOME="$home/link/.."
+  hopper_run where o/app
+  hopper_run where o/none
+  hopper_run train worktree o/none
+  printf 'checkout.o/app=%s\n' "$home/wrong/app" >far/hopper/config
+  hopper_run where o/app
+  printf 'checkout.o/app=/gone\n' >far/hopper/config
+  hopper_run where o/app
+  hopper_run train worktree o/app
+  differs stderr 'hopper: no local checkout of o/app; clone it first.' \
+    "hopper: the checkout set for o/app in $home/link/../hopper/config doesn't exist: /gone" \
+    "a checkout set in the config that is gone isn't a missing clone (train audit, #95)"
+  printf 'root=%s\n' "$home/right" >far/.config/hopper/config
+  XDG_CONFIG_HOME="" HOME="$home/link/.." hopper_run where o/app
+  rm -rf right wrong far hopper link
+}
+
 case_main_checkouts() {
   gits
   mkdir git dirs
