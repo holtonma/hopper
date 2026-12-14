@@ -125,7 +125,7 @@ type node struct {
 			TotalCount *int
 			Nodes      []named
 		}
-		BlockedBy struct {
+		BlockedBy *struct {
 			Nodes []*struct {
 				ID         string
 				Number     int
@@ -261,10 +261,20 @@ func (n node) item(position int) (Item, bool, error) {
 		}
 		item.Labels = append(item.Labels, *label.Name)
 	}
-	for _, b := range c.BlockedBy.Nodes {
-		if b != nil { // null for one that we may not see
+	if c.BlockedBy != nil && c.BlockedBy.Nodes != nil {
+		for _, b := range c.BlockedBy.Nodes {
+			if b == nil { // one that we may not see
+				continue
+			}
+			if b.State == "" {
+				return Item{}, false, fmt.Errorf("a blocker of %s has no state", item.Ref)
+			}
 			item.Blockers = append(item.Blockers, Blocker{ID: b.ID, State: b.State, Ref: ref(b.Repository, b.Number)})
 		}
+	} else if item.Kind == "issue" {
+		// Taken for none, an issue that has to wait would look ready. The query doesn't ask for those
+		// of a pull request.
+		return Item{}, false, fmt.Errorf("the blockers of %s are missing", item.Ref)
 	}
 	if item.closed() {
 		item.Status = new("Done")
