@@ -115,7 +115,9 @@ the user. If it exits 3, say nothing is left in this repo and offer `hopper next
    - `issue` naming a different issue counts as not ok: say which issue the folder was made
      for. With no origin (`default_branch` null) the check always warns: say "default branch
      unknown" once and let the user choose.
-2. `hopper claim REF`, then `hopper brief REF`. The brief is the task.
+2. `hopper claim REF`, then `hopper brief REF`. The brief is the task. If the claim is refused
+   because another lane has the item In progress, say which lane and stop; add `--force` only
+   on the user's yes.
 3. Enter plan mode and plan from the brief.
 4. **In a rex-pair session** (`REX_PAIR` is exactly `1`), use this review ID instead of
    making one up. For K = 1, 2, 3, ... up to 20:

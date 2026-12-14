@@ -1,7 +1,7 @@
 # shellcheck shell=bash disable=SC2016 # jq programs are single-quoted on purpose
 # Sourced by bin/hopper. Release-train lanes (rex-pair greenlight sessions that keep going):
 # lane next picks the next item for a lane and, with --claim, claims it under a local lock
-# so two lanes never take the same item. See docs/conductor.md.
+# so two lanes never take the same item. The locks are here too. See docs/conductor.md.
 
 # What a lane takes, in one place: lane next and hopper map both use these, so they agree.
 # A lane takes the lane_todo items whose lane_hold is null. lane_hold is the label that holds
@@ -25,12 +25,21 @@ cmd_lane() {
   esac
 }
 
-# ---- the lock ----------------------------------------------------------------------------
-# lock_take and lock_drop are in common.sh. HOPPER_LANE_TRACE=<file> appends one line per
-# step, "<epoch> <pid> <event>", to see which lane held the lock when and how it got it.
+# ---- the locks ---------------------------------------------------------------------------
+# lock_take and lock_drop are in common.sh. Two locks guard what hopper decides from the board,
+# and whoever takes one reads the board only after that:
+#   the lane lock, one per repo: who claims which item (lane next --claim, claim);
+#   the board lock, one for the machine, as the queue is the whole board: the order of the items
+#   (queue add, rm and clear, move).
+# A command that needs both takes the lane lock first, then the board lock, so that two commands
+# never wait for each other. The locks of the lane records and the events log come after both.
+# Neither is reentrant: never call a command that takes a lock this process holds.
+# HOPPER_LANE_TRACE=<file> appends one line per step of the lane lock, "<epoch> <pid> <event>",
+# to see which lane held it when and how it got it.
 
 LANE_LOCK_DIR=""
 LANE_LOCK_HELD=0
+BOARD_LOCK_DIR=""
 
 lanes_dir() { printf '%s/hopper/lanes' "${XDG_STATE_HOME:-$HOME/.local/state}"; }
 
@@ -39,26 +48,49 @@ lane_trace() { # EVENT
   { printf '%s %s %s\n' "$(date +%s)" "$$" "$1" >>"$HOPPER_LANE_TRACE"; } 2>/dev/null || true
 }
 
-# Also the exit trap, so it runs for a lane that never got the lock: lock_drop then does
-# nothing, or removes a mark written just before a signal.
+# Both unlocks are also the exit trap, so they run for a command that never got the lock:
+# lock_drop then does nothing, or removes a mark written just before a signal.
 lane_unlock() {
   if [ "$LANE_LOCK_HELD" = 1 ]; then lane_trace release; fi
   LANE_LOCK_HELD=0
   lock_drop "$LANE_LOCK_DIR"
 }
 
-lane_lock() { # owner/repo
-  local repo wait parent
-  repo="$(lower "$1")"
-  wait="${HOPPER_LANE_LOCK_WAIT:-60}"
+board_unlock() {
+  lock_drop "$BOARD_LOCK_DIR"
+  BOARD_LOCK_DIR=""
+}
+
+locks_release() {
+  board_unlock
+  lane_unlock
+}
+
+# One trap for both locks, so that taking the second keeps the release of the first.
+locks_trap() {
+  trap 'locks_release' EXIT
+  trap 'locks_release; exit 130' INT
+  trap 'locks_release; exit 143' TERM
+}
+
+# Sets LOCK_TRIES, for lock_take, from HOPPER_LANE_LOCK_WAIT: how long to wait for either lock.
+LOCK_TRIES=0
+lock_wait() {
+  local wait="${HOPPER_LANE_LOCK_WAIT:-60}"
   case "$wait" in '' | *[!0-9]*) usage_error "HOPPER_LANE_LOCK_WAIT takes whole seconds: $wait" ;; esac
+  LOCK_TRIES=$((wait * 5))
+}
+
+lane_lock() { # owner/repo
+  local repo parent
+  [ -z "$BOARD_LOCK_DIR" ] || die "hopper took the board lock before the lane lock; please report this."
+  repo="$(lower "$1")"
+  lock_wait
   parent="$(lanes_dir)/${repo%%/*}"
   mkdir -p "$parent" || die "can't create $parent"
   LANE_LOCK_DIR="$parent/${repo#*/}.lock"
-  trap 'lane_unlock' EXIT
-  trap 'lane_unlock; exit 130' INT
-  trap 'lane_unlock; exit 143' TERM
-  lock_take "$LANE_LOCK_DIR" $((wait * 5))
+  locks_trap
+  lock_take "$LANE_LOCK_DIR" "$LOCK_TRIES"
   case $? in
     0) LANE_LOCK_HELD=1 ;;
     2) die "can't write in $LANE_LOCK_DIR" ;;
@@ -68,6 +100,30 @@ lane_lock() { # owner/repo
       ;;
   esac
   lane_trace "lock $LOCK_HOW"
+}
+
+board_lock() {
+  local parent
+  lock_wait
+  parent="${XDG_STATE_HOME:-$HOME/.local/state}/hopper"
+  mkdir -p "$parent" || die "can't create $parent"
+  BOARD_LOCK_DIR="$parent/board.lock"
+  locks_trap
+  lock_take "$BOARD_LOCK_DIR" "$LOCK_TRIES"
+  case $? in
+    0) ;;
+    2) die "can't write in $BOARD_LOCK_DIR" ;;
+    *) try_later "another hopper command is changing the queue; try again in a minute." ;;
+  esac
+}
+
+# The board lock, then the board as it is now. The trap lets go when the command ends, or the
+# subshell it runs in. It writes events, so the Go program is built before the lock.
+lock_and_load_board() {
+  cli_ready || true
+  board_lock
+  reload_project
+  load_project
 }
 
 # ---- who has what --------------------------------------------------------------------------
@@ -116,6 +172,15 @@ lane_record_set() { # REF LANE
   fi
   lock_drop "$dir/.lock"
   return 0
+}
+
+# The lane that REF's record names; nothing without a record, or when it is damaged or has no
+# name. See lane_records: the board says whether the claim still holds.
+lane_record_lane() { # REF
+  local lane
+  lane="$(jq -r 'select(type == "object") | .lane | strings' \
+    "$(lane_records_dir "${1%#*}")/${1##*#}.json" 2>/dev/null)" || return 0
+  if valid_lane "$lane"; then printf '%s' "$lane"; fi
 }
 
 # No lane has REF any more. Needs no lock: it touches no other record.

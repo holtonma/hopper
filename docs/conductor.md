@@ -301,6 +301,15 @@ the same repo replaces its record, and `done`, `shipped` and `status` with anyth
 `in-progress` remove it. An item finished outside hopper can leave its record behind, so
 `hopper map` lists a record under `lanes` only while the board says In progress.
 
+`hopper claim` takes the same lock as `lane next --claim`. It refuses an item that the board has In
+progress and whose record names another lane, and says which; `--force` takes it over. With no
+record, or one without a name, no lane is known to have the item, and it is claimed.
+
+`queue add`, `queue rm`, `queue clear` and `move` take a lock too, `~/.local/state/hopper/board.lock`,
+and read the board inside it, so two of them at once (a train's bump and you, say) never give two
+items the same place. The queue is the whole board, so this lock is one for the machine. They wait
+as long as for the lane lock. A command that needs both takes the lane lock first.
+
 ## When a car is ready
 
 `hopper train check [OWNER/REPO] [--json]` is the departure gate. A **car** is an open,

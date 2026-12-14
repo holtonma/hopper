@@ -172,6 +172,44 @@ with_project() { # ITEMS [FIELDS]
   answer HopperProject "$(project_page "$1" "${2:-$STD_FIELDS}")"
 }
 
+# A board that remembers the queue numbers written to it, where with_project's never changes.
+# Reading it takes SECONDS, so that two commands at once both read it before either writes,
+# unless a lock keeps them apart.
+with_live_queue() { # ITEMS [SECONDS]
+  export LIVE="$BATS_TEST_TMPDIR/live" LIVE_SECONDS="${2:-0}"
+  mkdir -p "$LIVE"
+  project_page "$1" >"$LIVE/page"
+  cat >"$MOCK_GH_DIR/HopperProject.sh" <<'SH'
+numbers="$(cd "$LIVE" && for f in queue.*; do
+  [ ! -f "$f" ] || jq -nc --arg id "${f#queue.}" --arg n "$(cat "$f")" '{($id): $n}'
+done | jq -sc 'add // {}')"
+sleep "$LIVE_SECONDS"
+jq --argjson q "$numbers" '.data.repositoryOwner.projectV2.items.nodes[]
+  |= if $q[.id] == null then . elif $q[.id] == "" then .queue = null
+     else .queue = {number: ($q[.id] | tonumber)} end' "$LIVE/page"
+SH
+  # Both writes: a cleared number is an empty file.
+  cat >"$MOCK_GH_DIR/HopperSetNumber.sh" <<'SH'
+item="" number=""
+for a in "$@"; do
+  case "$a" in item=*) item="${a#item=}" ;; number=*) number="${a#number=}" ;; esac
+done
+printf '%s' "$number" >"$LIVE/queue.$item"
+printf '{"data":{}}\n'
+SH
+  cp "$MOCK_GH_DIR/HopperSetNumber.sh" "$MOCK_GH_DIR/HopperClear.sh"
+}
+live_queue() { # ITEM-ID -> its number now
+  cat "$LIVE/queue.$1"
+}
+
+# Sets DEAD_PID to the pid of a process that has ended.
+dead_pid() {
+  sleep 0 &
+  DEAD_PID=$!
+  wait "$DEAD_PID"
+}
+
 # The logged calls whose route (first GraphQL op or gh subcommand) matches, as text.
 calls() { cat "$MOCK_GH_LOG"; }
 

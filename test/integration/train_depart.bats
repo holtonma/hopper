@@ -632,6 +632,23 @@ EOF
   assert_equal "$(jq -r 'select(.kind == "bumped") | .ref' "$XDG_STATE_HOME/hopper/events.jsonl" | paste -sd, -)" o/app#1,o/app#3
 }
 
+@test "assemble: two bumped cars get two places at the front of the queue (#179)" {
+  cars_ab
+  car 303 3 car-c "$HEAD_car_c" b.txt
+  main_gets a.txt 'a from main'
+  with_live_queue '[{"id": "I1", "ref": "o/app#1", "status": "In review"},
+    {"id": "I2", "ref": "o/app#2", "status": "In review"},
+    {"id": "I3", "ref": "o/app#3", "status": "In review"},
+    {"id": "I4", "ref": "o/app#4", "queue": 1}]'
+  assemble
+  assert_success
+  assert_equal "$(jq -c '.bumped | map(.pr)' <<<"$output")" '["o/app#301","o/app#303"]'
+  [[ "$stderr" != *"first in the queue"* ]] || false
+  # Each bump goes first, and reads what the one before it wrote.
+  assert_equal "$(live_queue I3) $(live_queue I1) $(live_queue I4)" '1 2 3'
+  [ ! -e "$XDG_STATE_HOME/hopper/board.lock" ]
+}
+
 @test "assemble: when the tests fail, the last car is dropped and bumped, and the rest rebuilt" {
   cars_ab
   # The tests fail whenever b.txt was changed (car-b is in the train). Two commands, in order.

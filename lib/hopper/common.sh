@@ -61,9 +61,9 @@ lock_others() { # DIR
 }
 
 # Let go. Without our mark in DIR this does nothing: an empty folder may be another
-# process's, just made.
+# process's, just made. An empty DIR is a lock never asked for.
 lock_drop() { # DIR
-  [ -e "$1/pid.$$" ] || return 0
+  [ -n "$1" ] && [ -e "$1/pid.$$" ] || return 0
   rm -f "$1/pid.$$"
   rmdir "$1" 2>/dev/null || true
 }
