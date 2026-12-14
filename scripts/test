@@ -326,6 +326,11 @@ show_group() { # N
     done <"$work/nths"
     rm "$work/nths"
   fi
+  # A failed test that is skipped the second time hasn't passed. A name with "# skip" in it is
+  # taken for that too: better a car too many sent back than a failure that nobody sees.
+  if [ -n "$retry_list" ] && grep -qE '^ok [0-9]+ .*# skip( |$)' "$work/out.$1"; then
+    problems+=("a failed test in $file was skipped when it ran again, so nothing shows that it passes: $(cat "$work/names.$1")")
+  fi
   ran=$((ran + group_ran))
   failed=$((failed + group_failed))
   printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$groups" "$file" "$group_ran" "$seconds" >>"$work/results"

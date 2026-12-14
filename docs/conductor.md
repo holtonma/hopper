@@ -247,7 +247,7 @@ today's behavior: a failure bumps the last car at once.
   each failed test there, one per line, in any form the script can read back. After any other problem,
   leave it empty.
 - **The second time**, `HOPPER_RETRY_TESTS` names that list, and `HOPPER_FAILED_TESTS` isn't set. Run only
-  those tests, one at a time. Run as usual whatever the first time didn't get to: hopper runs the same
+  those tests, one at a time, and fail when one of them is skipped. Run as usual whatever the first time didn't get to: hopper runs the same
   command again, so in `make check` the steps after the tests still have to pass.
 
 With a test program of your own, whose options here are only examples:

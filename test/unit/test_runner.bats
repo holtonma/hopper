@@ -476,6 +476,33 @@ failing_suite() {
   [ ! -s "$LIST" ]
 }
 
+@test "once more: a failed test that is skipped the second time hasn't passed (audit 3)" {
+  LIST="$BATS_TEST_TMPDIR/list"
+  many a 2
+  # shellcheck disable=SC2016 # for the sample to expand
+  local where again='if [ -e "$RAN.again" ]; then skip "unavailable"; fi'
+  for where in test file; do
+    rm -f "$REPO/test/b.bats" "$RAN.again" "$LIST"
+    if [ "$where" = test ]; then
+      sample b 'b' "$again; false"
+    else
+      sample b 'b' 'false'
+      printf 'setup_file() { %s; }\n' "$again" >>"$REPO/test/b.bats"
+    fi
+    run outside env HOPPER_FAILED_TESTS="$LIST" scripts/test test
+    assert_failure 1
+    assert_equal "$(cat "$LIST")" $'test/b.bats\tb'
+    touch "$RAN.again"
+    run outside env HOPPER_RETRY_TESTS="$LIST" scripts/test test
+    assert_failure 1
+    assert_line --partial '# skip unavailable'
+    assert_output --partial "was skipped when it ran again, so nothing shows that it passes: b"
+    # In a whole run, a skipped test is no failure.
+    run outside scripts/test test
+    assert_success
+  done
+}
+
 @test "once more: a folder that the list doesn't name runs whole" {
   mkdir "$REPO/test/unit" "$REPO/test/unit_extra"
   many unit/a 3
