@@ -677,7 +677,7 @@ release_folder() { # owner/repo CHECKOUT
 }
 
 cmd_train_worktree() {
-  local repo="" co
+  local repo=""
   while [ $# -gt 0 ]; do
     case "$1" in
       -*) usage_error "unknown option for train worktree: $1" ;;
@@ -689,9 +689,13 @@ cmd_train_worktree() {
     esac
   done
   repo_or_current worktree "$repo"
-  cli_ready || exit 1 # says why; find_checkout is quiet here
-  co="$(find_checkout "$REPO_ARG" 2>/dev/null)" || die "no local checkout of $REPO_ARG; clone it first."
-  release_folder "$REPO_ARG" "$co" || exit
+  look_for_checkout "$REPO_ARG"
+  case $? in
+    0) ;;
+    1) die "no local checkout of $REPO_ARG; clone it first." ;;
+    *) exit 1 ;; # it said why
+  esac
+  release_folder "$REPO_ARG" "$CHECKOUT" || exit
 }
 
 # ---- CI -----------------------------------------------------------------------------------

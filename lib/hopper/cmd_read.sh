@@ -13,6 +13,23 @@ cli_answer() { # COMMAND ARGS...
 # The absolute path of the local checkout of REPO, or exit 3: hopper where.
 find_checkout() { cli_answer where "$1"; } # owner/repo
 
+# Set CHECKOUT to the local checkout of REPO, for the train commands, which say in their own words
+# that there is none. 1: there is none. 2: hopper couldn't look, or the one in the config is wrong;
+# stderr says why.
+CHECKOUT=""
+look_for_checkout() { # owner/repo
+  local CLI="" out status=0
+  CHECKOUT=""
+  cli_ready || return 2
+  out="$(find_checkout "$1" 2>&1)" || status=$?
+  [ "$status" -ne 3 ] || return 1
+  if [ "$status" -ne 0 ] || [ -z "$out" ]; then
+    printf '%s\n' "${out:-hopper: hopper where $1 stopped with exit code $status and said nothing.}" >&2
+    return 2
+  fi
+  CHECKOUT="${out##*$'\n'}" # after any note
+}
+
 # The name for issue NUM of owner/repo REPO: hopper name.
 issue_name() { cli_answer name "$1#$2"; } # REPO NUM
 

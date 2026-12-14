@@ -132,6 +132,18 @@ ready_pair() {
   check
   assert_failure 3
   [[ "$(reasons o/app#300)" == *"no local checkout of o/app"* ]]
+  assert_equal "$(jq -c .problems <<<"$output")" '[]'
+}
+
+@test "check: a checkout that couldn't be looked for is a problem, not a missing one (#95)" {
+  ready_pair
+  write_config owner=o project=1 "checkout.o/app=$HOME/gone"
+  check
+  assert_failure 1
+  assert_equal "$(jq -c '[.ok, .ready, .problems]' <<<"$output")" \
+    "[false,0,[\"couldn't look for the local checkout; hopper where o/app says why\"]]"
+  [[ "$(reasons o/app#300)" == "review: couldn't look for the local checkout"* ]] || false
+  [[ "$stderr" == *"the checkout set for o/app in "*" doesn't exist: $HOME/gone"* ]] || false
 }
 
 @test "check: each problem with the review records is its own reason" {

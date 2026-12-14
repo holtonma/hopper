@@ -142,5 +142,10 @@ case_trains() {
   answer_exit api-rest 1 'HTTP 404'
   hopper_run train check o/app --json
   hopper_run train check o/none --json
+  write_config owner=o project=1 'checkout.o/app=/gone'
+  hopper_run train worktree o/app
+  differs stderr 'hopper: no local checkout of o/app; clone it first.' \
+    "hopper: the checkout set for o/app in $HOME/.config/hopper/config doesn't exist: /gone" \
+    "a checkout set in the config that is gone isn't a missing clone (train audit, #95)"
   rm -rf git
 }

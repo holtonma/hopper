@@ -311,7 +311,7 @@ itself or the one board issue it closes. A car is **ready** when all of these ho
   - the run is for this repo (when its checkout still exists).
   
   These git checks run in the repo's main checkout (`hopper where`), fetched first. With no
-  local checkout, no car is ready.
+  local checkout, no car is ready. When hopper couldn't look for it, that is a problem of its own.
 - **CI is green:** every `ci.required` check ran and succeeded (skipped, neutral, stale or
   pending isn't green), and no check failed.
 - It **merges cleanly**, and has 100 files or fewer.

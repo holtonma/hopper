@@ -271,7 +271,8 @@ with_train_settings() {
   without_go "$COPY/bin/hopper" train check o/app --json
   assert_failure 1
   assert_equal "$(jq -c '[.ok, .problems[-1]]' <<<"$output")" \
-    "[false,\"can't look for the local checkout: hopper's Go program can't run; hopper where o/app says why\"]"
+    "[false,\"couldn't look for the local checkout; hopper where o/app says why\"]"
+  [[ "$stderr" == *'hopper: hopper needs Go for this: install it'* ]] || false
   run --separate-stderr "$COPY/bin/hopper" train check o/app --json
   assert_equal "$(jq -c '[.problems[] | select(test("local checkout"))]' <<<"$output")" '[]'
 }
@@ -313,6 +314,37 @@ with_train_settings() {
     assert_failure 1
     assert_output ''
     assert_equal "$stderr" 'hopper: hopper needs Go for this: install it (brew install go, or https://go.dev/dl) and run the command again.'
+  done
+}
+
+# It is newer than cli/, so nothing builds it again.
+@test "a Go program that is there but can't run isn't taken for a missing checkout (#95)" {
+  with_train_settings
+  git init -q "$HOME/git/app"
+  git -C "$HOME/git/app" remote add origin git@github.com:o/app.git
+  mkdir -p "$BUILD"
+  printf '#!/nowhere/interpreter\n' >"$BUILD/hopper-cli"
+  chmod +x "$BUILD/hopper-cli"
+  run --separate-stderr "$COPY/bin/hopper" train worktree o/app
+  assert_failure 1
+  assert_output ''
+  [[ "$stderr" == *"$BUILD/hopper-cli"* ]] || false
+  [[ "$stderr" != *'clone it'* ]] || false
+
+  run --separate-stderr "$COPY/bin/hopper" train check o/app --json
+  assert_failure 1
+  assert_equal "$(jq -c '[.ok, .problems[-1]]' <<<"$output")" \
+    "[false,\"couldn't look for the local checkout; hopper where o/app says why\"]"
+  [[ "$stderr" == *"$BUILD/hopper-cli"* ]] || false
+  assert_equal "$(builds)" 0
+
+  # One that stops without a word.
+  local code
+  for code in 9 0; do
+    printf '#!/bin/bash\nexit %s\n' "$code" >"$BUILD/hopper-cli"
+    run --separate-stderr "$COPY/bin/hopper" train worktree o/app
+    assert_failure 1
+    assert_equal "$stderr" "hopper: hopper where o/app stopped with exit code $code and said nothing."
   done
 }
 

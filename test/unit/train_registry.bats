@@ -2,6 +2,7 @@
 # hopper train enable, disable, stop, start: the registry and the kill switch.
 
 load '../helpers'
+bats_require_minimum_version 1.5.0
 
 EXAMPLE="$REPO_ROOT/test/fixtures/train/conductor.json"
 
@@ -23,6 +24,16 @@ setup() {
   assert_equal "$(cat "$STATE/o/app/block")" 'bin/deploy
 kamal deploy'
   grep -qx 'arg=repos/O/App/contents/.hopper/conductor.json?ref=main' "$MOCK_GH_LOG"
+}
+
+@test "enable: says so when it couldn't look for the checkout (#95)" {
+  answer api-rest "$(cat "$EXAMPLE")"
+  write_config "checkout.o/app=$HOME/gone"
+  run --separate-stderr "$HOPPER" train enable o/app
+  assert_success
+  assert_output "enabled o/app (default branch main)
+couldn't look for the local checkout: fix what hopper where o/app says, before its first train."
+  [[ "$stderr" == *"doesn't exist: $HOME/gone"* ]] || false
 }
 
 @test "enable: prints the checkout and the release folder, and warns about another one (#28)" {
