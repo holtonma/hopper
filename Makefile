@@ -5,7 +5,7 @@ SHELL := /bin/bash
 BATS := .deps/bats-core/bin/bats
 BATS_FLAGS ?= --print-output-on-failure
 
-.PHONY: help deps hooks lint test test-unit test-integration test-map check clean
+.PHONY: help deps hooks lint test test-unit test-integration test-map check changelog clean
 
 help: ## Show this help.
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-18s %s\n", $$1, $$2}'
@@ -17,7 +17,7 @@ hooks: ## Run lint and unit tests on every commit (sets core.hooksPath).
 	@git config core.hooksPath scripts/git-hooks
 	@echo "git hooks: scripts/git-hooks (pre-commit runs lint + unit tests)"
 
-lint: ## shellcheck, shfmt, home-path and secret checks.
+lint: ## shellcheck, shfmt, home-path, secret and changelog checks.
 	@scripts/lint
 
 $(BATS):
@@ -36,6 +36,14 @@ test-map: ## gofmt, vet, race tests, coverage, staticcheck and govulncheck in ma
 	@scripts/go-checks
 
 check: lint test test-map ## Everything CI runs, locally.
+
+# As typed, so that make doesn't run what is in it before the script checks it.
+ifneq ($(origin VERSION),undefined)
+override VERSION := $(value VERSION)
+export VERSION
+endif
+changelog: ## Gather changes/ into CHANGELOG.md for a release (VERSION=X.Y.Z).
+	@scripts/changelog release "$${VERSION:-}"
 
 clean: ## Remove fetched dependencies and scratch output.
 	@rm -rf .deps .tmp .build .cover.*
