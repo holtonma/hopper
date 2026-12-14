@@ -641,7 +641,14 @@ Then it goes through the ready cars in `train check`'s order (`--skip N,N` left 
    the next one or, if it now conflicts with the default branch, is bumped;
 2. runs `tests`. If they fail, the last car merged is bumped. The rest must pass on their own
    before the train is filled again, so a new car isn't blamed for an older one's fault;
-3. pushes `release/<date>-<n>` and opens its PR, `Train <id>`;
+3. pushes `release/<date>-<n>` and opens its PR, `Train <id>`. The number is the first above every
+   train of that day in this machine's records and on GitHub (release branches, and release PRs in
+   any state), so assemble needs GitHub's answer before it starts. The push only ever creates the
+   branch. When another train has taken the name by then, this one gets the next number, without
+   running the tests again, and its PR says which number it had. After the push it looks at the
+   release PRs once more. If another train used the number and its branch is already gone, or GitHub
+   doesn't answer, assemble stops without opening a PR. The branch it pushed stays and can be deleted;
+   run assemble again. Numbers go up to 999999;
 4. with `trains.review`, writes the train's plan for rex-pair:
    `~/.claude/plans/train-<owner>-<repo>-<id>.md`, with review ID
    `train-<owner>-<repo>-<id>`. The plan round reviews the cars together (overlaps,
@@ -652,6 +659,30 @@ Then it goes through the ready cars in `train check`'s order (`--skip N,N` left 
 spot of one `CHANGELOG.md`, every car conflicts with every other, and trains leave with one car each. Let
 each PR add its own small file, and gather the files into the changelog at a release. hopper does so
 with [`changes/`](../changes/README.md) and `scripts/changelog`.
+
+### Move a repo's trains to another machine
+
+Train records are local, so only one machine should run a repo's trains at a time.
+
+1. On the old machine, end the repo's conductor session and run `hopper train stop OWNER/REPO`.
+2. Wait for an open train to finish there: its records, and what a revert needs, are only there.
+   `hopper train status OWNER/REPO` shows it. Run `hopper train depart OWNER/REPO` first: a train that
+   was interrupted while merging may have merged, and only depart asks GitHub. It finishes one that has
+   merged, also after the stop. One that hasn't merged can't leave any more, and depart says so: then
+   close it with `hopper train abandon OWNER/REPO ID`.
+3. With no train open there, run `hopper train disable OWNER/REPO` on the old machine, so that it no
+   longer counts as a conductor repo there. That also ends the [guard](#the-guard) for the repo on
+   that machine. The stop stays, in case it is enabled there again.
+4. On the new machine, clone the repo and run `hopper train enable OWNER/REPO`.
+5. Start the [conductor session](#the-conductor-session) there.
+
+Train numbers go on from those on GitHub, but the rest starts fresh on
+the new machine:
+
+- the daily count, so up to `per_day` more trains can leave that day (`hopper train budget` lowers
+  it), and the `every_hours` timer;
+- rex-pair's review records, which `train check` reads from the machine it runs on. A PR that was
+  reviewed only on the old machine isn't ready until it is reviewed again on the new one.
 
 ### The release folder
 
