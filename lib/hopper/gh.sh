@@ -46,6 +46,8 @@ gh_read_input() { # STDIN-TEXT ARGS...
     [ "$try" -eq "$GH_TRIES" ] || sleep $((pause * try))
   done
   cat "$dir/err" >&2
+  # What hopper says next starts on a line of its own.
+  [ -z "$(tail -c 1 "$dir/err")" ] || printf '\n' >&2
   cat "$dir/out" || [ "$rc" -ne 0 ] || rc=1
   rm -rf "$dir"
   return "$rc"
@@ -221,7 +223,7 @@ gh_project_pages() { # OWNER NUMBER
     else
       page="$(gql "$Q_PROJECT" -f owner="$1" -F number="$2")" || return
     fi
-    pages="$(jq -c --argjson p "$page" '. + [$p]' <<<"$pages")" || return 1
+    pages="$(printf '%s\n' "$pages" "$page" | jq -cn 'input as $all | input as $p | $all + [$p]')" || return 1
     more="$(jq -r '.data.repositoryOwner.projectV2.items.pageInfo | "\(.hasNextPage) \(.endCursor)"' <<<"$page")" || return 1
     case "$more" in
       'true '?*) cursor="${more#true }" ;;
