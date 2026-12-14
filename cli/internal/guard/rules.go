@@ -122,29 +122,33 @@ func (c *checker) checkScript(s *script, text string, trainsCommand bool, sc sco
 	}) {
 		return sayRefs
 	}
-	// A $(...) runs before the command that it stands in. When one changes something, all are checked
-	// again with that.
-	for range 2 {
-		for _, st := range steps {
-			there := sc
-			there.stdin = st.stdin
-			for _, one := range st.calls {
-				if why := c.checkCall(one, text, there); why != "" {
-					return why
-				}
-			}
-		}
-		before := c.changed
-		for _, sub := range s.subs {
+	// Each $(...) is checked just before its command, because it runs then.
+	subs := s.subs
+	checkSubs := func(all bool, end uint) string {
+		for len(subs) > 0 && (all || subs[0].at < end) {
 			inner := sc
 			inner.captured = true
-			if why := c.check(sub, inner); why != "" {
+			if why := c.check(subs[0].text, inner); why != "" {
+				return why
+			}
+			subs = subs[1:]
+		}
+		return ""
+	}
+	for _, st := range steps {
+		if why := checkSubs(false, st.end); why != "" {
+			return why
+		}
+		there := sc
+		there.stdin = st.stdin
+		for _, one := range st.calls {
+			if why := c.checkCall(one, text, there); why != "" {
 				return why
 			}
 		}
-		if c.changed.equal(before) {
-			break
-		}
+	}
+	if why := checkSubs(true, 0); why != "" {
+		return why
 	}
 	if sc.sent { // an interactive zsh runs what follows a #
 		for _, comment := range s.comments {

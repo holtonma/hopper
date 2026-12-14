@@ -11,6 +11,7 @@ type changes struct {
 	// branches may be checked out by then, besides the one that is now; "" is one that can't be told.
 	branches []string
 	settings bool // git's remotes or push settings may be others
+	mapping  bool // and so may the branch that a pushed one goes to
 	gh       bool // gh may use another repo
 }
 
@@ -18,7 +19,7 @@ func (a changes) and(b changes) changes {
 	for _, name := range b.branches {
 		a.add(name)
 	}
-	return changes{branches: a.branches, settings: a.settings || b.settings, gh: a.gh || b.gh}
+	return changes{branches: a.branches, settings: a.settings || b.settings, mapping: a.mapping || b.mapping, gh: a.gh || b.gh}
 }
 
 // add adds a branch once. The list may be shared with a copy of a, so it is never written to.
@@ -28,8 +29,16 @@ func (a *changes) add(name string) {
 	}
 }
 
-func (a changes) equal(b changes) bool {
-	return len(a.branches) == len(b.branches) && a.settings == b.settings && a.gh == b.gh
+// remaps says that a git setting may change which branch a pushed one goes to. name is in lower case.
+func remaps(name string) bool {
+	area, _, _ := strings.Cut(name, ".")
+	switch {
+	case strings.ContainsAny(area, "$`"), area == "push", area == "branch", area == "include", area == "includeif":
+		return true
+	case area == "remote":
+		return !strings.HasSuffix(name, "url") && !strings.HasSuffix(name, ".fetch")
+	}
+	return false
 }
 
 // branch notes a branch that may be checked out.
@@ -108,9 +117,15 @@ func (a *changes) noteCheckout(args []word) {
 	}
 	flags, names := splitArgs(args, "--conflict")
 	for _, w := range flags { // --track origin/x makes a branch x
-		if len(names) == 1 && (w.text == "-t" || shortened(flagName(w), "--track")) {
-			_, name, _ := strings.Cut(names[0].text, "/")
-			a.branch(part(names[0], name))
+		if len(names) != 1 || !shortened(flagName(w), "--track") && (strings.HasPrefix(w.text, "--") || !strings.Contains(w.text, "t")) {
+			continue
+		}
+		// A remote's name can have a / too, so every end of the name counts.
+		name := strings.TrimPrefix(strings.TrimPrefix(names[0].text, "refs/"), "remotes/")
+		for found := true; found; {
+			if _, name, found = strings.Cut(name, "/"); found {
+				a.branch(part(names[0], name))
+			}
 		}
 	}
 	if slices.ContainsFunc(flags, unknownFlag) || slices.ContainsFunc(names, word.splits) {
@@ -154,11 +169,13 @@ func (a *changes) noteConfig(args []word) {
 		return
 	}
 	for _, w := range args {
-		area, _, _ := strings.Cut(strings.ToLower(w.text), ".")
+		name := strings.ToLower(w.text)
+		area, _, _ := strings.Cut(name, ".")
 		if strings.ContainsAny(area, "$`") ||
-			slices.Contains([]string{"remote", "url", "branch", "push", "include", "includeif", "core"}, area) && area != strings.ToLower(w.text) ||
+			slices.Contains([]string{"remote", "url", "branch", "push", "include", "includeif", "core"}, area) && area != name ||
 			slices.Contains([]string{"remove-section", "rename-section", "--remove-section", "--rename-section"}, w.text) {
 			a.settings = true
+			a.mapping = a.mapping || remaps(name) || strings.HasSuffix(name, "-section")
 		}
 	}
 }

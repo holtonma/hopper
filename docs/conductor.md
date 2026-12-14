@@ -431,7 +431,8 @@ unknown, and an unknown target is treated as an enabled repo.
 
 **What the command itself changes first** counts too. After `git checkout main &&`, a bare `git push` or one of
 `HEAD` is checked for `main` as well as for the branch that is checked out now; after a change of a remote or of
-git's push settings, the target is unknown. Name the branch (`git push origin feature`) when it gets in the way.
+git's push settings, the target is unknown. Name the branch on both sides (`git push origin feature:feature`)
+when it gets in the way.
 
 **Merges.** `gh pr merge` (and `--auto`), a `gh api` write to a pull's `merge` endpoint or
 the `merges` endpoint, and any `gh api graphql` mutation that mentions `merge`. Read-only

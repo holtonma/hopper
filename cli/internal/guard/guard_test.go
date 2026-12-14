@@ -603,6 +603,12 @@ func TestChangedBefore(t *testing.T) {
 		"git stash branch main" + bare, "gh pr checkout 5 -b main" + bare, "gh pr checkout 5 -bmain" + bare, "gh pr co --branch=main 5" + head, "gh pr checkout 5 --branch main" + head,
 		"git symbolic-ref HEAD $REF" + bare, "git config $ARGS" + bare, "git config --unset push.default" + bare,
 		"x=$(git switch main)" + head, "x=`git switch main`" + bare, "echo \"$(true; echo $(git switch main))\"" + bare, "git push origin HEAD \"$(git switch main)\"",
+		"git switch -qt origin/main" + head, "git checkout -qt origin/main" + head, "git checkout -t refs/remotes/origin/main" + head, "git checkout --track remotes/origin/main" + bare,
+		"git checkout -t some/fork/main" + head, "git checkout -t origin/$B" + head,
+		"git -c remote.origin.push=refs/heads/feature:refs/heads/main push origin feature", "git -c include.path=x push origin feature", "git --config-env=push.default=X push origin feature",
+		"git config remote.origin.push refs/heads/feature:refs/heads/main && git push origin feature", "git config branch.feature.merge refs/heads/main && git push origin feature",
+		"git config push.default upstream && git push origin feature", "GIT_CONFIG_COUNT=1 git push origin feature", "git config --rename-section a b && git push origin feature",
+		"true $(git switch main) && x=$(git push)", "cat <<EOF && git push\n$(git switch main)\nEOF",
 		"git checkout main && x=$(git push)", "x=$(git remote set-url origin y) && git push origin main", "X=$(git switch main) git push",
 	} {
 		w.refuses([]verdict{{"feature", command, pushing}})
@@ -618,6 +624,9 @@ func TestChangedBefore(t *testing.T) {
 	for _, command := range []string{
 		"git checkout -b x" + bare + " -u origin HEAD", "git checkout -b x && git push -u origin x", "git switch -c x" + bare, "git switch --create=x" + head, "git checkout topic" + bare,
 		"git checkout --quiet topic" + bare, "git push && git checkout main", "git push origin HEAD && git checkout main && git pull", "git checkout main && git push origin feature",
+		"git push origin HEAD && x=$(git switch main)", "git push && cat <<EOF\n$(git switch main)\nEOF", "git switch -qt origin/topic" + head, "git checkout -t refs/remotes/origin/a/topic" + head,
+		"git -c remote.origin.push=feature:feature push origin feature:feature", "git config remote.origin.push feature:main && git push origin feature:feature",
+		"git -c url.https://x@github.com/.insteadOf=https://github.com/ push origin feature", "git -c remote.origin.url=y push origin feature", "git remote set-url origin y && git push origin feature",
 		"git checkout -t origin/topic" + bare, "B=$(git symbolic-ref --short HEAD)" + head, "git config remote.origin.url" + bare, "git bisect reset" + bare, "git stash" + bare,
 		"gh pr checkout 5" + bare, "gh pr checkout 5 -b topic" + bare,
 		"x=$(git switch topic)" + head, "x=$(git rev-parse HEAD)" + bare, "git push && x=$(git status)",

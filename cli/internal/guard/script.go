@@ -13,8 +13,8 @@ type script struct {
 	commands []command
 	// words are all its words: redirection targets and the values of assignments too.
 	words []word
-	// subs are the texts of its $(...), `...` and <(...), which are checked on their own.
-	subs     []string
+	// subs are its $(...), `...` and <(...), which are checked on their own.
+	subs     []substitution
 	comments []string
 	// compound says that it has more than simple commands joined by && || | & ; and newlines, or a
 	// <(...), so the folder isn't followed.
@@ -27,7 +27,15 @@ type script struct {
 	assigned map[string]bool
 }
 
+type substitution struct {
+	text string
+	at   uint // where it starts
+}
+
 type command struct {
+	// end is where it ends, here-documents included: the substitutions before that run before it, or
+	// before a command ahead of it.
+	end uint
 	// before is what stands between it and the command before: "" ; && || | & or ( for a compound one.
 	before  string
 	negated bool
@@ -127,10 +135,10 @@ func (f *flattener) collect(file *syntax.File) {
 			}
 			return false
 		case *syntax.CmdSubst:
-			f.subs = append(f.subs, f.inside(node, node.Backquotes))
+			f.subs = append(f.subs, substitution{text: f.inside(node, node.Backquotes), at: node.Pos().Offset()})
 			return false
 		case *syntax.ProcSubst:
-			f.subs = append(f.subs, f.inside(node, false))
+			f.subs = append(f.subs, substitution{text: f.inside(node, false), at: node.Pos().Offset()})
 			f.compound = true
 			f.fed = f.fed || node.Op == syntax.CmdOut // >(...) reads what the command writes
 			return false
@@ -180,7 +188,7 @@ func (f *flattener) stmt(stmt *syntax.Stmt, before string) {
 	if stmt == nil {
 		return
 	}
-	out := command{before: before, negated: stmt.Negated}
+	out := command{before: before, negated: stmt.Negated, end: stmt.End().Offset()}
 	inputs := 0
 	for _, r := range stmt.Redirs {
 		if f.redirect(&out, r) {

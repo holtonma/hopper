@@ -69,13 +69,16 @@ type gitCall struct {
 	pushDefault string
 	moved       bool // options or variables change which repo it works on
 	rewired     bool // they change its settings, so a remote may be anything
+	remapped    bool // they may change which branch a pushed one goes to
 	later       bool // the branch pushed from isn't checked out yet
 }
 
 // variable notes a variable that git listens to.
 func (g *gitCall) variable(name string) {
 	g.moved = g.moved || slices.Contains([]string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_NAMESPACE"}, name)
-	g.rewired = g.rewired || strings.HasPrefix(name, "GIT_CONFIG")
+	if strings.HasPrefix(name, "GIT_CONFIG") {
+		g.rewired, g.remapped = true, true
+	}
 }
 
 func (c *checker) checkGit(one call, sc scope) string {
@@ -90,7 +93,7 @@ func (c *checker) checkGit(one call, sc scope) string {
 	if why != "" || len(args) == 0 {
 		return why
 	}
-	g.rewired = g.rewired || c.changed.settings
+	g.rewired, g.remapped = g.rewired || c.changed.settings, g.remapped || c.changed.mapping
 	if g.moved || g.rewired {
 		g.dir = ""
 	}
@@ -170,7 +173,7 @@ func (g *gitCall) options(c *checker, args []word) ([]word, string) {
 				return nil, why
 			}
 		case "--config-env":
-			g.rewired = true
+			g.rewired, g.remapped = true, true
 		case "--git-dir", "--work-tree", "--namespace":
 			g.moved = true
 		}
@@ -200,7 +203,7 @@ func (g *gitCall) setting(c *checker, w word) string {
 	area, _, _ := strings.Cut(name, ".")
 	switch {
 	case !w.known() && strings.ContainsAny(name, "$`"):
-		g.rewired = true
+		g.rewired, g.remapped = true, true
 	case name == "push.default":
 		if g.pushDefault = value; !w.known() {
 			g.pushDefault = "matching"
@@ -210,7 +213,7 @@ func (g *gitCall) setting(c *checker, w word) string {
 			return sayAliases
 		}
 	case slices.Contains([]string{"remote", "url", "branch", "include", "includeif"}, area):
-		g.rewired = true
+		g.rewired, g.remapped = true, g.remapped || remaps(name)
 	}
 	return ""
 }
@@ -415,6 +418,9 @@ func (c *checker) pushDefaultMode(g gitCall) string {
 // mapped are the branches that git's settings give a branch that is pushed by its name alone, "" for
 // one that can't be told.
 func (c *checker) mapped(g gitCall, remote, ref string) []string {
+	if g.remapped {
+		return []string{""}
+	}
 	if g.dir == "" {
 		return nil
 	}
