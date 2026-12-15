@@ -244,3 +244,8 @@ calls() { cat "$MOCK_GH_LOG"; }
 
 # Count of logged calls to a GraphQL operation.
 count_op() { grep -c "^arg=query=$1\$" "$MOCK_GH_LOG" || true; }
+
+# Skip a test that merges by rule (trains.merge_rules) where git is older than 2.38: it can't.
+needs_merge_tree() {
+  git merge-tree -h 2>&1 | grep -q -e --write-tree || skip "git before 2.38"
+}
