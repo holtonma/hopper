@@ -10,6 +10,7 @@ setup() {
   use_mock_gh
   write_config owner=o project=1
   unset XDG_CONFIG_HOME # the default is the same folder; unset, the agent must not get it
+  unset GH_CONFIG_DIR
   export XDG_STATE_HOME="$HOME/state"
   FAKES="$BATS_TEST_TMPDIR/fakes"
   PLIST="$HOME/Library/LaunchAgents/com.github.holtonma.hopper.map.plist"
@@ -115,6 +116,7 @@ folder_of() { (cd "$(dirname "$(command -v "$1")")" && pwd); }
   assert_output --partial "<key>XDG_STATE_HOME</key><string>$XDG_STATE_HOME</string>"
   refute_output --partial XDG_CONFIG_HOME
   refute_output --partial HOPPER_OWNER
+  refute_output --partial GH_CONFIG_DIR
   local path t
   path="$(sed -n 's|.*<key>PATH</key><string>\([^<]*\)</string>.*|\1|p' <<<"$output")"
   for t in jq gh go; do
@@ -129,6 +131,9 @@ folder_of() { (cd "$(dirname "$(command -v "$1")")" && pwd); }
   assert_success
   assert_output --partial '<string>--no-open</string><string>--lan</string><string>--port</string><string>7900</string></array>'
   assert_output --partial '<key>HOPPER_OWNER</key><string>me</string><key>HOPPER_PROJECT</key><string>2</string>'
+  GH_CONFIG_DIR="$HOME/gh a&b" hop install --dry-run # or its gh uses another login (#264)
+  assert_success
+  assert_output --partial "<key>GH_CONFIG_DIR</key><string>$HOME/gh a&amp;b</string>"
   assert_nothing_written
 }
 
@@ -283,6 +288,9 @@ WantedBy=default.target"
   assert_line '#   systemctl --user enable --now hopper-map.service'
   hop install --lan --port 7900 --dry-run
   assert_output "$whole"
+  GH_CONFIG_DIR="$HOME/gh 50%" hop install # (#264)
+  assert_success
+  assert_line "Environment=\"GH_CONFIG_DIR=$HOME/gh 50%%\""
   hop uninstall
   assert_failure 3
   [[ "$stderr" == *'systemctl --user disable --now hopper-map.service'* ]] || false
