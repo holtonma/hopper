@@ -309,7 +309,7 @@ A lane that can't go on only because another issue must ship first runs `hopper 
 REF2 [REF3...]`, not `hopper status REF needs-you`: the owner has nothing to answer. The item is
 Todo again by itself when the last of them ships, and `shipped` or the train comments on it.
 
-`--claim` takes a lock in `~/.local/state/hopper/lanes/` (or `$XDG_STATE_HOME`), reads the
+`--claim` takes the repo's lock in `~/.local/state/hopper/lane-locks/` (or `$XDG_STATE_HOME`), reads the
 board inside it, claims the item (In progress, assigned to you, as `hopper claim`) and lets
 go. A second lane waits for the first (up to `HOPPER_LANE_LOCK_WAIT` seconds, default 60),
 then sees its claim and takes another item. A lock whose holder has died is taken over. The
@@ -331,9 +331,25 @@ A claim (here or with `hopper claim`) also records who has the item, in
 to say what the pane is doing. The lane's name
 is the first of `--lane`, `lane-N` from `REX_PAIR_LANE`, `REX_BLOCK` and `HOPPER_LANE` that is
 1 to 64 letters, digits, `.`, `_`, `:` or `-`; with none, `lane` is null. A lane's next claim in
-the same repo replaces its record, and `done`, `shipped` and `status` with anything but
+the same repo replaces its record, and `done`, `shipped`, `hold --until` and `status` with anything but
 `in-progress` remove it. An item finished outside hopper can leave its record behind, so
 `hopper map` lists a record under `lanes` only while the board says In progress.
+
+`hopper claim` takes the same lock as `lane next --claim`. It refuses an item that the board has In
+progress and whose record names another lane, and says which; `--force` takes it over. With no
+record, or one without a name, no lane is known to have the item, and it is claimed.
+
+`status`, `done`, `shipped` and `hold --until` take that lock too, from before they write the Status
+until the record is gone and the comment is posted. So a claim sees all of such a change or none of
+it: a train's bump can't remove the record of a lane that claims the item right after it. `add` takes it
+for each new item, from putting it on the board until it has its first Status: without one it counts
+as Todo, so a lane could claim it and lose it again. The lock was in `lanes/` before. For a hopper
+that was started then, its holder leaves a mark there as well.
+
+`queue add`, `queue rm`, `queue clear` and `move` take a lock too, `~/.local/state/hopper/board.lock`,
+and read the board inside it, so two of them at once (a train's bump and you, say) never give two
+items the same place. The queue is the whole board, so this lock is one for the machine. They wait
+as long as for the lane lock. A command that needs both takes the lane lock first.
 
 ## When a car is ready
 
@@ -580,6 +596,9 @@ While it runs, conductors leave the pushes to it.
 | `assembled`, `shipped`, `bumped`, `abandoned`, `reverted`, `revert-failed`, `post-deploy-failed` | `train assemble`, `train depart`, `train bump` |
 | `stop` | `train depart`, the first time a train comes to each stop (not pushed) |
 | `busy`, `idle` | `train assemble` and `train depart`: what they start to work on, and that they stopped, however they ended, for the live map (not pushed) |
+| `paused` | `hopper wake run`, when it notes a usage limit |
+| `continued` | `hopper wake run`, when it typed `continue` after the reset (not pushed) |
+| `resumed` | `hopper wake run`, when a session it sent `continue` to is working again |
 | `ready` | any check of a repo (`train check`, `next`, `assemble`, `depart`) that finds another number of ready cars than the last one (not pushed) |
 
 An event that can't be written never fails the command; it is a note on stderr.
@@ -668,9 +687,13 @@ first limit. It needs Rex: each session runs in a Rex pane.
 - A pause is a `paused` event, once, with the reset time read from `resets 3pm`, `resets at
   3:30pm (America/New_York)`, `resets 15:00` or `resets Nov 20 at 11pm`. An unreadable time is
   tried 30 minutes after it was seen. `wake_pattern=` in the config replaces the words a banner
-  starts with (an extended regular expression); the other rules still hold.
+  starts with (a Go regular expression, so without backreferences; one that can't be read is named in
+  the log, and no limit is noticed until it is fixed); the other rules still hold.
 - Two minutes after the reset, if the pane still shows the same banner, it sends `continue` and
-  Enter, once per limit, and records `resumed`. Another banner is a new limit with its own reset.
+  Enter, once per limit, and records `continued`. Another banner is a new limit with its own reset.
+- `resumed` is recorded by a later run, about 5 minutes after, once the session shows that it is
+  working again: Rex reports it as working, or `esc to interrupt` is on screen, and the banner is no
+  longer the last message. Without that there is only `continued`: look at the pane.
 - A pane Rex says doesn't exist is unregistered. After any other Rex error it stays registered.
 - The session then carries on from hopper's state: the conductor starts again at
   `hopper train next`, and an interrupted depart resumes where it stopped.
@@ -685,10 +708,13 @@ One action, decided in this order:
 1. **depart** when a train has merged but not finished (deploying, verifying or reverting),
    whatever else is true, so a revert is never left half done. Only a merge-only train whose checks
    proved nothing is **stopped** instead, until the owner starts departures again;
-2. **stopped** when the repo is stopped, disabled or its settings are invalid;
-3. for an open train that hasn't merged: **review** until rex-pair has reviewed it, then
+2. with no open train, **depart** when cars of a reverted train aren't back in their lanes yet, or **wait**
+   until 2 minutes after the last try ([below](#handing-cars-back-to-lanes)). After 3 such tries they
+   hold nothing up any more;
+3. **stopped** when the repo is stopped, disabled or its settings are invalid;
+4. for an open train that hasn't merged: **review** until rex-pair has reviewed it, then
    **depart** when the window is open and today's budget isn't spent, else **wait**;
-4. with no open train: **wait** while the window is closed or the budget is spent;
+5. with no open train: **wait** while the window is closed or the budget is spent;
    **assemble** when `cars_per_train` cars are ready, or at least one is and `every_hours`
    has passed since the last train (or none left today), or a car must go back to its lane
    or be parked for the owner (below; a car that is ready then leaves with that train, before the
@@ -995,6 +1021,11 @@ These are the contract with rex-pair lanes (holtonma/rex-pair#42):
 - **Reverted**: a comment whose first line is `Train revert: <train id>`. An issue car goes
   back to Todo, reopened if the merge closed it; its PR is merged and reverted, so the lane makes a new branch and a new PR.
   A PR car (Dependabot) is set Done, and Dependabot or the owner makes a new PR.
+  When that fails (another command held the repo's lane lock for too long, say), the train is reverted
+  all the same and keeps the car under `unreturned` in its `state.json`; its report names it. The next
+  `hopper train depart`, with no train open, sends back only those cars: it deploys, rolls back and
+  merges nothing for them. An issue that a lane or you have by then (In progress or
+  Needs you) only gets the comment.
 - **Excluded** (assemble): a comment whose first line starts `Train exclusion:`; the item is Needs
   you. Nothing comes back to a lane unless the owner makes the item Todo, and then it is parked again
   once it is In review, as long as the PR is excluded.

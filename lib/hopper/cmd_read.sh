@@ -71,7 +71,7 @@ project_configured() {
 }
 
 # owner/repo from a git remote URL on github.com, or nothing. The same as origin in
-# cli/internal/checkout, until the guard, wake and the trains have moved; test/unit/where.bats
+# cli/internal/checkout, until the guard and the trains have moved; test/unit/where.bats
 # compares the two.
 origin_repo() { # URL
   local u="$1" rest
