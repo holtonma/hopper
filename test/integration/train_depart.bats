@@ -716,8 +716,8 @@ EOF
     # shellcheck disable=SC2016 # the code's own variables
     run env RC="$rc" bash -uc '
       . "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_depart.sh"
-      cmd_status() { :; }
-      queue_add() { exit "$RC"; }
+      train_status() { :; }
+      train_queue_front() { exit "$RC"; }
       events_append() { echo "recorded $1"; }
       bump_car o/app 20261214-1 "{\"item\": \"o/app#1\", \"pr\": \"o/app#301\"}" why true
       echo went on' _ "$REPO_ROOT"
@@ -740,12 +740,11 @@ went on"
       # shellcheck disable=SC2016 # the code's own variables
       run env RC="$rc" CALL="$call" bash -uc '
         . "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_depart.sh"
-        cmd_status() { exit "$RC"; }
-        queue_add() { :; }
+        train_status() { exit "$RC"; }
+        train_queue_front() { :; }
         events_append() { :; }
         repo_dir() { printf "%s" "$HOME"; }
         now() { echo 1; }
-        reload_project() { :; }
         car() {
           jq -nc --arg kind "$1" "{item: \"o/app#1\", pr: \"o/app#301\", kind: \$kind, reasons: [\"x\"], exclusions: [\"x\"]}"
         }

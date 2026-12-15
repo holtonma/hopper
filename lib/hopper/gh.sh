@@ -154,44 +154,9 @@ M_CREATE_PROJECT='mutation HopperCreateProject($ownerId: ID!, $title: String!) {
   createProjectV2(input: {ownerId: $ownerId, title: $title}) { projectV2 { id number } }
 }'
 
-M_ADD='mutation HopperAdd($project: ID!, $content: ID!) {
-  addProjectV2ItemById(input: {projectId: $project, contentId: $content}) {
-    item {
-      id
-      fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } }
-    }
-  }
-}'
-
 M_SET_OPTION='mutation HopperSetOption($project: ID!, $item: ID!, $field: ID!, $option: String!) {
   updateProjectV2ItemFieldValue(input: {projectId: $project, itemId: $item, fieldId: $field,
     value: {singleSelectOptionId: $option}}) { projectV2Item { id } }
-}'
-
-M_SET_NUMBER='mutation HopperSetNumber($project: ID!, $item: ID!, $field: ID!, $number: Float!) {
-  updateProjectV2ItemFieldValue(input: {projectId: $project, itemId: $item, fieldId: $field,
-    value: {number: $number}}) { projectV2Item { id } }
-}'
-
-M_CLEAR='mutation HopperClear($project: ID!, $item: ID!, $field: ID!) {
-  clearProjectV2ItemFieldValue(input: {projectId: $project, itemId: $item, fieldId: $field}) {
-    projectV2Item { id }
-  }
-}'
-
-M_MOVE='mutation HopperMove($project: ID!, $item: ID!, $after: ID) {
-  updateProjectV2ItemPosition(input: {projectId: $project, itemId: $item, afterId: $after}) {
-    items(first: 1) { nodes { id } }
-  }
-}'
-
-# "Blocked by" links between issues (GitHub has none for pull requests; at most 50 per issue).
-M_BLOCK='mutation HopperBlock($issue: ID!, $blocker: ID!) {
-  addBlockedBy(input: {issueId: $issue, blockingIssueId: $blocker}) { issue { id } }
-}'
-
-M_UNBLOCK='mutation HopperUnblock($issue: ID!, $blocker: ID!) {
-  removeBlockedBy(input: {issueId: $issue, blockingIssueId: $blocker}) { issue { id } }
 }'
 
 # These two take a list of option objects, so they are sent whole with gql_json.
@@ -252,26 +217,7 @@ gh_item_kind() { # owner/repo NUMBER
 }
 
 gh_create_project() { gql "$M_CREATE_PROJECT" -f ownerId="$1" -f title="$2"; }
-# "<item id> <status>". One that is in the project already is answered as it is, with its Status; a new
-# one has none, or what a workflow of the project gave it.
-gh_add_item() { # PROJECT CONTENT-ID
-  gql "$M_ADD" -f project="$1" -f content="$2" \
-    --jq '.data.addProjectV2ItemById.item | select(.id != null) | "\(.id) \(.fieldValueByName.name // "")"'
-}
 gh_set_option() { gql "$M_SET_OPTION" -f project="$1" -f item="$2" -f field="$3" -f option="$4" >/dev/null; }
-gh_set_number() { gql "$M_SET_NUMBER" -f project="$1" -f item="$2" -f field="$3" -F number="$4" >/dev/null; }
-gh_clear() { gql "$M_CLEAR" -f project="$1" -f item="$2" -f field="$3" >/dev/null; }
-
-gh_block() { gql "$M_BLOCK" -f issue="$1" -f blocker="$2" >/dev/null; }     # ISSUE-ID BLOCKER-ID
-gh_unblock() { gql "$M_UNBLOCK" -f issue="$1" -f blocker="$2" >/dev/null; } # ISSUE-ID BLOCKER-ID
-
-gh_move() { # PROJECT ITEM [AFTER]  (no AFTER: to the top)
-  if [ -n "${3:-}" ]; then
-    gql "$M_MOVE" -f project="$1" -f item="$2" -f after="$3" >/dev/null
-  else
-    gql "$M_MOVE" -f project="$1" -f item="$2" >/dev/null
-  fi
-}
 
 gh_create_field() { # PROJECT NAME TYPE OPTIONS-JSON|null
   gql_json "$M_CREATE_FIELD" "$(jq -n --arg p "$1" --arg n "$2" --arg t "$3" --argjson o "$4" \
@@ -283,9 +229,7 @@ gh_update_options() { # FIELD OPTIONS-JSON
 }
 
 gh_assign_me() { "$GH" issue edit "$2" -R "$1" --add-assignee @me >/dev/null; }
-gh_comment() { "$GH" issue comment "$2" -R "$1" --body "$3" >/dev/null; }
 gh_pr_assign_me() { "$GH" pr edit "$2" -R "$1" --add-assignee @me >/dev/null; }
-gh_pr_comment() { "$GH" pr comment "$2" -R "$1" --body "$3" >/dev/null; }
 
 # gh's own messages for these are shown only when the call fails.
 quiet_gh() {
@@ -294,35 +238,11 @@ quiet_gh() {
   [ -z "$out" ] || printf '%s\n' "$out" >&2
   return 1
 }
-# On failure, gh's message is left in GH_CLOSE_ERR: the caller shows it only if the issue
-# turns out not to be closed after all.
-GH_CLOSE_ERR=""
-# shellcheck disable=SC2034 # GH_CLOSE_ERR is read in cmd_edit.sh
-gh_close_issue() { GH_CLOSE_ERR="$("$GH" issue close "$2" -R "$1" --reason completed 2>&1)"; }
 gh_reopen_issue() { quiet_gh issue reopen "$2" -R "$1"; }
-gh_issue_state() { gh_read issue view "$2" -R "$1" --json state -q .state; } # -> OPEN|CLOSED
-
-gh_issue_view() { # owner/repo NUMBER
-  gh_read issue view "$2" -R "$1" --json number,title,url,state,body,labels,author,createdAt,comments
-}
 
 # "<headRefName> <isCrossRepository>" of a PR.
 gh_pr_head() { # owner/repo NUMBER
   gh_read pr view "$2" -R "$1" --json headRefName,isCrossRepository -q '"\(.headRefName) \(.isCrossRepository)"'
-}
-
-gh_pr_view() { # owner/repo NUMBER
-  gh_read pr view "$2" -R "$1" --json number,title,url,state,body,labels,author,createdAt,comments,headRefName,baseRefName,isDraft,isCrossRepository,files
-}
-
-gh_open_issues() { # owner/repo -> numbers, one per line (every page; pull requests left out)
-  gh_read api --paginate "repos/$1/issues?state=open&per_page=100" \
-    --jq '.[] | select(.pull_request == null) | .number'
-}
-
-gh_open_dependabot_prs() { # owner/repo -> numbers, one per line (every page)
-  gh_read api --paginate "repos/$1/pulls?state=open&per_page=100" \
-    --jq '.[] | select(.user.login == "dependabot[bot]") | .number'
 }
 
 # ---- release trains ----------------------------------------------------------------------
