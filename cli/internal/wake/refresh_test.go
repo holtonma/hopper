@@ -25,10 +25,9 @@ const (
 func conductor(t *testing.T) *box {
 	t.Helper()
 	b := newBox(t)
-	t.Setenv("HOPPER_HOME", b.home+"/hopper")
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
-	b.write("hopper/bin/hopper", "#!/bin/sh\n[ \"$*\" = 'train status o/app --json' ] || exit 9\ncat \"$HOME/train\"\n")
+	b.write("bin/hopper", "#!/bin/sh\n[ \"$*\" = 'train status o/app --json' ] || exit 9\ncat \"$HOME/train\"\n")
 	b.write("train", noTrain)
 	b.write("status", idle)
 	b.write("above", "⏺ Train shipped.\n")
@@ -102,7 +101,7 @@ func TestRefreshRefused(t *testing.T) {
 		"two repos":           {"train", `[{},{}]`, 1, "gave 2 repos"},
 		"another repo":        {"train", strings.Replace(noTrain, "o/app", "o/b", 1), 1, "another repo"},
 		"no list":             {"train", `x`, 1, "gave no list"},
-		"a failing status":    {"hopper/bin/hopper", "#!/bin/sh\nexit 1\n", 1, "can't tell whether"},
+		"a failing status":    {"bin/hopper", "#!/bin/sh\nexit 1\n", 1, "can't tell whether"},
 		"no report":           {"status", "", 3, "doesn't report"},
 		"a lane":              {stateFile, `{"block":"block:a","role":"lane","repo":"o/app"}`, 3, "isn't registered"},
 		"a damaged pane":      {stateFile, `{`, 3, "isn't registered"},

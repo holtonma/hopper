@@ -234,7 +234,7 @@ func (r *request) allowed(ctx context.Context, env run.Env, dir, block string, i
 	if programStatus(ctx, block, rexLimit) == "" {
 		return run.Nothing, "Rex doesn't report what the program in " + block + " is doing" + goOn
 	}
-	open, err := trainOpen(ctx, env, r.Repo)
+	open, err := trainOpen(ctx, r.Repo)
 	if err != nil {
 		return run.Error, fmt.Sprintf("can't tell whether a train of %s is open (%v)%s", r.Repo, err, goOn)
 	}
@@ -246,9 +246,8 @@ func (r *request) allowed(ctx context.Context, env run.Env, dir, block string, i
 
 // trainOpen asks hopper train status, which reads the trains folder. An answer that isn't exactly as
 // expected is an error, and never "no train".
-func trainOpen(ctx context.Context, env run.Env, repo string) (bool, error) {
-	out, err := proc.Run(ctx, proc.Cmd{Name: filepath.Join(env.Getenv("HOPPER_HOME"), "bin", "hopper"),
-		Args: []string{"train", "status", repo, "--json"}, Timeout: time.Minute})
+func trainOpen(ctx context.Context, repo string) (bool, error) {
+	out, err := proc.Run(ctx, proc.Cmd{Name: "hopper", Args: []string{"train", "status", repo, "--json"}, Timeout: time.Minute})
 	if err != nil {
 		return false, err
 	}
@@ -396,7 +395,7 @@ func (f *refresher) old(ctx context.Context) {
 	}
 	// Our own /clear in the box only lacks Enter; the fresh context finds a train that opened since.
 	if f.r.Off == "" && (f.r.Typing != clearText || box != clearText) {
-		open, err := trainOpen(ctx, f.env, f.r.Repo)
+		open, err := trainOpen(ctx, f.r.Repo)
 		switch {
 		case ctx.Err() != nil:
 			return
