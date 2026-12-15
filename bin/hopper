@@ -51,6 +51,8 @@ fi
 . "$LIB_DIR/cmd_followups.sh"
 # shellcheck source=../lib/hopper/events.sh
 . "$LIB_DIR/events.sh"
+# shellcheck source=../lib/hopper/agent.sh
+. "$LIB_DIR/agent.sh"
 # shellcheck source=../lib/hopper/cmd_prune.sh
 . "$LIB_DIR/cmd_prune.sh"
 # shellcheck source=../lib/hopper/cmd_map.sh
@@ -199,6 +201,10 @@ Usage:
                                                 which need the private link it prints
   hopper map --link [--port N]                  print that link again
   hopper map --new-token                        make a new link; the old one stops working
+  hopper map install [--lan] [--port N] [--dry-run] | uninstall
+                                                keep the map running, also after a restart: a
+                                                launchd agent; on Linux it prints a systemd
+                                                user unit to install by hand
   hopper map --json [--repo O/R] [--board-max-age SECS]
                                                 a snapshot of every repo's hopper and trains as
                                                 one JSON document (see docs/map.md), with a board
