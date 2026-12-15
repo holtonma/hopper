@@ -1425,45 +1425,77 @@ JQ_CANCELLED_RUNS='def cancelled_runs($ids):
   else [.[] | select($ids == [] or (.databaseId as $i | $ids | index($i) != null)) | .conclusion | select(. != "cancelled")]
     | if . == [] then "yes" else "finished \(.[0])" end end;'
 
-# Ask GitHub to cancel the unfinished runs of WORKFLOW for SHA, and then the CI re-runs that haven't
-# finished. Prints {refused, runs}: the deploy runs it asked for, and whether a request failed or the
-# runs aren't known.
-ask_deploy_cancel() { # owner/repo SHA WORKFLOW STATE-JSON
-  local runs ids='[]' id refused=false
-  if runs="$(gh_workflow_runs "$1" "$3" "$2" 2>>"$DLOG")" &&
-    ids="$(jq -ce 'select(length > 0) | map(select(.status != "completed") | .databaseId)' <<<"$runs" 2>>"$DLOG")"; then
-    while IFS= read -r id; do
-      [ -n "$id" ] || continue
-      gh_run_cancel "$1" "$id" >>"$DLOG" 2>&1 || refused=true
-    done < <(jq -r '.[]' <<<"$ids")
-  else
-    ids='[]'
-    refused=true
-  fi
+# What depart asks GitHub to cancel, as {known, runs, left, accepted, ci}: whether the deploy runs are
+# known, those to wait for, those of them still to ask for, whether GitHub accepted a request for one,
+# and the CI re-runs still to ask for.
+CANCEL_ASKED=""
+
+# Ask GitHub to cancel the deploy runs still to ask for, and then the CI re-runs. When the deploy runs
+# aren't known yet, they are the unfinished ones in RUNS-JSON, the list of the runs of WORKFLOW for SHA;
+# without that argument it is read here. An empty or unreadable list says nothing. Prints ASKED-JSON as
+# it is then: without what GitHub accepted, and without what is over, which GitHub refuses to cancel.
+ask_deploy_cancel() { # owner/repo SHA WORKFLOW ASKED-JSON [RUNS-JSON]
+  local asked runs id
+  if [ $# -ge 5 ]; then runs="$5"; else runs="$(gh_workflow_runs "$1" "$3" "$2" 2>>"$DLOG")" || runs=""; fi
+  asked="$(jq -c --argjson all "${runs:-[]}" '
+    ($all | map(select(.status == "completed") | .databaseId)) as $over
+    | if $all == [] then .
+      elif .known then .left -= $over
+      else .known = true | .runs = ($all | map(.databaseId) - $over) | .left = .runs end' <<<"$4" 2>>"$DLOG")" &&
+    [ -n "$asked" ] || asked="$4"
   while IFS= read -r id; do
-    [ -n "$id" ] || continue
-    gh_run_cancel "$1" "$id" >>"$DLOG" 2>&1 || true # it may have finished just now
-  done < <(jq -r --arg sha "$2" '[(.ci_reruns // [])[] | select(.sha == $sha and (.started or .pending)
-    and .result == null) | .run] | unique[]' <<<"$4")
-  jq -nc --argjson refused "$refused" --argjson runs "$ids" '{refused: $refused, runs: $runs}'
+    ! gh_run_cancel "$1" "$id" >>"$DLOG" 2>&1 ||
+      asked="$(jq -c --argjson id "$id" '.left -= [$id] | .accepted = true' <<<"$asked")"
+  done < <(jq -r '.left[]' <<<"$asked")
+  while IFS= read -r id; do
+    gh_run_cancel "$1" "$id" >>"$DLOG" 2>&1 ||
+      [ "$(gh_run "$1" "$id" 2>>"$DLOG" | jq -r .status)" = completed ] || continue
+    asked="$(jq -c --argjson id "$id" '.ci -= [$id]' <<<"$asked")"
+  done < <(jq -r '.ci[]' <<<"$asked")
+  printf '%s\n' "$asked"
+}
+
+# One round of requests, within SECONDS. Sets CANCEL_ASKED, and CANCEL_OK to unconfirmed when nothing of
+# the deploy is left to ask for and GitHub accepted a request (or no run was unfinished), else to failed.
+# A round that is cut off changes nothing.
+CANCEL_OK=""
+cancel_round() { # SECONDS owner/repo SHA WORKFLOW [RUNS-JSON]
+  local limit="$1" asked
+  shift
+  asked="$(gh_within "$limit" ask_deploy_cancel "$1" "$2" "$3" "$CANCEL_ASKED" ${4+"$4"})" && [ -n "$asked" ] &&
+    CANCEL_ASKED="$asked"
+  CANCEL_OK=failed
+  ! jq -e '.known and .left == [] and (.accepted or .runs == [])' <<<"$CANCEL_ASKED" >/dev/null ||
+    CANCEL_OK=unconfirmed
 }
 
 # Wait until the cancelled runs are over, and set CANCEL_OVER to how, as cancelled_runs does. 1 when
-# depart didn't see that within CANCEL_WAIT_SECONDS.
+# depart didn't see that within CANCEL_WAIT_SECONDS. GitHub may have been down for the first requests, so
+# what it hasn't accepted is asked for again after each look, also when only the list can't be read.
+# That counts towards the same limit.
 CANCEL_OVER=""
-wait_cancelled_runs() { # owner/repo WORKFLOW SHA IDS-JSON
-  local runs st
+wait_cancelled_runs() { # owner/repo ID SHA WORKFLOW
+  local runs st left was
   wait_start
   while :; do
-    runs="$(gh_within 60 gh_workflow_runs "$1" "$2" "$3" 2>>"$DLOG")" || runs=""
+    runs="$(gh_within 60 gh_workflow_runs "$1" "$4" "$3" 2>>"$DLOG")" || runs=""
     wait_count 60
-    st="$(jq -r --argjson ids "$4" "$JQ_CANCELLED_RUNS"' cancelled_runs($ids)' <<<"$runs" 2>>"$DLOG")" && [ -n "$st" ] || st=unread
+    st="$(jq -r --argjson ids "$(jq -c .runs <<<"$CANCEL_ASKED")" "$JQ_CANCELLED_RUNS"' cancelled_runs($ids)' \
+      <<<"$runs" 2>>"$DLOG")" && [ -n "$st" ] || st=unread
     case "$st" in yes | finished*)
       CANCEL_OVER="$st"
       return 0
       ;;
     esac
-    [ "$WAITED" -lt "$CANCEL_WAIT_SECONDS" ] || return 1
+    left=$((CANCEL_WAIT_SECONDS - WAITED))
+    [ "$left" -gt 0 ] || return 1
+    if jq -e '(.known | not) or .left != [] or .ci != []' <<<"$CANCEL_ASKED" >/dev/null; then
+      [ "$left" -le 60 ] || left=60
+      was="$CANCEL_OK"
+      cancel_round "$left" "$1" "$3" "$4" "$runs"
+      wait_count "$left"
+      [ "$CANCEL_OK" = "$was" ] || (note_deploy_cancel "$1" "$2" "$3" "$CANCEL_OK") || true
+    fi
     if [ "$st" = unread ]; then wait_tick unread; else wait_tick; fi
   done
 }
@@ -1478,22 +1510,23 @@ note_deploy_cancel() { # owner/repo ID SHA yes|finished|unconfirmed|failed
 # A re-run that passes later would let that run deploy the train after its rollback. So the run is
 # cancelled before that rollback, and so are the re-runs that haven't finished. A cancel is only a
 # request: a running step can take minutes to stop, and may still deploy. So depart waits for the run to
-# be over, also when a request failed: its answer may only have got lost.
+# be over, also when a request failed: its answer may only have got lost, and it is made again meanwhile.
 # The train's state keeps what depart saw (deploy_cancel), for the report: yes (cancelled), finished (over,
 # but not cancelled), unconfirmed (not seen to stop) or failed (nor was the cancel accepted). It is noted
 # before the wait as well, for a depart that is killed meanwhile; a write that fails there must not skip
 # the wait or the message, so each write has a subshell. The wait has none: it would outlive a depart that
 # is killed, and hold up a signal. It starts WAITED again, so the caller's own wait must be over.
 cancel_waiting_deploy() { # owner/repo ID SHA WORKFLOW
-  local st asked ok=unconfirmed
+  local st ok
   st="$(state_read "$1" "$2")" || return 0
   jq -e --arg sha "$3" 'any((.ci_reruns // [])[]; .sha == $sha and (.started or .pending))' <<<"$st" >/dev/null ||
     return 0
   say "gave up on the $4 run of ${3:0:7} while it waited for re-run CI; cancelling it and waiting for it to stop"
-  asked="$(gh_within 60 ask_deploy_cancel "$1" "$3" "$4" "$st")" && [ -n "$asked" ] || asked='{"refused": true, "runs": []}'
-  [ "$(jq -r .refused <<<"$asked")" = false ] || ok=failed
-  (note_deploy_cancel "$1" "$2" "$3" "$ok") || true
-  ! wait_cancelled_runs "$1" "$4" "$3" "$(jq -c .runs <<<"$asked")" || ok="${CANCEL_OVER%% *}"
+  CANCEL_ASKED="$(jq -c --arg sha "$3" '{known: false, runs: [], left: [], accepted: false,
+    ci: ([(.ci_reruns // [])[] | select(.sha == $sha and (.started or .pending) and .result == null) | .run] | unique)}' <<<"$st")"
+  cancel_round 60 "$1" "$3" "$4"
+  (note_deploy_cancel "$1" "$2" "$3" "$CANCEL_OK") || true
+  if wait_cancelled_runs "$1" "$2" "$3" "$4"; then ok="${CANCEL_OVER%% *}"; else ok="$CANCEL_OK"; fi
   case "$ok" in
     yes) say "cancelled the $4 run of ${3:0:7}, so it can't deploy after the rollback" ;;
     finished) say "the $4 run of ${3:0:7} ended as ${CANCEL_OVER#* }, so it's over before the rollback" ;;

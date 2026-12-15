@@ -1053,9 +1053,10 @@ its findings that didn't hold it aren't kept, and the next train's review lists 
    - When depart gives up while the deploy run still waits and CI of the commit was re-run, it
      cancels that run (and the re-run, if it hasn't finished) before the rollback: a re-run that
      passed later would let it deploy the train after the rollback. A cancelled step can take
-     minutes to stop, so depart first waits up to 6 minutes for the run to be over. The report says
-     whether it was cancelled, ended some other way, or wasn't seen to stop; in the last case, or
-     when the cancel failed, check the run by hand.
+     minutes to stop, so depart first waits up to 6 minutes for the run to be over. A request that
+     fails, as in a short GitHub outage, is made again during those minutes. The report says whether
+     the run was cancelled, ended some other way, or wasn't seen to stop; in the last case, or when
+     no cancel was accepted, check the run by hand.
    - It needs `perl`, which limits how long each `gh` call may take. Without it the gate refuses, so
      nothing is merged, and `--redeploy` is refused too. A train that has already merged goes on
      without those limits, so a `gh` call that hangs can make `deploy.timeout_minutes`, and the wait
