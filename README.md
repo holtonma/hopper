@@ -195,7 +195,7 @@ Pull requests can be hopper items too (`hopper add --repo o/app --dependabot` ad
 Dependabot PRs). For repos that ship continuously, hopper has the safety floor for release
 trains: a committed `.hopper/conductor.json` (`hopper train validate`), a departure gate that
 checks each PR against rex-pair's own review records, CI and exclusions (`hopper train
-check`), a kill switch (`hopper train stop`), and a Claude Code hook (`hopper train guard`)
+check`), a kill switch (`hopper train stop`), and a Claude Code hook (`hopper train guard`, which needs Go)
 so nothing merges, pushes to the default branch or deploys outside a train. rex-pair lanes
 pick their next item with `hopper lane next OWNER/REPO --claim` and read their settings with
 `hopper train settings`. Trains are built with `hopper train assemble` and departed with
@@ -211,7 +211,7 @@ See [docs/conductor.md](docs/conductor.md).
 
 `hopper map` opens a live, read-only view of every repo: its hopper, its platform of cars, its
 trains and the commit that is live (it needs Go). `hopper map --lan` opens it to your phone too, behind a private link.
-`hopper map --json` prints a snapshot of it. See
+`hopper map install` keeps it running without a terminal. `hopper map --json` prints a snapshot of it. See
 [docs/map.md](docs/map.md).
 
 ## Development

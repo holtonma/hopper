@@ -101,7 +101,7 @@ nested at most 16 levels deep. Anything else is refused, because the tools that 
 | `guard.block` | more command texts only `train depart` may run, besides `deploy.command` |
 | `notify.push` | push notifications for this repo's events (default true); `email_fallback` is reserved |
 | `deploy.on_merge` | optional: a workflow file (`deploy.yml`) that deploys by itself when the merge lands; depart waits for its run of the merge commit instead of running `deploy.command` |
-| `deploy.rerun_failed_ci` | optional (default false), only with `deploy.on_merge`: when required CI fails on the merge commit while that workflow waits for it, re-run the failed jobs once. See [the deploy stop](#hopper-train-depart) |
+| `deploy.rerun_failed_ci` | optional (default false), only with `deploy.on_merge`: when required CI fails on the merge commit while that workflow waits for it, re-run the failed jobs once. Needs `perl` on the machine that departs. See [the deploy stop](#hopper-train-depart) |
 | `deploy.rollback` | optional: the command that deploys an earlier commit, with `{sha}` in its [words](#words-of-a-command). Without it, `deploy.command` is used when it has `{sha}` |
 | `deploy.timeout_minutes` | optional, 1 to 180 (default 30): how long a deploy may take, and the wait for `version_url` after a rollback or a deployed revert. Time the machine spends asleep doesn't count, here or in `ci.timeout_minutes` |
 | `deploy.verify.grace_minutes` | optional, 1 to 180 (default 3): how long `version_url` may lag once the deploy has finished (caches, the CDN) before the train fails. A `deploy.command` that only *starts* a deploy finishes at once: use `deploy.on_merge`, or a grace as long as the deploy |
@@ -449,14 +449,16 @@ itself or the one board issue it closes. A car is **ready** when all of these ho
   the reason says so. That isn't an exclusion, so nothing is parked: the next check looks again.
 
 The **gate** is ok when the repo is enabled, its settings are valid, neither kill switch is
-set, and the deploy window is open. Exit codes: 0 ok with at least one car ready, 1 refused
+set, and the deploy window is open. With `deploy.rerun_failed_ci` it also needs `perl` on this
+machine. Exit codes: 0 ok with at least one car ready, 1 refused
 (the reasons are listed), 3 ok but nothing ready. `train depart` will depart only on 0 and
 take only the ready cars.
 
 `check` also looks at what GitHub itself requires on the default branch, by its rulesets and its
 classic branch protection. A check in `ci.required` that GitHub doesn't require is a **warning**
 (`warnings` in the JSON): a PR could be merged without it, outside a train. A warning doesn't change
-the gate or the exit code. `hopper doctor` gives the same warning for every enabled repo.
+the gate or the exit code. `hopper doctor` gives the same warning for every enabled repo, and warns
+when `perl` is missing and the repo's `deploy.rerun_failed_ci` needs it.
 
 ## The registry and the kill switch
 
@@ -499,11 +501,25 @@ with hopper's **absolute path**, so a session with a different `PATH` can't skip
 }
 ```
 
-It allows (exit 0) or blocks (exit 2, with one sentence for Claude). A quick text check
-lets nearly every command through at once. A command that mentions a push, a merge, a
-deploy, hopper's trains folder or rex-pair's review records is looked at closely, and if
-that closer look fails for any reason (bad input, no `jq`, quoting it can't read) the
-command is blocked.
+It allows (exit 0) or blocks (exit 2, with one sentence for Claude). It is part of hopper's Go
+program, and reads each command with a shell parser, as bash and as zsh: what runs inside `if`,
+`for`, `{ }`, functions, `$(...)` or a here-document is checked like any other command.
+A shell that reads a here-document or `<<<` text is checked against that text. When it isn't certain what
+it reads (a block, a function, `exec` or another descriptor gives it), every such text in the command counts.
+
+**It never fails open.** Claude Code goes ahead on every exit code but 2, so whatever goes wrong ends
+in 2: no Go, a failed build, a crash, a check that takes too long, state in the trains folder that
+can't be read. **Without a working build it blocks every command.** After an update the first command
+builds it. If that takes longer than 45 seconds the command is blocked, the build goes on, and the same
+command works a minute later. When sessions are stuck on a broken build, fix it in a terminal, or with `!`.
+
+**What it can't tell**, it blocks where that decides something:
+
+- a command that mentions a push, a merge, a deploy, the trains folder or the review records, and that
+  no shell can parse, whose program is a bare variable (`$CMD push`, while a repo is enabled), or that
+  gives a shell text it can't see (`bash -c "$CMD"`, `curl ... | sh`);
+- `hopper train`, `git` or `gh` with a variable as the subcommand, and a push of a branch in a variable
+  to an enabled repo: write the name out. (`git` and `gh` only while a repo is enabled.)
 
 ### Always, in any session
 
@@ -512,7 +528,7 @@ command is blocked.
   into it, or removing or moving a folder that holds it, like `rm -rf ~/.local/state`). `hopper train stop`, `check` and `validate` are allowed. When a command changes
   folder in a way the guard can't follow and mentions hopper's state folder, it's blocked.
 - **rex-pair's review records** (`rex-pair-reviews/`) can be read but not written: no
-  redirection, `tee`, `mv`, `cp`, `rm`, `sed -i`, interpreters and the like. rex-pair writes
+  redirection (but `2>/dev/null` and `2>&1` are fine), `tee`, `mv`, `cp`, `rm`, `sed -i`, interpreters and the like. rex-pair writes
   them itself, from the review pane.
 - `git update-ref` and `git symbolic-ref` on `refs/remotes/` are blocked.
 - **Text sent to another pane** (`rex send`, `tmux send-keys`) runs where no hook sees it,
@@ -528,8 +544,13 @@ except `hopper train depart` run on its own. That means exactly `hopper train de
 plain flags: no variables, no `;`, `&&`, pipes, redirections or substitutions.
 
 **The folder a command runs in** is `git -C DIR`, a single leading `cd DIR &&`, or the
-session's folder. Any other change of folder (`cd` later on, `pushd`, `(`, `;`) makes it
+session's folder. Any other change of folder (`cd` later on, `pushd`, `(`, `;`, a block or a loop) makes it
 unknown, and an unknown target is treated as an enabled repo.
+
+**What the command itself changes first** counts too. After `git checkout main &&`, a bare `git push` or one of
+`HEAD` is checked for `main` as well as for the branch that is checked out now; after a change of a remote or of
+git's push settings, the target is unknown. Name the branch on both sides (`git push origin feature:feature`)
+when it gets in the way.
 
 **Merges.** `gh pr merge` (and `--auto`), a `gh api` write to a pull's `merge` endpoint or
 the `merges` endpoint, and any `gh api graphql` mutation that mentions `merge`. Read-only
@@ -562,7 +583,10 @@ before the guard was installed aren't seen.
 ### Limits
 
 The guard reads command text. It stops mistakes and casual workarounds, not a session set
-on getting around it: a script file that pushes, or a Python one-liner, gets past it.
+on getting around it: a script file that pushes, or a Python one-liner, gets past it. So does a command behind a program that the guard doesn't know
+to start others (`flock`, `watch`, `strace`, `parallel`, `ssh`) or behind a shell alias.
+An alias of `gh` that was set before, a link in a folder that the command changes to in a way the guard
+can't follow, and `gh run rerun` (it can't tell from a run's number that the run deployed) get past it too.
 Commands the owner types with `!` skip hooks by design. The API rules cover the usual
 `gh api` endpoints, not every GitHub write (`curl` with a token, say). **Branch protection on the default
 branch is the backstop**; turn it on for every conductor repo, with every check in `ci.required`.
@@ -800,7 +824,8 @@ One action, decided in this order:
 2. with no open train, **depart** when cars of a reverted train aren't back in their lanes yet, or **wait**
    until 2 minutes after the last try ([below](#handing-cars-back-to-lanes)). After 3 such tries they
    hold nothing up any more;
-3. **stopped** when the repo is stopped, disabled or its settings are invalid;
+3. **stopped** when the repo is stopped, disabled or its settings are invalid, or when
+   `deploy.rerun_failed_ci` is on and this machine has no `perl`;
 4. for an open train that hasn't merged: **wait** while a `train depart` is still working on it.
    When the default branch has moved since it was assembled, the train could never merge, so
    **assemble** (which replaces it), or **wait** while the window is closed or the budget is spent.
@@ -1060,8 +1085,14 @@ its findings that didn't hold it aren't kept, and the next train's review lists 
      watching CI counts towards it, also when GitHub is slow.
    - When depart gives up while the deploy run still waits and CI of the commit was re-run, it
      cancels that run (and the re-run, if it hasn't finished) before the rollback: a re-run that
-     passed later would let it deploy the train after the rollback. The report says whether that
-     worked; when it didn't, check the run by hand.
+     passed later would let it deploy the train after the rollback. A cancelled step can take
+     minutes to stop, so depart first waits up to 6 minutes for the run to be over. The report says
+     whether it was cancelled, ended some other way, or wasn't seen to stop; in the last case, or
+     when the cancel failed, check the run by hand.
+   - It needs `perl`, which limits how long each `gh` call may take. Without it the gate refuses, so
+     nothing is merged, and `--redeploy` is refused too. A train that has already merged goes on
+     without those limits, so a `gh` call that hangs can make `deploy.timeout_minutes`, and the wait
+     for a cancelled run, run late.
    - `gh` needs permission to re-run workflows (write access to Actions);
 6. **verify**: `version_url` shows the merge commit, or a newer commit of the default branch
    that contains it, within `grace_minutes`; `health_url` and every page answer 2xx;

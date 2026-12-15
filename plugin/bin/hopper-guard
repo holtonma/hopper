@@ -38,7 +38,9 @@ case "${1:-}" in
       echo "hopper isn't installed, so the release-train guard can't run; install hopper or disable the hopper plugin." >&2
       exit 2
     fi
-    exec "$h" train guard
+    # Claude Code goes ahead on every exit code but 2.
+    "$h" train guard || exit 2
+    exit 0
     ;;
   *)
     echo "usage: hopper-guard [--session-start]" >&2

@@ -121,13 +121,15 @@ cmd_doctor() {
   else
     printf 'note     hopper map needs Go (brew install go, or https://go.dev/dl)\n'
   fi
-  # Nor does the Go program: changing the board works without it. Trains don't depart then.
+  # Nor does the Go program: changing the board works without it. Trains don't depart then, and the
+  # guard blocks.
   if ! cli_outdated "$HOPPER_HOME"; then
     ok "events and trains (built)"
   elif cli_go "$HOPPER_HOME" >/dev/null; then
     ok "events and trains (built on first use)"
   else
     printf 'note     hopper list, next, queue, brief, name, where, worktree, events, notifications and release trains need Go (brew install go, or https://go.dev/dl)\n'
+    printf 'note     the train guard needs Go too: where its hook is installed, it blocks every command until then\n'
   fi
   [ "$bad" -eq 0 ] || return 1
   if reason="$(check_auth)"; then ok "gh auth (project scope)"; else problem "$reason"; fi
@@ -156,9 +158,10 @@ cmd_doctor() {
   [ "$bad" -eq 0 ]
 }
 
-# For each repo with release trains: does GitHub itself require its CI checks? Never fails doctor.
+# For each repo with release trains: does GitHub itself require its CI checks, and is perl here when its
+# settings need it? Never fails doctor.
 doctor_trains() {
-  local repo def warnings
+  local repo def warnings perl
   while IFS= read -r repo; do
     [ -n "$repo" ] || continue
     SETTINGS_TEXT=""
@@ -170,6 +173,8 @@ doctor_trains() {
     else
       jq -r --arg r "$repo" '.[] | "warning  \($r): \(.)"' <<<"$warnings"
     fi
+    perl="$(perl_problem "${SETTINGS_TEXT:-null}")"
+    [ -z "$perl" ] || printf 'warning  %s: %s\n' "$repo" "$perl"
   done < <(enabled_repos)
 }
 
