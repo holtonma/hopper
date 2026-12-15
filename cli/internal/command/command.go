@@ -6,7 +6,9 @@ import (
 	"fmt"
 
 	"github.com/holtonma/hopper/cli/internal/events"
+	"github.com/holtonma/hopper/cli/internal/queue"
 	"github.com/holtonma/hopper/cli/internal/run"
+	"github.com/holtonma/hopper/cli/internal/train"
 )
 
 // Env is what a command gets from outside.
@@ -15,8 +17,16 @@ type Env = run.Env
 // commands are the moved ones. bin/hopper hands over only those that go_command in
 // lib/hopper/go.sh names; the others are for hopper's own shell code.
 var commands = map[string]func(context.Context, []string, Env) int{
-	"events":        events.Run,
-	"events-append": events.RunAppend,
+	"events":                events.Run,
+	"events-append":         events.RunAppend,
+	"list":                  queue.RunList,
+	"next":                  queue.RunNext,
+	"queue":                 queue.RunQueue,
+	"brief":                 queue.RunBrief,
+	"name":                  queue.RunName,
+	"where":                 queue.RunWhere,
+	"train":                 train.Run,
+	"train-settings-errors": train.RunErrors,
 }
 
 // Run runs the command that args name and returns its exit code.

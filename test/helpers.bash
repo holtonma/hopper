@@ -17,6 +17,7 @@ use_temp_home() {
   (HOPPER_HOME="$REPO_ROOT" && . "$REPO_ROOT/lib/hopper/go.sh" && cli_ready) || return 1
   export HOME="$BATS_TEST_TMPDIR/home"
   export XDG_CONFIG_HOME="$HOME/.config"
+  export XDG_STATE_HOME="$HOME/.local/state"
   unset CLAUDE_CONFIG_DIR HOPPER_OWNER HOPPER_PROJECT
   unset REX_BLOCK REX_PAIR_LANE HOPPER_LANE # set when the tests run in a lane's own pane
   mkdir -p "$HOME"
@@ -29,6 +30,7 @@ use_mock_gh() {
   export MOCK_GH_LOG="$BATS_TEST_TMPDIR/gh.log"
   mkdir -p "$MOCK_GH_DIR"
   : >"$MOCK_GH_LOG"
+  export HOPPER_RETRY_SECONDS=0 # a failed read is tried again at once
   export PATH="$REPO_ROOT/test/fixtures/bin:$PATH"
   answer repo-view '{"nameWithOwner":"o/app"}'
   answer auth-status "github.com
@@ -68,6 +70,29 @@ for _ in {1..300}; do
 done
 SH
   chmod +x "$bin/mkdir"
+  export PATH="$bin:$PATH"
+}
+
+# A jq on PATH that fails without a word when one of its arguments contains JQ_FAILS_ON (or is all
+# of it, when that starts with "="). Every other call goes to the real one.
+use_failing_jq() {
+  local bin="$BATS_TEST_TMPDIR/failing-jq"
+  mkdir -p "$bin"
+  REAL_JQ="$(command -v jq)"
+  export REAL_JQ JQ_FAILS_ON=""
+  cat >"$bin/jq" <<'SH'
+#!/bin/bash
+if [ -n "${JQ_FAILS_ON:-}" ]; then
+  for a in "$@"; do
+    case "$JQ_FAILS_ON" in
+      =*) [ "$a" != "${JQ_FAILS_ON#=}" ] || exit 5 ;;
+      *) case "$a" in *"$JQ_FAILS_ON"*) exit 5 ;; esac ;;
+    esac
+  done
+fi
+exec "$REAL_JQ" "$@"
+SH
+  chmod +x "$bin/jq"
   export PATH="$bin:$PATH"
 }
 
@@ -133,11 +158,14 @@ STD_FIELDS='[
 #     "status": "Todo", "queue": 2, "state": "OPEN"}, ...]
 # "blocked_by": [{"ref": "o/app#2", "state": "CLOSED"}] links it to the issues it waits for.
 # "kind": "pr" makes the item a pull request (its state may be MERGED).
+# "label_count": 150 is how many labels it has, when that is more than "labels" names. The page then
+# has up to 100 of them, as GitHub's would: label-N for those without a name here.
 # Optional: FIELDS (default STD_FIELDS), HAS_NEXT/CURSOR for pagination.
 project_page() { # ITEMS [FIELDS] [HAS_NEXT] [CURSOR]
-  jq -n --argjson items "$1" --argjson fields "${2:-$STD_FIELDS}" \
+  # The items come on stdin: those of a big board are too long for an argument.
+  printf '%s\n' "$1" | jq -n --argjson fields "${2:-$STD_FIELDS}" \
     --argjson next "${3:-false}" --arg cursor "${4:-}" '
-    {data: {repositoryOwner: {projectV2: {
+    input as $items | {data: {repositoryOwner: {projectV2: {
       id: "PROJ", title: "Hopper", url: "https://github.com/users/o/projects/1",
       fields: {nodes: ($fields + [{}])},
       items: {
@@ -153,7 +181,9 @@ project_page() { # ITEMS [FIELDS] [HAS_NEXT] [CURSOR]
             state: (.state // "OPEN"),
             repository: {nameWithOwner: (.ref | split("#")[0])},
             labels: {totalCount: (.label_count // (.labels // [] | length)),
-                     nodes: [(.labels // [])[] | {name: .}]},
+                     nodes: [((.labels // []) as $l
+                              | $l + [range(($l | length) + 1; ([.label_count // 0, 100] | min) + 1) | "label-\(.)"])[]
+                             | {name: .}]},
             blockedBy: (if .kind == "pr" then null else {nodes: [(.blocked_by // [])[]
               | if . == null then null else {id: "C_\(.ref)", number: (.ref | split("#")[1] | tonumber),
                  state: (.state // "OPEN"), repository: {nameWithOwner: (.ref | split("#")[0])}} end]} end)

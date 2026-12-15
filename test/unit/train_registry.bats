@@ -2,6 +2,7 @@
 # hopper train enable, disable, stop, start: the registry and the kill switch.
 
 load '../helpers'
+bats_require_minimum_version 1.5.0
 
 EXAMPLE="$REPO_ROOT/test/fixtures/train/conductor.json"
 
@@ -25,6 +26,50 @@ kamal deploy'
   grep -qx 'arg=repos/O/App/contents/.hopper/conductor.json?ref=main' "$MOCK_GH_LOG"
 }
 
+@test "enable: says so when it couldn't look for the checkout (#95)" {
+  answer api-rest "$(cat "$EXAMPLE")"
+  write_config "checkout.o/app=$HOME/gone"
+  run --separate-stderr "$HOPPER" train enable o/app
+  assert_success
+  assert_output "enabled o/app (default branch main)
+couldn't look for the local checkout: fix what hopper where o/app says, before its first train."
+  [[ "$stderr" == *"doesn't exist: $HOME/gone"* ]] || false
+}
+
+# Cut short, each of these names is the folder of another repo.
+@test "a checkout with a line end in its path is refused, never cut short (#95)" {
+  answer api-rest "$(cat "$EXAMPLE")"
+  git init -q "$HOME/git/app"
+  git -C "$HOME/git/app" remote add origin git@github.com:o/web.git
+  git init -q "$HOME/other"
+  git -C "$HOME/other" remote add origin git@github.com:o/web.git
+  cd "$HOME"
+  local odd why="hopper: the checkout of o/app has a line end in its path, which hopper can't use; rename the folder."
+  for odd in $'app\n' $'app\n\n' $'prefix\nother'; do
+    git init -q "$HOME/git/$odd"
+    git -C "$HOME/git/$odd" remote add origin git@github.com:o/app.git
+    run --separate-stderr "$HOPPER" train worktree o/app
+    assert_failure 1
+    assert_output ''
+    assert_equal "$stderr" "$why"
+    run --separate-stderr "$HOPPER" worktree o/app#1
+    assert_failure 1
+    assert_output ''
+    assert_equal "$stderr" "$why"
+    run --separate-stderr "$HOPPER" worktree o/app#1 --dir "$HOME/git/$odd"
+    assert_failure 1
+    assert_output ''
+    assert_equal "$stderr" "$why"
+    run --separate-stderr "$HOPPER" train enable o/app
+    assert_success
+    assert_line --index 1 --partial "couldn't look for the local checkout"
+    rm -rf "$HOME/git/$odd"
+  done
+  assert_equal "$(git -C "$HOME/git/app" worktree list | wc -l | tr -d ' ')" 1
+  [ ! -e "$HOME/git/app-train" ]
+  [ ! -e "$HOME/other-train" ]
+}
+
 @test "enable: prints the checkout and the release folder, and warns about another one (#28)" {
   answer api-rest "$(cat "$EXAMPLE")"
   local d git
@@ -44,6 +89,97 @@ release folder: $git/app-train"
   run "$HOPPER" train enable o/app
   assert_success
   assert_output --partial "was built in $git/app-lane1-train, but this would build in $git/app-train"
+}
+
+@test "enable: settings that jq can't read are refused, so the block list is never empty by mistake (#93)" {
+  local why deep says
+  deep="$(printf '[%.0s' {1..300})$(printf ']%.0s' {1..300})" # more than jq 1.7 reads
+  for why in '"\ud83d"' "$deep"; do
+    says='the settings are not valid JSON'
+    [ "$why" != "$deep" ] || says='the settings are nested too deep; use at most 16 levels'
+    answer api-rest "$(jq -c '.why = 777' "$EXAMPLE" | while IFS= read -r line; do printf '%s' "${line/777/$why}"; done)"
+    run "$HOPPER" train enable o/app
+    assert_failure 1
+    assert_output --partial "isn't valid: $says"
+    [ ! -e "$STATE/o/app" ]
+  done
+  # And when the list can't be made all the same, the one that is there stays.
+  mkdir -p "$STATE/o/app"
+  echo 'bin/deploy' >"$STATE/o/app/block"
+  # shellcheck disable=SC2016 # for the inner shell to expand
+  run bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_train.sh"; write_block o/app nope' _ "$REPO_ROOT"
+  assert_failure 1
+  assert_output --partial "can't read the deploy commands in o/app's settings"
+  assert_equal "$(cat "$STATE/o/app/block")" 'bin/deploy'
+}
+
+@test "enable and check: a NUL byte in the settings is refused, inside them or after them (#93)" {
+  write_config owner=o project=1
+  with_project '[]'
+  answer HopperCars '{"data":{"repository":{"defaultBranchRef":{"name":"main"},"pullRequests":{"nodes":[]}}}}'
+  local settings where
+  settings="$(jq -c . "$EXAMPLE")"
+  for where in inside after; do
+    # Without the NUL byte, each of these is valid.
+    if [ "$where" = inside ]; then
+      printf '{\0%s\n' "${settings#?}" >"$MOCK_GH_DIR/api-rest.raw"
+    else
+      printf '%s\n\0\0' "$settings" >"$MOCK_GH_DIR/api-rest.raw"
+    fi
+    rm -rf "$STATE/o/app"
+    run "$HOPPER" train validate "$MOCK_GH_DIR/api-rest.raw"
+    assert_failure 1
+    assert_output 'the settings are not valid JSON'
+    run "$HOPPER" train enable o/app
+    assert_failure 1
+    assert_output "hopper: o/app's .hopper/conductor.json on main isn't valid: the settings are not valid JSON"
+    [ ! -e "$STATE/o/app" ]
+    mkdir -p "$STATE/o/app"
+    echo main >"$STATE/o/app/enabled"
+    echo 'old block' >"$STATE/o/app/block"
+    run "$HOPPER" train check o/app --json
+    assert_failure 1
+    assert_equal "$(jq -c '[.ok, .settings_errors, .window.open]' <<<"$output")" '[false,["the settings are not valid JSON"],false]'
+    assert_equal "$(cat "$STATE/o/app/block")" 'old block'
+  done
+  printf '%s\n' "$settings" >"$MOCK_GH_DIR/api-rest.raw"
+  run "$HOPPER" train enable o/app
+  assert_success
+}
+
+@test "enable: what gh says beside the settings isn't taken for a part of them, and no temp file stays (#93)" {
+  answer api-rest "$(cat "$EXAMPLE")"
+  echo 'a new version of gh is out' >"$MOCK_GH_DIR/api-rest.err"
+  mkdir "$BATS_TEST_TMPDIR/tmp"
+  TMPDIR="$BATS_TEST_TMPDIR/tmp" run "$HOPPER" train enable o/app
+  assert_success
+  assert_equal "$(find "$BATS_TEST_TMPDIR/tmp" -name 'hopper-settings.*')" ''
+  # Without a place for the files, nothing is read and nothing is enabled.
+  TMPDIR="$BATS_TEST_TMPDIR/none" run "$HOPPER" train enable o/web
+  assert_failure 1
+  assert_output "hopper: can't make a temporary folder in $BATS_TEST_TMPDIR/none; check its space and permissions.
+hopper: can't read o/web's default branch. Check the repo and gh auth status."
+  [ ! -e "$STATE/o/web/enabled" ]
+}
+
+@test "enable and train settings: the branch name is encoded in the request (#93)" {
+  answer api-rest "$(cat "$EXAMPLE")"
+  answer HopperDefaultBranch '{"data":{"repository":{"defaultBranchRef":{"name":"fix/a#b+c&d"}}}}'
+  run "$HOPPER" train enable o/app
+  assert_success
+  run "$HOPPER" train settings o/app
+  assert_success
+  assert_equal "$(grep '^arg=repos/' "$MOCK_GH_LOG" | sort | uniq -c | tr -s ' ')" \
+    ' 2 arg=repos/o/app/contents/.hopper/conductor.json?ref=fix%2Fa%23b%2Bc%26d'
+}
+
+@test "enable: a time zone with leap seconds is refused (#93)" {
+  [ -f /usr/share/zoneinfo/right/UTC ] || skip 'this machine has no such zones'
+  answer api-rest "$(jq '.windows.timezone = "right/UTC"' "$EXAMPLE")"
+  run "$HOPPER" train enable o/app
+  assert_failure 1
+  assert_output --partial "isn't valid: windows.timezone must be a time zone without leap seconds, such as UTC: right/UTC"
+  [ ! -e "$STATE/o/app" ]
 }
 
 @test "enable: missing, unreadable or invalid settings change nothing" {

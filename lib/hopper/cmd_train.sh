@@ -1,7 +1,11 @@
 # shellcheck shell=bash disable=SC2016 # jq programs are single-quoted on purpose
-# Sourced by bin/hopper. Release trains, the safety floor: settings (validate, window), the
-# registry of enabled repos and the kill switch (enable, disable, stop, start), and the gate
-# (check). The guard is in guard.sh. Nothing here merges or deploys. See docs/conductor.md.
+# Sourced by bin/hopper. Release trains, the safety floor: the registry of enabled repos and the
+# kill switch (enable, disable, stop, start), and the gate (check). The guard is in guard.sh, and
+# train validate, window and settings are in cli/internal/train. Nothing here merges or deploys.
+# See docs/conductor.md.
+
+# shellcheck source=go.sh
+. "${BASH_SOURCE[0]%/*}/go.sh"
 
 SETTINGS_PATH=.hopper/conductor.json
 
@@ -40,8 +44,6 @@ cmd_train() {
   [ $# -eq 0 ] || shift
   case "$sub" in
     guard) cmd_train_guard "$@" ;;
-    validate) cmd_train_validate "$@" ;;
-    window) cmd_train_window "$@" ;;
     enable | disable | stop | start)
       need_basics
       cmd_train_switch "$sub" "$@"
@@ -50,17 +52,13 @@ cmd_train() {
       need_basics
       cmd_train_check "$@"
       ;;
-    next | assemble | depart | abandon | bump | worktree)
+    next | assemble | depart | followups | abandon | bump | worktree)
       need_basics
       "cmd_train_$sub" "$@"
       ;;
     status | report | budget | statusline)
       command -v jq >/dev/null 2>&1 || die "jq is needed (brew install jq, or apt install jq)."
       "cmd_train_$sub" "$@"
-      ;;
-    settings)
-      need_basics
-      cmd_train_settings "$@"
       ;;
     '' | --help | -h) cmd_help train ;;
     *) usage_error "unknown train command: $sub (see hopper train --help)" ;;
@@ -69,275 +67,19 @@ cmd_train() {
 
 # ---- settings --------------------------------------------------------------------------
 
-# Every problem with the settings JSON on stdin, one per line; nothing when it is valid.
-settings_errors_json() {
-  jq -r "$JQ_CUT"'
-    def isint: type == "number" and . == floor;
-    def nonempty: type == "string" and length > 0;
-    def strs: type == "array" and all(.[]; type == "string" and length > 0);
-    def argv: type == "array" and length > 0 and all(.[]; type == "string" and length > 0);
-    def slug: type == "string" and test("^[a-z0-9-]+$");
-    def hhmm: type == "string" and test("^([01][0-9]|2[0-3]):[0-5][0-9]$");
-    def stamp: type == "string"
-      and test("^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]$");
-    def https: type == "string" and test("^https://[^\\s]+$");
-    def obj($where; $allowed; $required):
-      if type != "object" then ["\($where) must be an object"]
-      else ((keys - $allowed) | map("\($where): unknown key \"\(.)\""))
-        + ($required - keys | map("\($where): missing \"\(.)\""))
-      end;
-    def int_in($where; $lo; $hi):
-      if isint and . >= $lo and . <= $hi then [] else ["\($where) must be a whole number from \($lo) to \($hi)"] end;
-    def check($cond; $msg): if $cond then [] else [$msg] end;
-    def days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
-    def plain: type == "string" and all(explode[]; . >= 32 and . != 127);
-    # What is wrong with a name in env.set, or nothing. Never shows the value.
-    def env_name_problem:
-      if (plain and test("^[A-Z_][A-Z0-9_]*$")) | not then "\(tojson) must be a name like ANDROID_HOME (A-Z, 0-9, _)"
-      elif . == "PATH" then "PATH can'"'"'t be set; use env.path_prepend"
-      elif test("(^|_)(KEY|TOKEN)$|SECRET|PASSWORD|PASSWD|CREDENTIAL")
-        then "\(.) looks like a secret, and this file is committed; keep it out"
-      elif test("^(HOPPER_|GH_|GIT_|XDG_|BASH|LD_|DYLD_)|^(HOME|ENV|SHELLOPTS|IFS|UID|EUID|PPID)$")
-        then "\(.) is reserved"
-      else empty end;
-    # Placeholders in a command: only {sha}, with words before it.
-    def placeholders($where):
-      (if any(.[]; test("[{}]") and (gsub("\\{sha\\}"; "") | test("[{}]")))
-       then ["\($where): the only placeholder is {sha}"] else [] end)
-      + (if any(.[]; contains("{")) and (cut_words == "")
-         then ["\($where) needs words before its {sha}"] else [] end);
-
-    if type != "object" then ["the settings must be a JSON object"]
-    else
-      obj("settings"; ["version", "lanes", "trains", "windows", "tests", "ci", "deploy",
-        "post_deploy", "env", "exclusions", "guard", "notify", "why"];
-        ["version", "lanes", "trains", "windows", "tests", "ci", "deploy", "exclusions"])
-      + (if has("version") then check(.version == 1; "version must be 1") else [] end)
-      + (if has("lanes") then (.lanes as $l
-          | ($l | obj("lanes"; ["count", "reviewer", "fallback"]; ["count", "reviewer"]))
-          + if ($l | type) == "object" then
-              (if $l | has("count") then $l.count | int_in("lanes.count"; 1; 20) else [] end)
-              + (if $l | has("reviewer") then check($l.reviewer | slug; "lanes.reviewer must be a reviewer name (a-z, 0-9, -)") else [] end)
-              + (if $l | has("fallback") then check(($l.fallback | type) == "array" and all($l.fallback[]; slug);
-                  "lanes.fallback must be a list of reviewer names") else [] end)
-            else [] end) else [] end)
-      + (if has("trains") then (.trains as $t
-          | ($t | obj("trains"; ["cars_per_train", "every_hours", "per_day", "review", "bump_after_failed"];
-              ["cars_per_train", "every_hours", "per_day"]))
-          + if ($t | type) == "object" then
-              (if $t | has("cars_per_train") then $t.cars_per_train | int_in("trains.cars_per_train"; 1; 20) else [] end)
-              + (if $t | has("review") then check(($t.review | type) == "boolean"; "trains.review must be true or false") else [] end)
-              + (if $t | has("bump_after_failed") then $t.bump_after_failed | int_in("trains.bump_after_failed"; 1; 5) else [] end)
-              + (if $t | has("per_day") then $t.per_day | int_in("trains.per_day"; 1; 50) else [] end)
-              + (if $t | has("every_hours") then check(($t.every_hours | type) == "number" and $t.every_hours > 0;
-                  "trains.every_hours must be a number above 0") else [] end)
-            else [] end) else [] end)
-      + (if has("windows") then (.windows as $w
-          | ($w | obj("windows"; ["timezone", "open", "blackouts"]; ["timezone", "open"]))
-          + if ($w | type) == "object" then
-              (if $w | has("timezone") then check($w.timezone | nonempty; "windows.timezone must be a time zone name") else [] end)
-              + (if $w | has("open") then
-                  if ($w.open | type) != "array" or ($w.open | length) == 0 then ["windows.open must be a non-empty list"]
-                  else [$w.open | to_entries[] | .key as $i | .value as $o | "windows.open[\($i)]" as $at
-                    | ($o | obj($at; ["days", "from", "to", "why"]; ["days", "from", "to"]))
-                      + if ($o | type) == "object" then
-                          (if $o | has("days") then check(($o.days | type) == "array" and ($o.days | length) > 0
-                              and all($o.days[]; . as $d | days | index($d) != null);
-                              "\($at).days must be a non-empty list of mon, tue, wed, thu, fri, sat, sun") else [] end)
-                          + (if ($o | has("from")) and ($o | has("to")) then
-                              if ($o.from | hhmm) and (($o.to | hhmm) or $o.to == "24:00") then check($o.from < $o.to;
-                                "\($at): from must be before to (split an overnight window in two)")
-                              else ["\($at): from and to must be HH:MM"] end
-                            else [] end)
-                        else [] end
-                    | .[]] end
-                else [] end)
-              + (if $w | has("blackouts") then
-                  if ($w.blackouts | type) != "array" then ["windows.blackouts must be a list"]
-                  else [$w.blackouts | to_entries[] | .key as $i | .value as $b | "windows.blackouts[\($i)]" as $at
-                    | ($b | obj($at; ["from", "to", "why"]; ["from", "to"]))
-                      + if ($b | type) == "object" and ($b | has("from")) and ($b | has("to")) then
-                          if ($b.from | stamp) and ($b.to | stamp) then check($b.from < $b.to; "\($at): from must be before to")
-                          else ["\($at): from and to must be YYYY-MM-DDTHH:MM"] end
-                        else [] end
-                    | .[]] end
-                else [] end)
-            else [] end) else [] end)
-      + (if has("tests") then check((.tests | type) == "array" and (.tests | length) > 0 and all(.tests[]; argv);
-          "tests must be a non-empty list of commands, each a list of words like [\"make\", \"check\"]") else [] end)
-      + (if has("ci") then (.ci as $c | ($c | obj("ci"; ["required", "timeout_minutes"]; ["required"]))
-          + if ($c | type) == "object" then
-              (if $c | has("required") then
-                check(($c.required | strs) and ($c.required | length) > 0; "ci.required must be a non-empty list of check names")
-              else [] end)
-              + (if $c | has("timeout_minutes") then $c.timeout_minutes | int_in("ci.timeout_minutes"; 1; 240) else [] end)
-            else [] end) else [] end)
-      + (if has("deploy") then (.deploy as $d
-          | ["command", "verify", "on_merge", "rollback", "timeout_minutes"] as $real
-          | (($d | type) == "object" and $d.none == true) as $none
-          | ($d | obj("deploy"; $real + ["none"]; if $none then [] else ["command", "verify"] end))
-          + (if $none then [$real[] as $k | select($d | has($k))
-               | "deploy.none can'"'"'t be combined with deploy.\($k); remove deploy.\($k) (or deploy.none, when the repo has somewhere to deploy)"]
-             elif ($d | type) == "object" and ($d | has("none"))
-             then ["deploy.none must be true; leave it out for a repo that deploys"] else [] end)
-          + if ($d | type) == "object" then
-              (if $d | has("command") then
-                if $d.command | argv then $d.command | placeholders("deploy.command")
-                else ["deploy.command must be a list of words like [\"bin/deploy\"]"] end
-              else [] end)
-              + (if $d | has("rollback") then
-                  if $d.rollback | argv then $d.rollback | placeholders("deploy.rollback")
-                  else ["deploy.rollback must be a list of words, with {sha} for the commit to go back to"] end
-                else [] end)
-              + (if $d | has("on_merge") then check(($d.on_merge | type) == "string" and ($d.on_merge | test("^[A-Za-z0-9._-]+\\.ya?ml$"));
-                  "deploy.on_merge must be a workflow file name like deploy.yml") else [] end)
-              + (if $d | has("timeout_minutes") then $d.timeout_minutes | int_in("deploy.timeout_minutes"; 1; 180) else [] end)
-              + (if $d | has("verify") then ($d.verify as $v
-                  | ($v | obj("deploy.verify"; ["version_url", "health_url", "pages", "grace_minutes"]; ["version_url", "health_url"]))
-                  + if ($v | type) == "object" then
-                      (if $v | has("version_url") then check($v.version_url | https; "deploy.verify.version_url must be an https:// URL") else [] end)
-                      + (if $v | has("health_url") then check($v.health_url | https; "deploy.verify.health_url must be an https:// URL") else [] end)
-                      + (if $v | has("pages") then check(($v.pages | type) == "array" and all($v.pages[]; https);
-                          "deploy.verify.pages must be a list of https:// URLs") else [] end)
-                      + (if $v | has("grace_minutes") then $v.grace_minutes | int_in("deploy.verify.grace_minutes"; 1; 180) else [] end)
-                    else [] end) else [] end)
-            else [] end) else [] end)
-      + (if has("post_deploy") then check((.post_deploy | type) == "array" and all(.post_deploy[]; argv);
-          "post_deploy must be a list of commands, each a list of words") else [] end)
-      + (if has("env") then (.env as $e
-          | ($e | obj("env"; ["path_prepend", "set"]; []))
-          + if ($e | type) == "object" then
-              (if $e | has("path_prepend") then check(($e.path_prepend | type) == "array"
-                  and all($e.path_prepend[]; plain and test("^(/|~/)") and (contains(":") | not));
-                  "env.path_prepend must be a list of folders, each starting with / or ~/, without a :") else [] end)
-              + (if $e | has("set") then
-                  if ($e.set | type) != "object" then ["env.set must be an object of names and values"]
-                  else [$e.set | to_entries[] | (.key | env_name_problem | "env.set: \(.)"),
-                    (select(.value | plain | not) | "env.set: the value of \(.key | tojson) must be one line of text")] end
-                else [] end)
-            else [] end) else [] end)
-      + (if has("exclusions") then (.exclusions as $x
-          | ($x | obj("exclusions"; ["paths", "labels", "markers", "migrations", "dependabot_major"]; []))
-          + if ($x | type) == "object" then
-              (if $x | has("paths") then check($x.paths | strs; "exclusions.paths must be a list of path patterns") else [] end)
-              + (if $x | has("labels") then check($x.labels | strs; "exclusions.labels must be a list of label names") else [] end)
-              + (if $x | has("markers") then check($x.markers | strs; "exclusions.markers must be a list of words") else [] end)
-              + (if $x | has("dependabot_major") then check(($x.dependabot_major | type) == "boolean";
-                  "exclusions.dependabot_major must be true or false") else [] end)
-              + (if $x | has("migrations") then ($x.migrations as $m
-                  | ($m | obj("exclusions.migrations"; ["paths", "forbid"]; ["paths"]))
-                  + if ($m | type) == "object" then
-                      (if $m | has("paths") then check($m.paths | strs; "exclusions.migrations.paths must be a list of path patterns") else [] end)
-                      + (if $m | has("forbid") then check($m.forbid | strs; "exclusions.migrations.forbid must be a list of words") else [] end)
-                    else [] end) else [] end)
-            else [] end) else [] end)
-      + (if has("guard") then (.guard as $g | ($g | obj("guard"; ["block"]; []))
-          + if ($g | type) == "object" and ($g | has("block")) then
-              check($g.block | strs; "guard.block must be a list of command texts")
-            else [] end) else [] end)
-      + (if has("notify") then (.notify as $n | ($n | obj("notify"; ["push", "email_fallback"]; []))
-          + if ($n | type) == "object" then
-              [($n | to_entries[] | select(.key == "push" or .key == "email_fallback")
-                | select((.value | type) != "boolean") | "notify.\(.key) must be true or false")]
-            else [] end) else [] end)
-    end
-    | .[]'
-}
-
-# 0 when TZ names a zone this machine knows. The regex keeps it a plain zone name, so a
-# path like ../../etc/passwd never reaches the file test.
-valid_timezone() { # TZ
-  [[ "$1" =~ ^[A-Za-z_]+(/[A-Za-z0-9_+-]+)*$ ]] && [ -f "/usr/share/zoneinfo/$1" ]
-}
-
-# Every problem with the settings JSON in $1, one per line; nothing when valid.
-settings_errors() { # JSON
-  local errs tz
-  if ! jq -e . >/dev/null 2>&1 <<<"$1"; then
-    printf 'the settings are not valid JSON\n'
-    return 0
-  fi
-  errs="$(settings_errors_json <<<"$1")" || errs="the settings couldn't be checked"
-  [ -z "$errs" ] || printf '%s\n' "$errs"
-  tz="$(jq -r '.windows.timezone? // empty | strings' <<<"$1" 2>/dev/null)" || tz=""
-  if [ -n "$tz" ] && ! valid_timezone "$tz"; then
-    printf 'windows.timezone is not a time zone this machine knows: %s\n' "$tz"
-  fi
-}
-
-cmd_train_validate() {
-  local file="" json=false text errs
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --json)
-        json=true
-        shift
-        ;;
-      -*) usage_error "unknown option for train validate: $1" ;;
-      *)
-        [ -z "$file" ] || usage_error "train validate takes one file."
-        file="$1"
-        shift
-        ;;
-    esac
-  done
-  if [ -z "$file" ]; then
-    local top
-    top="$(git rev-parse --show-toplevel 2>/dev/null)" || usage_error "not in a git checkout; give the settings file: hopper train validate FILE"
-    file="$top/$SETTINGS_PATH"
-  fi
-  [ -f "$file" ] || die "no settings file at $file. Write one; see docs/conductor.md."
-  text="$(cat "$file")" || die "can't read $file"
-  errs="$(settings_errors "$text")"
-  if [ "$json" = true ]; then
-    jq -n --arg e "$errs" '{ok: ($e == ""), errors: ($e | split("\n") | map(select(. != "")))}'
-  elif [ -z "$errs" ]; then
-    say "ok"
+# Every problem with the settings in FILE, one per line; nothing when valid. A file, because a shell
+# variable drops NUL bytes, and the settings would pass without them. The rules are in
+# cli/internal/settings, once, so this gate and `hopper train validate` can't disagree. Nothing
+# means valid, so when the program can't run, that is a problem too. block_strings, the window and the
+# gate still read the settings with jq. The rules refuse all that jq or bash would read in another way
+# (test/fixtures/train/odd-settings.json has the cases), and jq has a last look here all the same.
+settings_errors() { # FILE
+  local CLI="" errs
+  if cli_ready && errs="$("$CLI" train-settings-errors <"$1")"; then
+    [ -n "$errs" ] || jq -e . >/dev/null 2>&1 <"$1" || errs="the settings are not valid JSON"
+    [ -z "$errs" ] || printf '%s\n' "$errs"
   else
-    printf '%s\n' "$errs"
-  fi
-  [ -z "$errs" ] || exit 1
-}
-
-# ---- settings, as committed -------------------------------------------------------------
-# The validated settings from the default branch on GitHub, for rex-pair's lanes.
-cmd_train_settings() {
-  local repo="" json=false branch errs
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --json) json=true ;;
-      -*) usage_error "unknown option for train settings: $1" ;;
-      *)
-        [ -z "$repo" ] || usage_error "train settings takes one owner/repo."
-        repo="$1"
-        ;;
-    esac
-    shift
-  done
-  if [ -z "$repo" ]; then
-    resolve_current_repo || usage_error "not in a GitHub repo; give it: hopper train settings OWNER/REPO"
-    repo="$CURRENT_REPO"
-  fi
-  valid_repo "$repo" || usage_error "train settings takes owner/repo: $repo"
-  branch="$(gh_default_branch "$repo")" && [ -n "$branch" ] ||
-    die "can't read $repo's default branch. Check the repo name and gh auth status."
-  fetch_settings "$repo" "$branch"
-  case "$SETTINGS_FETCH" in
-    missing) die "$repo has no $SETTINGS_PATH on $branch. Write one; see docs/conductor.md." ;;
-    failed) die "can't read $SETTINGS_PATH from $repo. Check gh auth status and try again." ;;
-  esac
-  errs="$(settings_errors "$SETTINGS_TEXT")"
-  if [ -n "$errs" ]; then
-    printf '%s\n' "$errs" >&2
-    die "the settings on $repo's $branch aren't valid; fix them and commit."
-  fi
-  if [ "$json" = true ]; then
-    jq --arg repo "$repo" --arg branch "$branch" '{repo: $repo, branch: $branch, settings: .}' <<<"$SETTINGS_TEXT"
-  else
-    jq -r --arg repo "$repo" --arg branch "$branch" '
-      "\($repo) (\($branch)): valid; lanes \(.lanes.count), reviewer \(.lanes.reviewer)"
-      + (if (.lanes.fallback // []) | length > 0 then ", fallback \(.lanes.fallback | join(", "))" else "" end)
-    ' <<<"$SETTINGS_TEXT"
+    printf "the settings couldn't be checked\n"
   fi
 }
 
@@ -348,7 +90,9 @@ date_at() { # EPOCH TZ FORMAT
   LC_ALL=C TZ="$2" date -d "@$1" "+$3" 2>/dev/null || LC_ALL=C TZ="$2" date -r "$1" "+$3"
 }
 
-# "open" or "closed: <reason>" for SETTINGS-JSON at EPOCH (valid settings only).
+# "open" or "closed: <reason>" for SETTINGS-JSON at EPOCH (valid settings only). The same as
+# Settings.Window in cli/, until what uses it has moved (#99, #100): train status, the status line
+# and the map must never wait for a build. test/unit/train_window.bats compares the two.
 window_state() { # SETTINGS-JSON EPOCH
   local tz parts
   tz="$(jq -r '.windows.timezone' <<<"$1")" || return 1
@@ -369,56 +113,37 @@ window_json() { # STATE
   jq -nc --arg w "$1" '{open: ($w == "open"), reason: (if $w == "open" then null else ($w | sub("^closed: "; "")) end)}'
 }
 
-cmd_train_window() {
-  local file="" at="" text errs
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --at)
-        [ $# -ge 2 ] || usage_error "--at needs a time in epoch seconds."
-        at="$2"
-        shift 2
-        ;;
-      -*) usage_error "unknown option for train window: $1" ;;
-      *)
-        [ -z "$file" ] || usage_error "train window takes one file."
-        file="$1"
-        shift
-        ;;
-    esac
-  done
-  [ -n "$file" ] && [ -n "$at" ] || usage_error "usage: hopper train window FILE --at EPOCH"
-  [[ "$at" =~ ^[0-9]+$ ]] || usage_error "--at takes epoch seconds: $at"
-  text="$(cat "$file" 2>/dev/null)" || die "can't read $file"
-  errs="$(settings_errors "$text")"
-  [ -z "$errs" ] || die "the settings in $file aren't valid; run hopper train validate $file"
-  window_state "$text" "$at" || die "couldn't work out the deploy window."
-}
-
 # ---- registry and kill switch ----------------------------------------------------------
 
-# The committed settings of REPO at BRANCH into SETTINGS_TEXT; SETTINGS_FETCH is ok,
-# missing or failed.
+# Read the committed settings of REPO at BRANCH, and check them. SETTINGS_FETCH is ok, missing or
+# failed. When ok, SETTINGS_ERRORS has their problems, and SETTINGS_TEXT the settings if there are none.
 SETTINGS_TEXT=""
+SETTINGS_ERRORS=""
 SETTINGS_FETCH=""
 fetch_settings() { # owner/repo BRANCH
-  local out
+  local raw said
   SETTINGS_TEXT=""
-  if out="$(gh_settings_file "$1" "$2" 2>&1)"; then
-    SETTINGS_TEXT="$out"
+  SETTINGS_ERRORS=""
+  SETTINGS_FETCH=failed
+  raw="$(mktemp "${TMPDIR:-/tmp}/hopper-settings.XXXXXX")" || return 0
+  if said="$(gh_settings_file "$1" "$2" 2>&1 >"$raw")"; then
     SETTINGS_FETCH=ok
-  elif printf '%s' "$out" | grep -q 'HTTP 404'; then
+    SETTINGS_ERRORS="$(settings_errors "$raw")"
+    [ -n "$SETTINGS_ERRORS" ] || SETTINGS_TEXT="$(cat "$raw")"
+  elif grep -q 'HTTP 404' <<<"$said"; then
     SETTINGS_FETCH=missing
-  else
-    SETTINGS_FETCH=failed
   fi
+  rm -f "$raw"
 }
 
 # Write REPO's block strings: deploy.command joined by spaces, then every guard.block.
 write_block() { # owner/repo SETTINGS-JSON
-  local d
+  local d strings
   d="$(repo_dir "$1")"
+  # On its own line: in a pipe, a failure here would publish an empty list.
+  strings="$(block_strings "$2")" || die "can't read the deploy commands in $1's settings; check them with hopper train validate."
   mkdir -p "$d" || die "can't create $d"
-  block_strings "$2" | publish "$d/block" || die "can't write $d/block"
+  printf '%s' "${strings:+$strings$'\n'}" | publish "$d/block" || die "can't write $d/block"
 }
 
 cmd_train_switch() { # enable|disable|stop|start ARGS...
@@ -467,7 +192,7 @@ cmd_train_switch() { # enable|disable|stop|start ARGS...
         missing) die "$repo has no $SETTINGS_PATH on $def. Commit one first; see docs/conductor.md." ;;
         failed) die "couldn't read $SETTINGS_PATH from $repo. Check your network and gh auth status." ;;
       esac
-      errs="$(settings_errors "$SETTINGS_TEXT")"
+      errs="$SETTINGS_ERRORS"
       [ -z "$errs" ] || die "$repo's $SETTINGS_PATH on $def isn't valid: $(printf '%s' "$errs" | paste -sd ';' -)"
       # block first: the guard must never see an enabled repo without its block list.
       write_block "$repo" "$SETTINGS_TEXT"
@@ -475,15 +200,18 @@ cmd_train_switch() { # enable|disable|stop|start ARGS...
       printf '%s\n' "$def" | publish "$d/enabled" || die "can't write $d/enabled"
       say "enabled $repo (default branch $def)"
       # Where its trains will be built, so a wrong checkout is noticed now.
-      local co why
-      if co="$(find_checkout "$repo" 2>/dev/null)"; then
-        say "checkout: $co"
-        say "release folder: $co-train"
-        why="$(release_folder_problem "$(lower "$repo")" "$co")"
-        [ -z "$why" ] || printf 'hopper: %s\n' "$why" >&2
-      else
-        say "no local checkout found: clone $repo, or set checkout.$repo=<dir> in $(config_file), before its first train."
-      fi
+      local why
+      look_for_checkout "$repo"
+      case $? in
+        0)
+          say "checkout: $CHECKOUT"
+          say "release folder: $CHECKOUT-train"
+          why="$(release_folder_problem "$(lower "$repo")" "$CHECKOUT")"
+          [ -z "$why" ] || printf 'hopper: %s\n' "$why" >&2
+          ;;
+        1) say "no local checkout found: clone $repo, or set checkout.$repo=<dir> in $(config_file), before its first train." ;;
+        *) say "couldn't look for the local checkout: fix what hopper where $repo says, before its first train." ;;
+      esac
       ;;
     disable)
       d="$(repo_dir "$repo")"
@@ -558,7 +286,8 @@ latest_status() { # DIR round|diff
   [ -n "$out" ] && printf '%s' "$out"
 }
 
-# Why run DIR doesn't show a whole-PR SHIP at HEAD, or nothing when it does.
+# Why run DIR doesn't show a whole-PR SHIP at HEAD, or nothing when it does. Nothing and a failure
+# means that nobody looked.
 run_problem() { # DIR owner/repo HEAD DEFAULT CHECKOUT
   local dir="$1" repo="$2" head="$3" def="$4" co="$5" round diff r d url base mb
   round="$(latest_status "$dir" round)" || {
@@ -582,7 +311,9 @@ run_problem() { # DIR owner/repo HEAD DEFAULT CHECKOUT
     printf 'diff audit is %s' "$(jq -r '.verdict // .outcome' <<<"$d")"
     return
   }
-  [ "$(jq -r .plan_sha <<<"$d")" = "$(jq -r .plan_sha <<<"$r")" ] || {
+  # In one jq: two reads that both fail would look the same.
+  [ "$(printf '%s\n' "$d" "$r" | jq -n '(input | .plan_sha) as $d | (input | .plan_sha) as $r
+    | ($d | type) == "string" and $d != "" and $d == $r')" = true ] || {
     printf 'the plan changed after its review'
     return
   }
@@ -594,8 +325,14 @@ run_problem() { # DIR owner/repo HEAD DEFAULT CHECKOUT
     return
   }
   # Same repo, when the run's folder (often a removed worktree) is still there.
-  local rdir
-  rdir="$(jq -r '.repo // empty' "$dir/run.json" 2>/dev/null)" || rdir=""
+  local rdir=""
+  if [ -e "$dir/run.json" ]; then
+    # jq has no complaint about an empty file, so one object is asked for.
+    rdir="$(jq -rs 'if length == 1 and (.[0] | type) == "object" then .[0].repo // empty
+      else error("not a run record") end' "$dir/run.json" 2>/dev/null)" || {
+      printf 'unreadable review run record'; return
+    }
+  fi
   if [ -n "$rdir" ] && [ -d "$rdir" ]; then
     url="$(git -C "$rdir" config --get remote.origin.url 2>/dev/null)" || url=""
     [ "$(lower "$(origin_repo "$url" || true)")" = "$(lower "$repo")" ] || {
@@ -628,7 +365,7 @@ review_verdict() { # owner/repo N HEAD DEFAULT CHECKOUT
     id="$(review_id "$1" "$2" "$k")" || return 1
     for dir in "$plans"/*/runs/"$id"; do
       [ -d "$dir" ] || continue
-      why="$(run_problem "$dir" "$1" "$3" "$4" "$5")"
+      why="$(run_problem "$dir" "$1" "$3" "$4" "$5")" || [ -n "$why" ] || why="couldn't check the review"
       if [ -z "$why" ]; then
         printf 'ok %s' "$id"
         return 0
@@ -713,6 +450,22 @@ branch_checks_problem() { # owner/repo DEFAULT SETTINGS
   fi
 }
 
+# What GitHub's own protection of BRANCH, the backstop behind the guard, lacks: a JSON list with one
+# sentence when it doesn't require every check in ci.required, else an empty one. Only a warning: it
+# never stops a train. gh's own words are dropped, as a repo without rulesets can answer with an error.
+protection_warnings() { # owner/repo BRANCH SETTINGS
+  local rules classic unread=false
+  rules="$(gh_rule_checks "$1" "$2" 2>/dev/null)" || { rules="" unread=true; }
+  classic="$(gh_protection_checks "$1" "$2" 2>/dev/null)" || { classic="" unread=true; }
+  jq -c --arg b "$2" --arg has "$rules"$'\n'"$classic" --argjson unread "$unread" '
+    (.ci.required - ($has | split("\n"))) as $missing
+    | ($missing | join(", ")) as $m
+    | if $missing == [] then []
+      elif $unread then ["couldn'"'"'t read all of GitHub'"'"'s rules for \($b), so not checked whether it requires \($m)"]
+      else ["GitHub doesn'"'"'t require \($m) on \($b), so a PR can be merged without \(if ($missing | length) > 1 then "them" else "it" end); add \(if ($missing | length) > 1 then "them" else "it" end) to the branch protection of \($b)"]
+      end' <<<"$3"
+}
+
 cmd_train_check() {
   local repo="" json=false
   while [ $# -gt 0 ]; do
@@ -736,12 +489,16 @@ cmd_train_check() {
   fi
 
   train_gate "$repo"
+  local warnings="[]"
+  [ -z "$GATE_SETTINGS" ] || warnings="$(protection_warnings "$repo" "$GATE_DEF" "$GATE_SETTINGS")" || warnings="[]"
+  GATE_JSON="$(jq --argjson w "$warnings" '. + {warnings: $w}' <<<"$GATE_JSON")"
   if [ "$json" = true ]; then
     printf '%s\n' "$GATE_JSON"
   else
     jq -r '
       (if .ok then "\(.repo): ok to depart; \(.ready) of \(.cars | length) cars ready"
        else "\(.repo): not ok to depart: \(.problems | join("; "))" end),
+      (.warnings[] | "warning: \(.)"),
       (.cars[] | "\(if .ready then "ready     " else "not ready " end) \(.pr)"
         + (if .item != null and .item != (.pr | ascii_downcase) then " (closes \(.item))" else "" end)
         + "  \(.title)"
@@ -788,7 +545,7 @@ train_gate() { # owner/repo
   case "$SETTINGS_FETCH" in
     missing) errs="no $SETTINGS_PATH on $def" ;;
     failed) errs="couldn't read $SETTINGS_PATH from GitHub" ;;
-    ok) errs="$(settings_errors "$SETTINGS_TEXT")" ;;
+    ok) errs="$SETTINGS_ERRORS" ;;
   esac
   [ -z "$errs" ] || addp "settings: $(printf '%s' "$errs" | paste -sd ';' -)"
 
@@ -827,7 +584,9 @@ train_gate() { # owner/repo
   local settings="${SETTINGS_TEXT:-null}"
   [ -z "$errs" ] || settings=null
   local base_cars
-  base_cars="$(jq -c --arg repo "$repo" --argjson board "$board" --argjson s "$settings" '
+  # All on stdin: a big board is too long for an argument.
+  base_cars="$(printf '%s\n' "$prs" "$board" "$settings" | jq -cn --arg repo "$repo" '
+    input as $prs | input as $board | input as $s |
     def ci_bad: ["FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"];
     def ctxs: [.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[]?
       | if .__typename == "CheckRun"
@@ -836,7 +595,7 @@ train_gate() { # owner/repo
     def major($t): ($t | capture("from v?(?<a>[0-9]+)[^ ]* to v?(?<b>[0-9]+)")? // null) as $m
       | if $m == null then true else $m.a != $m.b end;
     ($repo | ascii_downcase) as $r
-    | [.[] as $pr
+    | [$prs[] as $pr
       | ("\($r)#\($pr.number)") as $me
       | ($board | map(select(.ref == $me)) | .[0]) as $self
       | [$pr.closingIssuesReferences.nodes[]?
@@ -865,6 +624,7 @@ train_gate() { # owner/repo
           kind: (if $bot then "dependabot" elif $self != null then "pr" else "issue" end),
           item: $link.item, item_number: $link.n,
           files: [$pr.files.nodes[]? | {path, change: .changeType}],
+          file_count: ($pr.files.totalCount // 0),
           bodies: ([$pr.body // ""] + [$closes[].body]),
           reasons: (
             (if $link.several then ["closes several hopper issues"] else [] end)
@@ -888,55 +648,93 @@ train_gate() { # owner/repo
               end)
           ),
           exclusions: $excluded
-        }]' <<<"$prs")" || die "couldn't work out the cars."
+        }]')" || die "couldn't work out the cars."
 
   # Per-car checks that need files, git or other API calls.
-  local co="" fetch_env=() full="[]" car n head reasons extra excl path renamed exclude mig forbid diff why
-  if co="$(find_checkout "$repo" 2>/dev/null)"; then
+  local co="" looked fetch_env=() full="" line car n head extra excl path renames renamed exclude mig forbid diff why
+  # A program that can't be built is only a problem here, and nothing on stderr: without settings,
+  # nothing before this has needed it.
+  looked=3
+  if (cli_ready) 2>/dev/null; then
+    look_for_checkout "$repo"
+    looked=$?
+    co="$CHECKOUT"
+  fi
+  # stderr has the reason, which can name folders of this machine; problems can end up on GitHub.
+  case "$looked" in
+    2) addp "couldn't look for the local checkout; hopper where $repo says why" ;;
+    3) addp "can't look for the local checkout: hopper's Go program can't run; hopper where $repo says why" ;;
+  esac
+  if [ -n "$co" ]; then
     no_prompt_env "$co"
     local heads
     heads="$(jq -r '.[].head_branch' <<<"$base_cars" | sort -u)"
     # shellcheck disable=SC2086 # branch names, one per word
     env "${fetch_env[@]}" git -C "$co" fetch -q origin "$def" $heads >/dev/null 2>&1 ||
       printf "hopper: couldn't fetch from %s; using what %s already has.\n" "$repo" "$co" >&2
-  else
-    co=""
   fi
   exclude="$BUILTIN_EXCLUSIONS"
   mig=""
   forbid=""
   if [ "$settings" != null ]; then
+    # A list that can't be read isn't an empty one.
+    local unread="couldn't read the exclusions in $repo's settings; run hopper train check $repo again."
     exclude="$exclude
-$(jq -r '(.exclusions.paths // [])[]' <<<"$settings")"
-    mig="$(jq -r '(.exclusions.migrations.paths // [])[]' <<<"$settings")"
-    forbid="$(jq -r '(.exclusions.migrations.forbid // [])[]' <<<"$settings")"
+$(jq -r '(.exclusions.paths // [])[]' <<<"$settings")" || die "$unread"
+    mig="$(jq -r '(.exclusions.migrations.paths // [])[]' <<<"$settings")" || die "$unread"
+    forbid="$(jq -r '(.exclusions.migrations.forbid // [])[]' <<<"$settings")" || die "$unread"
   fi
   adde() { extra="$(jq -c --arg p "$1" '. + [$p]' <<<"$extra")"; }
   addx() { # a reason that is an exclusion: only the owner can merge the car
     adde "$1"
     excl="$(jq -c --arg p "$1" '. + [$p]' <<<"$excl")"
   }
+  # Whatever can't be read or checked is a reason of its own: it must never look like "no problems".
+  local paths changes rc
   while IFS= read -r car; do
     [ -n "$car" ] || continue
-    n="$(jq -r .number <<<"$car")"
-    head="$(jq -r .head <<<"$car")"
     extra="[]"
     excl="[]"
-    # Paths, with renames matched on the old name too.
+    n="$(jq -r .number <<<"$car")" || adde "couldn't read its number"
+    head="$(jq -r .head <<<"$car")" || adde "couldn't read its head"
+    # Paths, with renames matched on the old name too. The car keeps the old names: a renamed
+    # file is its own under both. The lists go to jq on stdin: they can be too long for an argument.
+    # A PR with over 100 files can't be a car, so its renames aren't read.
     renamed=""
-    if jq -e 'any(.files[]; .change == "RENAMED")' >/dev/null <<<"$car"; then
-      renamed="$(gh_pr_renames "$repo" "$n")" || adde "couldn't read the renamed files"
+    rc=0
+    jq -e '.file_count <= 100 and any(.files[]; .change == "RENAMED")' >/dev/null <<<"$car" || rc=$?
+    if [ "$rc" -gt 1 ]; then # 1 is the answer no
+      adde "couldn't read the renamed files"
+    elif [ "$rc" -eq 0 ]; then
+      if renames="$(gh_pr_renames "$repo" "$n")" && path="$(jq -r .previous <<<"$renames" 2>/dev/null)" &&
+        line="$(printf '%s\n' "$car" "$renames" | jq -cn '
+          input as $car | [inputs] as $r
+          | ($r | map({key: .path, value: .previous}) | from_entries) as $old
+          | $car | .files |= map(if ($old[.path] // "") != "" then .previous = $old[.path] else . end)' 2>/dev/null)" &&
+        [ -n "$line" ]; then
+        renamed="$path"
+        car="$line"
+        # Without its old name, a file could hide an exclusion, and a finding about it has no car.
+        if line="$(printf '%s\n' "$extra" "$car" | jq -cn '
+          input as $e | input as $c | $e + [$c.files[] | select(.change == "RENAMED" and .previous == null)
+            | "couldn\u0027t read the old name of \(.path)"]')"; then
+          extra="$line"
+        else
+          adde "couldn't read the renamed files"
+        fi
+      else
+        adde "couldn't read the renamed files"
+      fi
     fi
+    paths="$(jq -r '.files[].path' <<<"$car")" || adde "couldn't read its file names"
     while IFS= read -r path; do
       [ -n "$path" ] || continue
       if path_matches "$path" "$exclude"; then addx "touches $path"; fi
-    done < <(
-      jq -r '.files[].path' <<<"$car"
-      printf '%s\n' "$renamed"
-    )
+    done <<<"$paths"$'\n'"$renamed"
     # Migrations: only added files, with no forbidden words in their added lines.
     if [ -n "$mig" ]; then
       local mfiles="" ch
+      changes="$(jq -r '.files[] | "\(.path)\t\(.change)"' <<<"$car")" || adde "couldn't check the migrations"
       while IFS=$'\t' read -r path ch; do
         [ -n "$path" ] || continue
         path_matches "$path" "$mig" || continue
@@ -945,42 +743,57 @@ $(jq -r '(.exclusions.paths // [])[]' <<<"$settings")"
         else
           mfiles="$mfiles$path"$'\n'
         fi
-      done < <(jq -r '.files[] | "\(.path)\t\(.change)"' <<<"$car")
+      done <<<"$changes"
       while IFS= read -r path; do
         [ -n "$path" ] && path_matches "$path" "$mig" && addx "migration $path was renamed"
       done <<<"$renamed"
       if [ -n "$mfiles" ] && [ -n "$forbid" ]; then
-        if diff="$(gh_pr_diff "$repo" "$n")"; then
-          why="$(migration_problems "$diff" "$mfiles" "$forbid")"
-          while IFS= read -r path; do [ -z "$path" ] || addx "$path"; done <<<"$why"
-        else
+        if ! diff="$(gh_pr_diff "$repo" "$n")"; then
           adde "couldn't read the diff to check migrations"
+        elif ! why="$(migration_problems "$diff" "$mfiles" "$forbid")"; then
+          adde "couldn't check the migrations"
+        else
+          while IFS= read -r path; do [ -z "$path" ] || addx "$path"; done <<<"$why"
         fi
       fi
     fi
     # The review records.
     local review="null" item_n
-    item_n="$(jq -r '.item_number // empty' <<<"$car")"
+    item_n="$(jq -r '.item_number // empty' <<<"$car")" || adde "couldn't read which item it is for"
     if [ -n "$item_n" ]; then
       why="$(review_verdict "$repo" "$item_n" "$head" "$def" "$co")"
       case "$why" in
         ok\ *) review="\"${why#ok }\"" ;;
+        "no local checkout of "*)
+          [ "$looked" -lt 2 ] || why="couldn't look for the local checkout"
+          adde "review: $why"
+          ;;
         *) adde "review: $why" ;;
       esac
     fi
-    reasons="$(jq -c --argjson e "$extra" '.reasons + $e' <<<"$car")"
-    full="$(jq -c --argjson c "$car" --argjson r "$reasons" --argjson rv "$review" \
-      --argjson x "$excl" \
-      '. + [$c | del(.bodies) | . + {review: $rv, reasons: $r, exclusions: (.exclusions + $x), ready: ($r | length == 0)}]' <<<"$full")"
+    # A train passes each of its cars to jq as one argument, which Linux keeps under 128 KB, so a
+    # bigger car isn't ready.
+    if line="$(printf '%s\n' "$car" "$extra" "$excl" "$review" | jq -cn '
+      (input | del(.bodies)) as $c | input as $e | input as $x | input as $rv
+      | ($c.reasons + $e + (if ($c | tojson | utf8bytelength) > 100000
+          then ["its file names are too long to check (over 100 KB)"] else [] end)) as $r
+      | $c + {review: $rv, reasons: $r, exclusions: ($c.exclusions + $x), ready: ($r | length == 0)}')" &&
+      [ -n "$line" ]; then
+      full="$full$line"$'\n'
+    else
+      printf "hopper: couldn't check %s#%s, so it is left out; run hopper train check %s again.\n" "$repo" "$n" "$repo" >&2
+    fi
   done < <(jq -c '.[]' <<<"$base_cars")
+  full="$(jq -sc . <<<"$full")" || die "couldn't work out the cars."
 
-  GATE_JSON="$(jq -n --arg repo "$repo" --arg def "$def" --argjson problems "$problems" \
-    --arg errs "$errs" --argjson stopped "$stopped" --argjson window "$window" --argjson cars "$full" '
-    {repo: $repo, default_branch: $def, ok: ($problems | length == 0), problems: $problems,
+  GATE_JSON="$(jq --arg repo "$repo" --arg def "$def" --argjson problems "$problems" \
+    --arg errs "$errs" --argjson stopped "$stopped" --argjson window "$window" '
+    . as $cars
+    | {repo: $repo, default_branch: $def, ok: ($problems | length == 0), problems: $problems,
      settings_errors: ($errs | split("\n") | map(select(. != ""))), stopped: $stopped,
      window: $window,
-     cars: [$cars[] | del(.files, .head_branch, .item_number, .number, .exclusions)],
-     ready: ($cars | map(select(.ready)) | length)}')"
+     cars: [$cars[] | del(.files, .file_count, .head_branch, .item_number, .number, .exclusions)],
+     ready: ($cars | map(select(.ready)) | length)}' <<<"$full")"
   GATE_CARS="$full"
   GATE_HARD="$(jq -c '[.[] | select(startswith("window ") | not)]' <<<"$problems")"
   GATE_DEF="$def"
@@ -1004,12 +817,13 @@ $(jq -r '(.exclusions.paths // [])[]' <<<"$settings")"
 }
 
 # The migration files (one per line in FILES) whose added lines contain a forbidden word,
-# as reasons, one per line.
+# as reasons, one per line. Fails when it couldn't look. The diff goes to jq on stdin: Linux keeps
+# one argument under 128 KB.
 migration_problems() { # DIFF FILES FORBID
-  jq -rn --arg diff "$1" --arg files "$2" --arg forbid "$3" '
+  jq -Rrn --arg files "$2" --arg forbid "$3" '
     ($files | split("\n") | map(select(. != ""))) as $fs
     | ($forbid | split("\n") | map(select(. != "") | ascii_downcase)) as $fb
-    | reduce ($diff | split("\n")[]) as $l ({file: null, hits: []};
+    | reduce inputs as $l ({file: null, hits: []};
         .file as $f
         | if ($l | startswith("+++ b/")) then .file = ($l | ltrimstr("+++ b/"))
         elif ($l | startswith("+++ ")) then .file = null
@@ -1017,5 +831,5 @@ migration_problems() { # DIFF FILES FORBID
           ($l | ascii_downcase) as $low
           | .hits += [$fb[] | select(. as $w | $low | contains($w)) | "migration \($f) adds \(.)"]
         else . end)
-    | .hits | unique | .[]'
+    | .hits | unique | .[]' <<<"$1"
 }

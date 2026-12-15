@@ -184,6 +184,30 @@ real() { (cd -P "$1" && pwd -P); }
   assert_output --partial "doesn't exist"
 }
 
+# The guard, wake and the trains still read a remote's URL in shell.
+@test "where: the shell's origin_repo reads the same URLs (#95)" {
+  # shellcheck source=../../lib/hopper/common.sh
+  . "$REPO_ROOT/lib/hopper/common.sh"
+  # shellcheck source=../../lib/hopper/cmd_read.sh
+  . "$REPO_ROOT/lib/hopper/cmd_read.sh"
+  local url ours=0
+  for url in git@github.com:o/app.git git@github.com:o/app/ git@github.com:o/app.git/ ssh://git@github.com/o/app \
+    https://github.com/O/App http://github.com/o/app.git https://me:pw@github.com/o/app https://x/y@github.com/o/app \
+    https://a@github.com/b@github.com/o/app http://me@github.com/o/app ssh://github.com/o/app git@gitlab.com:o/app \
+    https://github.com.evil.com/o/app https://github.com/o/app/x https://github.com/o/app// https://github.com/; do
+    mkrepo "$HOME/git/x" "$url"
+    run "$HOPPER" where o/app
+    if [ "$(lower "$(origin_repo "$url" || true)")" = o/app ]; then
+      assert_success
+      ours=$((ours + 1))
+    else
+      assert_failure 3
+    fi
+    rm -rf "$HOME/git/x"
+  done
+  assert_equal "$ours" 8
+}
+
 @test "review-id command validates its arguments" {
   run "$HOPPER" review-id o/hopper 12
   assert_success
@@ -192,4 +216,17 @@ real() { (cd -P "$1" && pwd -P); }
   assert_failure 2
   run "$HOPPER" review-id o/hopper
   assert_failure 2
+}
+
+@test "where: a config folder with .. after a link is the one that the link leads to (train audit, #95)" {
+  mkrepo "$HOME/right/app" git@github.com:o/app.git
+  mkrepo "$HOME/wrong/app" git@github.com:o/app.git
+  mkdir -p "$HOME/far/in" "$HOME/far/hopper" "$HOME/hopper"
+  ln -s far/in "$HOME/link"
+  printf 'root=~/right\n' >"$HOME/far/hopper/config"
+  printf 'root=~/wrong\n' >"$HOME/hopper/config"
+  export XDG_CONFIG_HOME="$HOME/link/.."
+  run "$HOPPER" where o/app
+  assert_success
+  assert_output "$(real "$HOME/right/app")"
 }

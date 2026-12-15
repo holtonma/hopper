@@ -66,17 +66,12 @@ setup() {
   assert_output --partial 'use owner/repo#5'
 }
 
-@test "config: get, roots default and list, tilde" {
+@test "config: get, the last one wins" {
   run config_get owner
   assert_failure
-  run config_roots
-  assert_output "$HOME/git"
   write_config 'owner=o' '# comment' 'project=4' 'root=~/src' 'root=/abs/dir' 'owner=o2'
   run config_get owner
   assert_output o2
-  run config_roots
-  assert_output "$HOME/src
-/abs/dir"
 }
 
 @test "config_write_project keeps other lines and replaces owner/project" {

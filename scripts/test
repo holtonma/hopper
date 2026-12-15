@@ -6,6 +6,16 @@
 # JOBS=N sets how many run at once; without it, the number of cores, at most 16. JOBS=1 is
 # plain bats, one test after another.
 #
+# PART=K/N runs one of N parts of the tests, for a machine each: CI does that on macOS. RESULTS=FILE
+# writes what ran there, one line for each group of tests (see below), tab-separated: the group's
+# number, the number of groups in all parts together, the file, its tests that ran, and seconds.
+# scripts/test-parts reads those files.
+#
+# A train runs failed tests once more (docs/conductor.md). HOPPER_FAILED_TESTS=FILE gets a line
+# for each failed test, its file and its name with a tab between them, unless something else went
+# wrong too. HOPPER_RETRY_TESTS=FILE names such a list: only its tests under DIR run, one at a
+# time, or all of DIR when it has none there.
+#
 # Each file is split into groups of a few tests, because one file holds most of the work. JOBS
 # workers take group after group. Only this process prints, a whole group at a time, so the
 # output of two tests never mixes. A test that is missing or runs twice fails the run.
@@ -18,6 +28,15 @@ die() {
   exit 2
 }
 
+results="${RESULTS:-}"
+case "$results" in '' | /*) ;; *) results="$PWD/$results" ;; esac
+part="${PART:-}"
+failed_list="${HOPPER_FAILED_TESTS:-}"
+case "$failed_list" in '' | /*) ;; *) failed_list="$PWD/$failed_list" ;; esac
+retry_list="${HOPPER_RETRY_TESTS:-}"
+case "$retry_list" in '' | /*) ;; *) retry_list="$PWD/$retry_list" ;; esac
+unset PART RESULTS HOPPER_FAILED_TESTS HOPPER_RETRY_TESTS # the tests run this script too
+
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
 cd "$root" || exit 2
 bats="$root/.deps/bats-core/bin/bats"
@@ -26,6 +45,27 @@ bats="$root/.deps/bats-core/bin/bats"
 dir="$1"
 shift
 flags=("$@")
+# Written one way, because the results name files by it. The end first, so .// is . and never /.
+while [[ "$dir" == ?*/ ]]; do dir="${dir%/}"; done
+while [[ "$dir" == ./?* ]]; do
+  dir="${dir#./}"
+  while [[ "$dir" == /?* ]]; do dir="${dir#/}"; done
+done
+
+parts=1
+if [ -n "$part" ]; then
+  [[ "$part" =~ ^([1-9][0-9]?)/([1-9][0-9]?)$ ]] && [ "${BASH_REMATCH[1]}" -le "${BASH_REMATCH[2]}" ] ||
+    die "PART takes a part and the number of parts (at most 99), such as 2/4, not: $part"
+  parts="${BASH_REMATCH[2]}"
+  part="${BASH_REMATCH[1]}"
+  failed_list="" # no part knows the whole run
+fi
+
+if [ -n "$retry_list" ]; then
+  [ -z "$part$results" ] || die "PART and RESULTS don't work with HOPPER_RETRY_TESTS; leave them out."
+  [ -f "$retry_list" ] && [ -r "$retry_list" ] ||
+    die "can't read HOPPER_RETRY_TESTS, $retry_list; name a list that HOPPER_FAILED_TESTS got."
+fi
 
 # hopper's Go program, once, with the real HOME and Go's cache there: each test has an empty HOME.
 # GitHub's macOS machines have Go, but not on PATH.
@@ -55,11 +95,14 @@ unset JOBS
 
 # Flags that only change what is shown work for each group. Others, such as --filter or a
 # formatter, are about the whole run.
-if [ "$jobs" -gt 1 ]; then
+if [ "$jobs" -gt 1 ] || [ -n "$part$results$failed_list$retry_list" ]; then
   for flag in ${flags[@]+"${flags[@]}"}; do
     case "$flag" in
       --print-output-on-failure | --show-output-of-passing-tests | --verbose-run | --timing | --trace) ;;
       *)
+        [ -z "$part$results" ] || die "PART and RESULTS don't work with $flag; leave one of them out."
+        [ -z "$retry_list" ] || die "HOPPER_RETRY_TESTS doesn't work with $flag; leave one of them out."
+        failed_list=""
         printf 'test: running one at a time, because of %s\n' "$flag" >&2
         jobs=1
         break
@@ -67,7 +110,7 @@ if [ "$jobs" -gt 1 ]; then
     esac
   done
 fi
-[ "$jobs" -gt 1 ] || exec "$bats" ${flags[@]+"${flags[@]}"} -r "$dir"
+[ "$jobs" -gt 1 ] || [ -n "$part$results$failed_list$retry_list" ] || exec "$bats" ${flags[@]+"${flags[@]}"} -r "$dir"
 
 # ---- Cleaning up and stopping ----------------------------------------------------------
 
@@ -117,44 +160,86 @@ trap 'stop 129' HUP
 # because that is what bats compares --filter with.
 test_line='^[[:blank:]]*@test[[:blank:]]+(.*[^[:blank:]])[[:blank:]]+\{(.*)$'
 
-test_names() { # FILE; its names with every regex character escaped, one per line
+test_names() { # FILE; its names, one per line
   local line name
   while IFS= read -r line || [ -n "$line" ]; do
     line="${line//$'\r'/}"
     [[ "$line" =~ $test_line ]] || continue
     name="${BASH_REMATCH[1]#[\'\"]}"
     printf '%s\n' "${name%[\'\"]}"
-  done <"$1" | sed 's/[][\\.^$*+?(){}|]/\\&/g'
+  done <"$1"
 }
+
+escape() { sed 's/[][\\.^$*+?(){}|]/\\&/g'; } # every regex character
 
 groups=0
 planned=0
-add_group() { # FILE COUNT REGEX
+add_group() { # FILE COUNT REGEX NAMES, one on each line
   groups=$((groups + 1))
   planned=$((planned + $2))
   printf '%s\n' "$1" "$2" "^($3)\$" >"$work/group.$groups"
+  printf '%s\n' "$4" >"$work/names.$groups"
 }
+
+find "$dir" -name '*.bats' -type f >"$work/found" || die "can't list the test files in $dir (see above)."
+
+# The tests to run once more, each a group of its own.
+if [ -n "$retry_list" ]; then
+  while IFS= read -r line || [ -n "$line" ]; do
+    [[ "$line" == *[![:space:]]* ]] || continue # as hopper counts them
+    file="${line%%$'\t'*}"
+    name="${line#*$'\t'}"
+    if ! grep -Fxq -- "$file" "$work/found"; then
+      [ -f "$file" ] || die "HOPPER_RETRY_TESTS names a test file that isn't there: $file"
+      continue # another folder's
+    fi
+    [ "$(test_names "$file" | grep -Fxc -- "$name")" = 1 ] ||
+      die "HOPPER_RETRY_TESTS names a test that isn't in $file exactly once: $name"
+    add_group "$file" 1 "$(printf '%s\n' "$name" | escape)" "$name"
+  done < <(awk '!seen[$0]++' "$retry_list")
+  if [ "$groups" -gt 0 ]; then
+    jobs=1
+  else
+    retry_list="" # nothing failed in DIR, or it never ran: all of it
+  fi
+fi
 
 # The biggest file first: it has the slowest tests, and a slow group started last makes
 # everyone wait for it.
 while read -r _ file; do
   count=0
   regex=""
-  while IFS= read -r name; do
-    regex="${regex:+$regex|}$name"
+  names=""
+  test_names "$file" >"$work/names"
+  escape <"$work/names" >"$work/escaped"
+  while IFS= read -r name <&3 && IFS= read -r escaped <&4; do
+    regex="${regex:+$regex|}$escaped"
+    names="${names:+$names$'\n'}$name"
     count=$((count + 1))
     if [ "$count" -eq "$GROUP_SIZE" ]; then
-      add_group "$file" "$count" "$regex"
+      add_group "$file" "$count" "$regex" "$names"
       count=0
       regex=""
+      names=""
     fi
-  done < <(test_names "$file")
-  [ "$count" -eq 0 ] || add_group "$file" "$count" "$regex"
-done < <(find "$dir" -name '*.bats' -type f | while IFS= read -r file; do
+  done 3<"$work/names" 4<"$work/escaped"
+  [ "$count" -eq 0 ] || add_group "$file" "$count" "$regex" "$names"
+done < <([ -n "$retry_list" ] || while IFS= read -r file; do
   printf '%s %s\n' "$(wc -c <"$file" | tr -d ' ')" "$file"
-done | sort -k1,1nr -k2)
+done <"$work/found" | sort -k1,1nr -k2)
 [ "$groups" -gt 0 ] || die "no tests found in $dir."
-[ "$jobs" -le "$groups" ] || jobs="$groups"
+
+# This part's groups. Dealt out in turn, so the groups of the biggest file, which take most of the
+# time, are spread over all parts.
+[ "$parts" -le "$groups" ] || die "$parts parts are too many for the $groups groups of tests in $dir; use fewer."
+mine=()
+for ((i = ${part:-1}; i <= groups; i += parts)); do mine+=("$i"); done
+[ "$jobs" -le ${#mine[@]} ] || jobs=${#mine[@]}
+
+if [ -n "$results" ]; then
+  # In a subshell, so that its error message goes away too.
+  (: >"$results") 2>/dev/null || die "can't write RESULTS to $results; name a file in a folder that exists."
+fi
 
 # ---- Running them ----------------------------------------------------------------------
 
@@ -164,8 +249,10 @@ export TMPDIR="$work/tmp" HOPPER_TEST_SHARED="$work/shared"
 mkdir "$TMPDIR" "$HOPPER_TEST_SHARED" || exit 2
 
 worker() {
-  local i file count regex
-  for ((i = 1; i <= groups; i++)); do
+  local i file count regex status start begins=()
+  # What bats has inside: the same output, with a line before each test that starts.
+  [ -z "$failed_list$retry_list" ] || begins=(--formatter cat)
+  for i in "${mine[@]}"; do
     # Not mkdir, which can report success to two at once (#51).
     (set -C && : >"$work/claim.$i") 2>/dev/null || continue
     {
@@ -173,16 +260,20 @@ worker() {
       read -r count
       IFS= read -r regex
     } <"$work/group.$i"
-    "$bats" ${flags[@]+"${flags[@]}"} --filter "$regex" "$file" >"$work/out.$i" 2>&1
-    printf '%s\n' "$?" >"$work/exit.$i.new"
+    start="$SECONDS"
+    "$bats" ${flags[@]+"${flags[@]}"} ${begins[@]+"${begins[@]}"} --filter "$regex" "$file" >"$work/out.$i" 2>&1
+    status=$?
+    printf '%s %s\n' "$status" "$((SECONDS - start))" >"$work/exit.$i.new"
     mv "$work/exit.$i.new" "$work/exit.$i"
   done
 }
 
 SECONDS=0
 set -m # a process group for each
-"$bats" --count -r "$dir" </dev/null >"$work/counted" 2>&1 &
-counter=$!
+if [ -z "$retry_list" ]; then
+  "$bats" --count -r "$dir" </dev/null >"$work/counted" 2>&1 &
+  counter=$!
+fi
 for ((i = 0; i < jobs; i++)); do
   worker </dev/null &
   workers+=("$!")
@@ -195,29 +286,59 @@ ran=0
 failed=0
 problems=()
 : >"$work/failed"
+: >"$work/results"
+: >"$work/again"
 
 show_group() { # N
-  local file count regex status group_ran group_failed
+  local file count regex status seconds group_ran group_failed group_skipped nth name
   {
     read -r file
     read -r count
     IFS= read -r regex
   } <"$work/group.$1"
-  read -r status <"$work/exit.$1"
-  # Number the tests through the whole run; bats starts every group at 1.
-  LC_ALL=C awk -v n="$ran" -v counts="$work/counts" -v failures="$work/failed.new" '
+  read -r status seconds <"$work/exit.$1"
+  # Number the tests through the whole run; bats starts every group at 1. It also numbers
+  # failures that are no test's, such as a setup_file's: 0 stands for those. A test's own comes after
+  # its "begin", which bats prints only for a list of failed tests (see worker). "begin" also has the
+  # test's name, so a "# skip" in the name isn't taken for a skipped test: only what follows the name counts.
+  LC_ALL=C awk -v n="$ran" -v counts="$work/counts" -v failures="$work/failed.new" -v nths="$work/nths" -v list="$failed_list$retry_list" '
     /^1\.\.[0-9]+$/ { next }
-    /^ok [0-9]+/ { ran++; sub(/^ok [0-9]+/, "ok " (n + ran)) }
-    /^not ok [0-9]+/ { ran++; bad++; sub(/^not ok [0-9]+/, "not ok " (n + ran)); print >failures }
+    list != "" && /^suite / { next }
+    list != "" && /^begin [0-9]+ / { begun[$2] = substr($0, length("begin " $2 " ") + 1); next }
+    list != "" && /^ok [0-9]+/ {
+      rest = substr($0, length("ok " $2 " ") + 1)
+      if (($2 in begun) && index(rest, begun[$2]) == 1) rest = substr(rest, length(begun[$2]) + 1)
+      if (rest ~ /^(.* )?# skip( |$)/) skipped++
+    }
+    /^ok [0-9]+/ { ran++; delete begun[$2]; sub(/^ok [0-9]+/, "ok " (n + ran)) }
+    /^not ok [0-9]+/ { ran++; bad++
+      print (($3 in begun) ? $3 : 0) >nths
+      delete begun[$3]
+      sub(/^not ok [0-9]+/, "not ok " (n + ran)); print >failures }
     { print }
-    END { print ran + 0, bad + 0 >counts }' "$work/out.$1"
-  read -r group_ran group_failed <"$work/counts"
+    END { print ran + 0, bad + 0, skipped + 0 >counts }' "$work/out.$1"
+  read -r group_ran group_failed group_skipped <"$work/counts"
   if [ -e "$work/failed.new" ]; then
     cat "$work/failed.new" >>"$work/failed"
     rm "$work/failed.new"
+    while [ -n "$failed_list" ] && read -r nth; do
+      name=""
+      [ "$nth" -eq 0 ] || name="$(sed -n "${nth}p" "$work/names.$1")"
+      if [ -n "$name" ]; then
+        printf '%s\t%s\n' "$file" "$name" >>"$work/again"
+      else
+        problems+=("$file failed outside its tests, such as in setup_file; see its output above.")
+      fi
+    done <"$work/nths"
+    rm "$work/nths"
+  fi
+  # A failed test that is skipped the second time hasn't passed.
+  if [ -n "$retry_list" ] && [ "$group_skipped" -gt 0 ]; then
+    problems+=("a failed test in $file was skipped when it ran again, so nothing shows that it passes: $(cat "$work/names.$1")")
   fi
   ran=$((ran + group_ran))
   failed=$((failed + group_failed))
+  printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$groups" "$file" "$group_ran" "$seconds" >>"$work/results"
   [ "$group_ran" -eq "$count" ] ||
     problems+=("a group of $count tests in $file ran $group_ran; run that file alone: .deps/bats-core/bin/bats $file")
   [ "$status" -eq 0 ] || [ "$group_failed" -gt 0 ] ||
@@ -233,8 +354,7 @@ workers_alive() {
   return 1
 }
 
-waiting=()
-for ((i = 1; i <= groups; i++)); do waiting+=("$i"); done
+waiting=("${mine[@]}")
 while [ ${#waiting[@]} -gt 0 ]; do
   # Asked before looking, so the last results of a worker that just ended are seen.
   if workers_alive; then alive=true; else alive=false; fi
@@ -253,10 +373,22 @@ for i in ${waiting[@]+"${waiting[@]}"}; do
   problems+=("a group of tests in $file stopped without a result.")
 done
 
-wait "$counter"
-counted="$(cat "$work/counted")"
-[ "$counted" = "$planned" ] ||
-  problems+=("bats counts other tests in $dir than the $planned found here: $counted")
+if [ -n "$counter" ]; then
+  wait "$counter"
+  counted="$(cat "$work/counted")"
+  [ "$counted" = "$planned" ] ||
+    problems+=("bats counts other tests in $dir than the $planned found here: $counted")
+fi
+
+if [ -n "$results" ]; then
+  cat "$work/results" >"$results" || problems+=("can't write RESULTS to $results.")
+fi
+
+if [ -n "$failed_list" ]; then
+  # Running the failed tests again can't show that another problem is gone, so then the list is empty.
+  if [ ${#problems[@]} -gt 0 ]; then : >"$failed_list"; else cat "$work/again" >>"$failed_list"; fi ||
+    problems+=("can't write HOPPER_FAILED_TESTS to $failed_list.")
+fi
 
 printf '1..%s\n' "$ran"
 if [ "$failed" -gt 0 ]; then
@@ -264,5 +396,6 @@ if [ "$failed" -gt 0 ]; then
   cat "$work/failed"
 fi
 for problem in ${problems[@]+"${problems[@]}"}; do printf 'test: %s\n' "$problem" >&2; done
-printf '\ntest: %s tests, %s failed, %s s, %s at a time\n' "$ran" "$failed" "$SECONDS" "$jobs"
+printf '\ntest: %s tests, %s failed, %s s, %s at a time%s\n' "$ran" "$failed" "$SECONDS" "$jobs" \
+  "${part:+, part $part of $parts}"
 [ "$failed" -eq 0 ] && [ ${#problems[@]} -eq 0 ]

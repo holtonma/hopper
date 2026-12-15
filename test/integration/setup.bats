@@ -133,6 +133,47 @@ project=5'
   assert_output --partial 'ok       fields: Priority, Status, Queue'
 }
 
+@test "doctor: says whether GitHub requires the CI checks of repos with trains, and never fails for it (#106)" {
+  local trains="$XDG_STATE_HOME/hopper/trains" unread
+  write_config owner=o project=5
+  with_project '[]'
+  run "$HOPPER" doctor
+  assert_success
+  refute_output --partial 'CI checks'
+
+  mkdir -p "$trains/o/app" "$trains/o/off"
+  echo main >"$trains/o/app/enabled"
+  answer HopperDefaultBranch '{"data": {"repository": {"defaultBranchRef": {"name": "main"}}}}'
+  cat >"$MOCK_GH_DIR/api-rest.sh" <<'EOF'
+case "$*" in
+  */rules/branches/*) echo '[]' ;;
+  */branches/*) cat "$HOME/branch" ;;
+  *) cat "$HOME/settings" ;;
+esac
+EOF
+  cp "$REPO_ROOT/test/fixtures/train/conductor.json" "$HOME/settings"
+  echo '{"protection": {"enabled": true, "required_status_checks": {"enforcement_level": "everyone", "contexts": ["lint", "test"]}}}' >"$HOME/branch"
+  run "$HOPPER" doctor
+  assert_success
+  assert_line 'ok       o/app: GitHub requires its CI checks on main'
+  refute_output --partial 'o/off'
+
+  echo '{"protection": {"enabled": true, "required_status_checks": {"enforcement_level": "everyone", "contexts": ["lint"]}}}' >"$HOME/branch"
+  run "$HOPPER" doctor
+  assert_success
+  assert_line "warning  o/app: GitHub doesn't require test on main, so a PR can be merged without it; add it to the branch protection of main"
+
+  unread="warning  o/app: couldn't read its train settings, so not checked whether GitHub requires its CI checks. Run: hopper train check o/app"
+  echo '{"version": 2}' >"$HOME/settings"
+  run "$HOPPER" doctor
+  assert_success
+  assert_line "$unread"
+  answer_exit HopperDefaultBranch 1 'gh: Not Found (HTTP 404)'
+  run "$HOPPER" doctor
+  assert_success
+  assert_line "$unread"
+}
+
 @test "doctor: no config, and fields that need init" {
   run "$HOPPER" doctor
   assert_failure 1
