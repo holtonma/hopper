@@ -1263,6 +1263,15 @@ bulk_add_board() {
   assert_equal "$(map_events)" 'queued o/app o/app#12 | o/app#12 added'
 }
 
+@test "add: a message that can't be written doesn't stop it (#231)" {
+  [ -e /dev/full ] || skip 'this system has no /dev/full'
+  with_project '[]'
+  answer HopperItemId '{"data":{"repository":{"issueOrPullRequest":{"__typename":"Issue","id":"ISS"}}}}'
+  answer HopperAdd '{"data":{"addProjectV2ItemById":{"item":{"id":"NEW"}}}}'
+  "$HOPPER" add 12 13 >/dev/full
+  assert_equal "$(count_op HopperAdd)" 2
+}
+
 @test "queued events: set and move" {
   with_project "$THREE"
   run "$HOPPER" set 99 --priority P0
