@@ -737,16 +737,29 @@ Train $train $5 $(jq -r .pr <<<"$car") is merged, so it can't be reused"
   return 1
 }
 
+# Note in TRAIN's state that car NUMBER is back in its lane.
+mark_returned() { # owner/repo TRAIN NUMBER
+  state_edit "$1" "$2" '.returned = ((.returned // []) + [$n] | unique)
+    | .unreturned = [(.unreturned // [])[] | select(.number != $n)]' --argjson n "$3"
+}
+
+# Is LINE one of the lines of LIST?
+in_lines() { # LIST LINE
+  case $'\n'"$1"$'\n' in *$'\n'"$2"$'\n'*) return 0 ;; esac
+  return 1
+}
+
 # revert_car, and a note of it in the train's state: .returned has the numbers of the cars that went
 # back, .unreturned the ones still owed, as {number, told, reopened}: told is WHAT-HAPPENED, and
 # reopened is CAR_REOPENED.
+# A car's item also counts as reopened when it is in LEFT_REOPENED, which return_left_cars sets.
 return_car() { # owner/repo TRAIN CAR-JSON NOTIFY [WHAT-HAPPENED]
   local n
   n="$(jq .number <<<"$3")"
   CAR_REOPENED="$(state_read "$1" "$2" | jq --argjson n "$n" 'any((.unreturned // [])[]; .number == $n and .reopened == true)')"
+  ! in_lines "$LEFT_REOPENED" "$(lower "$(jq -r .item <<<"$3")")" || CAR_REOPENED=true
   if revert_car "$@"; then
-    state_edit "$1" "$2" '.returned = ((.returned // []) + [$n] | unique)
-      | .unreturned = [(.unreturned // [])[] | select(.number != $n)]' --argjson n "$n"
+    mark_returned "$1" "$2" "$n"
   else
     state_edit "$1" "$2" '.unreturned = [(.unreturned // [])[] | select(.number != $n)] + [{number: $n, told: $t, reopened: $r}]' \
       --argjson n "$n" --arg t "${5:-}" --argjson r "$CAR_REOPENED"
@@ -789,11 +802,22 @@ trains_with_left_cars() { # owner/repo
 # Send back the cars that earlier tries couldn't. Only items change: nothing is deployed, rolled back or
 # merged. Sets LEFT_DONE and LEFT_OWED to what went back and what didn't, as text; both are empty when
 # nothing was owed.
+# An item owed by more than one train goes back once (#224): when it went back for one train, the
+# others mark it returned, and when its try failed, the others don't try it again in this run. Its
+# reopened flag counts for every train: LEFT_REOPENED has the items, lowercased, that any owing train
+# reopened.
 LEFT_DONE=""
 LEFT_OWED=""
+LEFT_REOPENED=""
 return_left_cars() { # owner/repo
-  local repo="$1" id rest st notify car n told
-  LEFT_DONE="" LEFT_OWED=""
+  local repo="$1" id rest st notify car n told item back="" tried=""
+  LEFT_DONE="" LEFT_OWED="" LEFT_REOPENED=""
+  while read -r id rest; do
+    [ -n "$id" ] || continue
+    LEFT_REOPENED="$LEFT_REOPENED$(state_read "$repo" "$id" | jq -r '[.unreturned[] | select(.reopened == true) | .number] as $n
+      | .cars[] | select(.number | IN($n[])) | .item | ascii_downcase' 2>/dev/null)
+"
+  done < <(trains_with_left_cars "$repo")
   while read -r id rest; do
     [ -n "$id" ] || continue
     st="$(state_read "$repo" "$id")" || continue
@@ -801,17 +825,25 @@ return_left_cars() { # owner/repo
     while IFS= read -r n; do
       car="$(jq -c --argjson n "$n" 'first(.cars[] | select(.number == $n))' <<<"$st")"
       told="$(jq -r --argjson n "$n" '.unreturned[] | select(.number == $n) | .told' <<<"$st")"
-      return_car "$repo" "$id" "$car" "$notify" "$told"
+      item="$(lower "$(jq -r .item <<<"$car")")"
+      if in_lines "$back" "$item"; then
+        mark_returned "$repo" "$id" "$n"
+      elif ! in_lines "$tried" "$item"; then
+        return_car "$repo" "$id" "$car" "$notify" "$told"
+      fi
       if state_read "$repo" "$id" | jq -e --argjson n "$n" 'any(.unreturned[]; .number == $n)' >/dev/null; then
         LEFT_OWED="${LEFT_OWED:+$LEFT_OWED, }$(jq -r .item <<<"$car") (train $id)"
+        in_lines "$tried" "$item" || tried="$tried$item"$'\n'
       else
         LEFT_DONE="${LEFT_DONE:+$LEFT_DONE, }$(jq -r .item <<<"$car") (train $id)"
+        in_lines "$back" "$item" || back="$back$item"$'\n'
       fi
     done < <(jq '.unreturned[].number' <<<"$st")
     state_edit "$repo" "$id" 'if .unreturned == [] then del(.return_tries) | (if .cars_returned == false then .cars_returned = true else . end)
       else .return_tries = {n: ((.return_tries.n // 0) + 1), at: $now} end' --argjson now "$(now)"
     refresh_report "$repo" "$id"
   done < <(trains_with_left_cars "$repo")
+  LEFT_REOPENED=""
 }
 
 # ---- the release folder ---------------------------------------------------------------------
