@@ -170,6 +170,7 @@ add_one() { # CANONICAL-REF PRIORITY|""
   }
   ADDED_WHAT="$ref added${2:+ (priority $2)}"
   say "added: $ref${2:+ (priority $2)}"
+  return 0 # not what say returned: a message that can't be written is no failed add
 }
 
 # ---- set -------------------------------------------------------------------------------
