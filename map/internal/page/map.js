@@ -15,6 +15,7 @@ const PARKED_LISTED = 5;
 const $ = (id) => document.getElementById(id);
 const svg = document.querySelector('svg');
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+const phone = matchMedia('(max-width: 699.98px)'); // map.css has the same width
 
 const opened = Date.now();
 let last = null; // the newest snapshot and when it came
@@ -22,7 +23,7 @@ let repos = []; // its repos, the busiest first
 let lined = []; // those with a line on the map; the rest are quiet
 let ranked = null; // their order, from arrange()
 let newest = new Map(); // the time of each repo's newest event
-let plan = layout(0);
+let plan = layout(0, '', phone.matches);
 let selected = null; // a repo's name
 let held = false; // the reader clicked it, so the order holds still
 let events = []; // newest first
@@ -50,6 +51,11 @@ function label(x, y, words, classes) {
   const el = s('text', { x, y, class: classes || '' });
   el.textContent = words;
   return el;
+}
+
+// Words at a place on the track: over or under it, or to its right when the line is upright.
+function placeText(p, over, beside, words, classes) {
+  return plan.upright ? label(p.x + BESIDE, p.y + beside, cut(words, BESIDE_CHARS), classes) : label(p.x, p.y + over, words, `middle ${classes}`);
 }
 
 // A link to GitHub, or just its content when the address is anything else.
@@ -175,63 +181,80 @@ function drawBoard() {
 function drawMap() {
   spots = new Map();
   svg.setAttribute('viewBox', `0 0 ${plan.width} ${plan.height}`);
+  const note = (words) => ({ x, y, end }) => label(x, y, words, end ? 'muted end' : 'muted');
   const zones = plan.zones.map((z) => [
-    s('rect', { class: `zone ${z.kind}`, x: z.x, y: z.y, width: z.w, height: z.h, rx: 90 }),
-    label(z.x + 60, z.y + 19, z.name, 'muted'), label(z.x + z.w - 60, z.y + 19, z.name, 'muted end'),
+    s('rect', { class: `zone ${z.kind}`, x: z.x, y: z.y, width: z.w, height: z.h, rx: z.rx }), ...z.labels.map(note(z.name)),
   ]);
-  const { x, y, w, h: high } = plan.desk;
-  $('board').replaceChildren(...zones.flat(),
-    label(10, 24, 'Production', 'muted'), label(plan.width - 10, 24, 'Production', 'muted end'),
-    ...lined.map((repo) => drawLine(repo, lineOf(repo.repo))),
-    s('rect', { class: 'desk', x, y, width: w, height: high, rx: 14 }),
-    label(x + w / 2, y + 33, 'Desk', 'middle desk-words'), label(x + w / 2, y + 53, 'you are here', 'middle desk-note'));
+  $('board').replaceChildren(...zones.flat(), ...plan.notes.map(note('Production')),
+    ...lined.map((repo) => drawLine(repo, lineOf(repo.repo))), ...(plan.desk ? drawDesk(plan.desk) : []));
 }
+
+const drawDesk = ({ x, y, w, h: high }) => [s('rect', { class: 'desk', x, y, width: w, height: high, rx: 14 }),
+  label(x + w / 2, y + 33, 'Desk', 'middle desk-words'), label(x + w / 2, y + 53, 'you are here', 'middle desk-note')];
 
 function drawLine(repo, line) {
   const { right, y } = line;
+  const { upright } = plan;
   const path = `M${line.points.map((p) => p.join(' ')).join('L')}`;
   const [hopper, platform] = line.stations;
   const el = s('g', { class: `repo ${colour(repo)}${repo.repo === selected ? ' selected' : ''}` },
+    upright ? s('rect', { class: 'strip', x: 0, y: line.top, width: plan.width, height: STRIP.h }) : null,
     s('path', { class: 'hit', d: path }), s('path', { class: 'casing', d: path }), s('path', { class: 'track', d: path }),
     repo.enabled ? null : s('path', { class: 'closed', d: path }));
   el.addEventListener('click', (event) => {
-    if (!event.target.closest('a')) select(repo.repo); // a car's link only opens its page
+    if (event.target.closest('a')) return; // a car's link only opens its page
+    select(repo.repo);
+    if (plan.upright) $('card').scrollIntoView({ behavior: reduced.matches ? 'auto' : 'smooth' }); // it can be far below
   });
 
   for (const station of line.stations.slice(1, -1)) {
-    el.append(s('circle', { class: 'station', cx: station.x, cy: y, r: 6 }));
-    if (repo.repo === selected) el.append(label(station.x, y + 21, station.name, 'middle small'));
+    el.append(s('circle', { class: 'station', cx: station.x, cy: station.y, r: 6 }));
+    if (repo.repo === selected) el.append(placeText(station, 21, 4, station.name, 'small'));
   }
 
   // The hopper, and what is at it.
   const at = hopper.x;
   el.append(s('path', { class: 'funnel', d: `M${at - 24} ${y - 20}H${at + 24}L${at + 9} ${y + 14}H${at - 9}Z` }),
     label(at, y + 1, repo.hopper.queued, 'middle white'));
-  if (repo.hopper.needs_you > 0) el.append(label(at, y - 28, `${repo.hopper.needs_you} need${repo.hopper.needs_you === 1 ? 's' : ''} you`, 'middle stop'));
-  if (repo.lanes.length > 0) el.append(label(at, y + 30, `lane on ${repo.lanes.map((l) => number(l.ref)).join(', ')}`, 'middle small'));
+  if (repo.hopper.needs_you > 0) el.append(placeText(hopper, -28, -6, `${repo.hopper.needs_you} need${repo.hopper.needs_you === 1 ? 's' : ''} you`, 'stop'));
+  if (repo.lanes.length > 0) el.append(placeText(hopper, 30, 10, `lane on ${repo.lanes.map((l) => number(l.ref)).join(', ')}`, 'small'));
 
   // The siding, with the cars no train can take.
   const parked = parkedCars(repo);
   if (parked.length > 0) {
-    const from = at + right * 30;
-    const end = at + right * 92;
-    el.append(s('path', { class: 'siding', d: `M${from} ${y}L${from + right * 14} ${y + 36}H${end}M${end} ${y + 28}V${y + 44}` }));
-    parked.slice(0, PARKED_DRAWN).forEach((car, i) => el.append(box(repo, car, 'parked', end - right * (9 + 13 * i), y + 36)));
-    if (parked.length > PARKED_DRAWN) el.append(label(end + right * 5, y + 40, `+${parked.length - PARKED_DRAWN}`, right > 0 ? 'small' : 'small end'));
+    const spot = (a, b) => spotOn(line, hopper, a, b);
+    const to = (...ab) => ab.map(([a, b]) => spot(a, b)).map((p) => `${p.x} ${p.y}`).join('L');
+    const far = line.siding;
+    el.append(s('path', { class: 'siding', d: `M${to([30, 0], [44, far], [92, far])}M${to([92, far - 8], [92, far + 8])}` }));
+    parked.slice(0, PARKED_DRAWN).forEach((car, i) => {
+      const { x, y: high } = spot(83 - 13 * i, far);
+      el.append(box(repo, car, 'parked', x, high));
+    });
+    if (parked.length > PARKED_DRAWN) {
+      const p = upright ? spot(92, far + 12) : spot(97, far);
+      el.append(label(p.x, p.y + 4, `+${parked.length - PARKED_DRAWN}`, upright || right < 0 ? 'small end' : 'small'));
+    }
   }
   // Ready cars wait beside the line.
   const ready = waitingCars(repo);
   const places = berths(line, ready);
   spots.set(repo.repo, places);
   ready.slice(0, READY_DRAWN).forEach((car) => el.append(box(repo, car, 'ready', places.get(car.pr).x, places.get(car.pr).y)));
-  if (ready.length > READY_DRAWN) el.append(label(platform.x + right * 9, y - 13, `+${ready.length - READY_DRAWN}`, right > 0 ? 'small' : 'small end'));
+  if (ready.length > READY_DRAWN) {
+    const p = upright ? spotOn(line, platform, 4, 26) : spotOn(line, platform, 9, 13);
+    el.append(label(p.x, p.y, `+${ready.length - READY_DRAWN}`, upright || right < 0 ? 'small end' : 'small'));
+  }
 
   // A train being put together: its tests take a while, and its cars still wait.
   if (repo.assembling && known) {
-    el.append(pulse(platform.x, y), ticking(label(platform.x, y - 42, '', 'middle small'), (now) => assemblingWords(repo.assembling, now)));
+    el.append(pulse(platform.x, platform.y));
+    if (upright) { // two lines: one is too narrow
+      el.append(placeText(platform, 0, 16, `assembling ${repo.assembling.id}`, 'small'),
+        ticking(placeText(platform, 0, 28, '', 'small'), (now) => minutes(repo.assembling.since, now)));
+    } else el.append(ticking(placeText(platform, -42, 0, '', 'small'), (now) => assemblingWords(repo.assembling, now)));
   }
 
-  drawTerminus(el, repo, line);
+  (upright ? drawUprightTerminus : drawTerminus)(el, repo, line);
   return el;
 }
 
@@ -256,6 +279,23 @@ function drawTerminus(el, repo, { stations, right, y }) {
   const live = to ? liveWords(to, SITE_DRAWN) : repo.merge_only ? 'GitHub only' : '';
   if (live) el.append(label(edge, y + 59, live, `small ${side}`));
   if (past) el.append(label(edge, y + (live ? 71 : 59), past.text, `small ${past.tone} ${side}`));
+}
+
+// The same below an upright line, in short: the card has all of it.
+function drawUprightTerminus(el, repo, { stations }) {
+  const { x, y } = stations.at(-1);
+  const left = 12;
+  const name = label(left + 10, y + 37, cut(short(repo.repo), BESIDE_CHARS), 'white');
+  el.append(s('rect', { class: 'station', x: x - 12, y: y - 8, width: 24, height: 16, rx: 5 }),
+    s('rect', { class: 'pill', x: left, y: y + 22, width: 20 + 7.6 * name.textContent.length, height: 22, rx: 11 }), name);
+  if (repo.signal === 'stop') el.append(label(x - 18, y + 4, 'stopped', 'stop end'));
+  const { last_train: past, destination: to } = repo;
+  const live = to ? liveWords(to, 28) : repo.merge_only ? 'GitHub only' : '';
+  if (live) el.append(label(left, y + 59, cut(live, UNDER_CHARS), 'small'));
+  if (!past) return;
+  const { said, tone } = lastTrainWords(past, Date.now());
+  const words = [said, clock(past.when, Date.now())].filter(Boolean).join(', ');
+  el.append(label(left, y + (live ? 71 : 59), cut(words, UNDER_CHARS), `small ${tone}`));
 }
 
 // ---- Trains: they slide when their station changes, and a redraw doesn't reset them. Their cars
@@ -315,11 +355,12 @@ function drawTrain(repo, waited) {
   const parts = [s('path', { class: 'loco', d: 'M-11 -9H3L11 0L3 9H-11Z' }),
     ...repo.train.cars.slice(0, CARS_DRAWN).map((car) => drawCar(repo, car, s('rect', { class: 'car', x: -6, y: -9, width: 12, height: 18, rx: 2 })))];
   const more = repo.train.cars.length - CARS_DRAWN;
-  const words = [label(0, 0, `train ${id}${more > 0 ? ` +${more}` : ''}`, 'middle small'),
-    ticking(label(0, 0, '', 'middle small'), (now) => trainWords(repo.train, now, known))];
+  const anchor = plan.upright ? 'small' : 'middle small';
+  const words = [label(0, 0, `train ${id}${more > 0 ? ` +${more}` : ''}`, anchor),
+    ticking(label(0, 0, '', anchor), (now) => (plan.upright ? cut(trainWords(repo.train, now, known), BESIDE_CHARS) : trainWords(repo.train, now, known)))];
   const moves = known && working && !train.leaving;
   const el = s('g', { class: colour(find(repo.repo)) },
-    moves ? [s('path', { class: 'flow', d: `M${from.x} ${line.y}H${to.x}` }), pulse(to.x, line.y)] : [], ...parts, ...words);
+    moves ? [s('path', { class: 'flow', d: `M${from.x} ${from.y}L${to.x} ${to.y}` }), pulse(to.x, to.y)] : [], ...parts, ...words);
   Object.assign(train, { repo, line, parts, words, el });
   place(train);
   return el;
@@ -327,15 +368,20 @@ function drawTrain(repo, waited) {
 
 const ease = (t) => t * t * (3 - 2 * t);
 
-function place({ line, parts, words, at, boarding }) {
+function place({ line, parts, words, at, station, boarding }) {
   parts.forEach((part, i) => {
     const p = pointAt(line, at - (i === 0 ? 0 : 5 + 14 * i));
-    const spot = boarding && i > 0 ? boarding.from[i - 1] : null;
-    const x = spot ? spot.x + (p.x - spot.x) * boarding.part : p.x;
-    const y = spot ? spot.y + (p.y - spot.y) * boarding.part : p.y;
+    const berth = boarding && i > 0 ? boarding.from[i - 1] : null;
+    const x = berth ? berth.x + (p.x - berth.x) * boarding.part : p.x;
+    const y = berth ? berth.y + (p.y - berth.y) * boarding.part : p.y;
     part.setAttribute('transform', `translate(${x} ${y}) rotate(${p.angle})`);
   });
   const head = pointAt(line, at);
+  if (plan.upright) { // under the station's name, but over the Terminus, which has its own words below
+    const low = station === 'Terminus' ? -20 : 16;
+    words.forEach((el, i) => build(el, { x: head.x + BESIDE, y: head.y + low + 12 * i }, []));
+    return;
+  }
   const high = at <= line.stations[1].distance + 1 ? 56 : 42; // over the hopper's words, beside the platform
   words.forEach((el, i) => {
     el.setAttribute('x', Math.max(75, Math.min(plan.width - 75, head.x)));
@@ -391,7 +437,7 @@ function drawBump(repo, refs) {
   const all = [...new Set([...(before ? before.refs : []), ...refs])];
   if (before) before.el.remove();
   const path = s('path');
-  const words = label(0, 0, `${all.map(number).join(', ')} bumped`, 'middle stop');
+  const words = label(0, 0, '');
   const el = s('g', { class: 'bump' }, path, words);
   const arc = { el, path, words, refs: all };
   placeArc(arc, lineOf(repo.repo));
@@ -403,10 +449,14 @@ function drawBump(repo, refs) {
   }, BUMP_MS);
 }
 
-function placeArc({ path, words }, { stations: [to, from], y }) {
-  const middle = (from.x + to.x) / 2;
-  build(path, { d: `M${from.x} ${y - 10}Q${middle} ${y - 84} ${to.x} ${y - 24}` }, []);
-  build(words, { x: middle, y: y - 58 }, []);
+function placeArc({ path, words, refs }, line) {
+  const [to, from] = line.stations;
+  const middle = { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 };
+  const [start, bend, end] = [spotOn(line, from, 0, 10), spotOn(line, middle, 0, 84), spotOn(line, to, 0, plan.upright ? 30 : 24)];
+  build(path, { d: `M${start.x} ${start.y}Q${bend.x} ${bend.y} ${end.x} ${end.y}` }, []);
+  const said = `${refs.map(number).join(', ')} bumped`;
+  words.textContent = plan.upright ? cut(said, 26) : said; // bold, so fewer fit
+  build(words, plan.upright ? { x: middle.x + BESIDE, y: middle.y, class: 'stop' } : { x: middle.x, y: middle.y - 58, class: 'middle stop' }, []);
 }
 
 // The lines moved: so do the arcs, and those of a repo without a line go.
@@ -431,11 +481,14 @@ function select(name) {
 // Put the repos in order, when a new sort is due and nothing holds it, and draw everything.
 function resort() {
   known = isKnown();
+  if (phone.matches !== plan.upright) { // turned: the trains are at once where they were going
+    for (const train of trains.values()) Object.assign(train, { at: train.goal, from: train.goal, boarding: null });
+  }
   const running = [...trains].some(([name, train]) => runningOut(name, train));
   ranked = arrange(ranked, repos.map((repo) => activityOf(repo)), newest, held || running);
   repos = [...ranked.lines, ...ranked.quiet].map((name) => repos.find((r) => r.repo === name));
   lined = repos.slice(0, ranked.lines.length);
-  plan = layout(lined.length, last?.snap.machine);
+  plan = layout(lined.length, last?.snap.machine, phone.matches);
   moveArcs();
   if (selected === null && repos.length > 0) selected = repos[0].repo;
   draw();
@@ -668,6 +721,9 @@ function visible() {
   }
 }
 document.addEventListener('visibilitychange', visible);
+phone.addEventListener('change', () => {
+  if (last) resort();
+});
 visible();
 setInterval(() => {
   snapshots.tick();

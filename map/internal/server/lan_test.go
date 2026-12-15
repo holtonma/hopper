@@ -72,7 +72,8 @@ var everywhere = []struct {
 	status         int // with the cookie
 }{
 	{"GET", "/", 200}, {"HEAD", "/", 200}, {"GET", "/map.css", 200}, {"GET", "/layout.js", 200}, {"GET", "/live.js", 200},
-	{"GET", "/map.js", 200}, {"GET", "/snapshot.json", 200}, {"GET", "/events.json", 200}, {"GET", "/events.json?since=x", 400},
+	{"GET", "/map.js", 200}, {"GET", "/manifest.webmanifest", 200}, {"GET", "/icon.svg", 200},
+	{"GET", "/icon-180.png", 200}, {"GET", "/icon-192.png", 200}, {"GET", "/icon-512.png", 200}, {"GET", "/snapshot.json", 200}, {"GET", "/events.json", 200}, {"GET", "/events.json?since=x", 400},
 	{"HEAD", "/events", 200}, {"GET", "/events?since=x", 400},
 	{"GET", "/nope", 404}, {"GET", "/index.html", 404}, {"POST", "/snapshot.json", 405}, {"PUT", "/", 405}, {"OPTIONS", "/", 405},
 }

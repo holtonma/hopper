@@ -15,6 +15,7 @@ import (
 
 	"github.com/holtonma/hopper/map/internal/door"
 	"github.com/holtonma/hopper/map/internal/hopper"
+	"github.com/holtonma/hopper/map/internal/install"
 )
 
 // newest is how many events a page gets when it opens.
@@ -62,6 +63,10 @@ func routes(files fs.FS, snapshots Snapshots, log Log, live Follower, g guard) h
 	mux.HandleFunc("GET /layout.js", file(files, "layout.js", "text/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /live.js", file(files, "live.js", "text/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /map.js", file(files, "map.js", "text/javascript; charset=utf-8"))
+	mux.HandleFunc("GET /manifest.webmanifest", made(install.Manifest, "application/manifest+json"))
+	for _, icon := range install.Icons() {
+		mux.HandleFunc("GET "+icon.Path, made(icon.Data, icon.Type))
+	}
 	mux.HandleFunc("GET /snapshot.json", func(w http.ResponseWriter, r *http.Request) {
 		data, err := snapshots.Get(r.Context())
 		if !g.still(r) {
@@ -179,8 +184,12 @@ func unauthorized(port int) http.HandlerFunc {
 }
 
 func file(files fs.FS, name, contentType string) http.HandlerFunc {
+	return made(func() ([]byte, error) { return fs.ReadFile(files, name) }, contentType)
+}
+
+func made(get func() ([]byte, error), contentType string) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
-		data, err := fs.ReadFile(files, name)
+		data, err := get()
 		if err != nil {
 			fail(w, http.StatusInternalServerError, err.Error())
 			return

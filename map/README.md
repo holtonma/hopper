@@ -18,6 +18,7 @@ Only GET and HEAD, and only on 127.0.0.1 unless `--lan` is given (see "On the lo
 | Route | What |
 |---|---|
 | `/`, `/map.css`, `/layout.js`, `/live.js`, `/map.js` | the page. `layout.js` holds the geometry, the wording and what an event does to the map, and `live.js` when to read what; `test/unit/map_page.bats` runs both in Node. `map.js` draws |
+| `/manifest.webmanifest`, `/icon.svg`, `/icon-180.png`, `/icon-192.png`, `/icon-512.png` | what a phone needs for its home screen. `internal/install` makes them; the PNGs are drawn when first asked for |
 | `/snapshot.json` | `hopper map --json` with the live commits, refreshed when it is asked for and 5 seconds have passed, or an event came since the last refresh began (then at least 2 seconds after that one ended). 502 and `{"error": ...}` when there has been none yet |
 | `/events.json` | `{"end": 153, "events": [...], "reset": false}`: the newest 50 events, oldest first |
 | `/events.json?since=N` | the events after line N; ask again with `since` set to the last `end`. When the log is shorter than N, the newest 50 and `"reset": true` |
