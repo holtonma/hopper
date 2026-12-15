@@ -3,6 +3,7 @@ package guard
 import (
 	"errors"
 	"maps"
+	"slices"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
@@ -25,6 +26,9 @@ type script struct {
 	fed bool
 	// assigned are the variables that stay set for later commands.
 	assigned map[string]bool
+	values   values
+	// background says that a part of it runs in the background, and either that it has a ||.
+	background, either bool
 }
 
 type substitution struct {
@@ -39,6 +43,12 @@ type command struct {
 	// before is what stands between it and the command before: "" ; && || | & or ( for a compound one.
 	before  string
 	negated bool
+	// nested says that it stands in a block, a loop, a pipe or the like, so it may not run, or not in this
+	// shell. line is the number of the statement it is in.
+	nested  bool
+	line    int
+	loops   []string // the variables of the for loops around it
+	sets    bool     // it only sets variables
 	assigns []assign
 	words   []word
 	writes  []redirect
@@ -76,6 +86,7 @@ func parse(text, home, state string, assigned map[string]bool) []*script {
 		}
 		f.findAssigned(file)
 		f.collect(file)
+		f.findValues(file)
 		f.stmts(file.Stmts, "")
 		if f.err == nil {
 			scripts = append(scripts, f.script)
@@ -86,8 +97,11 @@ func parse(text, home, state string, assigned map[string]bool) []*script {
 
 type flattener struct {
 	*script
-	read reader
-	err  error
+	read  reader
+	err   error
+	depth int      // how many blocks and pipes we are in
+	line  int      // the statement outside of them
+	loops []string // the variables of the for loops we are in
 }
 
 // findAssigned notes the variables that the script sets for itself.
@@ -165,6 +179,10 @@ func (f *flattener) inside(node syntax.Node, backquotes bool) string {
 
 func (f *flattener) stmts(stmts []*syntax.Stmt, before string) {
 	for i, stmt := range stmts {
+		if f.depth == 0 {
+			f.line++
+		}
+		f.background = f.background || stmt.Background || stmt.Disown
 		if i > 0 {
 			before = ";"
 			if stmts[i-1].Background || stmts[i-1].Disown {
@@ -177,9 +195,11 @@ func (f *flattener) stmts(stmts []*syntax.Stmt, before string) {
 
 func (f *flattener) inner(lists ...[]*syntax.Stmt) {
 	f.compound = true
+	f.depth++
 	for _, list := range lists {
 		f.stmts(list, "(")
 	}
+	f.depth--
 }
 
 var errNewSyntax = errors.New("a kind of command that the guard doesn't know")
@@ -188,7 +208,7 @@ func (f *flattener) stmt(stmt *syntax.Stmt, before string) {
 	if stmt == nil {
 		return
 	}
-	out := command{before: before, negated: stmt.Negated, end: stmt.End().Offset()}
+	out := command{before: before, negated: stmt.Negated, end: stmt.End().Offset(), nested: f.depth > 0, line: f.line, loops: f.loops}
 	inputs := 0
 	for _, r := range stmt.Redirs {
 		if f.redirect(&out, r) {
@@ -201,6 +221,7 @@ func (f *flattener) stmt(stmt *syntax.Stmt, before string) {
 	switch cmd := stmt.Cmd.(type) {
 	case nil:
 	case *syntax.CallExpr:
+		out.sets = len(cmd.Args) == 0
 		for _, a := range cmd.Assigns {
 			f.assign(&out, a)
 		}
@@ -208,6 +229,7 @@ func (f *flattener) stmt(stmt *syntax.Stmt, before string) {
 			out.words = append(out.words, f.read.words(arg)...)
 		}
 	case *syntax.DeclClause:
+		out.sets = true
 		out.words = append(out.words, plain(cmd.Variant.Value))
 		for _, a := range cmd.Assigns {
 			f.assign(&out, a)
@@ -221,15 +243,20 @@ func (f *flattener) stmt(stmt *syntax.Stmt, before string) {
 	case *syntax.TestClause, *syntax.ArithmCmd, *syntax.LetClause:
 		// They run nothing but the substitutions in them, which collect found.
 	case *syntax.BinaryCmd:
-		f.stmt(cmd.X, before)
 		joint := map[syntax.BinCmdOperator]string{syntax.AndStmt: "&&", syntax.OrStmt: "||"}[cmd.Op]
+		f.either = f.either || joint == "||"
+		pipe := 0
 		if joint == "" {
-			joint, f.fed = "|", true
+			joint, f.fed, pipe = "|", true, 1
 		}
+		f.depth += pipe
+		f.stmt(cmd.X, before)
 		f.stmt(cmd.Y, joint)
+		f.depth -= pipe
 	case *syntax.TimeClause:
 		f.stmt(cmd.Stmt, before)
 	case *syntax.CoprocClause:
+		f.background = true
 		f.inner([]*syntax.Stmt{cmd.Stmt})
 	case *syntax.Subshell:
 		f.inner(cmd.Stmts)
@@ -244,7 +271,12 @@ func (f *flattener) stmt(stmt *syntax.Stmt, before string) {
 	case *syntax.WhileClause:
 		f.inner(cmd.Cond, cmd.Do)
 	case *syntax.ForClause:
+		around := f.loops
+		if each, ok := cmd.Loop.(*syntax.WordIter); ok && each.Name != nil {
+			f.loops = append(slices.Clip(around), each.Name.Value)
+		}
 		f.inner(cmd.Do)
+		f.loops = around
 	case *syntax.RepeatClause:
 		f.inner(cmd.Do)
 	case *syntax.CaseClause:

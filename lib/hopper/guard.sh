@@ -5,7 +5,7 @@
 # slow build, a crash, a kill.
 
 GUARD_FAIL="the release-train guard couldn't check this command; ask the owner."
-GUARD_BUILD_SECONDS=45 # less than Claude Code gives a hook
+GUARD_BUILD_SECONDS=45 # with the check's 20, less than the 120 that plugin/hooks/hooks.json gives the hook
 
 cli_guard() { # ARGS...
   local rc=0
