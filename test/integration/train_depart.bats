@@ -6924,9 +6924,11 @@ EOF
 }
 
 # Depart is killed at the first look after the cancel; the run is over before the next depart.
-killed_while_it_waits() { # CONCLUSION
+# SETUP, a function, can change the runs before the train is assembled.
+killed_while_it_waits() { # CONCLUSION [SETUP]
   gives_up
   cancel_takes 60 "$1"
+  "${2:-true}"
   cat >"$HOME/on-poll" <<'EOF'
 [ -f "$HOME/cancelled-at" ] && [ ! -f "$HOME/killed" ] || exit 0
 touch "$HOME/killed"
@@ -6953,6 +6955,62 @@ EOF
   depart
   assert_failure 1
   assert_equal "$(state | jq -r .status)" reverted
+  assert_equal "$(deploy_cancel)" yes
+}
+
+# The runs that depart noted as cancelled, as JSON.
+cancel_runs() { state | jq -c '.ci_reruns[0].deploy_cancel_runs'; }
+
+# Run 2 of the deploy workflow failed before depart cancelled run 1. GitHub lists the newest run first.
+an_older_run_failed() {
+  mv "$MOCK_GH_DIR/run-list.sh" "$HOME/run-list"
+  cat >"$MOCK_GH_DIR/run-list.sh" <<'EOF'
+. "$HOME/run-list" | jq -c '. + [.[0] | .databaseId = 2 | .status = "completed" | .conclusion = "failure"]'
+EOF
+}
+
+@test "ci re-run: after a killed depart, an older failed run doesn't hide that the deploy run was cancelled (regression: #270)" {
+  killed_while_it_waits cancelled an_older_run_failed
+  assert_equal "$(cancel_runs)" '[1]'
+  depart
+  assert_failure 1
+  assert_equal "$(state | jq -r .status)" reverted
+  assert_equal "$(deploy_cancel)" yes
+  assert_equal "$(cancel_runs)" '[1]'
+  [[ "$(report_reruns)" == *"$GAVE_UP so depart cancelled that run:"* ]] || fail "$(report_reruns)"
+}
+
+# Run 1 never stops; run 2 does, once depart was killed.
+one_of_two_stops() {
+  cat >"$MOCK_GH_DIR/run-list.sh" <<'EOF'
+[ ! -f "$HOME/on-poll" ] || bash "$HOME/on-poll"
+over=false
+[ ! -f "$HOME/killed" ] || over=true
+jq -nc --argjson over "$over" '{databaseId: 1, status: "in_progress", conclusion: null, event: "push"}
+  | [., (.databaseId = 2 | if $over then .status = "completed" | .conclusion = "cancelled" else . end)]'
+EOF
+}
+
+@test "ci re-run: a second depart that gives up too keeps the runs that a killed one cancelled (#270)" {
+  killed_while_it_waits cancelled one_of_two_stops
+  assert_equal "$(cancel_runs)" '[1,2]'
+  : >"$MOCK_GH_LOG"
+  depart
+  assert_failure 1
+  # It gave up as well, and asked only for the run that still goes on.
+  assert_equal "$(cancelled | grep -vx 10)" 1
+  [[ "$output" == *"didn't see it stop within 6 minutes"* ]] || fail "$output"
+  assert_equal "$(deploy_cancel)" unconfirmed
+  assert_equal "$(cancel_runs)" '[1,2]'
+}
+
+@test "ci re-run: a killed depart of an older hopper, which kept no run IDs, is settled from all runs (#270)" {
+  killed_while_it_waits cancelled
+  local f
+  f="$STATE/o/app/runs/$(train_id)/state.json"
+  jq -c '.ci_reruns |= map(del(.deploy_cancel_runs))' "$f" >"$HOME/older" && cp "$HOME/older" "$f"
+  depart
+  assert_failure 1
   assert_equal "$(deploy_cancel)" yes
 }
 

@@ -1439,11 +1439,17 @@ wait_cancelled_runs() { # owner/repo WORKFLOW SHA IDS-JSON
   done
 }
 
-# Keep in the train's state what became of the deploy run of SHA that depart cancelled.
-note_deploy_cancel() { # owner/repo ID SHA yes|finished|unconfirmed|failed
-  state_edit "$1" "$2" '.ci_reruns |= map(if .sha == $sha and (.started or .pending) then .deploy_cancel = $ok else . end)' \
-    --arg sha "$3" --arg ok "$4"
+# Keep in the train's state what became of the deploy run of SHA that depart cancelled and, when they are
+# given, the IDs of the runs it asked to cancel.
+note_deploy_cancel() { # owner/repo ID SHA yes|finished|unconfirmed|failed [IDS-JSON]
+  state_edit "$1" "$2" '.ci_reruns |= map(if .sha == $sha and (.started or .pending) then .deploy_cancel = $ok
+      | if $ids == null then . else .deploy_cancel_runs = $ids end else . end)' \
+    --arg sha "$3" --arg ok "$4" --argjson ids "${5:-null}"
 }
+
+# jq: from the train's state, the IDs of the deploy runs of $sha that depart asked to cancel.
+# shellcheck disable=SC2016 # jq's variables, not the shell's
+JQ_CANCEL_IDS='def cancel_ids: [(.ci_reruns // [])[] | select(.sha == $sha) | (.deploy_cancel_runs // [])[]] | unique;'
 
 # Depart gives up on the on-merge run of SHA while it still waits, after it asked to re-run CI of SHA.
 # A re-run that passes later would let that run deploy the train after its rollback. So the run is
@@ -1451,36 +1457,44 @@ note_deploy_cancel() { # owner/repo ID SHA yes|finished|unconfirmed|failed
 # request: a running step can take minutes to stop, and may still deploy. So depart waits for the run to
 # be over, also when a request failed: its answer may only have got lost.
 # The train's state keeps what depart saw (deploy_cancel), for the report: yes (cancelled), finished (over,
-# but not cancelled), unconfirmed (not seen to stop) or failed (nor was the cancel accepted). It is noted
-# before the wait as well, for a depart that is killed meanwhile; a write that fails there must not skip
-# the wait or the message, so each write has a subshell. The wait has none: it would outlive a depart that
-# is killed, and hold up a signal. It starts WAITED again, so the caller's own wait must be over.
+# but not cancelled), unconfirmed (not seen to stop) or failed (nor was the cancel accepted). It also keeps
+# which runs were cancelled (deploy_cancel_runs), added to those of an earlier depart that was killed, so
+# that the next depart doesn't judge by another run of the commit. Both are noted before the wait as well,
+# for a depart that is killed meanwhile; a write that fails there must not skip the wait or the message, so
+# each write has a subshell. The wait has none: it would outlive a depart that is killed, and hold up a
+# signal. It starts WAITED again, so the caller's own wait must be over.
 cancel_waiting_deploy() { # owner/repo ID SHA WORKFLOW
-  local st asked ok=unconfirmed
+  local st asked runs ok=unconfirmed
   st="$(state_read "$1" "$2")" || return 0
   jq -e --arg sha "$3" 'any((.ci_reruns // [])[]; .sha == $sha and (.started or .pending))' <<<"$st" >/dev/null ||
     return 0
   say "gave up on the $4 run of ${3:0:7} while it waited for re-run CI; cancelling it and waiting for it to stop"
   asked="$(gh_within 60 ask_deploy_cancel "$1" "$3" "$4" "$st")" && [ -n "$asked" ] || asked='{"refused": true, "runs": []}'
   [ "$(jq -r .refused <<<"$asked")" = false ] || ok=failed
-  (note_deploy_cancel "$1" "$2" "$3" "$ok") || true
-  ! wait_cancelled_runs "$1" "$4" "$3" "$(jq -c .runs <<<"$asked")" || ok="${CANCEL_OVER%% *}"
+  runs="$(jq -c --arg sha "$3" --argjson asked "$asked" "$JQ_CANCEL_IDS"' cancel_ids + $asked.runs | unique' <<<"$st")" &&
+    [ -n "$runs" ] || runs='[]'
+  (note_deploy_cancel "$1" "$2" "$3" "$ok" "$runs") || true
+  ! wait_cancelled_runs "$1" "$4" "$3" "$runs" || ok="${CANCEL_OVER%% *}"
   case "$ok" in
     yes) say "cancelled the $4 run of ${3:0:7}, so it can't deploy after the rollback" ;;
     finished) say "the $4 run of ${3:0:7} ended as ${CANCEL_OVER#* }, so it's over before the rollback" ;;
     unconfirmed) say "asked GitHub to cancel the $4 run of ${3:0:7}, but didn't see it stop within $((CANCEL_WAIT_SECONDS / 60)) minutes; check that it doesn't deploy the train after the rollback" ;;
     *) say "couldn't cancel the $4 run of ${3:0:7}; check that it doesn't deploy the train after the rollback" ;;
   esac
-  (note_deploy_cancel "$1" "$2" "$3" "$ok") || true
+  (note_deploy_cancel "$1" "$2" "$3" "$ok" "$runs") || true
 }
 
 # A depart that was killed while it waited for a cancelled run left unconfirmed or failed in the state.
-# The next one finds the run over, before any rollback: note how it ended. Call it in a subshell.
+# The next one finds the run over, before any rollback: note how it ended, judged by the runs that were
+# cancelled. Without their IDs (they weren't known, or an older hopper didn't keep them), all runs count.
+# Call it in a subshell.
 settle_deploy_cancel() { # owner/repo ID SHA RUNS-JSON
-  local over
-  state_read "$1" "$2" | jq -e --arg sha "$3" 'any((.ci_reruns // [])[];
-    .sha == $sha and (.deploy_cancel == "unconfirmed" or .deploy_cancel == "failed"))' >/dev/null || return 0
-  over="$(jq -r "$JQ_CANCELLED_RUNS"' cancelled_runs([])' <<<"$4")" || return 0
+  local st ids over
+  st="$(state_read "$1" "$2")" || return 0
+  jq -e --arg sha "$3" 'any((.ci_reruns // [])[];
+    .sha == $sha and (.deploy_cancel == "unconfirmed" or .deploy_cancel == "failed"))' <<<"$st" >/dev/null || return 0
+  ids="$(jq -c --arg sha "$3" "$JQ_CANCEL_IDS"' cancel_ids' <<<"$st")" || return 0
+  over="$(jq -r --argjson ids "$ids" "$JQ_CANCELLED_RUNS"' cancelled_runs($ids)' <<<"$4")" || return 0
   case "$over" in yes | finished*) note_deploy_cancel "$1" "$2" "$3" "${over%% *}" ;; esac
 }
 
