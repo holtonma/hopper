@@ -1749,3 +1749,54 @@ JS
   run grep -c '^@media.*(max-width: 699.98px)' "$REPO_ROOT/map/internal/page/map.css"
   assert_output 2
 }
+
+@test "map page: on a wide touch screen a tap on a line's track selects that line, also beside the desk (#241)" {
+  MAP_CSS="$REPO_ROOT/map/internal/page/map.css" browser <<'JS'
+const css = require('node:fs').readFileSync(process.env.MAP_CSS, 'utf8');
+const touch = css.slice(css.indexOf('@media (pointer: coarse) {'));
+const widthIn = (text, rule) => {
+  const found = new RegExp('^\\s*' + rule.replaceAll('.', '\\.') + ' \\{[^}]*stroke-width: (\\d+)', 'm').exec(text);
+  assert(found, 'map.css has no width for ' + rule);
+  return Number(found[1]);
+};
+const near = (el) => el.attrs.class.split(' ').includes('near');
+const toSegment = ([x, y], [[ax, ay], [bx, by]]) => {
+  const [dx, dy] = [bx - ax, by - ay];
+  const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)));
+  return Math.hypot(x - ax - t * dx, y - ay - t * dy);
+};
+// The line that a tap here selects: the hit area drawn last is on top. Their ends and joins are round.
+const areas = () => onMap('hit').map((el) => {
+  const points = el.attrs.d.slice(1).split('L').map((p) => p.split(' ').map(Number));
+  return { line: onMap('repo').indexOf(el.parent), reach: (near(el) ? widthIn(css, '.hit.near') : widthIn(touch, '.hit')) / 2,
+    segments: points.slice(1).map((p, i) => [points[i], p]) };
+});
+const tapped = (all, p) => all.findLast((a) => a.segments.some((s) => toSegment(p, s) <= a.reach))?.line;
+
+const busy = (n) => ({ ...snap('ci'), repos: Array.from({ length: n }, (_, i) => ({ ...snap('ci').repos[0], repo: 'o/app' + i })) });
+for (let n = 1; n <= 12; n++) {
+  show(busy(n).repos);
+  assert.equal(onMap('repo').length, n);
+  const all = areas();
+  plan.lines.forEach((line, i) => {
+    line.points.slice(1).forEach(([bx, by], k) => {
+      const [ax, ay] = line.points[k];
+      const long = Math.hypot(bx - ax, by - ay);
+      const [ux, uy] = [(bx - ax) / long, (by - ay) / long];
+      for (let d = 0; d <= long; d += 2) {
+        for (const side of [-5, 0, 5]) { // the drawn track is at most 11 wide
+          const p = [ax + d * ux - side * uy, ay + d * uy + side * ux];
+          assert.equal(tapped(all, p), i, `${n} lines: a tap on line ${i + 1} at ${p}`);
+        }
+      }
+    });
+    // A finger's 44px at the stations, in a window of 700px.
+    for (const s of line.stations) for (const up of [-41, 41]) assert.equal(tapped(all, [s.x, s.y + up]), i, `${n} lines: beside ${s.name} of line ${i + 1}`);
+  });
+}
+// An upright line has one area, all the way down.
+narrow.matches = true;
+show(busy(12).repos);
+assert.deepEqual([onMap('hit').length, onMap('near').length], [12, 0]);
+JS
+}
