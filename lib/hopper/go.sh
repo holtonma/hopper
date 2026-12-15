@@ -69,7 +69,8 @@ cli_ready() {
 # hopper train stop, by the Go program. It is the kill switch, so it never waits for a build, and the
 # program's word counts only when it exits 0 and says that it stopped: one that breaks off, or an empty
 # file, which bash runs as a script with nothing in it, must not pass for a stop. Otherwise this
-# returns, without what the program said: cmd_train_stop reads the same arguments and does it.
+# returns, and cmd_train_stop reads the same arguments and does it. What a program that failed said is
+# dropped, as that says it again; stderr of one that exits 0 is always shown.
 cli_stop() { # train stop ARGS...
   local home cli out
   home="$(cli_home)"

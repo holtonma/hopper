@@ -55,9 +55,9 @@ cmd_train() {
 # Every problem with the settings in FILE, one per line; nothing when valid. A file, because a shell
 # variable drops NUL bytes, and the settings would pass without them. The rules are in
 # cli/internal/settings, once, so this gate and `hopper train validate` can't disagree. Nothing
-# means valid, so when the program can't run, that is a problem too. block_strings, the window and the
-# gate still read the settings with jq. The rules refuse all that jq or bash would read in another way
-# (test/fixtures/train/odd-settings.json has the cases), and jq has a last look here all the same.
+# means valid, so when the program can't run, that is a problem too. The window and the gate still read the settings with jq.
+# The rules refuse all that jq or bash would read in another way (test/fixtures/train/odd-settings.json has the
+# cases), and jq has a last look here all the same.
 settings_errors() { # FILE
   local CLI="" errs
   if cli_ready && errs="$("$CLI" train-settings-errors <"$1")"; then
