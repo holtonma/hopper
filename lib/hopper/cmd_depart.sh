@@ -1350,6 +1350,38 @@ wait_workflow() { # owner/repo WORKFLOW SHA TIMEOUT-MINUTES [ID]
   return "$rc"
 }
 
+# Depart gives up on the on-merge run of SHA while it still waits, after it asked to re-run CI of SHA.
+# A re-run that passes later would let that run deploy the train after its rollback. So the run is
+# cancelled before that rollback, and so are the re-runs that haven't finished. The train's state keeps
+# whether the run was cancelled (deploy_cancel: yes or failed), for the report. Call it in a subshell.
+cancel_waiting_deploy() { # owner/repo ID SHA WORKFLOW
+  local st runs id ok=yes
+  st="$(state_read "$1" "$2")" || return 0
+  jq -e --arg sha "$3" 'any((.ci_reruns // [])[]; .sha == $sha and (.started or .pending))' <<<"$st" >/dev/null ||
+    return 0
+  if runs="$(gh_workflow_runs "$1" "$4" "$3" 2>>"$DLOG")" &&
+    runs="$(jq -r '.[] | select(.status != "completed") | .databaseId' <<<"$runs" 2>>"$DLOG")"; then
+    while IFS= read -r id; do
+      [ -n "$id" ] || continue
+      gh_run_cancel "$1" "$id" >>"$DLOG" 2>&1 || ok=failed
+    done <<<"$runs"
+  else
+    ok=failed
+  fi
+  while IFS= read -r id; do
+    [ -n "$id" ] || continue
+    gh_run_cancel "$1" "$id" >>"$DLOG" 2>&1 || true # it may have finished just now
+  done < <(jq -r --arg sha "$3" '[(.ci_reruns // [])[] | select(.sha == $sha and (.started or .pending)
+    and .result == null) | .run] | unique[]' <<<"$st")
+  if [ "$ok" = yes ]; then
+    say "gave up on the $4 run of ${3:0:7} while it waited for re-run CI; cancelled it, so it can't deploy after the rollback"
+  else
+    say "couldn't cancel the $4 run of ${3:0:7}; check that it doesn't deploy the train after the rollback"
+  fi
+  state_edit "$1" "$2" '.ci_reruns |= map(if .sha == $sha and (.started or .pending) then .deploy_cancel = $ok else . end)' \
+    --arg sha "$3" --arg ok "$ok"
+}
+
 watch_workflow() { # as wait_workflow
   local none_since="" runs st left
   WHY_FAILED=""
@@ -1399,6 +1431,7 @@ watch_workflow() { # as wait_workflow
     esac
     if [ "$WAITED" -ge $(($4 * 60)) ]; then
       WHY_FAILED="the $2 run didn't finish within $4 minutes"
+      [ -z "${5:-}" ] || gh_within 60 cancel_waiting_deploy "$1" "$5" "$3" "$2" || true
       return 1
     fi
     if [ "$st" = unread ]; then wait_tick unread; else wait_tick; fi
@@ -3506,6 +3539,9 @@ report_head() {
              elif .result == "failure" then "The failed jobs were re-run once and failed again"
                + (if (.failed_again // []) != [] then ": \(.failed_again | join(", "))." else "." end)
              else "The failed jobs were re-run once, and that ended as \(.result)." end)
+          + (if .deploy_cancel == "yes" then " The deploy gave up while its run still waited, so depart cancelled that run: a re-run that passed later couldn'"'"'t deploy the train after its rollback."
+             elif .deploy_cancel == "failed" then " The deploy gave up while its run still waited, and depart couldn'"'"'t cancel that run: check that it didn'"'"'t deploy the train after its rollback."
+             else "" end)
           + (if .sha == $m then " The same code passed CI on the release PR, so the check is probably unreliable: fix it." else "" end))
        else empty end),
       (.before as $before | .deploy_retry // empty | "", "## Deploy retry", "",

@@ -5996,6 +5996,51 @@ EOF
   assert_equal "$(reruns)" 0
 }
 
+# What depart cancelled: the run IDs of gh run cancel calls, one a line.
+cancelled() { awk '/^--- call/ { if (c) print id; c = 0; n = 0; next } { n++ } n == 1 && $0 == "arg=run" { r = 1; next }
+  n == 2 { c = (r && $0 == "arg=cancel") } n == 3 { id = substr($0, 5) } n == 1 { r = 0 }
+  END { if (c) print id }' "$MOCK_GH_LOG"; }
+
+@test "ci re-run: a deploy run that still waits for re-run CI when depart gives up is cancelled (#110)" {
+  ci_waits '.deploy.timeout_minutes = 10'
+  # The re-run is still going when depart gives up, so CI would turn green only after the rollback.
+  echo 'ci_run 10 in_progress "" 2' >"$HOME/on-rerun"
+  assemble
+  : >"$MOCK_GH_LOG"
+  depart
+  assert_failure 1
+  assert_equal "$(reruns)" 1
+  [[ "$(state | jq -r .failure)" == *"didn't finish within 10 minutes" ]] || fail "$(state | jq -r .failure)"
+  assert_equal "$(cancelled | sort -n | tr '\n' ' ')" "1 10 "
+  assert_equal "$(state | jq -r .status)" reverted
+  [[ "$output" == *"cancelled it, so it can't deploy after the rollback"* ]] || fail "$output"
+  assert_equal "$(report_reruns)" "$(first_failed) The failed jobs were re-run once, and hadn't finished when the deploy ended. The deploy gave up while its run still waited, so depart cancelled that run: a re-run that passed later couldn't deploy the train after its rollback. $UNRELIABLE"
+}
+
+@test "ci re-run: a waiting deploy run that can't be cancelled is in the report (#110)" {
+  ci_waits '.deploy.timeout_minutes = 10'
+  echo 'ci_run 10 in_progress "" 2' >"$HOME/on-rerun"
+  answer_exit run-cancel 1
+  assemble
+  depart
+  assert_failure 1
+  assert_equal "$(state | jq -r .status)" reverted
+  [[ "$output" == *"couldn't cancel the deploy.yml run of"* ]] || fail "$output"
+  [[ "$(report_reruns)" == *"depart couldn't cancel that run: check that it didn't deploy the train after its rollback. $UNRELIABLE" ]] || fail "$(report_reruns)"
+}
+
+@test "ci re-run: a deploy run that times out without a re-run isn't cancelled (#110)" {
+  ci_waits '.deploy.timeout_minutes = 10'
+  ci_is SUCCESS
+  echo 'echo "[{\"databaseId\": 1, \"status\": \"in_progress\", \"conclusion\": null, \"event\": \"push\"}]"' >"$MOCK_GH_DIR/run-list.sh"
+  assemble
+  : >"$MOCK_GH_LOG"
+  depart
+  assert_failure 1
+  assert_equal "$(reruns)" 0
+  assert_equal "$(cancelled)" ""
+}
+
 @test "ci re-run: not while there is no deploy run yet (#110)" {
   ci_waits
   echo "echo '[]'" >"$MOCK_GH_DIR/run-list.sh"

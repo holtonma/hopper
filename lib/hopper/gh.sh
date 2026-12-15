@@ -672,6 +672,9 @@ gh_until() { # gh's arguments
 # The same for a caller that looks at the run afterwards, whatever the answer was.
 gh_run_rerun() { "$GH" run rerun "$2" --failed -R "$1"; } # owner/repo RUN-ID
 
+# Cancel a workflow run that hasn't finished.
+gh_run_cancel() { "$GH" run cancel "$2" -R "$1"; } # owner/repo RUN-ID
+
 # The names of the jobs that failed in a run's last attempt, as a JSON list.
 gh_run_failed_jobs() { # owner/repo RUN-ID
   "$GH" run view "$2" -R "$1" --json jobs |

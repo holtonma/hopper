@@ -936,10 +936,15 @@ its findings that didn't hold it aren't kept, and the next train's review lists 
    - It does nothing for a deploy workflow that `workflow_run` (CI that finishes) can start: a re-run
      could then deploy the train again after its rollback. Depart reads the `deploy.on_merge` file on
      the default branch and at the commit before the train, and re-runs nothing if either has the
-     word `workflow_run`, even in a comment, or can't be read. The train's log says so.
+     word `workflow_run`, even in a comment, or can't be read. The train's log says so. Only that
+     file is read: don't turn this on when another workflow that deploys starts when CI finishes.
    - It helps only a deploy that keeps waiting while CI is red. Keep `deploy.timeout_minutes` longer
      than the deploy workflow's own wait for CI, so that depart doesn't give up first. The time spent
      watching CI counts towards it, also when GitHub is slow.
+   - When depart gives up while the deploy run still waits and CI of the commit was re-run, it
+     cancels that run (and the re-run, if it hasn't finished) before the rollback: a re-run that
+     passed later would let it deploy the train after the rollback. The report says whether that
+     worked; when it didn't, check the run by hand.
    - `gh` needs permission to re-run workflows (write access to Actions);
 6. **verify**: `version_url` shows the merge commit, or a newer commit of the default branch
    that contains it, within `grace_minutes`; `health_url` and every page answer 2xx;
