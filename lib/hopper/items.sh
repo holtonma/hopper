@@ -73,6 +73,17 @@ load_project() {
 # Forget the loaded project, so the next question reads it again (after writes).
 reload_project() { PROJECT=""; }
 
+# Read the loaded project again, but keep it and return 1 when GitHub can't give it.
+refresh_project() {
+  local fresh
+  fresh="$(
+    reload_project
+    load_project >&2
+    printf '%s' "$PROJECT"
+  )" && [ -n "$fresh" ] || return 1
+  PROJECT="$fresh"
+}
+
 # What an item waits for. A board saved by an older hopper has no blockers.
 WAITING_JQ='
   def open_blockers: [(.blockers // [])[] | select(.state == "OPEN")];

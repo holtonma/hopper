@@ -289,6 +289,16 @@ EOF
   chmod +x "$HOME/bin/sleep" "$HOME/bin/date"
 }
 
+@test "fake_clock: real time doesn't move it, only sleep does (regression: slow polls used up a wait)" {
+  fake_clock
+  local t
+  t="$(date +%s)"
+  /bin/sleep 1.1
+  assert_equal "$(date +%s)" "$t"
+  sleep 30
+  assert_equal "$(date +%s)" "$((t + 30))"
+}
+
 # A deploy that steps aside, as golfmajors' does, when main has moved past its commit. The
 # first time it runs, someone merges by hand. EXIT is its exit code when it steps aside.
 superseded_deploy() { # EXIT
@@ -681,6 +691,83 @@ EOF
   grep -qx 'arg=number=1' "$MOCK_GH_LOG"
   assert_equal "$(kinds)" bumped,bumped,assembled # the queue change adds no queued event
   assert_equal "$(jq -r 'select(.kind == "bumped") | .ref' "$XDG_STATE_HOME/hopper/events.jsonl" | paste -sd, -)" o/app#1,o/app#3
+}
+
+@test "assemble: two bumped cars get two places at the front of the queue (#179)" {
+  cars_ab
+  car 303 3 car-c "$HEAD_car_c" b.txt
+  main_gets a.txt 'a from main'
+  with_live_queue '[{"id": "I1", "ref": "o/app#1", "status": "In review"},
+    {"id": "I2", "ref": "o/app#2", "status": "In review"},
+    {"id": "I3", "ref": "o/app#3", "status": "In review"},
+    {"id": "I4", "ref": "o/app#4", "queue": 1}]'
+  assemble
+  assert_success
+  assert_equal "$(jq -c '.bumped | map(.pr)' <<<"$output")" '["o/app#301","o/app#303"]'
+  [[ "$stderr" != *"first in the queue"* ]] || false
+  # Each bump goes first, and reads what the one before it wrote.
+  assert_equal "$(live_queue I3) $(live_queue I1) $(live_queue I4)" '1 2 3'
+  [ ! -e "$XDG_STATE_HOME/hopper/board.lock" ]
+}
+
+@test "bump: Ctrl-C while it waits for the board lock stops the train, not only that step (#179)" {
+  local rc
+  for rc in 130 143 1; do
+    # shellcheck disable=SC2016 # the code's own variables
+    run env RC="$rc" bash -uc '
+      . "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_depart.sh"
+      cmd_status() { :; }
+      queue_add() { exit "$RC"; }
+      events_append() { echo "recorded $1"; }
+      bump_car o/app 20261214-1 "{\"item\": \"o/app#1\", \"pr\": \"o/app#301\"}" why true
+      echo went on' _ "$REPO_ROOT"
+    if [ "$rc" = 1 ]; then
+      assert_success
+      assert_output "hopper: couldn't put o/app#1 first in the queue.
+recorded bumped
+went on"
+    else
+      assert_failure "$rc"
+      assert_output ""
+    fi
+  done
+}
+
+@test "bump, revert and park: Ctrl-C while the status change waits for its lock stops the train (#179)" {
+  local rc call
+  for call in bump revert-issue revert-pr park; do
+    for rc in 130 143 1; do
+      # shellcheck disable=SC2016 # the code's own variables
+      run env RC="$rc" CALL="$call" bash -uc '
+        . "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_depart.sh"
+        cmd_status() { exit "$RC"; }
+        queue_add() { :; }
+        events_append() { :; }
+        repo_dir() { printf "%s" "$HOME"; }
+        now() { echo 1; }
+        reload_project() { :; }
+        car() {
+          jq -nc --arg kind "$1" "{item: \"o/app#1\", pr: \"o/app#301\", kind: \$kind, reasons: [\"x\"], exclusions: [\"x\"]}"
+        }
+        case "$CALL" in
+          bump) bump_car o/app 20261214-1 "$(car issue)" why true ;;
+          revert-*) revert_car o/app 20261214-1 "$(car "${CALL#revert-}")" true ;;
+          park)
+            GATE_CARS="[$(car issue)]"
+            parked="$(park_excluded o/app)" || exit
+            ;;
+        esac
+        echo went on' _ "$REPO_ROOT"
+      if [ "$rc" = 1 ]; then
+        assert_success
+        assert_output --partial "hopper: couldn't "
+        assert_output --partial 'went on'
+      else
+        assert_failure "$rc"
+        assert_output ""
+      fi
+    done
+  done
 }
 
 @test "assemble: when the tests fail, the last car is dropped and bumped, and the rest rebuilt" {
@@ -1471,6 +1558,11 @@ queue() { jq -r 'map(select(.queue != null)) | sort_by(.queue) | map(.ref) | joi
   grep -q '^- any finding caused by combining the cars' "$plan"
   grep -q '^Otherwise say \*\*SHIP\*\*, and still list every finding' "$plan"
   run ! grep -q 'for every finding' "$plan"
+  # The mark that says which cars a HOLD sends back (#184).
+  grep -q '^Under each finding, write `Holds the train: yes` when it is on that list' "$plan"
+  grep -q '^`Holds the train: no` otherwise. A HOLD sends back only the cars with a finding that holds' "$plan"
+  grep -q '^Without that line a finding holds it, and a High one always does.$' "$plan"
+  grep -q 'when it is about several, first the one that should$' "$plan"
   "$HOPPER" train abandon o/app "$(train_id)"
   review_on '.trains.hold_on = "any"'
   assemble
@@ -1479,6 +1571,8 @@ queue() { jq -r 'map(select(.queue != null)) | sort_by(.queue) | map(.ref) | joi
   grep -q 'holds its trains for every finding' "$plan"
   grep -q '^severity. Say \*\*SHIP\*\* only when there is none.$' "$plan"
   run ! grep -q 'real danger' "$plan"
+  # Every finding holds, so there is nothing to mark.
+  run ! grep -q 'Holds the train:' "$plan"
 }
 
 @test "depart: a HOLD of either review, a missing one and a SHIP for another head are refused (#171)" {
@@ -1560,6 +1654,23 @@ The review found these and let the train ship.
   followups "$id"
   assert_failure 3
   assert_equal "$(calls)" ''
+}
+
+@test "followups: a finding with its mark is still one finding, with its car and place (#184)" {
+  issue_fakes
+  reviewed_train 'No findings.' '1. **Low — the docs lag**
+   o/app#302, `b.txt:1`: a reader gets it wrong.
+   Holds the train: no
+2. **Medium — a slow path**
+   Holds the train: no
+   o/app#301, `a.txt:1`: it reads twice.'
+  depart
+  assert_success
+  followups
+  assert_success
+  assert_equal "$(filed)" 50.json,51.json
+  [[ "$(jq -r .body "$HOME/issues/50.json")" == *'**Car:** o/app#301'*'**Where:** `a.txt:1`'*'Holds the train: no'*'it reads twice.'* ]] || false
+  [[ "$(jq -r .body "$HOME/issues/51.json")" == *'**Car:** o/app#302'*'**Where:** `b.txt:1`'*'Holds the train: no'* ]] || false
 }
 
 @test "followups: interrupted anywhere, a rerun files and queues each finding once (#171)" {
@@ -2721,6 +2832,196 @@ EOF
 item=I2 field=F_ST option=o_todo'
 }
 
+# Cars that a revert couldn't send back (#179). The lane lock of o/app, held by this test's process.
+lane_held() { mkdir -p "$XDG_STATE_HOME/hopper/lane-locks/o/app.lock" && : >"$XDG_STATE_HOME/hopper/lane-locks/o/app.lock/pid.$$"; }
+lane_free() { rm -r "$XDG_STATE_HOME/hopper/lane-locks/o/app.lock"; }
+owed() { state | jq -c '[(.unreturned // [])[].number]'; }
+notes() { grep -c '^arg=Train revert: ' "$MOCK_GH_LOG" || true; }
+later() { edit_state '.return_tries.at = 1'; } # the pause before the next try is over
+# A train that is rolled back and reverted once the merge has closed its issues.
+closing_train() {
+  cars_ab
+  project_page '[{"id": "I1", "ref": "o/app#1", "status": "In review"},
+    {"id": "I2", "ref": "o/app#2", "status": "In review"}]' >"$MOCK_GH_DIR/open.json"
+  project_page '[{"id": "I1", "ref": "o/app#1", "status": "Done", "state": "CLOSED"},
+    {"id": "I2", "ref": "o/app#2", "status": "Done", "state": "CLOSED"}]' >"$MOCK_GH_DIR/closed.json"
+  cat >"$MOCK_GH_DIR/HopperProject.sh" <<'EOF'
+if [ -f "$HOME/prs/900.merged" ]; then cat "$MOCK_GH_DIR/closed.json"; else cat "$MOCK_GH_DIR/open.json"; fi
+EOF
+  assemble
+  echo 500 >"$HOME/site/health"
+  : >"$MOCK_GH_LOG"
+}
+# Writes of ITEM's status fail for as long as $HOME/refuse has its ID.
+refusing() { # ITEM-ID
+  echo "$1" >"$HOME/refuse"
+  cat >"$MOCK_GH_DIR/HopperSetOption.sh" <<'EOF'
+case " $* " in *" item=$(cat "$HOME/refuse") "*) exit 1 ;; esac
+echo '{"data":{}}'
+EOF
+}
+
+@test "revert: cars that can't go back while a lane holds the lock go back later, with no second rollback (#179)" {
+  closing_train
+  lane_held
+  export HOPPER_LANE_LOCK_WAIT=0
+  depart
+  assert_failure 1
+  [[ "$stderr" == *"couldn't set o/app#1 to Todo; hopper train depart o/app tries again"* ]] || false
+  assert_equal "$(state | jq -c '[.status, .cars_returned, .return_tries.n]')" '["reverted",false,0]'
+  assert_equal "$(owed) $(notes)" '[301,302] 0'
+  assert_equal "$(writes HopperSetOption)" ''
+  run "$HOPPER" train report o/app
+  assert_line '- Not back in its lane yet: o/app#1 (o/app#301). `hopper train depart o/app` tries again'
+  local deploys main
+  deploys="$(cat "$HOME/site/deploys")"
+  main="$(git -C "$HOME/origin.git" rev-parse main)"
+  # Departures are stopped, and the cars still come first.
+  next_is wait
+  later
+  next_is depart
+  depart
+  assert_failure 1
+  [[ "$stderr" == *"couldn't send back from a reverted train: o/app#1 (train $(train_id)), o/app#2 (train $(train_id))"* ]] || false
+  assert_equal "$(state | jq .return_tries.n) $(owed)" '1 [301,302]'
+  next_is wait
+
+  lane_free
+  # The verification steps in the report are kept, without asking GitHub for the PRs.
+  local steps='/^## Your verification steps$/,$p'
+  echo 'Look at the page.' >>"$STATE/o/app/runs/$(train_id)/report.md"
+  sed -n "$steps" "$STATE/o/app/runs/$(train_id)/report.md" >"$HOME/steps"
+  [ -s "$HOME/steps" ]
+  local reads
+  reads="$(count_op HopperPullState)"
+  [ "$reads" -gt 0 ] # the revert has asked
+  depart
+  assert_success
+  assert_equal "$(count_op HopperPullState)" "$reads"
+  assert_equal "$(sed -n "$steps" "$STATE/o/app/runs/$(train_id)/report.md")" "$(cat "$HOME/steps")"
+  assert_output "back from a reverted train: o/app#1 (train $(train_id)), o/app#2 (train $(train_id))"
+  assert_equal "$(state | jq -c '[.status, .cars_returned, .returned, .return_tries]')" '["reverted",true,[301,302],null]'
+  assert_equal "$(owed) $(notes)" '[] 2'
+  assert_equal "$(grep -A1 -x 'arg=reopen' "$MOCK_GH_LOG" | grep -v -e 'arg=reopen' -e '^--' | paste -sd, -)" 'arg=1,arg=2'
+  assert_equal "$(writes HopperSetOption)" 'item=I1 field=F_ST option=o_todo
+item=I2 field=F_ST option=o_todo'
+  assert_equal "$(cat "$HOME/site/deploys")" "$deploys"
+  assert_equal "$(git -C "$HOME/origin.git" rev-parse main)" "$main"
+  run "$HOPPER" train report o/app
+  refute_output --partial 'Not back in its lane'
+  depart
+  assert_failure 3
+  assert_equal "$(notes)" 2
+  next_is stopped
+}
+
+@test "revert: only the car that didn't go back is tried again (#179)" {
+  closing_train
+  refusing I1
+  depart
+  assert_failure 1
+  assert_equal "$(owed) $(state | jq -c .returned)" '[301] [302]'
+  rm "$HOME/refuse"
+  : >"$MOCK_GH_LOG"
+  depart
+  assert_success
+  assert_equal "$(writes HopperSetOption)" 'item=I1 field=F_ST option=o_todo'
+  assert_equal "$(owed) $(notes)" '[] 1'
+}
+
+@test "revert: a car whose comment failed after its status was set is back (#179)" {
+  closing_train
+  answer_exit issue-comment 1
+  depart
+  assert_failure 1
+  [[ "$stderr" == *"set o/app#1 to Todo, but couldn't post the comment"* ]] || false
+  assert_equal "$(owed) $(state | jq -c '[.cars_returned, .returned]')" '[] [true,[301,302]]'
+}
+
+@test "revert: a late try leaves an item alone that a lane has by now, also when the comment fails (#179)" {
+  local code record="$XDG_STATE_HOME/hopper/lanes/o/app/1.json"
+  closing_train
+  refusing I1
+  depart
+  rm "$HOME/refuse"
+  project_page '[{"id": "I1", "ref": "o/app#1", "status": "In Progress"}, {"id": "I2", "ref": "o/app#2"}]' >"$MOCK_GH_DIR/closed.json"
+  mkdir -p "${record%/*}"
+  echo '{"lane": "lane-1", "ref": "o/app#1", "claimed_at": "2026-12-12T15:04:05Z"}' >"$record"
+  for code in 0 1; do
+    edit_state '.unreturned = [{number: 301, told: ""}] | .returned = [302] | .cars_returned = false'
+    : >"$MOCK_GH_LOG"
+    answer_exit issue-comment "$code"
+    depart
+    assert_success
+    assert_equal "$(writes HopperSetOption)" ''
+    assert_equal "$(owed) $(notes)" '[] 1'
+    [ -f "$record" ]
+  done
+  [[ "$stderr" == *"left o/app#1 as it is (In Progress), but couldn't post the comment"* ]] || false
+}
+
+@test "revert: In progress that may come from a workflow for reopened issues stays, and the comment says so (#179)" {
+  local record="$XDG_STATE_HOME/hopper/lanes/o/app/1.json"
+  closing_train
+  refusing I1
+  depart
+  assert_equal "$(state | jq -c '.unreturned | map([.number, .reopened])')" '[[301,true]]'
+  state >"$HOME/owed.json"
+  # Another try that fails, with the issue open now, still knows it.
+  project_page '[{"id": "I1", "ref": "o/app#1", "status": "In review"}, {"id": "I2", "ref": "o/app#2"}]' >"$MOCK_GH_DIR/closed.json"
+  depart
+  assert_failure 1
+  assert_equal "$(state | jq -c '.unreturned | map([.number, .reopened])')" '[[301,true]]'
+  project_page '[{"id": "I1", "ref": "o/app#1", "status": "In Progress"}, {"id": "I2", "ref": "o/app#2"}]' >"$MOCK_GH_DIR/closed.json"
+  rm "$HOME/refuse"
+  : >"$MOCK_GH_LOG"
+  depart
+  assert_success
+  # It may be the owner's own doing, so it isn't overwritten.
+  assert_equal "$(writes HopperSetOption) $(owed) $(notes)" ' [] 1'
+  [[ "$stderr" == *"o/app#1 is In progress, but no lane is known to have it; if nobody does, run hopper status o/app#1 todo."* ]] || false
+  grep -q 'If nobody has it, run `hopper status o/app#1 todo`' "$MOCK_GH_LOG"
+  # A claim leaves a record, also one without a lane's name.
+  cp "$HOME/owed.json" "$STATE/o/app/runs/$(train_id)/state.json"
+  mkdir -p "${record%/*}"
+  echo '{"lane": null, "ref": "o/app#1", "claimed_at": "2026-12-12T15:04:05Z"}' >"$record"
+  : >"$MOCK_GH_LOG"
+  depart
+  assert_success
+  assert_equal "$(writes HopperSetOption) $(owed) $(notes)" ' [] 1'
+  run ! grep -q 'If nobody has it' "$MOCK_GH_LOG"
+}
+
+@test "revert: after 3 tries a car no longer holds up the trains, nor hides another train's (#179)" {
+  closing_train
+  refusing I1
+  depart
+  local n id
+  for n in 1 2 3; do
+    later
+    next_is depart
+    depart
+    assert_failure 1
+    assert_equal "$(state | jq .return_tries.n)" "$n"
+  done
+  later
+  next_is stopped
+  # Asked for by hand, it is still tried. An unknown train changes nothing.
+  : >"$MOCK_GH_LOG"
+  run --separate-stderr "$HOPPER" train depart o/app --train 20261201-99
+  assert_failure 1
+  [[ "$stderr" == *"no train 20261201-99"* ]] || false
+  assert_equal "$(writes HopperSetOption)$(state | jq .return_tries.n)" 3
+  id="$(train_id)"
+  mkdir "$STATE/o/app/runs/20990101-1"
+  jq '.id = "20990101-1" | .return_tries.n = 0' "$STATE/o/app/runs/$id/state.json" >"$STATE/o/app/runs/20990101-1/state.json"
+  assert_equal "$("$HOPPER" train next o/app --json | jq -r '"\(.action) \(.train)"')" 'depart 20990101-1'
+  rm "$HOME/refuse"
+  depart
+  assert_success
+  assert_output "back from a reverted train: o/app#1 (train $id), o/app#1 (train 20990101-1)"
+}
+
 @test "depart: a merging event goes out before the merge, once; the conductor's waiter sees it during the deploy (#29)" {
   cars_ab
   assemble
@@ -3596,6 +3897,33 @@ EOF
   recover --redeploy
   assert_failure 1
   [[ "$stderr" == *"the revert of train $TRAIN is merged"* ]] || false
+}
+
+@test "revert-failed: cars that are owed go back, and production is still checked; --redeploy ships them (#179)" {
+  lane_held
+  export HOPPER_LANE_LOCK_WAIT=0
+  revert_failed
+  assert_equal "$(owed)" '[301,302]'
+  # Put back, the train ships its cars, so none is owed.
+  cp "$STATE/o/app/runs/$TRAIN/state.json" "$HOME/failed.json"
+  lane_free
+  echo "$BASE" >"$HOME/site/version"
+  rm "$HOME/site/health"
+  "$HOPPER" train start o/app >/dev/null
+  recover --redeploy
+  assert_success
+  assert_equal "$(state | jq -r .status) $(owed) $(notes)" 'shipped [] 0'
+  cp "$HOME/failed.json" "$STATE/o/app/runs/$TRAIN/state.json"
+  echo "$M" >"$HOME/site/version"
+  depart
+  assert_failure 1
+  [[ "$stderr" == *"back from a reverted train: o/app#1"*"still revert-failed"* ]] || false
+  assert_equal "$(owed) $(notes)" '[] 2'
+  echo "$BASE" >"$HOME/site/version"
+  echo SUCCESS >"$HOME/ci/901"
+  recover --revert
+  assert_failure 1
+  assert_equal "$(state | jq -r .status) $(notes)" 'reverted 2'
 }
 
 @test "revert-failed: --redeploy needs trains started; it ships and closes the revert PR (#36)" {
@@ -4599,7 +4927,7 @@ assert_unproven() {
   assert_failure 1
   [[ "$stderr" == *"could NOT be reverted (revert PR #901): main still holds it"* ]] || false
   assert_equal "$(state | jq -r .status)" revert-failed
-  grep -q "Its revert (PR #901) isn't merged yet and needs the owner" "$MOCK_GH_LOG"
+  grep -q "When it failed, its revert (PR #901) wasn't merged yet and needed the owner" "$MOCK_GH_LOG"
   depart
   assert_failure 1
   [[ "$stderr" == *"still revert-failed: main still holds it"* ]] || false
@@ -5104,6 +5432,52 @@ This reverts commit $(merge_sha)."
     assert_equal "$(state | jq -c '[.status, .returned]')" '["shipped",[301]]'
     assert_equal "$(grep -c '^arg=Train revert: ' "$MOCK_GH_LOG")" 1
   done
+}
+
+@test "merge-only: a car reverted by hand that can't go back yet goes back after the train shipped (#179)" {
+  cut_off '.verified == true'
+  hand_revert "$(car_a_merge)"
+  refusing I1
+  depart
+  assert_success
+  assert_equal "$(state | jq -r .status) $(owed)" 'shipped [301]'
+  run "$HOPPER" train report o/app
+  assert_line --regexp '^- Reverted by hand: o/app#301, in [0-9a-f]{7}; it goes back to its lane$'
+  rm "$HOME/refuse"
+  later
+  next_is depart
+  : >"$MOCK_GH_LOG"
+  depart
+  assert_success
+  assert_equal "$(writes HopperSetOption)" 'item=I1 field=F_ST option=o_todo'
+  assert_equal "$(state | jq -r .status) $(owed)" 'shipped []'
+  grep -q 'this car was reverted by hand in' "$MOCK_GH_LOG"
+}
+
+@test "depart: an item that ships isn't owed by an older train any more (#179)" {
+  local old="$STATE/o/app/runs/20260101-1"
+  cars_ab
+  assemble
+  mkdir "$old"
+  jq '.id = "20260101-1" | .status = "reverted" | .cars_returned = false | .return_tries = {n: 3, at: 1}
+    | .cars += [.cars[0] | .number = 250 | .item = "o/app#3"]
+    | .unreturned = [{number: 301, told: ""}, {number: 250, told: ""}]
+    | .reverted_cars = [{number: 301, by: "abcdef1234"}]' \
+    "$STATE/o/app/runs/$(train_id)/state.json" >"$old/state.json"
+  printf '%s\n' '- Not back in its lane yet: o/app#1' '' '## Your verification steps' '' 'Look.' >"$old/report.md"
+  depart
+  assert_success
+  assert_equal "$(jq -c '[.unreturned[].number, .cars_returned, .return_tries.n]' "$old/state.json")" '[250,false,3]'
+  run cat "$old/report.md"
+  refute_output --partial 'Not back in its lane yet: o/app#1'
+  assert_output --partial 'Not back in its lane yet: o/app#3'
+  assert_line "- Reverted by hand: o/app#301, in abcdef1; a later train shipped its item"
+  assert_equal "${lines[${#lines[@]} - 1]}" 'Look.'
+  jq '.unreturned = [{number: 301, told: ""}]' "$old/state.json" >"$HOME/x" && mv "$HOME/x" "$old/state.json"
+  edit_state '.status = "open"'
+  depart
+  assert_success
+  assert_equal "$(jq -c '[.unreturned, .cars_returned, .return_tries]' "$old/state.json")" '[[],true,null]'
 }
 
 @test "merge-only: a car that went back before the cut-off isn't sent back again (#86)" {

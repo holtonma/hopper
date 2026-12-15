@@ -12,7 +12,7 @@ setup() {
   use_mock_gh
   write_config owner=o project=1
   export XDG_STATE_HOME="$HOME/state"
-  LOCK="$XDG_STATE_HOME/hopper/lanes/o/app.lock"
+  LOCK="$XDG_STATE_HOME/hopper/lane-locks/o/app.lock"
   answer HopperLaneItems '{"data":{"nodes":[]}}'
 }
 
@@ -360,7 +360,7 @@ SH
   : >"$LOCK/pid.$$"
   HOPPER_LANE_LOCK_WAIT=1 run "$HOPPER" lane next o/app --claim --json
   assert_failure 4
-  assert_output --partial "another lane is holding the lock for o/app"
+  assert_output --partial "another hopper command is holding the lock for o/app"
   assert_equal "$(ls "$LOCK")" "pid.$$"
   [ "$(count_op HopperProject)" = 0 ]
   # It never had the lock, so it traces neither taking it nor letting go.
@@ -397,7 +397,7 @@ SH
   : >"$LOCK/pid.$$"
   HOPPER_LANE_LOCK_WAIT=1 run "$HOPPER" lane next o/app --claim --json
   assert_failure 4
-  assert_output --partial "another lane is holding the lock for o/app"
+  assert_output --partial "another hopper command is holding the lock for o/app"
   [ -e "$LOCK/pid.$$" ]
   [ "$(count_op HopperProject)" = 0 ]
   rm -f "$LOCK/pid.$$"
