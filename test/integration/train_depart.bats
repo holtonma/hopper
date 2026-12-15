@@ -6824,6 +6824,23 @@ EOF
   assert_equal "$(deploy_cancel)" yes
 }
 
+@test "ci re-run: a merged train that goes on without perl waits for the cancelled run too (#230, #233)" {
+  gives_up
+  cancel_takes 120
+  # Cut off at the first poll, so that it has merged: without perl it wouldn't depart.
+  echo 'kill -9 "$(cat "$HOME/depart-pid")"' >"$HOME/on-poll"
+  assemble
+  run bash -c 'echo $$ >"$HOME/depart-pid"; exec "$1" train depart o/app' _ "$HOPPER"
+  assert_failure
+  rm "$HOME/on-poll"
+  assert_equal "$(state | jq -c '[.status, .phase, .merge != null]')" '["open","deploy",true]'
+  without_perl "$HOPPER" train depart o/app
+  assert_failure 1
+  assert_equal "$(rollback_after)" 120
+  assert_equal "$(deploy_cancel)" yes
+  assert_equal "$(state | jq -r .status)" reverted
+}
+
 @test "ci re-run: a waiting deploy run that can't be cancelled is in the report (#110)" {
   gives_up
   answer_exit run-cancel 1
