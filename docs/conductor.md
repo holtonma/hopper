@@ -111,25 +111,26 @@ nested at most 16 levels deep. Anything else is refused, because the tools that 
 
 ### Merge rules
 
-Most conflicts between good cars need no judgment, like two entries added at the same spot of a
-changelog. (One changelog file per change avoids that one altogether; `union` is for
-repos that keep one shared file.) List such files, by their exact path, with a rule for each:
+Some conflicts between good cars need no judgment, like two new migrations that both changed the version
+line of `db/schema.rb`. List such files, by their exact path, with a rule for each:
 
 ```json
-"trains": {"merge_rules": {"CHANGELOG.md": "union", "db/schema.rb": "rails-schema"}}
+"trains": {"merge_rules": {"db/schema.rb": "rails-schema"}}
 ```
 
 | Rule | What it merges | What it leaves to the lane |
 |---|---|---|
-| `union` | both sides added lines at the same spot: both are kept whole, those already in the train first; headings both start with are kept once | a conflict where a side changed or removed a line, both start with the same entry, or a line could land under the wrong heading; when a side also changed, removed or moved lines or added a heading, any change elsewhere in the file |
-| `rails-schema` | both sides changed the version in `define(version: ...)`: the higher one is kept | a conflict anywhere else in the file |
+| `rails-schema` | both sides changed the version in `ActiveRecord::Schema[7.1].define(version: ...) do`: the higher one is kept | a conflict anywhere else in the file, and a version lower than before (a migration rolled back) |
+
+There is no rule for changelogs: keep one changelog file per change instead, as
+[`train assemble`](#hopper-train-assemble) says, and they never conflict.
 
 - A car is merged by rule only when the rules solve **every** conflict it has. Otherwise it goes back
-  to its lane or waits, as without rules. So does a car that adds, deletes or renames the file, or
-  changes its mode, where the other side changed it.
+  to its lane or waits, as without rules. So does a car when either side added, deleted or
+  renamed the file, renamed another file onto its path, or changed its mode.
 - GitHub doesn't know the rules and says such a car conflicts. `train check` tries the merge in the
-  local checkout, without touching its files, and calls the car ready when the rules solve it. This
-  needs git 2.38 or newer; with an older one, the car is sent back.
+  local checkout, without touching its files, and calls the car ready when the rules solve it.
+- The rules need git 2.38 or newer. With an older one they solve nothing, and the car is sent back or waits.
 - The `tests` run on the result. No car's own audit saw the merged lines, so the train's review must:
   `merge_rules` with `trains.review: false` is an error. The release PR, the train's plan and the
   merge commit name the files.

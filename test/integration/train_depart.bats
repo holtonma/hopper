@@ -2797,32 +2797,48 @@ EOF
   grep -q 'o/app#303 conflicts with the default branch in a.txt' "$MOCK_GH_LOG"
 }
 
-# main has a changelog; log-x and log-y each add an entry at the same spot, and log-z changes a.txt too.
-changelogs() {
+# A db/schema.rb at VERSION, with LINE in it.
+schema_rb() { # VERSION [LINE]
+  printf '%s\n' "ActiveRecord::Schema[7.1].define(version: $1) do" '  one' '  two' '  three'
+  [ -z "${2:-}" ] || printf '%s\n' "$2"
+  printf '%s\n' '  four' '  five' 'end'
+}
+
+# main has a db/schema.rb; rb-x, rb-y and rb-z each change its version, and so conflict. rb-y adds a
+# line to it too, and rb-z changes a.txt.
+schemas() {
   local w="$HOME/seed" b
   git -C "$w" switch -q main
-  printf '# Log\n\n- old\n' >"$w/CHANGELOG.md"
+  mkdir -p "$w/db"
+  schema_rb 2026_01_01 >"$w/db/schema.rb"
   git -C "$w" add -A
-  git -C "$w" commit -q -m log
+  git -C "$w" commit -q -m schema
   git -C "$w" push -q "$HOME/origin.git" main
-  for b in log-x log-y log-z; do
+  for b in rb-x rb-y rb-z; do
     git -C "$w" switch -q -c "$b" main
-    [ "$b" != log-z ] || printf 'a from log-z\n' >"$w/a.txt"
-    printf '# Log\n\n- %s\n- old\n' "$b" >"$w/CHANGELOG.md"
+    case "$b" in
+      rb-x) schema_rb 2026_03_03 ;;
+      rb-y) schema_rb 2026_02_02 '  rb-y' ;;
+      rb-z)
+        printf 'a from rb-z\n' >"$w/a.txt"
+        schema_rb 2026_04_04
+        ;;
+    esac >"$w/db/schema.rb"
     git -C "$w" commit -q -am "$b"
     git -C "$w" push -q "$HOME/origin.git" "$b"
   done
-  HEAD_log_x="$(git -C "$w" rev-parse log-x)"
-  HEAD_log_y="$(git -C "$w" rev-parse log-y)"
-  HEAD_log_z="$(git -C "$w" rev-parse log-z)"
-  SETTINGS="$(jq -c '.trains.merge_rules = {"CHANGELOG.md": "union"} | .trains.review = true' <<<"$SETTINGS")"
+  HEAD_rb_x="$(git -C "$w" rev-parse rb-x)"
+  HEAD_rb_y="$(git -C "$w" rev-parse rb-y)"
+  HEAD_rb_z="$(git -C "$w" rev-parse rb-z)"
+  SETTINGS="$(jq -c '.trains.merge_rules = {"db/schema.rb": "rails-schema"} | .trains.review = true' <<<"$SETTINGS")"
   settings '.'
 }
 
-@test "assemble: two cars that add to the changelog ride one train, merged by rule (#66)" {
-  changelogs
-  car 301 1 log-x "$HEAD_log_x" CHANGELOG.md
-  car 302 2 log-y "$HEAD_log_y" CHANGELOG.md
+@test "assemble: two cars with a migration each ride one train, merged by rule (#66)" {
+  needs_merge_tree
+  schemas
+  car 301 1 rb-x "$HEAD_rb_x" db/schema.rb
+  car 302 2 rb-y "$HEAD_rb_y" db/schema.rb
   # A clean merge runs no pre-commit hook, so a merge by rule doesn't either.
   mkdir -p "$HOME/hooks"
   printf '#!/bin/bash\nexit 1\n' >"$HOME/hooks/pre-commit"
@@ -2831,31 +2847,31 @@ changelogs() {
   assemble
   assert_success
   assert_equal "$(jq -c '[.cars, .bumped, .left_out, .merged_by_rule]' <<<"$output")" \
-    '[["o/app#301","o/app#302"],[],[],[{"pr":"o/app#302","files":[{"path":"CHANGELOG.md","rule":"union"}]}]]'
-  [[ "$stderr" == *"merged by rule: o/app#302 in \"CHANGELOG.md\" (union)"* ]] || false
+    '[["o/app#301","o/app#302"],[],[],[{"pr":"o/app#302","files":[{"path":"db/schema.rb","rule":"rails-schema"}]}]]'
+  [[ "$stderr" == *"merged by rule: o/app#302 in \"db/schema.rb\" (rails-schema)"* ]] || false
   local wt="$HOME/git/app-train" id plan
   id="$(jq -r .train <<<"$output")"
   plan="$(jq -r .plan <<<"$output")"
-  assert_equal "$(cat "$wt/CHANGELOG.md")" $'# Log\n\n- log-x\n- log-y\n- old'
+  assert_equal "$(cat "$wt/db/schema.rb")" "$(schema_rb 2026_03_03 '  rb-y')"
   assert_equal "$(git -C "$wt" status --porcelain)" ''
-  assert_equal "$(git -C "$wt" rev-parse HEAD^2)" "$HEAD_log_y"
-  git -C "$wt" log -1 --format=%B | grep -qx 'Merged by rule: CHANGELOG.md (union)'
-  grep -qx -- '- o/app#302: "CHANGELOG.md" (union)' "$HOME/prs/900.body"
+  assert_equal "$(git -C "$wt" rev-parse HEAD^2)" "$HEAD_rb_y"
+  git -C "$wt" log -1 --format=%B | grep -qx 'Merged by rule: db/schema.rb (rails-schema)'
+  grep -qx -- '- o/app#302: "db/schema.rb" (rails-schema)' "$HOME/prs/900.body"
   grep -qx '## Merged by rule' "$plan"
-  grep -qx -- '- o/app#302: "CHANGELOG.md" (union)' "$plan"
+  grep -qx -- '- o/app#302: "db/schema.rb" (rails-schema)' "$plan"
   local log
   log="$(find "$STATE/o/app" -path "*/$id/train.log")"
-  grep -qx 'merged by rule in o/app#302: "CHANGELOG.md" (union)' "$log"
+  grep -qx 'merged by rule in o/app#302: "db/schema.rb" (rails-schema)' "$log"
   assert_equal "$(jq -c '[.cars[].merged_by_rule]' "${log%/*}/state.json")" \
-    '[[],[{"path":"CHANGELOG.md","rule":"union"}]]'
+    '[[],[{"path":"db/schema.rb","rule":"rails-schema"}]]'
 }
 
 @test "assemble: a car GitHub says conflicts isn't sent back when the rules solve it, and it departs (#66)" {
-  git -C "$HOME/seed" merge-tree --write-tree main main >/dev/null 2>&1 || skip "git before 2.38"
-  changelogs
-  car 301 1 log-x "$HEAD_log_x" CHANGELOG.md
+  needs_merge_tree
+  schemas
+  car 301 1 rb-x "$HEAD_rb_x" db/schema.rb
   edit_car 301 '.mergeable = "CONFLICTING"'
-  main_gets CHANGELOG.md $'# Log\n\n- main\n- old'
+  main_gets db/schema.rb "$(schema_rb 2026_02_22 '  main')"
   assemble
   assert_success
   assert_equal "$(jq -c '[.cars, .bumped, .conflicts]' <<<"$output")" '[["o/app#301"],[],[]]'
@@ -2864,30 +2880,63 @@ changelogs() {
   review "$(jq -r .review_id <<<"$output")" "$(git -C "$HOME/git/app-train" rev-parse HEAD)"
   depart
   assert_success
-  assert_equal "$(git -C "$HOME/origin.git" show main:CHANGELOG.md)" $'# Log\n\n- main\n- log-x\n- old'
+  assert_equal "$(git -C "$HOME/origin.git" show main:db/schema.rb)" "$(schema_rb 2026_03_03 '  main')"
 }
 
 @test "assemble: a conflict outside the rules still bumps the car, and leaves the folder clean (#66)" {
-  changelogs
-  car 303 3 log-z "$HEAD_log_z" CHANGELOG.md
+  schemas
+  car 303 3 rb-z "$HEAD_rb_z" db/schema.rb
   car 302 2 car-b "$HEAD_car_b" b.txt
-  main_gets CHANGELOG.md $'# Log\n\n- main\n- old'
+  main_gets db/schema.rb "$(schema_rb 2026_02_22 '  main')"
   main_gets a.txt 'a from main'
   assemble
   assert_success
   assert_equal "$(jq -c '[.cars, (.bumped | map(.pr)), .merged_by_rule]' <<<"$output")" '[["o/app#302"],["o/app#303"],[]]'
-  grep -q 'o/app#303 conflicts with the default branch in CHANGELOG.md, a.txt' "$MOCK_GH_LOG"
+  grep -q 'o/app#303 conflicts with the default branch in a.txt, db/schema.rb' "$MOCK_GH_LOG"
   assert_equal "$(git -C "$HOME/git/app-train" status --porcelain)" ''
 }
 
 @test "assemble: a car whose conflict with main the rules solve, but not the one with a car, is left out (#66)" {
-  changelogs
+  needs_merge_tree
+  schemas
   car 301 1 car-a "$HEAD_car_a" a.txt
-  car 303 3 log-z "$HEAD_log_z" CHANGELOG.md
-  main_gets CHANGELOG.md $'# Log\n\n- main\n- old'
+  car 303 3 rb-z "$HEAD_rb_z" db/schema.rb
+  main_gets db/schema.rb "$(schema_rb 2026_02_22 '  main')"
   assemble
   assert_success
   assert_equal "$(jq -c '[.cars, .bumped, (.left_out | map(.pr))]' <<<"$output")" '[["o/app#301"],[],["o/app#303"]]'
+}
+
+@test "assemble: a car merged by rule is merged again when another train takes the number (#66)" {
+  needs_merge_tree
+  schemas
+  car 301 1 rb-x "$HEAD_rb_x" db/schema.rb
+  car 302 2 rb-y "$HEAD_rb_y" db/schema.rb
+  on_release_push '[ -f "$HOME/taken" ] || { echo "$b" >"$HOME/taken"; "$real" -C "$HOME/origin.git" branch "$b" main; }'
+  assemble
+  assert_success
+  local id
+  id="$(jq -r .train <<<"$output")"
+  [[ "$id" == *-2 ]] || false
+  [[ "$stderr" == *"another train took the number ${id%-2}-1; this one is now $id"* ]] || false
+  assert_equal "$(jq -c '[.cars, .merged_by_rule]' <<<"$output")" \
+    '[["o/app#301","o/app#302"],[{"pr":"o/app#302","files":[{"path":"db/schema.rb","rule":"rails-schema"}]}]]'
+  assert_equal "$(git -C "$HOME/origin.git" show "$(state | jq -r .release.branch):db/schema.rb")" "$(schema_rb 2026_03_03 '  rb-y')"
+  assert_equal "$(state | jq -c '[.cars[].merged_by_rule | length]')" '[0,1]'
+}
+
+@test "assemble: with a git that can't try a merge, a car the rules would solve is left out (#66)" {
+  schemas
+  car 301 1 rb-x "$HEAD_rb_x" db/schema.rb
+  car 302 2 rb-y "$HEAD_rb_y" db/schema.rb
+  local real
+  real="$(command -v git)"
+  printf '#!/bin/bash\ncase " $* " in *" merge-tree "*) exit 129 ;; esac\nexec "%s" "$@"\n' "$real" >"$HOME/bin/git"
+  chmod +x "$HOME/bin/git"
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, .merged_by_rule, (.left_out | map(.pr))]' <<<"$output")" '[["o/app#301"],[],["o/app#302"]]'
+  assert_equal "$(git -C "$HOME/git/app-train" status --porcelain)" ''
 }
 
 @test "assemble: after failing tests the rest is proven, then the train is filled (#29)" {
@@ -4218,14 +4267,15 @@ tests train'
 }
 
 @test "slot: so does a fsmonitor hook while a car is merged by rule (#66)" {
+  needs_merge_tree
   slots
   # shellcheck disable=SC2016 # expanded when it runs
   printf '#!/bin/bash\nslot fsmonitor\nprintf "token\\0/\\0"\n' >"$HOME/tools/fsmonitor"
   chmod +x "$HOME/tools/fsmonitor"
   git -C "$HOME/git/app-train" config core.fsmonitor "$HOME/tools/fsmonitor"
-  changelogs
-  car 301 1 log-x "$HEAD_log_x" CHANGELOG.md
-  car 302 2 log-y "$HEAD_log_y" CHANGELOG.md
+  schemas
+  car 301 1 rb-x "$HEAD_rb_x" db/schema.rb
+  car 302 2 rb-y "$HEAD_rb_y" db/schema.rb
   assemble
   assert_success
   assert_equal "$(jq -r '.merged_by_rule[].pr' <<<"$output")" 'o/app#302'

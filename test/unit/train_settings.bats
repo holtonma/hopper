@@ -199,23 +199,23 @@ CASES
 }
 
 @test "validate: merge rules are exact paths with a known rule, and need the train's review (#66)" {
-  run "$HOPPER" train validate "$(variant '.trains.merge_rules = {"CHANGELOG.md": "union", "db/schema.rb": "rails-schema"}')"
+  run "$HOPPER" train validate "$(variant '.trains.merge_rules = {"db/schema.rb": "rails-schema"}')"
   assert_success
   run "$HOPPER" train validate "$(variant '.trains.merge_rules = {} | .trains.review = false')"
   assert_success
-  run "$HOPPER" train validate "$(variant '.trains.merge_rules = {"/x": "union", "a/../b": "union", "": "union",
-    "a//b": "union", "a\nb": "union", "ok.md": "ours", "n.md": 1} | .trains.review = false')"
+  run "$HOPPER" train validate "$(variant '.trains.merge_rules = {"/x": "rails-schema", "a/../b": "rails-schema", "": "rails-schema",
+    "a//b": "rails-schema", "a\nb": "rails-schema", "ok.md": "union", "n.md": 1} | .trains.review = false')"
   assert_failure 1
   local p
   for p in /x a/../b '' a//b 'a\nb'; do
-    assert_line "trains.merge_rules: \"$p\" must be the path of one file in the repo, like docs/CHANGELOG.md"
+    assert_line "trains.merge_rules: \"$p\" must be the path of one file in the repo, like db/schema.rb"
   done
-  assert_line 'trains.merge_rules: the rule of "ok.md" must be union or rails-schema'
-  assert_line 'trains.merge_rules: the rule of "n.md" must be union or rails-schema'
+  assert_line 'trains.merge_rules: the rule of "ok.md" must be rails-schema'
+  assert_line 'trains.merge_rules: the rule of "n.md" must be rails-schema'
   assert_line "trains.merge_rules needs trains.review: only the train's review reads what the rules merged"
-  run "$HOPPER" train validate "$(variant '.trains.merge_rules = ["CHANGELOG.md"] | .trains.review = false')"
+  run "$HOPPER" train validate "$(variant '.trains.merge_rules = ["db/schema.rb"] | .trains.review = false')"
   assert_failure 1
-  assert_output 'trains.merge_rules must be an object of paths and rules, like {"CHANGELOG.md": "union"}'
+  assert_output 'trains.merge_rules must be an object of paths and rules, like {"db/schema.rb": "rails-schema"}'
 }
 
 @test "validate: {sha} is the only placeholder, and needs words before it" {

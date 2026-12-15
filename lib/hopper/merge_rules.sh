@@ -1,179 +1,106 @@
 # shellcheck shell=bash
 # Sourced by bin/hopper. Merge rules (trains.merge_rules in .hopper/conductor.json): files a repo
-# says can be merged without judgment when git finds a conflict in them. Each rule takes only the
+# says can be merged without judgment when git finds a conflict in them. A rule takes only the
 # conflicts it is sure of; with any other, the car goes back to its lane as without rules.
+# GIT below is the function that runs git: rule_git, or train_git for the train's environment.
 
-# Read a --diff3 merge on stdin (markers 40 long) and print it with both sides of every conflict kept
-# whole, ours first. Fails unless each conflict only adds lines: its base part is empty. Headings
-# ("#" lines, or a line over a row of "=" or "-") and blank lines that both sides start with are kept
-# once. Fails too when:
-# - both sides then go on with the same line: one entry, written twice or changed;
-# - ours has a heading, and theirs doesn't start with one as high: its lines would move under ours;
-# - both sides have the same heading further on.
-# The markers are compared as text, since mawk doesn't know {40}. A line of the files that looks
-# like a marker is refused, but a longer row of "=" is only text.
-keep_both() { # NO-NEWLINE-AT-END (1 or 0)
-  LC_ALL=C awk -v bare="$1" '
-    function out(line) { printf "%s%s", (lines++ ? "\n" : ""), line }
-    function plain(line) { sub(/\r$/, "", line); return line }
-    function row(line) { return line ~ /^(==+|--+) *$/ }
-    # The level of heading that LINE is, with NEXT-LINE under it; 0 for other text.
-    function level(line, below) {
-      sub(/^ ? ? ?/, "", line)
-      if (match(line, /^#+/) && substr(line, RLENGTH + 1) ~ /^( |$)/) return RLENGTH
-      if (line == "" || row(line) || !row(below)) return 0
-      return below ~ /^=/ ? 1 : 2
-    }
-    function both(   i, j, k, h, top, first, had) {
-      o[no + 1] = t[nt + 1] = ""
-      for (i = 1; i <= no && i <= nt; i++) {
-        k = plain(o[i])
-        if (k != plain(t[i])) break
-        h = level(k, plain(o[i + 1]))
-        if (h != level(k, plain(t[i + 1]))) return 0 # a heading on one side only
-        if (k != "" && !h && !row(k)) return 0
-        out(o[i])
-      }
-      if (i <= no && i <= nt && row(plain(t[i]))) return 0 # it would underline our last line
-      top = 0
-      for (j = i; j <= no; j++) {
-        k = plain(o[j])
-        h = level(k, plain(o[j + 1]))
-        if (h) { had[k] = 1; if (!top || h < top) top = h }
-        out(o[j])
-      }
-      first = 1
-      for (j = i; j <= nt; j++) {
-        k = plain(t[j])
-        h = level(k, plain(t[j + 1]))
-        if (top && first && k != "") { if (!h || h > top) return 0; first = 0 }
-        if (h && (k in had)) return 0
-        out(t[j])
-      }
-      return 1
-    }
-    BEGIN {
-      for (i = 0; i < 40; i++) { l = l "<"; b = b "|"; s = s "="; r = r ">" }
-      part = 0; n = 0; bad = 0; lines = 0
-    }
-    { p = plain($0) }
-    part == 0 && index(p, l " ") == 1 { part = 1; no = 0; nt = 0; next }
-    part == 0 { if (index(p, r " ") == 1) bad = 1; out($0); next }
-    part == 1 && index(p, b " ") == 1 { part = 2; next }
-    part == 1 { o[++no] = $0; next }
-    part == 2 { if (p == s) part = 3; else bad = 1; next }
-    part == 3 && p == s { bad = 1 }
-    part == 3 && index(p, r " ") == 1 { part = 0; n++; if (!both()) bad = 1; next }
-    part == 3 { t[++nt] = $0 }
-    END {
-      if (!bare) printf "\n"
-      exit !(n > 0 && part == 0 && !bad)
-    }'
+rule_git() { # DIR GIT-ARGS...
+  local dir="$1"
+  shift
+  git -C "$dir" "$@"
 }
 
-# 0 when FILE is BASE with lines added, none of them a heading or a row that may underline one.
-only_adds_text() { # BASE FILE
-  diff "$1" "$2" | LC_ALL=C awk '
-    { sub(/\r$/, "") }
-    /^</ || /^> ? ? ?#/ || /^> (==+|--+) *$/ { bad = 1 }
-    END { exit bad }'
-}
-
-# Print a --diff3 merge on stdin without its conflict; fails when there are more.
-outside_conflict() {
-  LC_ALL=C awk '
-    BEGIN { for (i = 0; i < 40; i++) { l = l "<"; r = r ">" } }
-    !inside && index($0, l " ") == 1 { inside = 1; n++; next }
-    inside { if (index($0, r " ") == 1) inside = 0; next }
-    { print }
-    END { exit n != 1 }'
-}
-
-# union: both sides added lines at the same spot; keep both, ours first. Not with git merge-file
-# --union, which keeps a line once when the entries of both sides have it.
-merge_union() { # DIR BASE OURS THEIRS OUT
-  local rc=0 bare=0
-  git -C "$1" merge-file -p -q --diff3 --marker-size=40 "$3" "$2" "$4" >"$5.diff3" 2>/dev/null || rc=$?
-  [ "$rc" -ge 1 ] && [ "$rc" -le 127 ] || return 1
-  [ "$(tail -c 1 "$5.diff3" | wc -l)" -eq 1 ] || bare=1
-  keep_both "$bare" <"$5.diff3" >"$5" || return 1
-  # A new or moved heading also takes in what the other side added further down, where git saw no
-  # conflict. So unless both sides only add text, the one conflict must be all that either changed.
-  if ! only_adds_text "$2" "$3" || ! only_adds_text "$2" "$4"; then
-    outside_conflict <"$5.diff3" >"$5.rest" || return 1
-    LC_ALL=C awk '{ print }' "$2" | cmp -s - "$5.rest" || return 1
-  fi
-}
-
-# The N of a schema file's one define(version: N), as written; fails without exactly one.
+# The N of a schema file's one "ActiveRecord::Schema[7.1].define(version: N) do" line, as written;
+# fails without exactly one.
 schema_version() { # FILE
   local v
-  v="$(LC_ALL=C sed -nE 's/.*define\(version: ([0-9][0-9_]*)\).*/\1/p' "$1")" || return 1
+  v="$(LC_ALL=C sed -nE "s/$SCHEMA_LINE/\\3/p" "$1")" || return 1
   [[ "$v" =~ ^[0-9][0-9_]*$ ]] || return 1
   printf '%s' "$v"
 }
+SCHEMA_LINE='^(ActiveRecord::Schema(\[[0-9.]+\])?\.define\(version: )([0-9][0-9_]*)(\) do'$'\r''?)$'
 
 # rails-schema: db/schema.rb, where both sides changed the version. The higher one is right, since
-# both migrations are there after the merge. Everything else must merge cleanly.
-merge_rails_schema() { # DIR BASE OURS THEIRS OUT
-  local a b an bn f
-  schema_version "$2" >/dev/null || return 1
-  a="$(schema_version "$3")" || return 1
-  b="$(schema_version "$4")" || return 1
-  an="${a//_/}"
-  bn="${b//_/}"
-  [ "${#an}" -le 18 ] && [ "${#bn}" -le 18 ] || return 1
-  [ "$((10#$an))" -ge "$((10#$bn))" ] || a="$b"
-  for f in "$2" "$3" "$4"; do
-    LC_ALL=C sed -E "s/(define\(version: )[0-9][0-9_]*\)/\1$a)/" "$f" >"$f.v" || return 1
+# both migrations are there after the merge. Everything else must merge cleanly. A version below
+# the base's is a migration rolled back, which needs judgment.
+merge_rails_schema() { # GIT DIR BASE OURS THEIRS OUT
+  local v=() nums=() f i high
+  for f in "$3" "$4" "$5"; do
+    # sed on a Mac ends the last line; Rails always has.
+    [ "$(tail -c 1 "$f" | wc -l)" -eq 1 ] || return 1
+    i="$(schema_version "$f")" || return 1
+    v+=("$i")
+    i="${i//_/}"
+    [ "${#i}" -le 18 ] || return 1
+    nums+=("$((10#$i))")
   done
-  git -C "$1" merge-file -p -q "$3.v" "$2.v" "$4.v" >"$5" 2>/dev/null
+  [ "${nums[1]}" -ge "${nums[0]}" ] && [ "${nums[2]}" -ge "${nums[0]}" ] || return 1
+  high="${v[1]}"
+  [ "${nums[1]}" -ge "${nums[2]}" ] || high="${v[2]}"
+  for f in "$3" "$4" "$5"; do
+    LC_ALL=C sed -E "s/$SCHEMA_LINE/\\1$high\\4/" "$f" >"$f.v" || return 1
+  done
+  "$1" "$2" merge-file -p -q "$4.v" "$3.v" "$5.v" >"$6" 2>/dev/null </dev/null
 }
 
-# Merge every conflicted file by its rule, or fail. Takes git's unmerged entries on stdin ("MODE
-# OID STAGE<tab>PATH", by path and stage), writes the merged files into TMP, and prints
-# "MODE<tab>FILE<tab>RULE<tab>PATH" for each. All three stages must be there, as the same kind of
-# regular file: an added, deleted or renamed file, a symlink or a submodule needs judgment.
-resolve_by_rule() { # DIR RULES TMP
-  local meta path mode oid stage want=0 n=0 rule="" first_path="" first_mode="" f
+# What git merge-tree -z says, as "MODE BASE-BLOB OUR-BLOB THEIR-BLOB RULE<tab>PATH" for each
+# conflicted file. Fails unless the only conflicts are in the contents of regular files that both
+# sides and their base have, with one mode and a rule. git also reports some conflicts (a folder
+# renamed to two places, say) with no conflicted file, only as a message.
+# shellcheck disable=SC2016 # jq's variables
+JQ_CONFLICTS='
+  def types: if length < 2 then empty else (.[0] | tonumber) as $n | .[$n + 1], (.[$n + 3:] | types) end;
+  split("\u0000") as $a | ($a | index("")) as $end
+  | if [$a[$end + 1:] | types] | any(. == "CONFLICT (contents)")
+      and all(. == "CONFLICT (contents)" or . == "Auto-merging") then . else error("another conflict") end
+  | [$a[1:$end][] | capture("^(?<mode>[0-9]+) (?<blob>[0-9a-f]+) (?<stage>[0-9])\t(?<path>.*)$"; "s")]
+  | if length > 0 then . else error("no file") end
+  | group_by(.path)[]
+  | sort_by(.stage)
+  | if map(.stage) == ["1", "2", "3"] and (map(.mode) | unique | length) == 1
+      and (.[0].mode | . == "100644" or . == "100755") and $rules[0][.[0].path] != null then .
+    else error("not a conflict for a rule") end
+  | "\(.[0].mode) \(map(.blob) | join(" ")) \($rules[0][.[0].path])\t\(.[0].path)"'
+
+# Merge every file that conflicts between the commits OURS and THEIRS by its rule, or fail. Writes
+# into TMP: the merged files, "tree" (what git merge-tree says) and "merged", with
+# "MODE<tab>FILE<tab>RULE<tab>PATH" for each file. Needs no work tree, but git 2.38 or newer: an
+# older one can't, and then the rules solve nothing.
+conflicts_by_rule() { # GIT DIR OURS THEIRS RULES TMP
+  local git="$1" dir="$2" tmp="$6" rc=0 bases meta path mode base ours theirs rule b n=0
+  "$git" "$dir" merge-tree --write-tree -z "$3" "$4" >"$tmp/tree" 2>/dev/null </dev/null || rc=$?
+  [ "$rc" = 1 ] || return 1 # 0 is a clean merge, more is an error
+  jq -Rsr --slurpfile rules <(printf '%s\n' "$5") "$JQ_CONFLICTS" "$tmp/tree" >"$tmp/conflicts" 2>/dev/null || return 1
+  bases="$("$git" "$dir" merge-base --all "$3" "$4" 2>/dev/null </dev/null)" && [ -n "$bases" ] || return 1
+  : >"$tmp/merged"
   while IFS=$'\t' read -r meta path; do
-    IFS=' ' read -r mode oid stage <<<"$meta"
-    want=$((want % 3 + 1))
-    [ "$stage" = "$want" ] || return 1
-    if [ "$want" = 1 ]; then
-      n=$((n + 1))
-      first_path="$path"
-      first_mode="$mode"
-      case "$mode" in 100644 | 100755) ;; *) return 1 ;; esac
-      rule="$(jq -r --arg p "$path" '.[$p] // empty' <<<"$2")" || return 1
-      [ -n "$rule" ] || return 1
-    fi
-    [ "$path" = "$first_path" ] && [ "$mode" = "$first_mode" ] || return 1
-    f="$3/$n"
-    git -C "$1" cat-file blob "$oid" >"$f.$stage" 2>/dev/null </dev/null || return 1
-    [ "$want" = 3 ] || continue
+    IFS=' ' read -r mode base ours theirs rule <<<"$meta"
+    # The file was always at this path. git can also find the conflict in a file that one side
+    # renamed onto it, and then the rule isn't meant for what is in it.
+    while IFS= read -r b; do
+      "$git" "$dir" cat-file -e "$b:$path" 2>/dev/null </dev/null || return 1
+    done <<<"$bases"
+    [ "$("$git" "$dir" rev-parse -q --verify "$3:$path" 2>/dev/null </dev/null)" = "$ours" ] || return 1
+    [ "$("$git" "$dir" rev-parse -q --verify "$4:$path" 2>/dev/null </dev/null)" = "$theirs" ] || return 1
+    n=$((n + 1))
+    "$git" "$dir" cat-file blob "$base" >"$tmp/$n.1" 2>/dev/null </dev/null || return 1
+    "$git" "$dir" cat-file blob "$ours" >"$tmp/$n.2" 2>/dev/null </dev/null || return 1
+    "$git" "$dir" cat-file blob "$theirs" >"$tmp/$n.3" 2>/dev/null </dev/null || return 1
     case "$rule" in
-      union) merge_union "$1" "$f.1" "$f.2" "$f.3" "$f.out" || return 1 ;;
-      rails-schema) merge_rails_schema "$1" "$f.1" "$f.2" "$f.3" "$f.out" || return 1 ;;
+      rails-schema) merge_rails_schema "$git" "$dir" "$tmp/$n.1" "$tmp/$n.2" "$tmp/$n.3" "$tmp/$n.out" || return 1 ;;
       *) return 1 ;;
     esac
-    printf '%s\t%s\t%s\t%s\n' "$mode" "$f.out" "$rule" "$path"
-  done
-  [ "$n" -gt 0 ] && [ "$want" = 3 ]
+    printf '%s\t%s\t%s\t%s\n' "$mode" "$tmp/$n.out" "$rule" "$path" >>"$tmp/merged"
+  done <"$tmp/conflicts"
+  [ "$n" -gt 0 ]
 }
 
-# 0 when HEAD conflicts with BASE in DIR, and the rules solve every conflict. Tried without a work
-# tree; a git before 2.38 can't, and then the answer is no.
+# 0 when HEAD conflicts with BASE in DIR, and the rules solve every conflict.
 rules_solve() { # DIR BASE HEAD RULES
-  local out tmp rc=0
+  local tmp rc=0
   [ "$4" != "{}" ] || return 1
-  git -C "$1" cat-file -e "$3^{commit}" 2>/dev/null || return 1
-  out="$(git -C "$1" -c core.quotePath=false merge-tree --write-tree --no-messages "$2" "$3" 2>/dev/null)" || rc=$?
-  [ "$rc" = 1 ] || return 1 # 0 is a clean merge, more is an error
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/hopper-merge.XXXXXX")" || return 1
-  rc=0
-  # The first line is the tree's ID.
-  sed 1d <<<"$out" | sed '/^$/d' | resolve_by_rule "$1" "$4" "$tmp" >/dev/null || rc=1
+  conflicts_by_rule rule_git "$1" "$2" "$3" "$4" "$tmp" || rc=1
   rm -rf "$tmp"
   return "$rc"
 }
@@ -194,8 +121,11 @@ finish_by_rule() { # DIR RULES MESSAGE LOG
 
 finish_by_rule_in() { # TMP DIR RULES MESSAGE LOG
   local tmp="$1" dir="$2" mode file rule path oid left
-  train_git "$dir" -c core.quotePath=false ls-files -u >"$tmp/unmerged" 2>>"$5" || return 1
-  resolve_by_rule "$dir" "$3" "$tmp" <"$tmp/unmerged" >"$tmp/merged" || return 1
+  conflicts_by_rule train_git "$dir" HEAD MERGE_HEAD "$3" "$tmp" || return 1
+  # The merge stopped at exactly those conflicts.
+  train_git "$dir" ls-files -u -z >"$tmp/index" 2>>"$5" </dev/null || return 1
+  jq -en --rawfile tree "$tmp/tree" --rawfile index "$tmp/index" '
+    ($tree | split("\u0000")) as $t | $t[1:($t | index(""))] == ($index | split("\u0000"))[:-1]' >/dev/null || return 1
   while IFS=$'\t' read -r mode file rule path; do
     # Through the index, so nothing is ever written through a symlink.
     oid="$(train_git "$dir" hash-object -w --no-filters "$file" 2>>"$5" </dev/null)" || return 1

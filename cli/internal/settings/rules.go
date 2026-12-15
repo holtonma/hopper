@@ -185,15 +185,15 @@ func (c *checker) trains(v any) {
 func (c *checker) mergeRules(v any, unreviewed bool) {
 	rules, ok := v.(*jsontext.Object)
 	if !ok {
-		c.add(`trains.merge_rules must be an object of paths and rules, like {"CHANGELOG.md": "union"}`)
+		c.add(`trains.merge_rules must be an object of paths and rules, like {"db/schema.rb": "rails-schema"}`)
 		return
 	}
 	for _, path := range rules.Keys() {
 		if !isRepoPath(path) {
-			c.add("trains.merge_rules: %s must be the path of one file in the repo, like docs/CHANGELOG.md", jsontext.Compact(path))
+			c.add("trains.merge_rules: %s must be the path of one file in the repo, like db/schema.rb", jsontext.Compact(path))
 		}
-		if rule := rules.Get(path); rule != "union" && rule != "rails-schema" {
-			c.add("trains.merge_rules: the rule of %s must be union or rails-schema", jsontext.Compact(path))
+		if rules.Get(path) != "rails-schema" {
+			c.add("trains.merge_rules: the rule of %s must be rails-schema", jsontext.Compact(path))
 		}
 	}
 	if unreviewed && len(rules.Keys()) > 0 {

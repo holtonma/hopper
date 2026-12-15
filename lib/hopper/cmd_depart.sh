@@ -2270,10 +2270,9 @@ train_plan() { # owner/repo ID DEFAULT BASE CARS MANIFEST
     "",
     ([$cars[] | select((.merged_by_rule // []) != [])]
      | if length > 0 then "## Merged by rule", "",
-         "These files conflicted, and hopper merged them by the repo'"'"'s rules: `union` keeps the lines",
-         "both sides added, `rails-schema` takes the higher schema version. No car'"'"'s own audit saw the",
-         "result, so read these files as they are on the release branch: is anything lost, doubled or",
-         "out of place?", "",
+         "These files conflicted, and hopper merged them by the repo'"'"'s rules:",
+         "`rails-schema` takes the higher schema version. No car'"'"'s own audit saw the result, so read",
+         "these files as they are on the release branch: is anything lost, doubled or out of place?", "",
          (.[] | "- \(.pr): \(.merged_by_rule | by_rule)"), "" else empty end),
     "## Overlaps",
     "",
