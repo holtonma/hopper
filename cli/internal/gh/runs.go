@@ -23,6 +23,14 @@ type WorkflowRun struct {
 	Path       string `json:"path"`
 }
 
+// RunWorkflow returns the file of the workflow that a run belongs to, such as .github/workflows/ci.yml.
+// It asks once and for a short time, and says nothing to the user: the train guard waits for it.
+func (c *Client) RunWorkflow(ctx context.Context, repo, id string) (string, error) {
+	path, err := c.quiet(ctx, c.short, nil, "api", "repos/"+repo+"/actions/runs/"+id, "--jq", ".path")
+	path, _, _ = strings.Cut(path, "@") // a reusable workflow has its ref there
+	return path, err
+}
+
 const runsFilter = `
     {total: .total_count, runs: [.workflow_runs[] | {id, status, conclusion, event, created_at, name, path}]}`
 

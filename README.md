@@ -195,14 +195,15 @@ Pull requests can be hopper items too (`hopper add --repo o/app --dependabot` ad
 Dependabot PRs). For repos that ship continuously, hopper has the safety floor for release
 trains: a committed `.hopper/conductor.json` (`hopper train validate`), a departure gate that
 checks each PR against rex-pair's own review records, CI and exclusions (`hopper train
-check`), a kill switch (`hopper train stop`), and a Claude Code hook (`hopper train guard`)
+check`), a kill switch (`hopper train stop`), and a Claude Code hook (`hopper train guard`, which needs Go)
 so nothing merges, pushes to the default branch or deploys outside a train. rex-pair lanes
 pick their next item with `hopper lane next OWNER/REPO --claim` and read their settings with
 `hopper train settings`. Trains are built with `hopper train assemble` and departed with
 `hopper train depart`, which merges, deploys, verifies, and rolls back and reverts on its own
 when a check fails; a repo with nowhere to deploy yet can have trains that end with green checks on
 its default branch (`"deploy": {"none": true}`); `hopper train next` says what to do now and `hopper events` logs it all.
-The commands that read the board and the checkouts (`list`, `next`, `queue`, `brief`, `name`, `where`), `worktree`,
+The commands that read the board and the checkouts (`list`, `next`, `queue`, `brief`, `name`, `where`), those that
+change the board (`add`, `set`, `move`, `claim`, `status`, `done`, `shipped`, `hold`), `worktree`,
 the events, the checks of the settings file and so every departure need Go; hopper builds that part
 on first use.
 The hopper plugin (`/plugin marketplace add holtonma/hopper`) adds the guard and the

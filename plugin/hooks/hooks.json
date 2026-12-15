@@ -3,7 +3,7 @@
     "PreToolUse": [
       {
         "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit",
-        "hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/hopper-guard\""}]
+        "hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/hopper-guard\"", "timeout": 120}]
       }
     ],
     "SessionStart": [

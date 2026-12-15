@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# hopper queue, showing it, for scripts/same-output. What changes the queue hasn't moved.
+# hopper queue, showing it, for scripts/same-output. What changes it has files of its own.
 # shellcheck disable=SC2034 # read by scripts/same-output
 COMMAND=queue
 
@@ -42,11 +42,4 @@ case_usage() {
   hopper_run queue clear x
   rm "$XDG_CONFIG_HOME/hopper/config"
   hopper_run queue
-}
-
-case_changing_it() {
-  board
-  hopper_run queue clear
-  hopper_run queue rm o/app#1
-  hopper_run queue add --front o/app#8
 }

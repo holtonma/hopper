@@ -28,6 +28,8 @@ pushed commit is published.
 - `cli/`: the Go module for the commands that have moved from shell (#56). `lib/hopper/go.sh` names
   them, builds the program into `.build/` and hands over to it. `cli/README.md` has the package
   layout and how to move a command. The help text stays in `bin/hopper`.
+- `lib/hopper/guard.sh`: starts the train guard (`cli/internal/guard`). Every failure must end in exit 2:
+  Claude Code goes ahead on any other code.
 - `lib/hopper/agent.sh`: launchd agents for the shell commands that have one (`worktree prune`, `map`).
 - `lib/hopper/events.sh`: how shell commands write to the events log, through the Go program.
 - `map/`: the Go module for `hopper map`, standard library only. `make test-map` checks both modules.
@@ -48,14 +50,15 @@ pushed commit is published.
 
 ## Go (`map/` and `cli/`)
 
-- Standard library only, unless the owner agrees. A test fails if a `go.mod` gains anything.
+- Standard library only, unless the owner agrees. A test fails if a `go.mod` gains anything. The one
+  exception is `mvdan.cc/sh/v3`, pinned, which only `cli/internal/guard` may use (owner, 2026-12-12).
 - At least 90% of a package's statements are run by its tests, aiming for 90 to 95%. Only `package
   main` is exempt, so it stays thin. `scripts/go-checks` fails below that.
 - The events log is a record: nothing decides from it. Only `cli/internal/events` opens it
   (`cli/rules_test.go`), besides the shell statusline and the map's display.
 - In `cli/`, output, exit codes, state files and locks stay as the shell version had them.
   `scripts/same-output` compares the two before the shell version is deleted, in the same PR.
-- One package runs outside commands. It takes an argument list, never a shell string, and
+- One package runs outside commands (`internal/proc` in `cli/`). It takes an argument list, never a shell string, and
   always a context with a timeout.
 - The map is read-only. The only commands it may run are `hopper map --json` and
   `hopper events`, and tests prove it (`map/readonly_test.go` and `map/internal/hopper`).
