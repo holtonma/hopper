@@ -8,7 +8,7 @@ go_command() { # NAME [SUBCOMMAND]
   case "$1 ${2:-}" in
     'events '* | 'list '* | 'next '* | 'brief '* | 'name '* | 'where '* | 'queue '*) return 0 ;;
     'add '* | 'set '* | 'move '* | 'claim '* | 'status '* | 'done '* | 'shipped '* | 'hold '*) return 0 ;;
-    'wake register' | 'wake unregister' | 'wake list' | 'wake run' | 'wake log' | 'wake install' | 'wake uninstall') return 0 ;;
+    'wake register' | 'wake unregister' | 'wake list' | 'wake run' | 'wake refresh' | 'wake log' | 'wake install' | 'wake uninstall') return 0 ;;
     'train guard' | 'train validate' | 'train window' | 'train settings') return 0 ;;
   esac
   return 1

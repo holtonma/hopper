@@ -39,6 +39,28 @@ func (e Env) Fail(code int, message string) int {
 	return code
 }
 
+// PaneName is the name of a Rex block's files: each byte that could mean something in a path is a _.
+func PaneName(block string) string {
+	name := []byte(block)
+	for i, c := range name {
+		plain := c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-'
+		if !plain {
+			name[i] = '_'
+		}
+	}
+	return string(name)
+}
+
+// RefreshFile is where hopper wake keeps a pane's request for a fresh context. hopper events looks
+// whether it is there, so that the waits of the old context end. Without a state folder it is "".
+func (e Env) RefreshFile(block string) string {
+	state, err := e.StateDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(state, "wake", PaneName(block)+".refresh")
+}
+
 // StateDir returns the folder of hopper's own state.
 func (e Env) StateDir() (string, error) {
 	base := e.Getenv("XDG_STATE_HOME")

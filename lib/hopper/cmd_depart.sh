@@ -4142,6 +4142,23 @@ decision() { # ACTION REASON UNTIL TRAIN STATE
         head: $st.release.head, review_id: $st.review_id, plan: $st.plan, phase: $st.phase} end)'
 }
 
+# The standing notes of a repo's conductor (notes.sh). They outlive its context.
+cmd_train_note() { # owner/repo [TEXT | --done N]
+  local repo="${1:-}" notes
+  valid_repo "$repo" || usage_error 'usage: hopper train note OWNER/REPO ["TEXT" | --done N]'
+  repo="$(lower "$repo")"
+  shift
+  [ -d "$(repo_dir "$repo")" ] || die "$repo has no trains; the owner turns them on with hopper train enable $repo."
+  if [ $# -gt 0 ]; then
+    notes_edit "$(repo_dir "$repo")" "train note" "hopper train note $repo" "hopper train note $repo lists them" "$@"
+    return
+  fi
+  notes="$(notes_read "$(repo_dir "$repo")/notes.json")" ||
+    die "the notes in $(repo_dir "$repo")/notes.json are damaged; fix the file or move it away."
+  [ "$(jq '.notes | length' <<<"$notes")" -gt 0 ] || nothing "no notes for $repo."
+  jq -r '.notes[] | "\(.n). \(.text) (\(.at))"' <<<"$notes"
+}
+
 # ---- status, report, abandon, budget, bump --------------------------------------------------
 
 # The enabled repos (owner/repo, lower-case), one per line.
@@ -4204,6 +4221,24 @@ cmd_train_status() {
   fi
 }
 
+# Who holds the train lock now, as JSON, or null. A live mark that doesn't say who it is counts too.
+train_working() { # owner/repo
+  local f pid
+  TRAIN_LOCK_DIR="$(repo_dir "$1")/train.lock"
+  train_holder
+  if [ -n "$TRAIN_HOLDER" ]; then
+    jq -c '{doing, pid}' <<<"$TRAIN_HOLDER"
+    return
+  fi
+  for f in "$TRAIN_LOCK_DIR"/pid.*; do
+    pid="${f##*/pid.}"
+    if ! [[ "$pid" =~ ^[1-9][0-9]*$ ]] || [ ! -f "$f" ] || ! kill -0 "$pid" 2>/dev/null; then continue; fi
+    jq -cn --argjson pid "$pid" '{doing: null, pid: $pid}'
+    return
+  done
+  echo null
+}
+
 # One repo's status from local state only (never gh). The window is the one now, by the cached
 # settings, as are today and budget. When the last check found the settings broken, the cached
 # ones are out of date, so that check's (closed) window stands.
@@ -4240,11 +4275,12 @@ repo_status_json() { # owner/repo
   fi
   jq -n --arg r "$r" --argjson en "$([ -f "$d/enabled" ] && echo true || echo false)" \
     --argjson stopped "$stopped" --argjson check "$check" --argjson open "$open" --argjson last "$last" \
-    --argjson today "$today" --argjson budget "$budget" --argjson window "$window" '
+    --argjson today "$today" --argjson budget "$budget" --argjson window "$window" \
+    --argjson working "$(train_working "$r")" '
     {repo: $r, enabled: $en, stopped: $stopped, window: $window,
      ready: (if $check then $check.ready else null end),
      checked_at: (if $check then $check.checked_at else null end),
-     open_train: $open, last_train: $last, today: $today, budget: $budget}'
+     open_train: $open, working: $working, last_train: $last, today: $today, budget: $budget}'
 }
 
 cmd_train_report() {
