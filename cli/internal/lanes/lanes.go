@@ -1,6 +1,5 @@
 // Package lanes has the two locks that guard what hopper decides from the board, and the records of
-// which lane has which item. It follows the locks and lane records of lib/hopper/cmd_lane.sh, which
-// the shell's lane next still uses: both take the same folders.
+// which lane has which item. The map and the desk brief read the records in lib/hopper/cmd_lane.sh.
 //
 //   - The lane lock, one per repo: who has which item (claim, lane next --claim), and every change of
 //     an item's Status that can end a claim (status, done, shipped, hold --until), so that the lane
@@ -44,6 +43,9 @@ func Fail(code int, message string) error { return &Failure{code, message} }
 
 // Locks are the locks that one command holds. Release lets go of all of them.
 type Locks struct {
+	// HeldCode is the exit code when another command keeps a lock for too long.
+	HeldCode int
+
 	env   run.Env
 	lane  *lock.Lock
 	old   *lock.Lock
@@ -51,7 +53,7 @@ type Locks struct {
 }
 
 // New returns no locks yet, for env.
-func New(env run.Env) *Locks { return &Locks{env: env} }
+func New(env run.Env) *Locks { return &Locks{HeldCode: run.Error, env: env} }
 
 // wait is how long to wait for either lock: HOPPER_LANE_LOCK_WAIT, whole seconds, 60 when unset.
 func (l *Locks) wait() (time.Duration, error) {
@@ -96,7 +98,7 @@ func (l *Locks) Lane(ctx context.Context, repo string) error {
 	if l.old, err = lock.Mark(ctx, l.env.Clock, old, limit); err != nil {
 		return l.lockFailed(ctx, err, old, repo)
 	}
-	l.trace("lock " + held.How())
+	l.Trace("lock " + held.How())
 	return nil
 }
 
@@ -105,8 +107,8 @@ func (l *Locks) lockFailed(ctx context.Context, err error, dir, repo string) err
 	case errors.Is(err, lock.ErrUnwritable):
 		return Fail(run.Error, "can't write in "+dir)
 	case errors.Is(err, lock.ErrHeld):
-		l.trace("gave-up")
-		return Fail(run.Error, "another hopper command is holding the lock for "+repo+"; try again in a minute.")
+		l.Trace("gave-up")
+		return Fail(l.HeldCode, "another hopper command is holding the lock for "+repo+"; try again in a minute.")
 	}
 	return stoppedOr(ctx, err)
 }
@@ -133,7 +135,7 @@ func (l *Locks) Board(ctx context.Context) error {
 	case errors.Is(err, lock.ErrUnwritable):
 		return Fail(run.Error, "can't write in "+dir)
 	case errors.Is(err, lock.ErrHeld):
-		return Fail(run.Error, "another hopper command is changing the queue; try again in a minute.")
+		return Fail(l.HeldCode, "another hopper command is changing the queue; try again in a minute.")
 	}
 	return stoppedOr(ctx, err)
 }
@@ -141,7 +143,7 @@ func (l *Locks) Board(ctx context.Context) error {
 // ReleaseLane lets go of the lane lock, and leaves the board lock.
 func (l *Locks) ReleaseLane() {
 	if l.lane != nil && l.old != nil { // with one of them, it never had the whole lock
-		l.trace("release")
+		l.Trace("release")
 	}
 	for _, held := range []**lock.Lock{&l.old, &l.lane} {
 		if *held != nil {
@@ -164,8 +166,9 @@ func (l *Locks) Release() {
 	l.ReleaseLane()
 }
 
-// trace appends a line to HOPPER_LANE_TRACE: "<epoch> <pid> <event>". It never fails.
-func (l *Locks) trace(event string) {
+// Trace appends a line to HOPPER_LANE_TRACE, "<epoch> <pid> <event>", to see which lane held the lane
+// lock when and how it got it. It never fails.
+func (l *Locks) Trace(event string) {
 	path := l.env.Getenv("HOPPER_LANE_TRACE")
 	if path == "" {
 		return

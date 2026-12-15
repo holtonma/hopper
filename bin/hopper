@@ -45,8 +45,6 @@ fi
 . "$LIB_DIR/items.sh"
 # shellcheck source=../lib/hopper/cmd_read.sh
 . "$LIB_DIR/cmd_read.sh"
-# shellcheck source=../lib/hopper/cmd_edit.sh
-. "$LIB_DIR/cmd_edit.sh"
 # shellcheck source=../lib/hopper/cmd_checkout.sh
 . "$LIB_DIR/cmd_checkout.sh"
 # shellcheck source=../lib/hopper/cmd_setup.sh
@@ -279,9 +277,14 @@ main() {
   case "$cmd" in
     init) cmd_init "$@" ;;
     doctor) cmd_doctor "$@" ;;
-    checkout-state) cmd_checkout_state "$@" ;;
-    worktree) cmd_worktree "$@" ;;
-    lane) cmd_lane "$@" ;;
+    worktree) # only prune: the rest has moved to Go
+      shift
+      cmd_worktree_prune "$@"
+      ;;
+    lane)
+      [ -n "${1:-}" ] || cmd_help lane
+      usage_error "unknown lane command: $1 (see hopper lane --help)"
+      ;;
     map) cmd_map "$@" ;;
     *) usage_error "unknown command: $cmd (see hopper --help)" ;;
   esac

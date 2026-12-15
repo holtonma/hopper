@@ -191,10 +191,10 @@ func TestIsMain(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.git("init", "-q", "--separate-git-dir", p.home+"/dirs/app", "sep")
-	if main, err := isMain(t.Context(), p.home+"/sep"); err != nil || !main {
+	if main, err := IsMain(t.Context(), p.home+"/sep"); err != nil || !main {
 		t.Errorf("with a separate git folder: %v, %v", main, err)
 	}
-	if main, err := isMain(t.Context(), p.home+"/nope"); err != nil || main {
+	if main, err := IsMain(t.Context(), p.home+"/nope"); err != nil || main {
 		t.Errorf("no checkout: %v, %v", main, err)
 	}
 	// An old git repeats the options that it doesn't know.
@@ -204,7 +204,7 @@ func TestIsMain(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Setenv("PATH", bin)
-		if main, err := isMain(t.Context(), p.home+"/sep"); err != nil || main {
+		if main, err := IsMain(t.Context(), p.home+"/sep"); err != nil || main {
 			t.Errorf("git says %s: %v, %v", says, main, err)
 		}
 	}
@@ -219,7 +219,7 @@ func TestGitThatDoesNotAnswer(t *testing.T) {
 	if dir, err := p.find(ctx); err == nil || errors.Is(err, ErrNone) || !strings.Contains(err.Error(), "git didn't answer in "+p.home+"/git/app") {
 		t.Errorf("got %q, %v", dir, err)
 	}
-	if main, err := isMain(ctx, p.home+"/git/app"); err == nil {
+	if main, err := IsMain(ctx, p.home+"/git/app"); err == nil {
 		t.Errorf("got %v and no error", main)
 	}
 }

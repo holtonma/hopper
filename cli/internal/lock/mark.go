@@ -13,8 +13,7 @@ import (
 	"github.com/holtonma/hopper/cli/internal/clock"
 )
 
-// Mark takes a lock in a folder that may hold other files, waiting up to limit: lane_lock_old in
-// lib/hopper/cmd_lane.sh. It is for the lane lock's old folder, which a hopper started before the
+// Mark takes a lock in a folder that may hold other files, waiting up to limit. It is for the lane lock's old folder, which a hopper started before the
 // lock moved still looks at, and which can also hold a repo's lane records. As in Take, the process
 // writes its mark and then looks for others. Only marks are touched: the folder is made when it
 // isn't there, and removed on Drop only when it is empty.
@@ -32,7 +31,11 @@ func (l *Lock) markIn(ctx context.Context, c clock.Clock, limit time.Duration) e
 	var waited time.Duration
 	failed := 0
 	for {
-		if err := os.MkdirAll(l.dir, 0o777); err != nil {
+		err := os.MkdirAll(l.dir, 0o777)
+		if err == nil {
+			made()
+		}
+		if err != nil {
 			failed++
 		} else if err := os.WriteFile(l.mark, nil, 0o666); err == nil {
 			failed = 0

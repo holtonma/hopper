@@ -2,8 +2,7 @@
 # Sourced by bin/hopper. Basics shared by every command: messages, config, issue refs,
 # atomic writes, locks, review IDs. Nothing here talks to GitHub (that is gh.sh).
 
-# Exit codes: 0 ok, 1 error, 2 usage, 3 nothing to do, 4 try again later (lane next only).
-LATER_EXIT=1
+# Exit codes: 0 ok, 1 error, 2 usage, 3 nothing to do, 4 try again later (lane next only, in Go).
 die() {
   printf 'hopper: %s\n' "$*" >&2
   exit 1
@@ -15,11 +14,6 @@ usage_error() {
 nothing() {
   printf 'hopper: %s\n' "$*" >&2
   exit 3
-}
-# Nothing is wrong here, and the same command can work in a few minutes.
-try_later() {
-  printf 'hopper: %s\n' "$*" >&2
-  exit "$LATER_EXIT"
 }
 say() { printf '%s\n' "$*"; }
 

@@ -62,9 +62,6 @@ look_for_checkout() { # owner/repo
   esac
 }
 
-# The name for issue NUM of owner/repo REPO: hopper name.
-issue_name() { cli_answer name "$1#$2"; } # REPO NUM
-
 project_configured() {
   [ -n "${HOPPER_OWNER:-$(config_get owner || true)}" ] &&
     [ -n "${HOPPER_PROJECT:-$(config_get project || true)}" ]
@@ -86,23 +83,6 @@ origin_repo() { # URL
   rest="${rest%.git}"
   valid_repo "$rest" || return 1
   printf '%s' "$rest"
-}
-
-# For checkout-state; isMain in cli/internal/checkout is the same.
-# 0 when DIR is a repo's main checkout, 1 when it is a linked worktree or git can't say.
-# Main means its git dir is the common git dir (true for --separate-git-dir checkouts too).
-is_main_checkout() { # DIR
-  local out git_dir common extra
-  out="$(git -C "$1" rev-parse --git-dir --git-common-dir 2>/dev/null)" || return 1
-  {
-    IFS= read -r git_dir || return 1
-    IFS= read -r common || return 1
-    ! IFS= read -r extra || return 1
-  } <<<"$out"
-  [ -n "$git_dir" ] && [ -n "$common" ] || return 1
-  git_dir="$(cd "$1" && cd -P "$git_dir" 2>/dev/null && pwd -P)" || return 1
-  common="$(cd "$1" && cd -P "$common" 2>/dev/null && pwd -P)" || return 1
-  [ "$git_dir" = "$common" ]
 }
 
 # ---- review-id (for the skill) ---------------------------------------------------------

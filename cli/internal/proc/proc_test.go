@@ -99,3 +99,32 @@ func TestARelativeFolderInPath(t *testing.T) {
 		t.Errorf("a program that isn't there: %q", path)
 	}
 }
+
+func TestSettingsOnTopOfOurOwn(t *testing.T) {
+	t.Setenv("PROC_OURS", "ours")
+	t.Setenv("PROC_BOTH", "ours")
+	out, err := Run(t.Context(), Cmd{Name: "sh", Args: []string{"-c", `echo "$PROC_OURS $PROC_BOTH"`},
+		Env: []string{"PROC_BOTH=theirs"}, Timeout: long})
+	if err != nil || string(out) != "ours theirs\n" {
+		t.Errorf("got %q, %v", out, err)
+	}
+}
+
+func TestTimeToCleanUp(t *testing.T) {
+	started := time.Now()
+	// The program cleans up at the TERM. Its child, which keeps stdout open, doesn't keep us waiting.
+	out, err := Run(t.Context(), Cmd{Name: "sh", Args: []string{"-c", "trap 'echo cleaned; exit 1' TERM; echo start; sleep 60 & wait"},
+		Timeout: time.Second, Stop: 2 * time.Second})
+	if !errors.Is(err, ErrTimeout) || string(out) != "start\ncleaned\n" {
+		t.Errorf("got %q, %v", out, err)
+	}
+	// One that doesn't listen is killed after Stop.
+	out, err = Run(t.Context(), Cmd{Name: "sh", Args: []string{"-c", "trap '' TERM; echo start; while :; do sleep 0.1; done"},
+		Timeout: time.Second, Stop: 500 * time.Millisecond})
+	if !errors.Is(err, ErrTimeout) || string(out) != "start\n" {
+		t.Errorf("got %q, %v", out, err)
+	}
+	if took := time.Since(started); took > 40*time.Second {
+		t.Errorf("both took %s", took)
+	}
+}

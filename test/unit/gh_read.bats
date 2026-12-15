@@ -104,16 +104,16 @@ EOS
 }
 
 @test "writes are sent once" {
-  answer_exit HopperSetOption 1 'gh: HTTP 502'
-  run gh_set_option P I F o
+  answer_exit HopperCreateProject 1 'gh: HTTP 502'
+  run gh_create_project O Hopper
   assert_failure 1
   assert_equal "$(tries)" 1
   answer_exit HopperCreateField 1 'unexpected EOF'
   run gh_create_field P Queue NUMBER null
   assert_failure 1
   assert_equal "$(tries)" 2
-  answer_exit issue-edit 1 'unexpected EOF'
-  run gh_assign_me o/app 1
+  answer_exit run-cancel 1 'unexpected EOF'
+  run gh_run_cancel o/app 1
   assert_failure 1
   assert_equal "$(tries)" 3
 }

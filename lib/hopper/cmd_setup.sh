@@ -128,7 +128,7 @@ cmd_doctor() {
   elif cli_go "$HOPPER_HOME" >/dev/null; then
     ok "events and trains (built on first use)"
   else
-    printf 'note     hopper list, next, queue, brief, name, where, add, set, move, claim, status, done, shipped, hold, worktree, events, notifications and release trains need Go (brew install go, or https://go.dev/dl)\n'
+    printf 'note     hopper list, next, queue, brief, name, where, add, set, move, claim, status, done, shipped, hold, lane next, checkout-state, worktree, events, notifications and release trains need Go (brew install go, or https://go.dev/dl)\n'
     printf 'note     the train guard needs Go too: where its hook is installed, it blocks every command until then\n'
   fi
   [ "$bad" -eq 0 ] || return 1

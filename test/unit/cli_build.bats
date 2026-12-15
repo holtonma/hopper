@@ -150,55 +150,73 @@ without_go() { # COMMAND...
   [[ "$stderr" == *"hopper needs Go for this"*"hopper: couldn't record the stopped event." ]] || false
 }
 
-@test "a lane builds the program before it takes the lanes' lock, and claims without it too (#92)" {
+@test "lane next, checkout-state and worktree are handed over, and worktree prune isn't (#97)" {
   write_config owner=o project=1
   use_mock_gh
-  with_project '[{"id": "I1", "ref": "o/app#1", "status": "Todo"}]'
-  answer HopperLaneItems '{"data":{"nodes":[]}}'
-  export LOCK="$XDG_STATE_HOME/hopper/lane-locks/o/app.lock"
-  run --separate-stderr "$COPY/bin/hopper" lane next o/app --claim --json
-  assert_success
-  assert_equal "$(builds)" 1
-  run grep 'under the lock' "$LOG"
-  assert_failure 1
-  rm -r "$BUILD"
-  without_go "$COPY/bin/hopper" lane next o/app --claim --json
-  assert_success
-  assert_equal "$(jq -c '[.ref, .claimed]' <<<"$output")" '["o/app#1",true]'
-  [[ "$stderr" == *"couldn't record the claimed event"* ]] || false
-  [ ! -e "$LOCK" ]
-}
-
-@test "a build that failed before a lock isn't tried again under it (#179)" {
-  write_config owner=o project=1
-  use_mock_gh
-  with_project '[{"id": "I1", "ref": "o/app#1", "status": "Todo"}]'
-  answer HopperLaneItems '{"data":{"nodes":[]}}'
+  with_project '[{"id": "I1", "ref": "o/app#1"}]'
+  local args all=('lane next o/app --claim --json' 'lane next' 'checkout-state' 'checkout-state . --json' 'worktree'
+    'worktree o/app#1 --dir .')
+  for args in "${all[@]}"; do
+    # shellcheck disable=SC2086 # one word per argument
+    without_go "$COPY/bin/hopper" $args
+    assert_failure 1
+    assert_output ''
+    assert_equal "$args: $stderr" "$args: hopper: hopper needs Go for this: install it (brew install go, or https://go.dev/dl) and run the command again."
+  done
+  # A build that fails is tried once, and nothing is read, locked or written.
   touch "$LOG.broken"
-  run --separate-stderr "$COPY/bin/hopper" lane next o/app --claim --json
+  for args in "${all[@]}"; do
+    : >"$LOG"
+    # shellcheck disable=SC2086 # one word per argument
+    run --separate-stderr "$COPY/bin/hopper" $args
+    assert_failure 1
+    [[ "$stderr" == *"couldn't build hopper's Go program"* ]] || false
+    assert_equal "$(builds)" 1
+  done
+  assert_equal "$(calls)" ''
+  [ ! -e "$XDG_STATE_HOME/hopper" ]
+  rm "$LOG.broken"
+  for args in "${all[@]}"; do
+    # shellcheck disable=SC2086 # one word per argument
+    run --separate-stderr "$COPY/bin/hopper" $args
+    assert_success
+    assert_output "built: $args"
+  done
+  rm -r "$BUILD"
+  without_go "$COPY/bin/hopper" worktree prune --nope
+  assert_failure 2
+  [[ "$stderr" != *'needs Go'* ]] || false
+  without_go "$COPY/bin/hopper" lane
   assert_success
-  assert_equal "$(builds)" 1
-  [[ "$stderr" == *"couldn't record the claimed event."* ]] || false
+  assert_line --partial 'hopper lane next OWNER/REPO'
+  without_go "$COPY/bin/hopper" lane nope
+  assert_failure 2
+  assert_equal "$stderr" 'hopper: unknown lane command: nope (see hopper lane --help)'
 }
 
-@test "cli/ changing after the lock is taken builds nothing under it, and the event is recorded (#179)" {
+@test "cli/ changing while a lane has the lock builds nothing under it, and the claim is recorded (#179)" {
   write_config owner=o project=1
   use_mock_gh
   with_project '[{"id": "I1", "ref": "o/app#1", "status": "Todo"}]'
   answer HopperLaneItems '{"data":{"nodes":[]}}'
+  # The real program: the fake one takes no lock.
+  mkdir -p "$BUILD"
+  cp "$REPO_ROOT/.build/hopper-cli" "$BUILD/hopper-cli"
   # The board is read under the lock: that is when the source changes.
   export SOURCE="$COPY/cli/main.go"
+  export LOCK="$XDG_STATE_HOME/hopper/lane-locks/o/app.lock"
   cp "$MOCK_GH_DIR/HopperProject.out" "$BATS_TEST_TMPDIR/page"
   export PAGE="$BATS_TEST_TMPDIR/page"
   # shellcheck disable=SC2016 # for the mock to expand
-  echo 'touch -t 203001010000 "$SOURCE"; cat "$PAGE"' >"$MOCK_GH_DIR/HopperProject.sh"
-  events # the program is there
-  touch -t 202601010000 "$SOURCE"
-  : >"$LOG"
+  echo '[ ! -e "$LOCK" ] || touch -t 203001010000 "$SOURCE"; cat "$PAGE"' >"$MOCK_GH_DIR/HopperProject.sh"
   run --separate-stderr "$COPY/bin/hopper" lane next o/app --claim --json
   assert_success
   assert_equal "$(builds) $stderr" "0 "
+  assert_equal "$(jq -r .kind "$XDG_STATE_HOME/hopper/events.jsonl")" claimed
   [ "$SOURCE" -nt "$BUILD/hopper-cli" ] || false
+  # The next command builds before it does anything.
+  events
+  assert_equal "$(builds)" 1
 }
 
 @test "the commands that change the board are handed over, and change nothing without the program (#96)" {
@@ -467,7 +485,7 @@ with_train_settings() {
   assert_line 'ok       events and trains (built on first use)'
   without_go "$COPY/bin/hopper" doctor
   assert_success
-  assert_line 'note     hopper list, next, queue, brief, name, where, add, set, move, claim, status, done, shipped, hold, worktree, events, notifications and release trains need Go (brew install go, or https://go.dev/dl)'
+  assert_line 'note     hopper list, next, queue, brief, name, where, add, set, move, claim, status, done, shipped, hold, lane next, checkout-state, worktree, events, notifications and release trains need Go (brew install go, or https://go.dev/dl)'
   assert_line 'note     the train guard needs Go too: where its hook is installed, it blocks every command until then'
   events
   run "$COPY/bin/hopper" doctor

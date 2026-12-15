@@ -11,6 +11,7 @@ import (
 	"github.com/holtonma/hopper/cli/internal/run"
 	"github.com/holtonma/hopper/cli/internal/train"
 	"github.com/holtonma/hopper/cli/internal/wake"
+	"github.com/holtonma/hopper/cli/internal/worktree"
 )
 
 // Env is what a command gets from outside.
@@ -19,22 +20,25 @@ type Env = run.Env
 // commands are the moved ones. bin/hopper hands over only those that go_command in
 // lib/hopper/go.sh names; the others are for hopper's own shell code.
 var commands = map[string]func(context.Context, []string, Env) int{
-	"events":        events.Run,
-	"events-append": events.RunAppend,
-	"list":          queue.RunList,
-	"next":          queue.RunNext,
-	"queue":         queue.RunQueue,
-	"brief":         queue.RunBrief,
-	"name":          queue.RunName,
-	"where":         queue.RunWhere,
-	"add":           queue.RunAdd,
-	"set":           queue.RunSet,
-	"move":          queue.RunMove,
-	"claim":         queue.RunClaim,
-	"status":        queue.RunStatus,
-	"done":          queue.RunDone,
-	"shipped":       queue.RunShipped,
-	"hold":          queue.RunHold,
+	"events":         events.Run,
+	"events-append":  events.RunAppend,
+	"list":           queue.RunList,
+	"next":           queue.RunNext,
+	"queue":          queue.RunQueue,
+	"brief":          queue.RunBrief,
+	"name":           queue.RunName,
+	"where":          queue.RunWhere,
+	"add":            queue.RunAdd,
+	"set":            queue.RunSet,
+	"move":           queue.RunMove,
+	"claim":          queue.RunClaim,
+	"status":         queue.RunStatus,
+	"done":           queue.RunDone,
+	"shipped":        queue.RunShipped,
+	"hold":           queue.RunHold,
+	"lane":           queue.RunLane,
+	"checkout-state": worktree.RunState,
+	"worktree":       worktree.Run,
 	// The same for the trains, which are still shell: see each.
 	"add-quiet":             queue.RunAddQuiet,
 	"queue-add-quiet":       queue.RunQueueAddQuiet,
