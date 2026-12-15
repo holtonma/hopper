@@ -106,7 +106,7 @@ repo, the ref, the event's text, and what to do.
 | `push-refused` | yes | a train wasn't merged, because its revert couldn't be pushed; do what the text says (not `hopper train start`) |
 | `stopped` | yes | look, then `hopper train start OWNER/REPO`. When its text says a train is merged, not reverted, first do what it says to fix |
 | `post-deploy-failed` | yes | a `post_deploy` command failed after a train shipped; the train stays shipped |
-| `refresh-failed` | yes | a conductor was cleared, but hopper couldn't start it again, so its repo runs no trains: type what the text says in its pane |
+| `refresh-failed` | yes | hopper couldn't give a conductor its fresh context, so its repo runs no trains: do in its pane what the text says |
 | `paused`, `resumed` | yes | nothing; a session hit a usage limit, or is working again after one |
 | `prunable` | yes | worktrees can be cleaned up; list them, and remove them only on the owner's yes (below) |
 | `in-review`, `assembled`, `stop`, `ready`, `claimed`, `queued`, `started`, `busy`, `idle`, `continued` | no | (lanes, trains, the queue and `hopper wake` doing their job; `--kind` leaves them out) |

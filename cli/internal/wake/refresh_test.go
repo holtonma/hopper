@@ -274,6 +274,64 @@ func TestFailedStatusCountsAsIdle(t *testing.T) {
 	b.at(60, cleared+started, "")
 }
 
+// The owner started the conductor by hand while the pass waited: the new context removed the request.
+func TestARequestThatIsGoneStaysGone(t *testing.T) {
+	for name, remove := range map[string]string{
+		"a busy pane":  "echo x >>\"$HOME/above\"\n", // never the same twice
+		"an idle pane": "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := conductor(t)
+			b.ask()
+			if remove != "" {
+				b.write("rex-send-key", b.read("rex-send-key")+"\n: >\"$HOME/status\"")
+			}
+			b.write("rex-capture", remove+`[ ! -e "$HOME/entered" ] || rm -f "$HOME/`+asked+`"`+"\n"+b.read("rex-capture"))
+			b.at(60, cleared, "")
+			b.entered("/clear\n")
+			b.waiting(false)
+			b.at(360, "", "")
+			b.entered("/clear\n")
+		})
+	}
+}
+
+func TestTheOwnerHearsOfAPaneThatStaysBusy(t *testing.T) {
+	b := conductor(t)
+	b.ask()
+	b.write("status", "")
+	b.at(60, "block:a (conductor): a fresh context waits: the pane isn't idle\n", "")
+	b.at(360, "", "")
+	b.wantKinds("")
+	b.at(660, "", "")
+	b.at(960, "", "")
+	b.wantKinds("refresh-failed")
+	if got := b.read("state/hopper/events.jsonl"); !strings.Contains(got, "runs no trains") {
+		t.Errorf("the event is %s", got)
+	}
+}
+
+// Rex that fails after /clear ends the wait at once: the other panes want their turn.
+func TestRexFailsAfterClear(t *testing.T) {
+	b := conductor(t)
+	b.ask()
+	b.write("rex-capture", `[ ! -e "$HOME/entered" ] || { echo x >>"$HOME/looks"; exit 1; }`+"\n"+b.read("rex-capture"))
+	b.at(60, cleared+"block:a (conductor): a fresh context waits: cleared, but the prompt couldn't be entered yet\n", "")
+	if got := b.read("looks"); got != "x\n" {
+		t.Errorf("looked %q", got)
+	}
+	b.waiting(true)
+}
+
+func TestCancelWhenNothingWasTyped(t *testing.T) {
+	b := conductor(t)
+	b.ask()
+	b.write("no-send", "")
+	b.at(60, "", "hopper: couldn't type in block:a; trying again next run.\n")
+	b.want(run.OK, "cancelled the refresh of block:a\n", "", "refresh", "--cancel")
+	b.waiting(false)
+}
+
 func TestCancel(t *testing.T) {
 	b := conductor(t)
 	b.says(run.Nothing, "no refresh is waiting", "refresh", "--cancel")
@@ -387,6 +445,16 @@ func TestRefreshOnlyWhenLarge(t *testing.T) {
 	})
 }
 
+// The menu of commands is above the box while /clear is in it (Claude Code 2.1.347, as rex captured it).
+func TestReadBoxUnderTheCommandMenu(t *testing.T) {
+	scr, box := readBox("⏺ Done.\n\n  ❯ /clear                          Start a new session with empty context;\n" +
+		"                                    loops carry over, and the old one stays i…\n" +
+		rule + "\n❯ /clear\n" + rule + "\n  ⏵⏵ auto mode on (shift+tab to cycle)\n")
+	if box != clearText || !scr.prompt || scr.auto {
+		t.Errorf("box %q, prompt %t, auto %t", box, scr.prompt, scr.auto)
+	}
+}
+
 // As rex captured them from Claude Code 2.1.347.
 func TestReadBox(t *testing.T) {
 	const bar, footer = "\x1b[0m\x1b[38;2;136;136;136m────────────\x1b[0m\r\n", "\x1b[2C\x1b[0m\x1b[38;2;255;193;7m⏵⏵ auto mode on\x1b[0m\x1b[38;2;168;168;168m (shift+tab to cycle)\x1b[0m"
@@ -399,6 +467,7 @@ func TestReadBox(t *testing.T) {
 		"the same, typed": {"❯ Try \"a thing\"\r\n", `Try"athing"`, true},
 		"wrapped":         {"❯ /hopper:conductor o/a-long-name\r\n\x1b[2C--since 1\r\n", "/hopper:conductoro/a-long-name--since1", true},
 		"colors":          {"❯ \x1b[38;2;2;2;2ma\x1b[48;5;2mb\x1b[1;2mc\x1b[22md\x1b[C\x1b[Ke\r\n", "abde", true},
+		"an unsent clear": {"❯ /clear\r\n", "/clear", true},
 		"no box":          {"$ ls\r\n", "", false},
 	} {
 		t.Run(name, func(t *testing.T) {

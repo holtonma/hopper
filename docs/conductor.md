@@ -669,8 +669,8 @@ ends its turn. The next `hopper wake run` (at most 5 minutes later) types `/clea
 - Nothing is typed unless the pane is idle with an empty input box, on two reads, and no train is open. When a train is
   open after all, or three runs couldn't clear the pane, hopper types one line that tells the old context to go on. Time
   at a usage limit doesn't count.
-- After `/clear` it tries until the prompt is in. If that takes over 15 minutes it records `refresh-failed`, which the desk
-  pushes; without a desk, look at `hopper wake log` and `hopper wake list` (`refresh waiting`).
+- After `/clear` it tries until the prompt is in. If that takes over 15 minutes, or three runs in a row couldn't clear the pane, it
+  records `refresh-failed`, which the desk pushes; without a desk, look at `hopper wake log` and `hopper wake list` (`refresh waiting`).
 - `hopper events --wait` in that pane ends when the refresh is asked for, so it doesn't wake the new context.
 - In quiet stretches without a train the conductor asks with `--if-large`: only when its last request had 120,000 tokens or
   more. `refresh_tokens=N` in hopper's config changes that (at least 60000). Hopper reads the size from Claude Code's transcript
@@ -711,7 +711,7 @@ While it runs, conductors leave the pushes to it.
 | `assembled`, `shipped`, `bumped`, `abandoned`, `reverted`, `revert-failed`, `post-deploy-failed` | `train assemble`, `train depart`, `train bump` |
 | `stop` | `train depart`, the first time a train comes to each stop (not pushed) |
 | `busy`, `idle` | `train assemble` and `train depart`: what they start to work on, and that they stopped, however they ended, for the live map (not pushed) |
-| `refresh-failed` | `hopper wake run`, when it cleared a conductor and couldn't start it again for 15 minutes |
+| `refresh-failed` | `hopper wake run`, when a conductor that asked for a fresh context can't be cleared, or not started again |
 | `paused` | `hopper wake run`, when it notes a usage limit |
 | `continued` | `hopper wake run`, when it typed `continue` after the reset (not pushed) |
 | `resumed` | `hopper wake run`, when a session it sent `continue` to is working again |

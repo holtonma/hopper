@@ -31,6 +31,7 @@ const (
 	stuck         = 15 * 60 // seconds after /clear without the prompt, to tell the owner
 	between       = 2 * time.Second
 	readyTries    = 15               // looks at a pane after /clear, between apart
+	readyWait     = 30 * time.Second // and no longer than this, as other panes wait for their turn
 	refreshWait   = 60 * time.Second // for the lock: a pass can be busy with another pane
 	defaultTokens = 120000
 	fewestTokens  = 60000
@@ -50,7 +51,7 @@ type request struct {
 	Tries   int    `json:"tries,omitempty"`   // passes that couldn't clear the pane
 	Off     string `json:"off,omitempty"`     // why the old context goes on instead
 	Cleared int64  `json:"cleared,omitempty"` // when /clear was entered
-	Told    bool   `json:"told,omitempty"`    // refresh-failed was recorded
+	Told    bool   `json:"told,omitempty"`    // refresh-failed was recorded, before or after /clear
 	Typing  string `json:"typing,omitempty"`  // what was sent, until it is entered
 	Why     string `json:"why,omitempty"`     // what the log last said it waits for
 }
@@ -180,7 +181,7 @@ func refresh(ctx context.Context, args []string, env run.Env) int {
 		}
 	}()
 	if cancel {
-		return cancelled(env, file, block)
+		return cancelled(ctx, env, file, block)
 	}
 	if r.Asked, err = timeNow(env); err != nil {
 		return env.Fail(run.Error, err.Error()+".")
@@ -191,12 +192,19 @@ func refresh(ctx context.Context, args []string, env run.Env) int {
 	return say(env, fmt.Sprintf("%s gets a fresh context within about 5 minutes; end your turn now, and start nothing more", block))
 }
 
-func cancelled(env run.Env, file, block string) int {
+func cancelled(ctx context.Context, env run.Env, file, block string) int {
 	r, err := readRequest(file)
 	if errors.Is(err, os.ErrNotExist) {
 		return env.Fail(run.Nothing, "no refresh is waiting for "+block+".")
 	}
-	if err == nil && (r.Cleared != 0 || r.Typing == clearText) {
+	sent := err == nil && r.Cleared != 0
+	if err == nil && !sent && r.Typing == clearText {
+		// Rex can have failed before it typed anything. An unreadable box counts as typed.
+		captured, err := rex(ctx, rexLimit, nil, block, []string{"capture"}, "--trim", "--format", "vt")
+		scr, box := readBox(captured)
+		sent = err != nil || !scr.prompt || box != ""
+	}
+	if sent {
 		return env.Fail(run.Error, clearText+" was already typed in "+block+", so the refresh can't be cancelled.")
 	}
 	if err := drop(file); err != nil {
@@ -348,8 +356,9 @@ func contextTokens(env run.Env) (int64, bool) {
 // refresher carries out one pane's request.
 type refresher struct {
 	*pass
-	file, block, who string
-	r                *request
+	file, block, who, repo string
+	r                      *request
+	broken                 bool // rex failed in the last look
 }
 
 // refresh carries out the pane's request, when it has one, and says whether it had. limited is for a pane at
@@ -370,12 +379,12 @@ func (p *pass) refresh(ctx context.Context, block, who, repo string, limited boo
 	if limited {
 		return false
 	}
-	f := &refresher{pass: p, file: file, block: block, who: who, r: r}
+	f := &refresher{pass: p, file: file, block: block, who: who, repo: repo, r: r}
 	if r.Cleared == 0 {
 		f.old(ctx)
 	}
 	if r.Cleared != 0 && ctx.Err() == nil {
-		f.fresh(ctx, repo)
+		f.fresh(ctx)
 	}
 	return true
 }
@@ -390,7 +399,7 @@ func (f *refresher) old(ctx context.Context) {
 		return
 	}
 	if !ready {
-		f.later("the pane isn't idle")
+		f.later(ctx, "the pane isn't idle")
 		return
 	}
 	// Our own /clear in the box only lacks Enter; the fresh context finds a train that opened since.
@@ -404,7 +413,7 @@ func (f *refresher) old(ctx context.Context) {
 		case f.r.Tries >= maxTries:
 			f.r.Off = "it had to wait for too long"
 		case err != nil:
-			f.later(fmt.Sprintf("can't tell whether a train is open (%v)", err))
+			f.later(ctx, fmt.Sprintf("can't tell whether a train is open (%v)", err))
 			return
 		}
 	}
@@ -415,14 +424,15 @@ func (f *refresher) old(ctx context.Context) {
 		return
 	}
 	if f.enter(ctx, box, clearText) {
-		f.r.Cleared, f.r.Typing, f.r.Why = f.now, "", ""
+		f.r.Cleared, f.r.Typing, f.r.Why, f.r.Told = f.now, "", "", false
 		f.save()
 		f.say(f.who + ": sent " + clearText + " for a fresh context")
 	}
 }
 
 // fresh is for a pane after /clear: nothing but the prompt is missing, so it is tried for ever.
-func (f *refresher) fresh(ctx context.Context, repo string) {
+func (f *refresher) fresh(ctx context.Context) {
+	start := f.env.Clock.Now()
 	for range readyTries {
 		if f.env.Clock.Sleep(ctx, between) != nil {
 			return
@@ -432,6 +442,9 @@ func (f *refresher) fresh(ctx context.Context, repo string) {
 			return
 		}
 		if !ready {
+			if f.broken || f.env.Clock.Now().Sub(start) >= readyWait {
+				break
+			}
 			continue
 		}
 		if f.enter(ctx, box, f.r.prompt()) && f.done() {
@@ -441,31 +454,50 @@ func (f *refresher) fresh(ctx context.Context, repo string) {
 		break // a draft, or rex failed: not again in this pass
 	}
 	if f.now >= f.r.Cleared+stuck && !f.r.Told {
-		f.r.Told = true
-		if f.save() {
-			f.record(ctx, "refresh-failed", repo, "conductor "+f.block+" was cleared, but hopper can't start it again; type there: "+f.r.prompt())
-		}
+		f.tell(ctx, "conductor "+f.block+" was cleared, but hopper can't start it again; type there: "+f.r.prompt())
 	}
 	f.wait("cleared, but the prompt couldn't be entered yet")
 }
 
-// later notes that this pass couldn't clear the pane.
-func (f *refresher) later(why string) {
+// later notes that this pass couldn't clear the pane. The conductor was told to do nothing until then, so
+// after some passes the owner hears of it.
+func (f *refresher) later(ctx context.Context, why string) {
 	f.r.Tries++
 	f.wait(why)
-	f.save()
+	if f.save() && f.r.Tries >= maxTries && !f.r.Told {
+		f.tell(ctx, "conductor "+f.block+" runs no trains: it waits for a fresh context, but "+why+"; look at its pane")
+	}
+}
+
+// tell records refresh-failed, once.
+func (f *refresher) tell(ctx context.Context, text string) {
+	f.r.Told = true
+	if f.save() {
+		f.record(ctx, "refresh-failed", f.repo, text)
+	}
 }
 
 // wait says in the log, once, what the request waits for.
 func (f *refresher) wait(why string) {
 	if f.r.Why != why {
 		f.r.Why = why
-		f.say(f.who + ": a fresh context waits: " + why)
-		f.save()
+		if f.save() {
+			f.say(f.who + ": a fresh context waits: " + why)
+		}
 	}
 }
 
+// gone says whether the request isn't there any more: the pane registered again or was unregistered, neither
+// of which takes the lock. It must not come back, nor be carried out.
+func (f *refresher) gone() bool {
+	r, err := readRequest(f.file)
+	return errors.Is(err, os.ErrNotExist) || err == nil && r.Asked != f.r.Asked
+}
+
 func (f *refresher) save() bool {
+	if f.gone() {
+		return false
+	}
 	if err := f.r.save(f.file); err != nil {
 		f.env.Note(fmt.Sprintf("couldn't write %s (%v); trying again next run.", f.file, err))
 		return false
@@ -485,12 +517,14 @@ func (f *refresher) done() bool {
 // the program does, which counts only after /clear, both reads must show the same.
 func (f *refresher) look(ctx context.Context, cleared bool) (box string, idle bool) {
 	var before screen
+	f.broken = false
 	for i := range 2 {
 		if i > 0 && f.env.Clock.Sleep(ctx, between) != nil {
 			return "", false
 		}
 		captured, err := rex(ctx, rexLimit, nil, f.block, []string{"capture"}, "--trim", "--format", "vt")
 		if err != nil {
+			f.broken = true
 			return "", false
 		}
 		scr, typed := readBox(captured)
@@ -509,9 +543,12 @@ func (f *refresher) look(ctx context.Context, cleared bool) (box string, idle bo
 // enter types a text into an idle pane and presses Enter. When an earlier pass typed it, only Enter is
 // missing. Anything else in the box is a person's draft.
 func (f *refresher) enter(ctx context.Context, box, what string) bool {
+	if f.gone() {
+		return false
+	}
 	typed := box != "" && f.r.Typing == what && box == strings.Join(strings.Fields(what), "")
 	if box != "" && !typed {
-		f.later("there is a draft in the input box")
+		f.later(ctx, "there is a draft in the input box")
 		return false
 	}
 	// From here on a signal waits, or it could leave the text without Enter.
