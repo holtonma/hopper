@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/holtonma/hopper/cli/internal/clock"
+	"github.com/holtonma/hopper/cli/internal/proc"
 	"github.com/holtonma/hopper/cli/internal/run"
 )
 
@@ -165,6 +166,23 @@ func TestASlowAnswer(t *testing.T) {
 	// hopper's own limit was a long wait already.
 	if len(f.calls()) != 1 || len(f.slept) != 0 {
 		t.Errorf("asked %d times, slept %v", len(f.calls()), f.slept)
+	}
+}
+
+func TestRunWorkflow(t *testing.T) {
+	f := newFake(t, "echo .github/workflows/ci.yml@refs/heads/main")
+	if path, err := f.RunWorkflow(t.Context(), "o/app", "12"); err != nil || path != ".github/workflows/ci.yml" {
+		t.Errorf("got %q, %v", path, err)
+	}
+	f.want([]string{"api", "repos/o/app/actions/runs/12", "--jq", ".path"})
+	f = newFake(t, "echo 'HTTP 502' >&2; exit 1")
+	if _, err := f.RunWorkflow(t.Context(), "o/app", "12"); err == nil || len(f.calls()) != 1 || f.stderr.Len() > 0 {
+		t.Errorf("a failure is asked about once, without a word: %v, %q, %q", err, f.calls(), &f.stderr)
+	}
+	f = newFake(t, "exec sleep 60")
+	f.short = 50 * time.Millisecond
+	if _, err := f.RunWorkflow(t.Context(), "o/app", "12"); !errors.Is(err, proc.ErrTimeout) || f.stderr.Len() > 0 {
+		t.Errorf("no answer in time: got %v, %q", err, &f.stderr)
 	}
 }
 

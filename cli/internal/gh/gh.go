@@ -32,6 +32,7 @@ var ErrMissing = errors.New("GitHub has no such thing")
 type Client struct {
 	env     run.Env
 	program string
+	short   time.Duration // for a question that someone waits for
 }
 
 // New returns a Client that runs $HOPPER_GH, or else gh.
@@ -43,7 +44,7 @@ func New(env run.Env) *Client {
 	if env.Clock.Sleep == nil {
 		env.Clock.Sleep = clock.Real().Sleep
 	}
-	return &Client{env: env, program: program}
+	return &Client{env: env, program: program, short: 8 * time.Second}
 }
 
 // Installed says whether gh is on PATH.

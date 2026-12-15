@@ -1020,11 +1020,13 @@ func TestGitThatFails(t *testing.T) {
 func FuzzGuard(f *testing.F) {
 	w := newWorld(f)
 	for _, seed := range []string{"git push origin main", "gh api -X", "a=$(b) c <<E\nE\n", "{a,b}{1..3} push", "rex send -s", "xargs -I", "env -S",
-		"find -exec", "git -C", "gh -R", "sudo -u", "bash -c", "`git push`", "$(push", "=", "-", "~x/push", "git push -", "${a:-b}", "tmux -L", "> push"} {
+		"find -exec", "git -C", "gh -R", "sudo -u", "bash -c", "`git push`", "$(push", "=", "-", "~x/push", "git push -", "${a:-b}", "tmux -L", "> push",
+		"N=5; gh pr merge \"$N\"", "for n in 1 {2,3}; do gh run rerun $n; done", "cd x/..; gh run rerun 5", "echo > a/../b*/c", "gh api -X POST repos/o/app/actions/runs/5/rerun"} {
 		f.Add(seed)
 	}
 	f.Fuzz(func(t *testing.T, command string) {
-		c := &checker{ctx: t.Context(), suspect: true, registry: registry{branches: map[string]string{"o/app": "main"}, blocks: []string{"x y"}},
+		c := &checker{ctx: t.Context(), suspect: true, registry: registry{branches: map[string]string{"o/app": "main"}, blocks: []string{"x y"},
+			deploys: []deploy{{workflow: "pages.yml", repo: "o/app", block: "x y"}}}, runs: map[string]string{},
 			folders: folders{home: w.home, state: w.home + "/s", trains: w.home + "/s/hopper/trains"}}
 		_ = c.check(command, scope{}) // an unknown folder, so git isn't asked; a panic fails the test
 	})
