@@ -20,7 +20,7 @@ queued_event() { # owner/repo|"" REF|"" TEXT
 # New items get Status Todo. Items already there keep their Status and Queue; --priority
 # is applied to both, since it was asked for.
 cmd_add() {
-  local priority="" repo="" open=false dependabot=false refs=() r n rc
+  local priority="" repo="" open=false dependabot=false refs=() r n
   while [ $# -gt 0 ]; do
     case "$1" in
       --priority)
@@ -67,24 +67,19 @@ cmd_add() {
       more="$(gh_open_dependabot_prs "$repo")" || die "can't list the open pull requests of $repo."
       nums="$nums $more"
     fi
-    local stopped=0
+    local rc stopped=0
     for n in $nums; do
       item_json "$repo#$n" >/dev/null && continue
       # In a subshell, so that a lock it can't get, or any failure, stops the loop but not the event
-      # for what was added before it (#223). 10: added. 11: added, but a later write failed (#229).
+      # for what was added before it (#223). 10: added.
       rc=0
       (
-        add_one "$repo#$n" "$priority" || exit 11
+        add_one "$repo#$n" "$priority"
         [ "$ADDED_NEW" = false ] || exit 10
       ) || rc=$?
       case "$rc" in
         0) ;;
         10) added=$((added + 1)) ;;
-        11)
-          added=$((added + 1))
-          stopped=1
-          break
-          ;;
         *)
           stopped="$rc"
           break
@@ -98,20 +93,16 @@ cmd_add() {
   fi
   for r in "${refs[@]}"; do
     parse_ref "$r"
-    rc=0
-    add_one "$REF" "$priority" || rc=$?
+    add_one "$REF" "$priority"
     [ -z "$ADDED_WHAT" ] || queued_event "$REF_REPO" "$REF" "$ADDED_WHAT"
-    [ "$rc" -eq 0 ] || exit "$rc"
   done
 }
 
 # Sets ADDED_WHAT to what it changed, for the event; empty when nothing. ADDED_NEW: was it added?
-# Returns 1 when it added the item and a later write failed: both are set then, and the error says what
-# is left to do. Any other failure exits, with nothing added.
 ADDED_WHAT=""
 ADDED_NEW=false
 add_one() { # CANONICAL-REF PRIORITY|""
-  local ref="$1" item iid cid pid added was fix="hopper set $1 --priority $2"
+  local ref="$1" item iid cid pid added
   ADDED_WHAT=""
   ADDED_NEW=false
   item="$(item_json "$ref")" || item=""
@@ -123,38 +114,24 @@ add_one() { # CANONICAL-REF PRIORITY|""
       die "can't find issue or PR $ref. Check the ref and that gh can see the repo."
     cid="${cid#* }"
     need_option Status Todo >/dev/null || exit
-    [ -z "$2" ] || { need_field Priority && need_option Priority "$2"; } >/dev/null || exit
     # An item with no Status counts as Todo, so a lane could claim it before its first Status is
     # written, and lose it to that Todo. Hence the lane lock around both, for this item only.
     lane_lock "${ref%#*}"
     added="$(gh_add_item "$pid" "$cid")" && [ -n "$added" ] || die "couldn't add $ref to the project."
     iid="${added%% *}"
     # Added by someone else since the board was read, and moved on: that Status stays.
-    was="${added#* }"
-    case "$(lower "$was")" in
+    case "$(lower "${added#* }")" in
       "in progress" | "needs you" | "in review" | "done") ;;
       *)
+        set_status "$iid" Todo
         ADDED_NEW=true
-        ADDED_WHAT="$ref added"
-        # In a subshell, as is the priority below: it is on the board now, whatever fails (#229).
-        (set_status "$iid" Todo) || {
-          lane_unlock
-          case "$(lower "$was")" in
-            "") was="but without a Status, which counts as Todo." ;;
-            todo) was="and its Status was Todo already." ;;
-            *) was="but its Status is still $was. If nobody has taken it, set it with: hopper status $ref todo." ;;
-          esac
-          printf 'hopper: %s was added, %s%s\n' "$ref" "$was" "${2:+ Set its priority with: $fix}" >&2
-          return 1
-        }
         ;;
     esac
     lane_unlock
   fi
   if [ "$ADDED_NEW" = false ]; then
     if [ -n "$2" ]; then
-      (set_priority "$iid" "$2") ||
-        die "$ref was on the board already, but its priority wasn't set. Set it with: $fix"
+      set_priority "$iid" "$2"
       ADDED_WHAT="$ref: priority $2"
     fi
     if [ "$(jget .archived "$item")" = true ]; then
@@ -164,10 +141,7 @@ add_one() { # CANONICAL-REF PRIORITY|""
     fi
     return 0
   fi
-  [ -z "$2" ] || (set_priority "$iid" "$2") || {
-    printf 'hopper: %s was added, but without its priority. Set it with: %s\n' "$ref" "$fix" >&2
-    return 1
-  }
+  [ -z "$2" ] || set_priority "$iid" "$2"
   ADDED_WHAT="$ref added${2:+ (priority $2)}"
   say "added: $ref${2:+ (priority $2)}"
 }

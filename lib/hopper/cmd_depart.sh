@@ -328,8 +328,7 @@ wait_tick() { # [unread]
 }
 
 # Count the time since the last count for work that was cut off at MAX seconds (gh_within): all of
-# it, however slow, and at most MAX, since only a machine that slept can make it longer (or a gh call
-# that hangs where perl is missing, which then counts as MAX too).
+# it, however slow, and at most MAX, since only a machine that slept can make it longer.
 wait_count() { # MAX
   local t gap
   t="$(now)"
