@@ -24,7 +24,8 @@ over to it.
 | `internal/board` | the project: its fields, its items and their order |
 | `internal/checkout` | where a repo is checked out here, and the short name for work on an issue |
 | `internal/settings` | a repo's `.hopper/conductor.json`: the rules for it, and the deploy window |
-| `internal/events` | the events log: `hopper events`, and `Append` for everything that writes to it |
+| `internal/events` | the events log: `hopper events` and `hopper report slow`, and `Append` for everything that writes to it |
+| `internal/slow` | what `hopper report slow` calculates and prints, from events it is given |
 | `internal/queue` | `hopper list`, `next`, `queue` (showing it), `brief`, `name` and `where` |
 | `internal/train` | `hopper train validate`, `window` and `settings` |
 | `internal/wake` | `hopper wake`, and what each pane is doing for `hopper desk brief` (`wake panes`) |
@@ -73,7 +74,7 @@ have moved what uses it, and `test/unit/train_window.bats` compares it with the 
 ## Rules
 
 - The command line, JSON, exit codes, the events log, state files and locks don't change.
-- The events log is never the basis for a decision. `rules_test.go` fails when a package other than
+- The events log is never the basis for a decision, and neither is `hopper report slow`. `rules_test.go` fails when a package other than
   `internal/events` names it, or when that package offers others a way to read it.
 - Only `internal/proc` starts a process. Others give it the program's name, written out, and only
   `internal/gh` runs `gh`. `rules_test.go` checks both.

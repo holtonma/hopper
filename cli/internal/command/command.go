@@ -23,6 +23,7 @@ var commands = map[string]func(context.Context, []string, Env) int{
 	"list":                  queue.RunList,
 	"next":                  queue.RunNext,
 	"queue":                 queue.RunQueue,
+	"report":                events.RunReport,
 	"brief":                 queue.RunBrief,
 	"name":                  queue.RunName,
 	"where":                 queue.RunWhere,

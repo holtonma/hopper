@@ -202,6 +202,7 @@ pick their next item with `hopper lane next OWNER/REPO --claim` and read their s
 `hopper train depart`, which merges, deploys, verifies, and rolls back and reverts on its own
 when a check fails; a repo with nowhere to deploy yet can have trains that end with green checks on
 its default branch (`"deploy": {"none": true}`); `hopper train next` says what to do now and `hopper events` logs it all.
+`hopper report slow` says what slowed things down, by time lost.
 The commands that read the board and the checkouts (`list`, `next`, `queue`, `brief`, `name`, `where`), `worktree`,
 the events, the checks of the settings file and so every departure need Go; hopper builds that part
 on first use.
