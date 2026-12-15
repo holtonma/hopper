@@ -67,14 +67,28 @@ cmd_add() {
       more="$(gh_open_dependabot_prs "$repo")" || die "can't list the open pull requests of $repo."
       nums="$nums $more"
     fi
+    local rc stopped=0
     for n in $nums; do
-      if ! item_json "$repo#$n" >/dev/null; then
+      item_json "$repo#$n" >/dev/null && continue
+      # In a subshell, so that a lock it can't get, or any failure, stops the loop but not the event
+      # for what was added before it (#223). 10: added.
+      rc=0
+      (
         add_one "$repo#$n" "$priority"
-        [ "$ADDED_NEW" = false ] || added=$((added + 1))
-      fi
+        [ "$ADDED_NEW" = false ] || exit 10
+      ) || rc=$?
+      case "$rc" in
+        0) ;;
+        10) added=$((added + 1)) ;;
+        *)
+          stopped="$rc"
+          break
+          ;;
+      esac
     done
     [ "$added" -eq 0 ] || queued_event "$repo" "" "$added added from $repo"
     say "$added added from $repo."
+    [ "$stopped" -eq 0 ] || exit "$stopped"
     return 0
   fi
   for r in "${refs[@]}"; do
