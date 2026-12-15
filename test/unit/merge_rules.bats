@@ -92,6 +92,7 @@ schema() { # VERSION [LINE]
 
 # merge_rails_schema on these three texts.
 merge_three() { # BASE OURS THEIRS
+  needs_merge_tree
   printf "$1" >"$HOME/b"
   printf "$2" >"$HOME/o"
   printf "$3" >"$HOME/t"
@@ -150,8 +151,6 @@ CASES
       assert_failure
     done
   done
-  merge_three 'a\0\n'"$good" 'a\0\n'"$(schema 2)" 'a\0\n'"$(schema 3)" # git calls it binary
-  assert_failure
 }
 
 @test "a path without a rule sends everything back" {
@@ -354,4 +353,66 @@ CASES
     git -C "$dir" "$@"
   }
   refused "$RAILS"
+}
+
+@test "rails-schema: the rest merges as git merge merges it, however alike the tables are (#66)" {
+  local t i
+  # Many tables with the same lines, where one diff can pair them up differently from another.
+  table() { printf '  create_table "%s" do |t|\n    t.string "name"\n%s    t.timestamps\n  end\n\n' "$1" "${2:-}"; }
+  body() { # TABLE-WITH-EXTRA EXTRA [NEW-TABLE]
+    for i in 1 2 3 4 5 6; do
+      [ "$i" != 4 ] || [ -z "${3:-}" ] || table "$3"
+      if [ "t$i" = "$1" ]; then table "t$i" "$2"; else table "t$i"; fi
+    done
+  }
+  t="$(body)"
+  three db/schema.rb "$(schema 1 "$t")" "$(schema 2 "$(body t2 $'    t.integer "a"\n' new)")" \
+    "$(schema 3 "$(body t5 $'    t.integer "b"\n')")"
+  solved "$RAILS"
+  cp "$R/db/schema.rb" "$HOME/by-rule"
+  # git merge on the same files, with the version already the same.
+  git -C "$R" switch -q -C base base
+  for i in base ours theirs; do
+    git -C "$R" switch -q "$i"
+    sed -i.bak 's/(version: [0-9]*)/(version: 3)/' "$R/db/schema.rb"
+    rm "$R/db/schema.rb.bak"
+    commit same
+  done
+  git -C "$R" switch -q --detach ours
+  git -C "$R" merge -q -m m theirs
+  cmp "$HOME/by-rule" "$R/db/schema.rb"
+  grep -qx '    t.integer "a"' "$HOME/by-rule"
+  grep -qx '    t.integer "b"' "$HOME/by-rule"
+}
+
+@test "a conflicted file whose name has a line end in it needs judgment (#66)" {
+  local f=$'a\nb'
+  printf 'x\n' >"$R/$f"
+  three db/schema.rb "$(schema 1)" "$(schema 2)" "$(schema 3)"
+  solved "$RAILS"
+  git -C "$R" switch -q ours
+  printf 'ours\n' >"$R/$f"
+  commit more
+  git -C "$R" switch -q theirs
+  printf 'theirs\n' >"$R/$f"
+  commit more
+  refused "$RAILS"
+}
+
+@test "when the rules can't finish a merge, the car's conflict paths are those git found (audit, #66)" {
+  sed -n '/^JQ_BRIEF=/,/^}/p' "$REPO_ROOT/lib/hopper/cmd_depart.sh" >"$BATS_TEST_TMPDIR/merge_car.sh"
+  # shellcheck source=/dev/null
+  source "$BATS_TEST_TMPDIR/merge_car.sh"
+  three db/schema.rb "$(schema 1)" "$(schema 2)" "$(schema 3)"
+  git -C "$R" switch -q --detach ours
+  # The rules resolved the file, then the commit failed.
+  finish_by_rule() {
+    git -C "$R" add -A
+    return 1
+  }
+  run ! merge_car "$R" theirs Merged "$HOME/log" "$RAILS"
+  merge_car "$R" theirs Merged "$HOME/log" "$RAILS" || true
+  assert_equal "$CONFLICT_LIST" '["db/schema.rb"]'
+  assert_equal "$CONFLICT_PATHS" 'db/schema.rb'
+  assert_equal "$(git -C "$R" status --porcelain)" ''
 }

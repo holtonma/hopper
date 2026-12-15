@@ -1897,10 +1897,15 @@ merge_car() { # DIR HEAD MESSAGE LOG RULES
   MERGED_BY_RULE="[]"
   [ "$5" = "{}" ] || opts=(-c rerere.enabled=false) # no remembered resolution beside the rules
   train_git "$1" ${opts[@]+"${opts[@]}"} merge -q --no-ff --no-edit -m "$3" "$2" >>"$4" 2>&1 && return 0
-  finish_by_rule "$1" "$5" "$3" "$4" && return 0
+  # Before the rules resolve any of them.
   CONFLICT_LIST="$(train_git "$1" diff --name-only --diff-filter=U -z 2>/dev/null |
     jq -Rsc 'split("\u0000") | map(select(. != ""))')"
   CONFLICT_PATHS="$(jq -r "$JQ_BRIEF"'map(gsub("[[:cntrl:]]"; "?")) | brief | join(", ")' <<<"$CONFLICT_LIST")"
+  if finish_by_rule "$1" "$5" "$3" "$4"; then
+    CONFLICT_LIST="[]"
+    CONFLICT_PATHS=""
+    return 0
+  fi
   train_git "$1" merge --abort >/dev/null 2>&1 || train_git "$1" reset -q --hard >/dev/null 2>&1
   return 1
 }

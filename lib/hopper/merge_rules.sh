@@ -21,8 +21,9 @@ schema_version() { # FILE
 SCHEMA_LINE='^(ActiveRecord::Schema(\[[0-9.]+\])?\.define\(version: )([0-9][0-9_]*)(\) do'$'\r''?)$'
 
 # rails-schema: db/schema.rb, where both sides changed the version. The higher one is right, since
-# both migrations are there after the merge. Everything else must merge cleanly. A version below
-# the base's is a migration rolled back, which needs judgment.
+# both migrations are there after the merge. Everything else must merge cleanly, as git merge
+# would: so git's own merge takes the three files with that version, not git merge-file, whose
+# diff can differ. A version below the base's is a migration rolled back, which needs judgment.
 merge_rails_schema() { # GIT DIR BASE OURS THEIRS OUT
   local v=() nums=() f i high
   for f in "$3" "$4" "$5"; do
@@ -37,10 +38,18 @@ merge_rails_schema() { # GIT DIR BASE OURS THEIRS OUT
   [ "${nums[1]}" -ge "${nums[0]}" ] && [ "${nums[2]}" -ge "${nums[0]}" ] || return 1
   high="${v[1]}"
   [ "${nums[1]}" -ge "${nums[2]}" ] || high="${v[2]}"
+  local c=() blob tree out
   for f in "$3" "$4" "$5"; do
     LC_ALL=C sed -E "s/$SCHEMA_LINE/\\1$high\\4/" "$f" >"$f.v" || return 1
+    blob="$("$1" "$2" hash-object -w --no-filters "$f.v" 2>/dev/null </dev/null)" || return 1
+    tree="$(printf '100644 blob %s\tschema.rb\n' "$blob" | "$1" "$2" mktree 2>/dev/null)" || return 1
+    # Ours and theirs are children of the base. Names, since the machine may have none.
+    out="$("$1" "$2" -c user.name=hopper -c user.email=hopper@localhost \
+      commit-tree -m schema ${c[0]+-p "${c[0]}"} "$tree" 2>/dev/null </dev/null)" || return 1
+    c+=("$out")
   done
-  "$1" "$2" merge-file -p -q "$4.v" "$3.v" "$5.v" >"$6" 2>/dev/null </dev/null
+  out="$("$1" "$2" merge-tree --write-tree "${c[1]}" "${c[2]}" 2>/dev/null </dev/null)" || return 1
+  "$1" "$2" cat-file blob "$out:schema.rb" >"$6" 2>/dev/null </dev/null
 }
 
 # What git merge-tree -z says, as "MODE BASE-BLOB OUR-BLOB THEIR-BLOB RULE<tab>PATH" for each
@@ -54,7 +63,7 @@ JQ_CONFLICTS='
   | if [$a[$end + 1:] | types] | any(. == "CONFLICT (contents)")
       and all(. == "CONFLICT (contents)" or . == "Auto-merging") then . else error("another conflict") end
   | [$a[1:$end][] | capture("^(?<mode>[0-9]+) (?<blob>[0-9a-f]+) (?<stage>[0-9])\t(?<path>.*)$"; "s")]
-  | if length > 0 then . else error("no file") end
+  | if length > 0 and length == $end - 1 then . else error("no file, or one it can'"'"'t read") end
   | group_by(.path)[]
   | sort_by(.stage)
   | if map(.stage) == ["1", "2", "3"] and (map(.mode) | unique | length) == 1
@@ -134,7 +143,9 @@ finish_by_rule_in() { # TMP DIR RULES MESSAGE LOG
     MERGED_BY_RULE="$(jq -c --arg p "$path" --arg r "$rule" '. + [{path: $p, rule: $r}]' <<<"$MERGED_BY_RULE")" || return 1
   done <"$tmp/merged"
   left="$(train_git "$dir" ls-files -u 2>>"$5")" && [ -z "$left" ] || return 1
-  # No pre-commit hook: a clean merge runs none, and one that edits files would change the result.
+  # Without the pre-commit and commit-msg hooks: one that edits files or the message would change
+  # what the rules made. A clean merge runs pre-merge-commit and commit-msg instead, and the repo's
+  # tests run on both.
   train_git "$dir" commit -q --no-verify -m "$4" \
     -m "Merged by rule: $(jq -r 'map("\(.path) (\(.rule))") | join(", ")' <<<"$MERGED_BY_RULE")" >>"$5" 2>&1 </dev/null
 }
