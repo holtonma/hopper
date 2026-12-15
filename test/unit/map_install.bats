@@ -28,7 +28,12 @@ printf 'launchctl %s\n' "$*" >>"$LOG"
 case "$1" in
   bootout)
     [ -e "$JOBS/pid" ] || exit 3
-    kill "$(cat "$JOBS/pid")" 2>/dev/null
+    pid="$(cat "$JOBS/pid")"
+    kill "$pid" 2>/dev/null
+    for _ in {1..300}; do # until its port is free for the next one
+      kill -0 "$pid" 2>/dev/null || break
+      /bin/sleep 0.1
+    done
     rm "$JOBS/pid"
     ;;
   print)
