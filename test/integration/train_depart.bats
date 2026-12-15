@@ -6032,6 +6032,26 @@ Train $id: o/app#301 PR 301"
   assert_equal "$(state | jq -r .status)" shipped
 }
 
+@test "moved: a renumbered train that caught up keeps what was merged by rule (#66, #75)" {
+  needs_merge_tree
+  schemas
+  car 301 1 rb-x "$HEAD_rb_x" db/schema.rb
+  car 302 2 rb-y "$HEAD_rb_y" db/schema.rb
+  tests_run '[ "$N" -gt 1 ] || main_gets new.txt one'
+  on_release_push '[ -f "$HOME/taken" ] || { echo "$b" >"$HOME/taken"; "$real" -C "$HOME/origin.git" branch "$b" main; }'
+  assemble
+  assert_success
+  local id branch
+  id="$(jq -r .train <<<"$output")"
+  branch="$(state | jq -r .release.branch)"
+  [[ "$id" == *-2 ]] || fail "$id"
+  assert_equal "$(grep -c '' "$HOME/tried")" 2
+  assert_equal "$(jq -c '[.cars, .merged_by_rule]' <<<"$output")" \
+    '[["o/app#301","o/app#302"],[{"pr":"o/app#302","files":[{"path":"db/schema.rb","rule":"rails-schema"}]}]]'
+  assert_equal "$(git -C "$HOME/origin.git" rev-parse "$branch^2")" "$(origin_main)"
+  assert_equal "$(git -C "$HOME/origin.git" show "$branch:db/schema.rb")" "$(schema_rb 2026_03_03 '  rb-y')"
+}
+
 @test "out of date: next says assemble for an open train, reviewed or not; assemble replaces it (#75)" {
   cars_ab
   SETTINGS="$(jq -c '.trains.review = true' <<<"$SETTINGS")"
