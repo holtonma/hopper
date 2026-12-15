@@ -1,6 +1,7 @@
 package lanes
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"os"
@@ -19,7 +20,10 @@ import (
 // env is a run.Env with a state folder and vars, and stderr to read.
 func env(t *testing.T, vars map[string]string) (run.Env, *strings.Builder, string) {
 	t.Helper()
-	state := t.TempDir()
+	state := filepath.Join(t.TempDir(), "[state]") // nothing may read it as a pattern
+	if err := os.Mkdir(state, 0o777); err != nil {
+		t.Fatal(err)
+	}
 	all := map[string]string{"XDG_STATE_HOME": state}
 	for k, v := range vars {
 		all[k] = v
@@ -123,8 +127,12 @@ func TestHeldLocks(t *testing.T) {
 		t.Error("the new lock of o/web is left")
 	}
 	text, _ := os.ReadFile(trace)
-	if got := strings.Count(string(text), " gave-up\n"); got != 2 {
-		t.Errorf("trace %q: want 2 gave-up", text)
+	var events []string
+	for line := range strings.Lines(string(text)) {
+		events = append(events, strings.Fields(line)[2])
+	}
+	if got := strings.Join(events, " "); got != "gave-up gave-up" { // it never had the whole lock
+		t.Errorf("trace %q: want only 2 gave-up", text)
 	}
 }
 
@@ -299,5 +307,34 @@ func TestNames(t *testing.T) {
 	vars["REX_BLOCK"] = ""
 	if got := Name("", get); got != "h" {
 		t.Errorf("Name = %q, want HOPPER_LANE", got)
+	}
+}
+
+func TestASignalLetsGoOfBothLocks(t *testing.T) {
+	e, _, state := env(t, nil)
+	ctx, stop := Guard(t.Context())
+	defer stop()
+	l := New(e)
+	if err := cmp.Or(l.Lane(ctx, "o/app"), l.Board(ctx)); err != nil {
+		t.Fatal(err)
+	}
+	locks := []string{"hopper/lane-locks/o/app.lock", "hopper/lanes/o/app.lock", "hopper/board.lock"}
+	for _, lock := range locks {
+		if !exists(filepath.Join(state, lock)) {
+			t.Errorf("%s isn't held", lock)
+		}
+	}
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	<-ctx.Done()
+	l.Release()
+	if code := Exit(ctx, e, nil); code != 143 {
+		t.Errorf("Exit = %d, want 143", code)
+	}
+	for _, lock := range locks {
+		if exists(filepath.Join(state, lock)) {
+			t.Errorf("%s is left", lock)
+		}
 	}
 }

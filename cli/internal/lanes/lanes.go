@@ -140,7 +140,7 @@ func (l *Locks) Board(ctx context.Context) error {
 
 // ReleaseLane lets go of the lane lock, and leaves the board lock.
 func (l *Locks) ReleaseLane() {
-	if l.lane != nil {
+	if l.lane != nil && l.old != nil { // with one of them, it never had the whole lock
 		l.trace("release")
 	}
 	for _, held := range []**lock.Lock{&l.old, &l.lane} {

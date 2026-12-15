@@ -237,7 +237,8 @@ func (e *editor) status(ctx context.Context, args []string, c *car) error {
 		e.parked(ctx, ref, comment)
 	}
 	e.locks.ReleaseLane()
-	return e.say("%s: %s%s", ref, name, e.noted())
+	e.say("%s: %s%s", ref, name, e.noted())
+	return nil
 }
 
 // ---- done
@@ -297,9 +298,11 @@ func RunDone(ctx context.Context, args []string, env run.Env) int {
 		e.event(ctx, "in-review", ref.Repo, ref.String(), event, nil)
 		e.locks.ReleaseLane()
 		if pull != "" {
-			return e.say("%[1]s: In review, PR %[2]s (the issue stays open until the PR merges or you run hopper shipped %[1]s)", ref, pull)
+			e.say("%[1]s: In review, PR %[2]s (the issue stays open until the PR merges or you run hopper shipped %[1]s)", ref, pull)
+			return nil
 		}
-		return e.say("%[1]s: In review (the issue stays open; run hopper shipped %[1]s when it's live)", ref)
+		e.say("%[1]s: In review (the issue stays open; run hopper shipped %[1]s when it's live)", ref)
+		return nil
 	})
 }
 
@@ -461,14 +464,11 @@ func (e *editor) shipped(ctx context.Context, args []string, oldBoard string) er
 	e.locks.ReleaseLane() // what follows only comments on other items
 	switch {
 	case len(e.notes) > 0:
-		err = e.say("%s: %s", ref, strings.Replace(strings.Join(e.notes, ", "), "closed", "issue closed", 1))
+		e.say("%s: %s", ref, strings.Replace(strings.Join(e.notes, ", "), "closed", "issue closed", 1))
 	case item.Kind == "pr":
-		err = e.say("%s: already shipped (Done, shipping comment found)", ref)
+		e.say("%s: already shipped (Done, shipping comment found)", ref)
 	default:
-		err = e.say("%s: already shipped (Done, closed, shipping comment found)", ref)
-	}
-	if err != nil {
-		return err
+		e.say("%s: already shipped (Done, closed, shipping comment found)", ref)
 	}
 	// They are Todo already, so this is never a failure to ship.
 	if err := e.releaseWaiting(ctx, item); err != nil && ctx.Err() == nil {
@@ -578,8 +578,8 @@ func (e *editor) releaseWaiting(ctx context.Context, shipped board.Item) error {
 		}
 		if err := e.client.Comment(ctx, "issue", item.Repo, strconv.Itoa(item.Number), line); err != nil {
 			problem = failed("")
-		} else if err := e.say("%s: no longer waiting, back to Todo", item.Ref); err != nil {
-			return err
+		} else {
+			e.say("%s: no longer waiting, back to Todo", item.Ref)
 		}
 	}
 	return problem

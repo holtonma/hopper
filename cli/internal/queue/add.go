@@ -1,7 +1,6 @@
 package queue
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"strconv"
@@ -134,7 +133,8 @@ func (e *editor) addAll(ctx context.Context, repo, p string, open, dependabot bo
 	if added > 0 {
 		e.queued(context.WithoutCancel(ctx), repo, "", done) // also after a signal
 	}
-	return cmp.Or(e.say("%s.", done), stopped)
+	e.say("%s.", done)
+	return stopped
 }
 
 // addOne puts an item on the board. what is what it changed, for the event: "" when nothing.
@@ -178,14 +178,15 @@ func (e *editor) addOne(ctx context.Context, ref refs.Ref, p string) (what strin
 	}
 	switch {
 	case isNew:
-		return ref.String() + " added" + with, true, e.say("added: %s%s", ref, with)
+		e.say("added: %s%s", ref, with)
+		return ref.String() + " added" + with, true, nil
 	case item.Archived:
-		err = e.say("already present, archived: %s%s. Unarchive it on the board to see it here.", ref, with)
+		e.say("already present, archived: %s%s. Unarchive it on the board to see it here.", ref, with)
 	default:
-		err = e.say("already present: %s%s", ref, with)
+		e.say("already present: %s%s", ref, with)
 	}
 	if p != "" {
 		what = ref.String() + ": priority " + p
 	}
-	return what, false, err
+	return what, false, nil
 }

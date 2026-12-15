@@ -29,6 +29,7 @@ type editor struct {
 	notes   []string // what was done, for the closing message
 	quiet   bool     // no queued events: the caller isn't a queue command
 	silent  bool     // print no answers
+	unsaid  int      // the exit code of an answer that couldn't be printed
 }
 
 // edit runs do for a command that changes the board, lets go of its locks, also after a signal, and
@@ -41,6 +42,9 @@ func edit(ctx context.Context, env run.Env, do func(context.Context, *editor) er
 	defer stop()
 	e := &editor{env: env, client: gh.New(env), locks: lanes.New(env), records: lanes.NewRecords(env)}
 	err := do(ctx, e)
+	if err == nil && e.unsaid != run.OK {
+		err = lanes.Fail(e.unsaid, "") // say has told why
+	}
 	e.locks.Release()
 	return lanes.Exit(ctx, env, err)
 }
@@ -53,15 +57,13 @@ func failed(format string, args ...any) error {
 	return lanes.Fail(run.Error, fmt.Sprintf(format, args...))
 }
 
-// say prints a line of the answer.
-func (e *editor) say(format string, args ...any) error {
-	if e.silent {
-		return nil
+// say prints a line of the answer. When it can't, the command still does the rest of its work, and
+// fails at the end.
+func (e *editor) say(format string, args ...any) {
+	if e.silent || e.unsaid != run.OK {
+		return
 	}
-	if code := say(e.env, fmt.Sprintf(format, args...)+"\n"); code != run.OK {
-		return lanes.Fail(code, "") // say has told why
-	}
-	return nil
+	e.unsaid = say(e.env, fmt.Sprintf(format, args...)+"\n")
 }
 
 func (e *editor) note(text string) { e.notes = append(e.notes, text) }
@@ -267,7 +269,8 @@ func RunSet(ctx context.Context, args []string, env run.Env) int {
 		}
 		done := ref.String() + ": priority " + p
 		e.queued(ctx, ref.Repo, ref.String(), done)
-		return e.say("%s", done)
+		e.say("%s", done)
+		return nil
 	})
 }
 
@@ -328,7 +331,8 @@ func RunMove(ctx context.Context, args []string, env run.Env) int {
 				return failed("couldn't move %s.", ref)
 			}
 			e.queued(ctx, ref.Repo, ref.String(), ref.String()+" moved to the top")
-			return e.say("moved %s to the top", ref)
+			e.say("moved %s to the top", ref)
+			return nil
 		}
 		next, err := e.need(other)
 		if err != nil {
@@ -354,7 +358,8 @@ func RunMove(ctx context.Context, args []string, env run.Env) int {
 			}
 		}
 		e.queued(ctx, ref.Repo, ref.String(), fmt.Sprintf("%s moved %s %s", ref, where, other))
-		return e.say("moved %s %s %s (priority %s)", ref, where, other, cmp.Or(or(next.Priority, ""), "-"))
+		e.say("moved %s %s %s (priority %s)", ref, where, other, cmp.Or(or(next.Priority, ""), "-"))
+		return nil
 	})
 }
 

@@ -78,7 +78,8 @@ func RunClaim(ctx context.Context, args []string, env run.Env) int {
 		}
 		e.event(ctx, "claimed", ref.Repo, ref.String(), ref.String()+" claimed"+by, new(false))
 		e.locks.ReleaseLane()
-		return e.say("%s: In progress, assigned to you%s", ref, e.noted())
+		e.say("%s: In progress, assigned to you%s", ref, e.noted())
+		return nil
 	})
 }
 

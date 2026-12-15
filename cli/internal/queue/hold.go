@@ -103,7 +103,8 @@ func RunHold(ctx context.Context, args []string, env run.Env) int {
 		}
 		e.records.Clear(item.Ref)
 		e.locks.ReleaseLane()
-		return e.say("%s: Waiting for %s (back to Todo by itself after that)", item.Ref, shortRefs(item.Repo, append(open, links...)))
+		e.say("%s: Waiting for %s (back to Todo by itself after that)", item.Ref, shortRefs(item.Repo, append(open, links...)))
+		return nil
 	})
 }
 
@@ -132,12 +133,14 @@ func (e *editor) reaches(from, to string) bool {
 func (e *editor) holdClear(ctx context.Context, item board.Item) error {
 	open := item.OpenBlockers()
 	if len(open) == 0 {
-		return e.say("%s isn't waiting for anything.", item.Ref)
+		e.say("%s isn't waiting for anything.", item.Ref)
+		return nil
 	}
 	for _, b := range open {
 		if err := e.client.Unblock(ctx, item.ContentID, b.ID); err != nil {
 			return failed("couldn't remove the link from %[1]s to %[2]s on GitHub. Run hopper hold %[1]s --clear again to finish.", item.Ref, b.Ref)
 		}
 	}
-	return e.say("%s: no longer waiting (%s)", item.Ref, or(item.BoardStatus, "Todo"))
+	e.say("%s: no longer waiting (%s)", item.Ref, or(item.BoardStatus, "Todo"))
+	return nil
 }

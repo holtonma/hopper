@@ -443,6 +443,47 @@ func TestStatusCar(t *testing.T) {
 		"hopper: left o/app#3 as it is (Needs you), but couldn't post the comment.", "trueissue-comment 3 o/app --body x", "exit 1")
 }
 
+// On the next try, In progress with no lane's record may be a workflow's doing: the comment says so.
+func TestStatusCarReopenedBefore(t *testing.T) {
+	d := newDesk(t)
+	again := words("--keep-taken --reopened 2 todo --comment x")
+	d.write(state+"lanes/o/app/2.json", `{"lane":null}`)
+	d.does(RunStatusCar, again, "", "trueissue-comment 2 o/app --body x")
+	if err := os.Remove(filepath.Join(d.home, state, "lanes/o/app/2.json")); err != nil {
+		t.Fatal(err)
+	}
+	d.does(RunStatusCar, again, "",
+		"hopper: o/app#2 is In progress, but no lane is known to have it; if nobody does, run hopper status o/app#2 todo.",
+		"trueissue-comment 2 o/app --body x", "", "This issue is In progress, but no lane is known to have it: a workflow of the project may have "+
+			"set that when the issue was reopened. If nobody has it, run `hopper status o/app#2 todo`.")
+}
+
+// An answer that can't be printed fails the command, after all of its writes and events.
+func TestAnswersThatCantBePrinted(t *testing.T) {
+	d := newDesk(t)
+	for _, tt := range []struct {
+		c     command
+		args  string
+		sent  string
+		count int
+	}{{RunQueue, "add 3 7", "HopperSetNumber", 2}, {RunAdd, "11 12", "HopperAdd", 2}} {
+		d.write("writes", "")
+		d.write(state+"events.jsonl", "")
+		var said strings.Builder
+		code := tt.c(t.Context(), words(tt.args), run.Env{Getenv: func(name string) string { return d.vars[name] },
+			Stdout: full{}, Stderr: &said, Clock: clock.Real()})
+		if code != run.Error || said.String() != "hopper: can't print the answer: disk full.\n" {
+			t.Errorf("%s: exit %d, %q", tt.args, code, said.String())
+		}
+		if got := strings.Count(d.read("writes"), tt.sent+" "); got != tt.count {
+			t.Errorf("%s: %d times %s, want %d", tt.args, got, tt.sent, tt.count)
+		}
+		if got := strings.Count(d.read(state+"events.jsonl"), "\n"); got != tt.count {
+			t.Errorf("%s: %d events, want %d", tt.args, got, tt.count)
+		}
+	}
+}
+
 func TestDone(t *testing.T) {
 	d := newDesk(t)
 	d.does(RunDone, words("3 --pr https://x/1"), "", "o/app#3: In review, PR https://x/1 (the issue stays open until the PR merges or you run hopper shipped o/app#3)",

@@ -76,9 +76,10 @@ func (r Records) Set(ctx context.Context, ref, lane string) {
 	if lane == "" {
 		return
 	}
-	others, _ := filepath.Glob(filepath.Join(folder, "*.json"))
-	for _, other := range others {
-		if other != own && laneOf(other) == lane {
+	others, _ := os.ReadDir(folder) // not Glob: the folder's own name can have a [ in it
+	for _, entry := range others {
+		other := filepath.Join(folder, entry.Name())
+		if strings.HasSuffix(other, ".json") && other != own && laneOf(other) == lane {
 			_ = os.Remove(other)
 		}
 	}

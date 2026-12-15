@@ -89,9 +89,7 @@ func (e *editor) queueAdd(ctx context.Context, args []string) error {
 			at, queued = place(*item.Queue), true
 		}
 		if queued {
-			if err := e.say("already queued: %s (at %s)", ref, at); err != nil {
-				return err
-			}
+			e.say("already queued: %s (at %s)", ref, at)
 			continue
 		}
 		next++
@@ -100,9 +98,7 @@ func (e *editor) queueAdd(ctx context.Context, args []string) error {
 		}
 		places[item.ItemID] = fmt.Sprint(next)
 		e.queued(ctx, ref.Repo, ref.String(), fmt.Sprintf("%s queued (at %d)", ref, next))
-		if err := e.say("queued: %s (at %d)", ref, next); err != nil {
-			return err
-		}
+		e.say("queued: %s (at %d)", ref, next)
 	}
 	return nil
 }
@@ -130,7 +126,7 @@ func (e *editor) queueFront(ctx context.Context, all []refs.Ref, items []board.I
 	})
 	for _, ref := range all {
 		if err == nil {
-			err = e.say("queued first: %s", ref)
+			e.say("queued first: %s", ref)
 		}
 	}
 	return err
@@ -165,8 +161,8 @@ func (e *editor) queueRemove(ctx context.Context, args []string) error {
 		names = append(names, all[i].String())
 		if item.Queue != nil {
 			gone = append(gone, item)
-		} else if err := e.say("not queued: %s", all[i]); err != nil {
-			return err
+		} else {
+			e.say("not queued: %s", all[i])
 		}
 	}
 	if len(gone) == 0 {
@@ -175,7 +171,8 @@ func (e *editor) queueRemove(ctx context.Context, args []string) error {
 	if err := e.unqueue(ctx, gone...); err != nil {
 		return err
 	}
-	return e.say("removed from the queue: %s", strings.Join(names, " "))
+	e.say("removed from the queue: %s", strings.Join(names, " "))
+	return nil
 }
 
 // unqueue takes queued items off the queue and renumbers the rest.
@@ -208,5 +205,6 @@ func (e *editor) queueClear(ctx context.Context, args []string) error {
 	if len(queued) > 0 {
 		e.queued(ctx, "", "", fmt.Sprintf("queue cleared (%d items)", len(queued)))
 	}
-	return e.say("queue cleared")
+	e.say("queue cleared")
+	return nil
 }
