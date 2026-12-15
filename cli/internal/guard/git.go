@@ -83,6 +83,7 @@ func (g *gitCall) variable(name string) {
 
 func (c *checker) checkGit(one call, sc scope) string {
 	g := gitCall{dir: sc.dir}
+	sc.followed = nil // what git runs is in another shell
 	for name := range sc.assigned {
 		g.variable(name)
 	}

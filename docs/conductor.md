@@ -484,7 +484,7 @@ with hopper's **absolute path**, so a session with a different `PATH` can't skip
     "PreToolUse": [
       {
         "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit",
-        "hooks": [{"type": "command", "command": "/absolute/path/to/hopper train guard"}]
+        "hooks": [{"type": "command", "command": "/absolute/path/to/hopper train guard", "timeout": 120}]
       }
     ]
   }
@@ -501,7 +501,8 @@ it reads (a block, a function, `exec` or another descriptor gives it), every suc
 in 2: no Go, a failed build, a crash, a check that takes too long, state in the trains folder that
 can't be read. **Without a working build it blocks every command.** After an update the first command
 builds it. If that takes longer than 45 seconds the command is blocked, the build goes on, and the same
-command works a minute later. When sessions are stuck on a broken build, fix it in a terminal, or with `!`.
+command works a minute later. Claude Code also goes ahead when a hook runs out of time, so keep the
+`timeout` of 120 seconds: a slow build and a slow check together take less. When sessions are stuck on a broken build, fix it in a terminal, or with `!`.
 
 **What it can't tell**, it blocks where that decides something:
 
@@ -535,7 +536,9 @@ plain flags: no variables, no `;`, `&&`, pipes, redirections or substitutions.
 
 **The folder a command runs in** is `git -C DIR`, a single leading `cd DIR &&`, or the
 session's folder. Any other change of folder (`cd` later on, `pushd`, `(`, `;`, a block or a loop) makes it
-unknown, and an unknown target is treated as an enabled repo.
+unknown, and an unknown target is treated as an enabled repo. The command is then also checked in the
+session's folder, and in the one of a leading `cd DIR`, for links to protected files and git settings that
+send a push elsewhere. That only blocks more.
 
 **What the command itself changes first** counts too. After `git checkout main &&`, a bare `git push` or one of
 `HEAD` is checked for `main` as well as for the branch that is checked out now; after a change of a remote or of
@@ -545,6 +548,13 @@ when it gets in the way.
 **Merges.** `gh pr merge` (and `--auto`), a `gh api` write to a pull's `merge` endpoint or
 the `merges` endpoint, and any `gh api graphql` mutation that mentions `merge`. Read-only
 calls (reading `mergeable`, say) are fine.
+
+**A pull request in a variable** can be an address in another repo, so `gh pr merge "$PR"` is blocked in
+every folder, unless the same command certainly set the variable to plain text before
+(`PR=5 && gh pr merge "$PR"`, `for n in 5 6`): then that text is checked. For a number that comes from
+`$(...)`, `read`, `xargs` or the environment, write `gh pr merge "#$PR"`, with the quotes: `gh` takes
+that only for a number or a branch here. This is so in repos without trains too, because a variable
+that the command doesn't set itself is rare there, and the `#` is a simple way out.
 
 **Other API writes to the default branch.** A `gh api` write that moves or deletes the
 default branch (`git/refs/heads/<default>`, or creating that ref), or commits a file to it
@@ -566,6 +576,12 @@ or a `remote.<name>.push` with a wildcard or `:`).
 **Deploys.** Any of the repo's `block` texts (`deploy.command`, `guard.block`), anywhere in
 a command, in any folder.
 
+**Running a deploy again** (`gh run rerun`, or the same through `gh api`) can publish an older commit. In a
+repo with a `block` text that starts a workflow (`gh workflow run FILE`), the guard asks GitHub which
+workflow the run belongs to. It blocks a run of that workflow, and one it can't tell: no number, `--job`, or
+no answer within 8 seconds. Failed CI can be run again. Blocking every rerun would have stopped that too, and
+the number alone says nothing.
+
 **Aliases.** Defining a `gh` alias (`gh alias set`, `import`) or a git alias (`git config
 alias.*`, `git -c alias.*`) whose text has `merge`, `push` or a `block` text. Aliases made
 before the guard was installed aren't seen.
@@ -575,8 +591,10 @@ before the guard was installed aren't seen.
 The guard reads command text. It stops mistakes and casual workarounds, not a session set
 on getting around it: a script file that pushes, or a Python one-liner, gets past it. So does a command behind a program that the guard doesn't know
 to start others (`flock`, `watch`, `strace`, `parallel`, `ssh`) or behind a shell alias.
-An alias of `gh` that was set before, a link in a folder that the command changes to in a way the guard
-can't follow, and `gh run rerun` (it can't tell from a run's number that the run deployed) get past it too.
+An alias of `gh` that was set before, a link in a folder that a `cd` later in the command goes to, and a `..`
+after a pattern that matches a link (`proj*/../x`) get past it too. So does `gh run rerun` where the guard doesn't
+know that the run deploys: in a repo whose `block` texts start no workflow, such as one that deploys on
+every push, and for a workflow that calls the one that deploys.
 Commands the owner types with `!` skip hooks by design. The API rules cover the usual
 `gh api` endpoints, not every GitHub write (`curl` with a token, say). **Branch protection on the default
 branch is the backstop**; turn it on for every conductor repo, with every check in `ci.required`.
@@ -1053,9 +1071,10 @@ its findings that didn't hold it aren't kept, and the next train's review lists 
    - When depart gives up while the deploy run still waits and CI of the commit was re-run, it
      cancels that run (and the re-run, if it hasn't finished) before the rollback: a re-run that
      passed later would let it deploy the train after the rollback. A cancelled step can take
-     minutes to stop, so depart first waits up to 6 minutes for the run to be over. The report says
-     whether it was cancelled, ended some other way, or wasn't seen to stop; in the last case, or
-     when the cancel failed, check the run by hand.
+     minutes to stop, so depart first waits up to 6 minutes for the run to be over. A request that
+     fails, as in a short GitHub outage, is made again during those minutes. The report says whether
+     the run was cancelled, ended some other way, or wasn't seen to stop; in the last case, or when
+     no cancel was accepted, check the run by hand.
    - It needs `perl`, which limits how long each `gh` call may take. Without it the gate refuses, so
      nothing is merged, and `--redeploy` is refused too. A train that has already merged goes on
      without those limits, so a `gh` call that hangs can make `deploy.timeout_minutes`, and the wait

@@ -26,6 +26,8 @@ const (
 	sayGraphQL  = "merging through the GitHub API is blocked while release trains are on; use hopper train depart."
 	sayQuery    = "the release-train guard can't read this GraphQL query; write it out in the command."
 	sayWorkflow = "the release-train guard can't tell which workflow this starts; name its file, such as ci.yml."
+	sayPull     = "the release-train guard can't tell which repo this pull request is in; write its number out, or a variable with a # and quotes, such as \"#$N\"."
+	sayRun      = "the release-train guard can't tell which workflow this run belongs to; give the run's number and -R OWNER/REPO, or ask the owner."
 	sayGhWhat   = "the release-train guard can't tell what this gh command does; write it out."
 )
 
@@ -112,6 +114,8 @@ func (c *checker) checkGh(one call, text string, sc scope) string {
 		return c.checkPr(one, args[1:], targets, sc)
 	case "workflow":
 		return c.checkWorkflow(one, args[1:], targets, sc)
+	case "run":
+		return c.checkRun(one, args[1:], targets, sc)
 	case "repo":
 		return c.checkSync(args[1:])
 	case "api":
@@ -135,24 +139,152 @@ func (c *checker) checkPr(one call, args []word, targets []string, sc scope) str
 	if args[0].text != "merge" {
 		return ""
 	}
-	values := []string{"-b", "--body", "-F", "--body-file", "-t", "--subject", "-A", "--author-email", "--match-head-commit"}
-	for i := 1; i < len(args); i++ {
-		if repo, n := repoFlag(args, i, "dmrs"); n > 0 {
-			targets = append(targets, repo)
-			i += n - 1
-		} else if slices.Contains(values, args[i].text) || shortValue(args[i].text, "dmrs", "bFtA") {
-			i++
-		} else if repo, ok := pullRepo(args[i]); ok {
-			targets = append(targets, repo)
-		}
-	}
+	named, _ := readMerge(args[1:])
+	targets = append(targets, named...)
 	if len(targets) == 0 {
 		targets = []string{c.ghTarget(one, sc)}
 	}
 	if i := slices.IndexFunc(targets, c.blocked); i >= 0 {
 		return sayMerge(targets[i])
 	}
+	if one.guess {
+		return ""
+	}
+	for _, args := range sc.expand(args[1:]) {
+		named, unsure := readMerge(args)
+		if i := slices.IndexFunc(named, c.blocked); i >= 0 {
+			return sayMerge(named[i])
+		}
+		if unsure {
+			return sayPull
+		}
+	}
 	return ""
+}
+
+// readMerge reads what follows gh pr merge: the repos that -R and addresses name, and whether a word
+// that can't be told may name another.
+func readMerge(args []word) (repos []string, unsure bool) {
+	values := []string{"-b", "--body", "-F", "--body-file", "-t", "--subject", "-A", "--author-email", "--match-head-commit"}
+	for i := 0; i < len(args); i++ {
+		if repo, n := repoFlag(args, i, "dmrs"); n > 0 {
+			repos = append(repos, repo)
+			i += n - 1
+		} else if slices.Contains(values, args[i].text) || shortValue(args[i].text, "dmrs", "bFtA") {
+			i++
+		} else if repo, ok := pullRepo(args[i]); ok {
+			repos = append(repos, repo)
+		} else {
+			unsure = unsure || mayNameRepo(args[i])
+		}
+	}
+	return repos, unsure
+}
+
+// mayNameRepo says that a word may hold -R or a pull request's address. gh takes only what starts with
+// http:// or https:// for an address, so what starts with another text, as in "#$N", can't be one.
+func mayNameRepo(w word) bool {
+	if w.known() {
+		return false
+	}
+	if w.splits() {
+		return true
+	}
+	if w.isFlag() { // in a group, what follows a letter with a value is that value
+		rest := strings.TrimLeft(w.text[1:], "dmrs")
+		return unknownFlag(w) && (strings.HasPrefix(rest, "-") || strings.HasPrefix(rest, "$") || strings.HasPrefix(rest, "`"))
+	}
+	start := strings.ToLower(w.text)
+	if at := strings.IndexAny(start, "$`<"); at >= 0 {
+		start = start[:at]
+	}
+	return slices.ContainsFunc([]string{"http://", "https://"}, func(scheme string) bool {
+		return strings.HasPrefix(scheme, start) || strings.HasPrefix(start, scheme)
+	})
+}
+
+// checkRun refuses gh run rerun for a run of a workflow that deploys: it may publish an older commit.
+func (c *checker) checkRun(one call, args []word, targets []string, sc scope) string {
+	more, args := skipFlags(args)
+	if len(c.deploys) == 0 || sc.guess || len(args) == 0 || args[0].text != "rerun" && (args[0].known() || one.guess) {
+		return ""
+	}
+	targets = append(targets, more...)
+	for _, args := range sc.expand(args[1:]) {
+		which, named := readRerun(args)
+		repos := slices.Concat(targets, named)
+		if len(repos) == 0 {
+			repos = []string{c.ghTarget(one, sc)}
+		}
+		for _, repo := range repos {
+			if why := c.deploysAgain(repo, which, one.guess); why != "" {
+				return why
+			}
+		}
+	}
+	return ""
+}
+
+// readRerun reads what follows gh run rerun: the run, unknown when it isn't given by its number, and the
+// repos that -R names.
+func readRerun(args []word) (which word, repos []string) {
+	which = unknownWord("")
+	found, job := false, false
+	for i := 0; i < len(args); i++ {
+		w := args[i]
+		if repo, n := repoFlag(args, i, "d"); n > 0 {
+			repos = append(repos, repo)
+			i += n - 1
+		} else if w.splits() || w.isFlag() && unknownFlag(w) { // may hold options too
+			return unknownWord(w.text), append(repos, unknownRepo)
+		} else if flagName(w) == "--job" || w.isFlag() && strings.HasPrefix(strings.TrimLeft(w.text[1:], "d"), "j") {
+			job = true
+		} else if !w.isFlag() && !found {
+			which, found = w, true
+		}
+	}
+	if job { // its number isn't the run's
+		which = unknownWord("")
+	}
+	return which, repos
+}
+
+// deploysAgain says why a run of repo may not be started again: its workflow is one that a block text
+// starts, or it can't be told which one it is. Where none does, GitHub isn't asked.
+func (c *checker) deploysAgain(repo string, which word, guess bool) string {
+	if len(c.deploysOf(repo)) == 0 {
+		return ""
+	}
+	file := plain(c.workflowOf(repo, which))
+	if _, ok := workflowFile(file); !ok {
+		if guess {
+			return ""
+		}
+		return sayRun
+	}
+	return c.startsDeploy(repo, file, guess)
+}
+
+var (
+	runNumber = regexp.MustCompile(`^[0-9]+$`)
+	plainRepo = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
+)
+
+// workflowOf asks GitHub for the file of a run's workflow, once for each run; "" when it can't be told.
+func (c *checker) workflowOf(repo string, which word) string {
+	if c.github == nil || !which.known() || !runNumber.MatchString(which.text) || !plainRepo.MatchString(repo) {
+		return ""
+	}
+	key := strings.ToLower(repo) + " " + which.text
+	file, asked := c.runs[key]
+	if !asked {
+		var err error
+		if file, err = c.github.RunWorkflow(c.ctx, repo, which.text); err != nil {
+			file = ""
+		}
+		c.runs[key] = file
+	}
+	return file
 }
 
 // checkSync refuses gh repo sync REPO, which updates a branch of a fork on GitHub: the default one when
@@ -258,10 +390,7 @@ func readWorkflow(args []word) (which word, repos []string) {
 // startsDeploy says why a workflow of repo may not be started: it is one that a block text starts, or
 // it can't be told which one it is, because it is named by its title or its number.
 func (c *checker) startsDeploy(repo string, which word, guess bool) string {
-	for _, d := range c.deploys {
-		if repo != unknownRepo && d.repo != unknownRepo && !strings.EqualFold(repo, d.repo) {
-			continue
-		}
+	for _, d := range c.deploysOf(repo) {
 		file, ok := workflowFile(which)
 		switch {
 		case ok && file == d.workflow:
@@ -271,6 +400,13 @@ func (c *checker) startsDeploy(repo string, which word, guess bool) string {
 		}
 	}
 	return ""
+}
+
+// deploysOf are the workflows that a block text starts in a repo, or in any when it is unknown.
+func (c *checker) deploysOf(repo string) []deploy {
+	return slices.DeleteFunc(slices.Clone(c.deploys), func(d deploy) bool {
+		return repo != unknownRepo && d.repo != unknownRepo && !strings.EqualFold(repo, d.repo)
+	})
 }
 
 // workflowFile is the name of a workflow's file in lower case; false when it isn't given by that.
@@ -410,7 +546,9 @@ var (
 	mutation = regexp.MustCompile(`(?is)mutation.*(merge|enqueuepullrequest|updateref|createcommitonbranch|deleteref)|(merge|enqueuepullrequest|updateref|createcommitonbranch|deleteref).*mutation`)
 	// dispatchPath starts a workflow.
 	dispatchPath = regexp.MustCompile(`(?i)/actions/workflows/([^/]+)/dispatches/?$`)
-	mergePath    = regexp.MustCompile(`/merges?$|/merge/|/auto-merge`)
+	// rerunPath starts a run or a job again.
+	rerunPath = regexp.MustCompile(`(?i)/actions/(runs|jobs)/(.+)/(rerun|rerun-failed-jobs)/?$`)
+	mergePath = regexp.MustCompile(`/merges?$|/merge/|/auto-merge`)
 	// harmless are the parts of the API that can't change a branch, whatever follows them.
 	harmless = regexp.MustCompile(`/(issues|labels|comments|statuses|check-runs|check-suites|actions|releases|hooks|deployments|milestones|reviews|requested_reviewers|search|user|gists|notifications|projects)(/|$)`)
 )
@@ -434,6 +572,17 @@ func (c *checker) checkAPI(one call, args []word, text string, sc scope) string 
 	target := c.apiTarget(one, r.path, address, sc)
 	if found := dispatchPath.FindStringSubmatch(address); found != nil {
 		return c.startsDeploy(target, part(r.path, found[1]), one.guess)
+	}
+	if found := rerunPath.FindStringSubmatch(address); found != nil {
+		which := part(r.path, found[2])
+		if strings.EqualFold(found[1], "jobs") {
+			which = unknownWord("")
+		}
+		if !sc.guess {
+			if why := c.deploysAgain(target, which, one.guess); why != "" {
+				return why
+			}
+		}
 	}
 	if !c.blocked(target) {
 		return ""

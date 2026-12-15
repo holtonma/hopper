@@ -12,13 +12,15 @@ setup() {
   . "$REPO_ROOT/lib/hopper/gh.sh"
 }
 
+issue_state() { gh_read issue view "$2" -R "$1" --json state -q .state; } # -> OPEN|CLOSED
+
 tries() { grep -c '^--- call' "$MOCK_GH_LOG" || true; }
 
 # Ask for an issue's state while gh fails with this error: sets status, and TRIES.
 fail_with() { # STDERR
   : >"$MOCK_GH_LOG"
   answer_exit issue-view 1 "$1"
-  run --separate-stderr gh_issue_state o/app 1
+  run --separate-stderr issue_state o/app 1
   TRIES="$(tries)"
 }
 
@@ -82,36 +84,36 @@ EOS
 @test "an answer that can't be passed on whole is a failure" {
   answer issue-view '{"state":"OPEN"}'
   # stdout is open for reading only, so every write to it fails.
-  run gh_issue_state o/app 1
+  run issue_state o/app 1
   assert_output OPEN
   local rc=0
-  gh_issue_state o/app 1 1</dev/null 2>/dev/null || rc=$?
+  issue_state o/app 1 1</dev/null 2>/dev/null || rc=$?
   assert_equal "$rc" 1
   rc=0
   answer_exit issue-view 1 'gh: HTTP 502'
-  gh_issue_state o/app 1 1</dev/null 2>/dev/null || rc=$?
+  issue_state o/app 1 1</dev/null 2>/dev/null || rc=$?
   assert_equal "$rc" 75
   assert_equal "$(ls -A "$TMPDIR")" ''
 }
 
 @test "no temporary folder: an error that says so, without asking GitHub" {
-  TMPDIR="$BATS_TEST_TMPDIR/none" run gh_issue_state o/app 1
+  TMPDIR="$BATS_TEST_TMPDIR/none" run issue_state o/app 1
   assert_failure 1
   assert_output --partial "can't make a temporary folder in $BATS_TEST_TMPDIR/none"
   assert_equal "$(tries)" 0
 }
 
 @test "writes are sent once" {
-  answer_exit HopperMove 1 'gh: HTTP 502'
-  run gh_move P I
+  answer_exit HopperSetOption 1 'gh: HTTP 502'
+  run gh_set_option P I F o
   assert_failure 1
   assert_equal "$(tries)" 1
   answer_exit HopperCreateField 1 'unexpected EOF'
   run gh_create_field P Queue NUMBER null
   assert_failure 1
   assert_equal "$(tries)" 2
-  answer_exit issue-comment 1 'unexpected EOF'
-  run gh_comment o/app 1 text
+  answer_exit issue-edit 1 'unexpected EOF'
+  run gh_assign_me o/app 1
   assert_failure 1
   assert_equal "$(tries)" 3
 }
@@ -135,7 +137,7 @@ EOS
   answer_exit issue-view 1
   for said in 'gh: no' $'gh: no\n' $'one\ntwo' ''; do
     printf '%s' "$said" >"$MOCK_GH_DIR/issue-view.err"
-    gh_issue_state o/app 1 2>"$BATS_TEST_TMPDIR/said" || true
+    issue_state o/app 1 2>"$BATS_TEST_TMPDIR/said" || true
     printf '%s' "${said%$'\n'}${said:+$'\n'}" >"$BATS_TEST_TMPDIR/want"
     cmp "$BATS_TEST_TMPDIR/want" "$BATS_TEST_TMPDIR/said"
   done

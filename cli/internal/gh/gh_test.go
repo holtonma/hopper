@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/holtonma/hopper/cli/internal/clock"
+	"github.com/holtonma/hopper/cli/internal/proc"
 	"github.com/holtonma/hopper/cli/internal/run"
 )
 
@@ -45,7 +46,8 @@ func newFake(t *testing.T, script string) *fake {
 	return f
 }
 
-// calls returns the arguments of each call, with a query shortened to its first word and name.
+// calls returns the arguments of each call, with a query shortened to its name, and a mutation to that word and
+// its name.
 func (f *fake) calls() [][]string {
 	f.t.Helper()
 	text, err := os.ReadFile(f.log)
@@ -59,6 +61,8 @@ func (f *fake) calls() [][]string {
 			if query, ok := strings.CutPrefix(arg, "query=query "); ok {
 				name, _, _ := strings.Cut(query, "(")
 				args[i] = "query=" + name
+			} else if strings.HasPrefix(arg, "query=mutation ") {
+				args[i], _, _ = strings.Cut(arg, "(")
 			}
 		}
 		calls = append(calls, args)
@@ -162,6 +166,23 @@ func TestASlowAnswer(t *testing.T) {
 	// hopper's own limit was a long wait already.
 	if len(f.calls()) != 1 || len(f.slept) != 0 {
 		t.Errorf("asked %d times, slept %v", len(f.calls()), f.slept)
+	}
+}
+
+func TestRunWorkflow(t *testing.T) {
+	f := newFake(t, "echo .github/workflows/ci.yml@refs/heads/main")
+	if path, err := f.RunWorkflow(t.Context(), "o/app", "12"); err != nil || path != ".github/workflows/ci.yml" {
+		t.Errorf("got %q, %v", path, err)
+	}
+	f.want([]string{"api", "repos/o/app/actions/runs/12", "--jq", ".path"})
+	f = newFake(t, "echo 'HTTP 502' >&2; exit 1")
+	if _, err := f.RunWorkflow(t.Context(), "o/app", "12"); err == nil || len(f.calls()) != 1 || f.stderr.Len() > 0 {
+		t.Errorf("a failure is asked about once, without a word: %v, %q, %q", err, f.calls(), &f.stderr)
+	}
+	f = newFake(t, "exec sleep 60")
+	f.short = 50 * time.Millisecond
+	if _, err := f.RunWorkflow(t.Context(), "o/app", "12"); !errors.Is(err, proc.ErrTimeout) || f.stderr.Len() > 0 {
+		t.Errorf("no answer in time: got %v, %q", err, &f.stderr)
 	}
 }
 

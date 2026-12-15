@@ -52,7 +52,11 @@ func goroutines(dir string) *sync.Mutex {
 var made = func() {}
 
 // Lock is a lock that is held.
-type Lock struct{ dir, mark string }
+type Lock struct{ dir, mark, how string }
+
+// How says how the lock was got, as LOCK_HOW in lib/hopper/common.sh: fresh, dead (a dead holder's
+// mark was cleared) or abandoned (a folder that stayed empty too long was cleared).
+func (l *Lock) How() string { return l.how }
 
 // Take takes the lock at dir, waiting up to limit for it.
 func Take(ctx context.Context, c clock.Clock, dir string, limit time.Duration) (*Lock, error) {
@@ -78,6 +82,7 @@ func (l *Lock) take(ctx context.Context, c clock.Clock, limit time.Duration) err
 	}
 	var waited, empty time.Duration
 	failed := 0
+	l.how = "fresh"
 	for {
 		pause := poll
 		err := os.Mkdir(l.dir, 0o777)
@@ -89,9 +94,13 @@ func (l *Lock) take(ctx context.Context, c clock.Clock, limit time.Duration) err
 			if markErr == nil {
 				failed = 0
 				who, err := l.others()
+				if err == nil && who == dead {
+					l.how = "dead"
+				}
 				if err == nil && who != live {
 					return nil
 				}
+				l.how = "fresh"
 				if err := errors.Join(err, l.clear()); err != nil {
 					return fmt.Errorf("%w: %w", ErrUnwritable, err)
 				}
@@ -117,12 +126,17 @@ func (l *Lock) take(ctx context.Context, c clock.Clock, limit time.Duration) err
 			switch who {
 			case live:
 				empty = 0
+				l.how = "fresh"
 			case dead: // its holder died: clear it now
 				empty, pause = 0, 0
+				l.how = "dead"
 			case nobody: // just made, or left by a crash
 				empty += poll
 			}
 			if who == dead || empty > abandoned {
+				if who != dead {
+					l.how = "abandoned"
+				}
 				empty = 0
 				if err := rmdir(l.dir); err != nil {
 					return fmt.Errorf("%w: %w", ErrUnwritable, err)
