@@ -75,6 +75,9 @@ svg .desk-note { fill: #c8ced6; }
 .repo { cursor: pointer; }
 .hit, .casing, .track, .closed, .siding { fill: none; stroke-linejoin: round; stroke-linecap: round; }
 .hit { stroke: transparent; stroke-width: 40; }
+/* Beside the desk, where the lines of a corner are 26 apart (layout.js): also on a touch screen no wider,
+   or it would lie over the next line's track. */
+.hit.near { stroke-width: 40; }
 .strip { fill: transparent; }
 .casing { stroke: var(--ground); stroke-width: 14; }
 .track { stroke: var(--line); stroke-width: 8; }

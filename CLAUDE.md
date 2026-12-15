@@ -30,6 +30,7 @@ pushed commit is published.
   layout and how to move a command. The help text stays in `bin/hopper`.
 - `lib/hopper/guard.sh`: starts the train guard (`cli/internal/guard`). Every failure must end in exit 2:
   Claude Code goes ahead on any other code.
+- `lib/hopper/agent.sh`: launchd agents for the shell commands that have one (`worktree prune`, `map`).
 - `lib/hopper/events.sh`: how shell commands write to the events log, through the Go program.
 - `map/`: the Go module for `hopper map`, standard library only. `make test-map` checks both modules.
   Its rules are under "Go" below.
