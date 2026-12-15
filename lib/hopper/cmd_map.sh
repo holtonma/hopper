@@ -4,12 +4,35 @@
 # from one board read, the local train state and the lane records. It changes nothing but, with
 # --board-max-age, its own copy of the board. The format is in docs/map.md. hopper map --lan serves
 # the map to other devices too, to whoever has the private link (--link, --new-token).
+# hopper map install keeps it running without a terminal.
 
 MAP_NEXT_MAX=5 # items listed in hopper.next
 MAP_PORT=7811
+MAP_LABEL=com.github.holtonma.hopper.map
+MAP_LOG_MAX=1048576 # bytes
+# What the always-on map gets from the shell that installs it, or it could show another board.
+MAP_ENV="XDG_STATE_HOME XDG_CONFIG_HOME HOPPER_OWNER HOPPER_PROJECT"
+
+# The arguments of --port must be a port.
+map_check_port() { # ARGS...
+  [ $# -ge 2 ] || usage_error "--port needs a number."
+  [[ "$2" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$2" -le 65535 ] || usage_error "--port takes a number from 1 to 65535: $2"
+}
 
 cmd_map() {
   local repo="" json=false age="" port="" browser=true mode="" repos r all at
+  case "${1:-}" in
+    install)
+      shift
+      map_install "$@"
+      return
+      ;;
+    uninstall)
+      shift
+      map_uninstall "$@"
+      return
+      ;;
+  esac
   while [ $# -gt 0 ]; do
     case "$1" in
       --json)
@@ -29,8 +52,7 @@ cmd_map() {
         shift 2
         ;;
       --port)
-        [ $# -ge 2 ] || usage_error "--port needs a number."
-        [[ "$2" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$2" -le 65535 ] || usage_error "--port takes a number from 1 to 65535: $2"
+        map_check_port "$@"
         port="$2"
         shift 2
         ;;
@@ -138,8 +160,15 @@ map_port_open() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; } # PORT
 # Become the map's server. With "lan", for other devices too, which need the private link.
 map_serve() { # PORT BROWSER [lan]
   local url="http://127.0.0.1:$1/" opener="" lan=()
+  map_rotate_log # first: a start that fails is tried again and again by launchd
   load_project_config
   if map_port_open "$1"; then
+    if map_agent_holds "$1"; then
+      if grep -q '<string>--lan</string>' "$(agent_file "$MAP_LABEL")"; then
+        url="the link that hopper map --link --port $1 prints"
+      fi
+      die "the map that hopper map install set up is already running on port $1: open $url. To change its options, run hopper map install again; to stop it, hopper map uninstall."
+    fi
     [ -z "${3:-}" ] ||
       die "port $1 is in use. If that is the map, stop it first; if not, pick another with hopper map --lan --port N."
     die "port $1 is in use. If that is the map, open $url; if not, pick another with hopper map --port N."
@@ -209,6 +238,130 @@ map_link() { # PORT
   [ -e "$(map_token_file)" ] || die "there is no private link yet; start the map with hopper map --lan first."
   map_build
   exec "$(map_dir)/hopper-map" --link --token-file "$(map_token_file)" --name "$(map_host)" --port "$1"
+}
+
+# ---- Always on -------------------------------------------------------------------------
+
+map_log() { printf '%s/hopper/map.log' "${XDG_STATE_HOME:-$HOME/.local/state}"; }
+
+# Keep one old copy of a log that got big. Not by renaming it: launchd opened it for this process
+# already, for appending, and would go on writing to the renamed one.
+map_rotate_log() {
+  local log size
+  log="$(map_log)"
+  [ -f "$log" ] || return 0
+  size="$(wc -c <"$log" 2>/dev/null)" && [ "${size:-0}" -gt "$MAP_LOG_MAX" ] || return 0
+  { cp "$log" "$log.1" && : >"$log"; } 2>/dev/null ||
+    printf "hopper: couldn't shorten %s; check its permissions.\n" "$log" >&2
+}
+
+# The agent that hopper map install set up serves on PORT now. Not when it is this very process, which
+# then found something else on its port.
+map_agent_holds() { # PORT
+  local f port pid
+  f="$(agent_file "$MAP_LABEL")"
+  [ -f "$f" ] && [ "$(uname -s)" = Darwin ] || return 1
+  port="$(sed -n 's|.*<string>--port</string><string>\([0-9]*\)</string>.*|\1|p' "$f")"
+  [ "${port:-$MAP_PORT}" = "$1" ] || return 1
+  pid="$(agent_pid "$MAP_LABEL")"
+  [ -n "$pid" ] && [ "$pid" != "$$" ]
+}
+
+map_plist() { # PATH WORD...
+  local path="$1"
+  shift
+  agent_plist "$MAP_LABEL" "$path" "$(map_log)" "$MAP_ENV" '<key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>30</integer>' "$@"
+}
+
+# For a double-quoted value in a systemd unit.
+unit_quote() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/%/%%/g'; }
+
+# The whole output is a unit file. It names no log file: the journal keeps the output, and limits it.
+map_systemd_unit() { # PATH HOPPER WORD...
+  local path="$1" hop="$2" name
+  shift 2
+  cat <<EOF
+# Save this as ~/.config/systemd/user/hopper-map.service, then run:
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now hopper-map.service
+# To keep it running while you are logged out: loginctl enable-linger
+# Its log: journalctl --user -u hopper-map
+[Unit]
+Description=hopper map: the live map of hopper's repos and release trains
+
+[Service]
+ExecStart="$(unit_quote "$hop")" $*
+Restart=on-failure
+RestartSec=30
+Environment="PATH=$(unit_quote "$path")"
+EOF
+  for name in $MAP_ENV; do
+    [ -z "${!name:-}" ] || printf 'Environment="%s=%s"\n' "$name" "$(unit_quote "${!name}")"
+  done
+  printf '\n[Install]\nWantedBy=default.target\n'
+}
+
+map_install() { # [--lan] [--port N] [--dry-run]
+  local hop="$HOPPER_HOME/bin/hopper" port="" network=false dry=false t f path words=() tools=() i
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --lan) network=true ;;
+      --dry-run) dry=true ;;
+      --port)
+        map_check_port "$@"
+        port="$2"
+        shift
+        ;;
+      *) usage_error "unknown option for map install: $1 (see hopper map --help)" ;;
+    esac
+    shift
+  done
+  for t in jq gh go; do # go: after an update, the agent builds the server again
+    f="$(command -v "$t")" || die "$t isn't on PATH; the always-on map needs it, so install it first."
+    tools+=("$f")
+  done
+  path="$(agent_path "$hop" "${tools[@]}")" || exit
+  words=(map --no-open)
+  [ "$network" = false ] || words+=(--lan)
+  [ -z "$port" ] || words+=(--port "$port")
+  if [ "$(uname -s)" != Darwin ]; then
+    map_systemd_unit "$path" "$hop" "${words[@]}"
+    return
+  fi
+  if [ "$dry" = true ]; then
+    map_plist "$path" "$hop" "${words[@]}"
+    return
+  fi
+  load_project_config
+  port="${port:-$MAP_PORT}"
+  if map_port_open "$port" && ! map_agent_holds "$port"; then
+    die "port $port is in use. If that is a map you started, stop it first; if not, pick another with hopper map install --port N."
+  fi
+  cli_ready || exit 1
+  map_build
+  [ "$network" = false ] || [ -e "$(map_token_file)" ] || map_new_token
+  f="$(map_plist "$path" "$hop" "${words[@]}" | agent_install "$MAP_LABEL" "$(map_log)")" || exit
+  say "installed $f: the map starts when you log in, and again when it stops (log: $(map_log))."
+  for ((i = 0; i < 100; i++)); do
+    if map_port_open "$port"; then break; fi
+    sleep 0.1
+  done
+  [ "$i" -lt 100 ] ||
+    die "the map doesn't answer on port $port yet; the end of $(map_log) may say why. launchd tries again every 30 seconds."
+  if [ "$network" = true ]; then
+    say "It is on your network, port $port, for devices with the private link. To print the link: hopper map --link --port $port"
+  else
+    say "It is at http://127.0.0.1:$port/"
+  fi
+}
+
+map_uninstall() {
+  [ $# -eq 0 ] || usage_error "usage: hopper map uninstall"
+  [ "$(uname -s)" = Darwin ] ||
+    nothing "hopper didn't install the systemd unit, so remove it yourself: systemctl --user disable --now hopper-map.service, then delete ~/.config/systemd/user/hopper-map.service."
+  agent_uninstall "$MAP_LABEL" map
 }
 
 # The server must be built: there is none, it is of another checkout, or something in map/ is
