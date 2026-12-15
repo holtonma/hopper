@@ -160,7 +160,7 @@ JS
   page <<'JS'
 const assert = require('node:assert');
 const quiet = ['stop', 'ready', 'claimed', 'queued', 'started', 'in-review', 'busy', 'idle'];
-const loud = ['assembled', 'merging', 'shipped', 'bumped', 'reverted', 'revert-failed', 'push-refused', 'stopped', 'post-deploy-failed', 'parked', 'abandoned', 'paused', 'resumed'];
+const loud = ['assembled', 'merging', 'shipped', 'bumped', 'reverted', 'revert-failed', 'push-refused', 'stopped', 'post-deploy-failed', 'parked', 'abandoned', 'paused', 'continued', 'resumed'];
 assert.deepEqual(shownEvents(quiet.map((kind) => ({ kind }))), []);
 assert.deepEqual(shownEvents(loud.map((kind) => ({ kind, notify: false }))).map((e) => e.kind), loud);
 assert(sameRepo('Orchard/Web', 'orchard/web') && !sameRepo('orchard/web', 'orchard/api'));

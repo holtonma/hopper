@@ -149,12 +149,12 @@ send-key -s block:lane-1 block:lane-1 enter'
   wake_at $((T1400 + 3600 + 420)) # still showing the old text: no second send, no new pause
   wake_at $((T1400 + 3600 + 720))
   assert_equal "$(sends)" 1
-  assert_equal "$(kinds)" paused,resumed
+  assert_equal "$(kinds)" paused,continued
   # A new limit with another reset time is noted again.
   screen block:lane-1 "You've hit your weekly limit · resets 8pm"
   wake_twice $((T1400 + 3600 + 1320))
   assert_output 'block:lane-1 (conductor): usage limit, resuming after 20:00'
-  assert_equal "$(kinds)" paused,resumed,paused
+  assert_equal "$(kinds)" paused,continued,paused
   # Working again: the pause is forgotten.
   screen block:lane-1 'building...'
   wake_at $((T1400 + 3600 + 1620))
@@ -284,6 +284,75 @@ $RULE
   assert_output --partial 'resuming after 15:00'
 }
 
+# "continue" is typed for $REAL at 15:02.
+send_continue() {
+  register block:lane-1 conductor
+  screen block:lane-1 "$REAL"
+  wake_twice "$T1400"
+  wake_at $((T1400 + 3720))
+  assert_equal "$(sends)" 1
+  assert_equal "$(kinds)" paused,continued
+}
+last_event() { tail -n 1 "$XDG_STATE_HOME/hopper/events.jsonl" | jq -r '"\(.kind): \(.text)"'; }
+
+@test "run: resumed is recorded once the session shows that it is working again, and once" {
+  send_continue
+  assert_equal "$(last_event)" 'continued: conductor block:lane-1: sent continue after its usage limit'
+  # Rex says so.
+  screen block:lane-1 'building...'
+  echo working >"$HOME/status/block_lane-1"
+  wake_at $((T1400 + 4020))
+  assert_equal "$(last_event)" 'resumed: conductor block:lane-1 is working again after its usage limit'
+  wake_at $((T1400 + 4320))
+  assert_equal "$(kinds)" paused,continued,resumed
+  # With no word from Rex the screen can say so, also with a draft in the box.
+  rm -rf "$XDG_STATE_HOME" "$HOME/rex.log" "$HOME/status/block_lane-1"
+  send_continue
+  screen block:lane-1 'building...' 'a draft' 'esc to interrupt'
+  wake_at $((T1400 + 4020))
+  assert_equal "$(kinds)" paused,continued,resumed
+}
+
+@test "run: continue was sent, but nothing shows that the session works: no resumed" {
+  local t
+  send_continue
+  for t in 4020 4320 4620; do wake_at $((T1400 + t)); done # still at the limit
+  assert_equal "$(kinds)" paused,continued
+  echo working >"$HOME/status/block_lane-1" # whatever Rex says
+  wake_at $((T1400 + 4920))
+  assert_equal "$(kinds)" paused,continued
+  for t in idle waiting blocked; do
+    rm -rf "$XDG_STATE_HOME" "$HOME/rex.log" "$HOME/status/block_lane-1"
+    send_continue
+    echo "$t" >"$HOME/status/block_lane-1"
+    screen block:lane-1 'What do you want to do?'
+    wake_at $((T1400 + 4020))
+    assert_equal "$(kinds)" paused,continued
+  done
+  rm -rf "$XDG_STATE_HOME" "$HOME/rex.log" "$HOME/status/block_lane-1"
+  send_continue
+  screen block:lane-1 'Continuing automatically at 3pm'
+  wake_at $((T1400 + 4020))
+  assert_equal "$(kinds)" paused,continued
+}
+
+@test "run: no event for a state that couldn't be written" {
+  [ "$(id -u)" -ne 0 ] || skip "root can write anywhere"
+  local dir="$XDG_STATE_HOME/hopper/wake"
+  register
+  screen block:lane-1 "$REAL"
+  wake_twice "$T1400"
+  mv "$HOME/bin/rex" "$HOME/bin/rex-real"
+  printf '%s\n' '#!/bin/bash' "[ \"\$1\" != send-key ] || chmod 500 '$dir'" 'exec rex-real "$@"' >"$HOME/bin/rex"
+  chmod +x "$HOME/bin/rex"
+  wake_at $((T1400 + 3720))
+  chmod 700 "$dir"
+  assert_equal "$(sends)" 1
+  assert_output ''
+  [[ "$stderr" == *"sent continue to block:lane-1, but couldn't write $dir/block_lane-1.json"*"it may be sent again"* ]] || false
+  assert_equal "$(kinds)" paused
+}
+
 @test "run: a busy pane is left alone; a finished, failed or silent one isn't" {
   local s
   register
@@ -358,7 +427,7 @@ $REAL"
   assert_equal "$(sends)" 1
   wake_at $((T1400 + 4000))
   wake_at $((T1400 + 7400))
-  assert_equal "$(kinds)" paused,resumed,paused
+  assert_equal "$(kinds)" paused,continued,paused
   assert_equal "$(paused_at)" '2026-12-12 15:00'
 }
 
@@ -377,7 +446,7 @@ $REAL"
   cp "$HOME/banner" "$HOME/screens/block_lane-1"
   for t in 90900 91200 91500 95400; do wake_at $((T1400 + t)); done
   assert_equal "$(sends)" 1
-  assert_equal "$(kinds)" paused,resumed
+  assert_equal "$(kinds)" paused,continued
 }
 
 @test "run: a date is read in the year nearest the sighting" {

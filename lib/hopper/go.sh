@@ -7,6 +7,7 @@
 go_command() { # NAME [SUBCOMMAND]
   case "$1 ${2:-}" in
     'events '* | 'list '* | 'next '* | 'brief '* | 'name '* | 'where '* | 'queue ' | 'queue --json') return 0 ;;
+    'wake register' | 'wake unregister' | 'wake list' | 'wake run' | 'wake log' | 'wake install' | 'wake uninstall') return 0 ;;
     'train validate' | 'train window' | 'train settings') return 0 ;;
   esac
   return 1
@@ -64,8 +65,8 @@ cli_ready() {
   { printf '%s\n' "$go" >"$new.path" && mv -f "$new.path" "$home/.build/go-path"; } 2>/dev/null || true
 }
 
-# Become the Go program, for a moved command.
+# Become the Go program, for a moved command. It is told where this checkout is.
 cli_exec() { # COMMAND ARGS...
   cli_ready || exit 1
-  exec "$CLI" "$@"
+  HOPPER_HOME="$(cli_home)" exec "$CLI" "$@"
 }

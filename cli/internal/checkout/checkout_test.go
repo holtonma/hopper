@@ -53,8 +53,8 @@ func TestOrigin(t *testing.T) {
 		"https://github.com/":                     "",
 		"":                                        "",
 	} {
-		if got := origin(url); got != want {
-			t.Errorf("origin(%s) = %q, want %q", url, got, want)
+		if got := Origin(url); got != want {
+			t.Errorf("Origin(%s) = %q, want %q", url, got, want)
 		}
 	}
 }
