@@ -192,14 +192,18 @@ function drawMap() {
 const drawDesk = ({ x, y, w, h: high }) => [s('rect', { class: 'desk', x, y, width: w, height: high, rx: 14 }),
   label(x + w / 2, y + 33, 'Desk', 'middle desk-words'), label(x + w / 2, y + 53, 'you are here', 'middle desk-note')];
 
+const pathOf = (points) => `M${points.map((p) => p.join(' ')).join('L')}`;
+
 function drawLine(repo, line) {
   const { right, y } = line;
   const { upright } = plan;
-  const path = `M${line.points.map((p) => p.join(' ')).join('L')}`;
+  const path = pathOf(line.points);
   const [hopper, platform] = line.stations;
   const el = s('g', { class: `repo ${colour(repo)}${repo.repo === selected ? ' selected' : ''}` },
     upright ? s('rect', { class: 'strip', x: 0, y: line.top, width: plan.width, height: STRIP.h }) : null,
-    s('path', { class: 'hit', d: path }), s('path', { class: 'casing', d: path }), s('path', { class: 'track', d: path }),
+    // The part beside the desk has an area of its own: the lines are close together there.
+    line.points.length > 2 ? s('path', { class: 'hit near', d: pathOf(line.points.slice(0, -1)) }) : null,
+    s('path', { class: 'hit', d: pathOf(line.points.slice(-2)) }), s('path', { class: 'casing', d: path }), s('path', { class: 'track', d: path }),
     repo.enabled ? null : s('path', { class: 'closed', d: path }));
   el.addEventListener('click', (event) => {
     if (event.target.closest('a')) return; // a car's link only opens its page
