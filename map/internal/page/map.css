@@ -24,7 +24,8 @@
 body {
   margin: 0 auto;
   max-width: 1280px;
-  padding: 1.5rem;
+  --gap: 1.5rem;
+  padding: max(var(--gap), env(safe-area-inset-top)) max(var(--gap), env(safe-area-inset-right)) max(var(--gap), env(safe-area-inset-bottom)) max(var(--gap), env(safe-area-inset-left));
   background: var(--ground);
   color: var(--ink);
   font: 1rem/1.5 system-ui, sans-serif;
@@ -49,13 +50,13 @@ header { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 1r
 #light .dot { color: var(--go); }
 #light.amber .dot, #why { color: var(--wait); }
 #why { overflow-wrap: anywhere; }
-#numbers { display: flex; gap: 1.5rem; }
+#numbers { display: flex; flex-wrap: wrap; gap: 0.5rem 1.5rem; }
 #numbers div { display: flex; flex-direction: column-reverse; }
 #numbers dt { font-size: 0.8rem; color: var(--muted); }
 #numbers dd, .big { font-size: 2rem; font-weight: 700; line-height: 1.1; }
 
-#map { margin: 1rem 0; overflow-x: auto; }
-#map svg { display: block; width: 100%; min-width: 860px; }
+#map { margin: 1rem 0; }
+#map svg { display: block; width: 100%; }
 svg text { fill: var(--ink); font-size: 12px; }
 svg .middle { text-anchor: middle; }
 svg .end { text-anchor: end; }
@@ -74,6 +75,7 @@ svg .desk-note { fill: #c8ced6; }
 .repo { cursor: pointer; }
 .hit, .casing, .track, .closed, .siding { fill: none; stroke-linejoin: round; stroke-linecap: round; }
 .hit { stroke: transparent; stroke-width: 40; }
+.strip { fill: transparent; }
 .casing { stroke: var(--ground); stroke-width: 14; }
 .track { stroke: var(--line); stroke-width: 8; }
 .selected .track { stroke-width: 11; }
@@ -150,5 +152,22 @@ footer { margin-top: 2rem; border-top: 1px solid var(--rule); padding-top: 0.75r
 @media (max-width: 560px) {
   #card { grid-template-columns: minmax(0, 1fr); }
   #held { min-height: 4.5em; } /* the note takes up to three lines */
+}
+/* A finger needs 44px. The cars stand too close for that, so there a tap on the map selects the line,
+   and the card has the links. */
+@media (pointer: coarse), (max-width: 699.98px) {
+  #trains, #bumps, #board a, #board [role="img"] { pointer-events: none; }
+}
+@media (pointer: coarse) {
+  .hit { stroke-width: 84; } /* 44px on the wide map in a window of 700px */
+  #tabs button { min-width: 44px; min-height: 44px; }
+  #card summary { padding-block: 0.65rem; }
+  #card a, #departures a, footer a { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; }
+}
+/* The map is upright; map.js has the same width. */
+@media (max-width: 699.98px) {
+  body { --gap: 1rem; }
+  #map svg { max-width: 480px; margin: 0 auto; }
+  .hit { stroke-width: 56; }
 }
 @media (prefers-reduced-motion: reduce) { .bump, .flow, .pulse, #events .new { animation: none; } }
