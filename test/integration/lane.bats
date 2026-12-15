@@ -515,16 +515,33 @@ settings_answer() { # JQ-FILTER
   run --separate-stderr "$HOPPER" train settings o/app --json
   assert_success
   assert_equal "$(jq -c '[.repo, .branch, .settings.lanes]' <<<"$output")" \
-    '["o/app","main",{"count":5,"reviewer":"codex","fallback":["agy"]}]'
+    '["o/app","main",{"count":5,"reviewer":"codex","fallback":["agy"],"reviewers":["codex","agy"]}]'
   grep -qx 'arg=repos/o/app/contents/.hopper/conductor.json?ref=main' "$MOCK_GH_LOG"
   run "$HOPPER" train settings
-  assert_output 'o/app (main): valid; lanes 5, reviewer codex, fallback agy'
+  assert_output 'o/app (main): valid; lanes 5, reviewers codex, agy'
   settings_answer 'del(.lanes.fallback)'
   run "$HOPPER" train settings o/app
-  assert_output 'o/app (main): valid; lanes 5, reviewer codex'
+  assert_output 'o/app (main): valid; lanes 5, reviewers codex'
   settings_answer '.lanes.fallback = []'
   run "$HOPPER" train settings o/app
-  assert_output 'o/app (main): valid; lanes 5, reviewer codex'
+  assert_output 'o/app (main): valid; lanes 5, reviewers codex'
+}
+
+@test "train settings: lanes.reviewers gives the same order as reviewer and fallback, under both names (#218)" {
+  local old
+  settings_answer '.lanes = {count: 5, reviewer: "agy", fallback: ["codex", "claude"]}'
+  run --separate-stderr "$HOPPER" train settings o/app --json
+  assert_success
+  old="$(jq -cS .settings <<<"$output")"
+  settings_answer '.lanes = {count: 5, reviewers: ["agy", "codex", "claude"]}'
+  run --separate-stderr "$HOPPER" train settings o/app --json
+  assert_success
+  assert_equal "$(jq -cS .settings <<<"$output")" "$old"
+  # reviewer and fallback are for a rex-pair that doesn't know reviewers yet.
+  assert_equal "$(jq -c '.settings.lanes | [.reviewers, .reviewer, .fallback]' <<<"$output")" \
+    '[["agy","codex","claude"],"agy",["codex","claude"]]'
+  run "$HOPPER" train settings o/app
+  assert_output 'o/app (main): valid; lanes 5, reviewers agy, codex, claude'
 }
 
 @test "train settings: missing, unreadable or invalid settings are errors" {

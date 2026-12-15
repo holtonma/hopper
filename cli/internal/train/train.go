@@ -215,13 +215,9 @@ func committed(ctx context.Context, args []string, env run.Env) int {
 		var o jsontext.Object
 		o.Set("repo", repo)
 		o.Set("branch", branch)
-		o.Set("settings", s.JSON())
+		o.Set("settings", s.Resolved())
 		return say(env, jsontext.Indent(&o))
 	}
 	lanes := s.Lanes()
-	line := fmt.Sprintf("%s (%s): valid; lanes %s, reviewer %s", repo, branch, lanes.Count, lanes.Reviewer)
-	if len(lanes.Fallback) > 0 {
-		line += ", fallback " + strings.Join(lanes.Fallback, ", ")
-	}
-	return say(env, line)
+	return say(env, fmt.Sprintf("%s (%s): valid; lanes %s, reviewers %s", repo, branch, lanes.Count, strings.Join(lanes.Reviewers, ", ")))
 }
