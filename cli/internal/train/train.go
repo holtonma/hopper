@@ -1,5 +1,6 @@
 // Package train has the release-train commands that have moved from shell: hopper train validate,
-// window and settings. The others are still in lib/hopper/cmd_train.sh and cmd_depart.sh.
+// window and settings, and the registry and the kill switch: enable, disable, stop and start. The
+// others are still in lib/hopper/cmd_train.sh and cmd_depart.sh.
 package train
 
 import (
@@ -32,6 +33,8 @@ func Run(ctx context.Context, args []string, env run.Env) int {
 			return window(args[1:], env)
 		case "settings":
 			return committed(ctx, args[1:], env)
+		case "enable", "disable", "stop", "start":
+			return toggle(ctx, args[0], args[1:], env)
 		}
 	}
 	return env.Fail(run.Usage, fmt.Sprintf("this program has no such train command: %q. Use hopper itself (see hopper train --help).", args))
@@ -51,6 +54,24 @@ func RunErrors(_ context.Context, args []string, env run.Env) int {
 		return say(env, lines(problems))
 	}
 	return run.OK
+}
+
+// RunBlock prints the command texts that the guard reserves for train depart, from the settings on
+// stdin. It is for the shell's gate, which refreshes a repo's list (block_strings in
+// lib/hopper/cmd_train.sh).
+func RunBlock(_ context.Context, args []string, env run.Env) int {
+	if len(args) > 0 {
+		return env.Fail(run.Usage, "train-block reads the settings on stdin, and takes no arguments.")
+	}
+	text, err := io.ReadAll(env.Stdin)
+	if err != nil {
+		return env.Fail(run.Error, fmt.Sprintf("can't read the settings on stdin: %v.", err))
+	}
+	s, problems := settings.Parse(string(text))
+	if len(problems) > 0 {
+		return env.Fail(run.Error, "the settings on stdin aren't valid; check them with hopper train validate.")
+	}
+	return say(env, s.Block())
 }
 
 // say prints an answer.

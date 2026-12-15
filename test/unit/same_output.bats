@@ -37,11 +37,11 @@ compare() { run "$SAME" --old "$OLD" --new "$NEW" "$CASES" "$@"; }
   compare
   assert_success
   assert_line --regexp '^same-output: [0-9]+ cases, [0-9]+ commands, 0 expected differences, 0 other differences$'
-  sed -i.bak 's/departures stopped for/departures ended for/' "$NEW/lib/hopper/cmd_train.sh"
+  sed -i.bak 's/the events log, for the conductor/the events book, for the conductor/' "$NEW/bin/hopper"
   compare
   assert_failure 1
-  assert_line --partial 'DIFFERENT  case_writers'
-  assert_output --partial 'departures ended for'
+  assert_line --partial 'DIFFERENT  case_usage_errors'
+  assert_output --partial 'the events book, for the conductor'
 }
 
 @test "same-output: builds an unbuilt version before comparing, and reports a failed build" {

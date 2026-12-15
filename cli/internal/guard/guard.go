@@ -117,7 +117,8 @@ func decide(ctx context.Context, env run.Env) string {
 	if err != nil {
 		return sayFailed
 	}
-	where := folders{home: env.Getenv("HOME"), state: filepath.Dir(state), trains: filepath.Join(state, "trains")}
+	// As text, like the registry: filepath.Join takes a .. after a link for another folder.
+	where := folders{home: env.Getenv("HOME"), state: strings.TrimSuffix(state, "/hopper"), trains: state + "/trains"}
 	reg, err := loadRegistry(where.trains)
 	if err != nil {
 		return sayFailed

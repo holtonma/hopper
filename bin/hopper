@@ -24,9 +24,13 @@ unset _p _t
 # shellcheck source=../lib/hopper/guard.sh
 . "$LIB_DIR/guard.sh"
 
-# A command that has moved to Go needs nothing below, except its help.
+# A command that has moved to Go needs nothing below, except its help, and train stop when the program
+# can't do it: then cli_stop returns.
 if go_command "${1:-}" "${2:-}"; then
-  case " $* " in *' --help '* | *' -h '*) ;; *) cli_exec "$@" ;; esac
+  case " $* " in
+    *' --help '* | *' -h '*) ;;
+    *) if [ "$1 ${2:-}" = 'train stop' ]; then cli_stop "$@"; else cli_exec "$@"; fi ;;
+  esac
 fi
 # The guard gets here only when go.sh can't be read. It must not go on and end in anything but 2.
 if [ "${1:-} ${2:-}" = 'train guard' ]; then

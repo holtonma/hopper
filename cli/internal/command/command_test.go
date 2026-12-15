@@ -19,6 +19,7 @@ func TestRun(t *testing.T) {
 	}{
 		{"nothing", nil, run.Usage, "", "no such command"},
 		{"unknown", []string{"nope"}, run.Usage, "", `no such command: ["nope"]`},
+		{"block", []string{"train-block", "x"}, run.Usage, "", "takes no arguments"},
 		{"append", []string{"events-append", "k", "", "", "text", "", ""}, run.OK, "", ""},
 		{"events", []string{"events", "--end"}, run.OK, "1\n\n", ""},
 	}

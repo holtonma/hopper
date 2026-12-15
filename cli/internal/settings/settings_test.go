@@ -290,6 +290,23 @@ func parsed(t *testing.T, edits ...string) *Settings {
 	return s
 }
 
+func TestBlock(t *testing.T) {
+	for _, test := range []struct{ deploy, guard, want string }{
+		{`{"none": true}`, `{}`, ""},
+		{`{"none": true}`, `{"block": ["kamal  deploy", "a\u0000b", "two\nlines", "last\u0000\n\n"]}`, "kamal  deploy\nab\ntwo\nlines\nlast"},
+		{
+			`{"command": ["gh", "run", "d.yml", "-R", "o/app", "-f", "sha={sha}"], "rollback": ["bin/back", "--to", "{sha}", "now"], "verify": VERIFY}`,
+			`{"block": ["x"]}`, "gh run d.yml -R o/app\nbin/back\nx",
+		},
+		{`{"command": ["bin/deploy", "--now", "-x"], "verify": VERIFY}`, `{}`, "bin/deploy"},
+	} {
+		deploy := strings.Replace(test.deploy, "VERIFY", `{"version_url": "https://a.b/v", "health_url": "https://a.b/h"}`, 1)
+		if got := parsed(t, "deploy", deploy, "guard", test.guard).Block(); got != test.want {
+			t.Errorf("%s, %s: got %q, want %q", test.deploy, test.guard, got, test.want)
+		}
+	}
+}
+
 func TestLanes(t *testing.T) {
 	for _, test := range []struct{ lanes, reviewers, resolved string }{
 		{

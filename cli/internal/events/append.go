@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/holtonma/hopper/cli/internal/jsontext"
@@ -57,7 +56,7 @@ func appendLine(ctx context.Context, env run.Env, ev Event) (err error) {
 	if err != nil {
 		return fmt.Errorf(": %w", err)
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
+	if err := os.MkdirAll(folder(path), 0o777); err != nil {
 		return fmt.Errorf(" (no folder for %s)", path)
 	}
 	// So that two writers never mix their lines.

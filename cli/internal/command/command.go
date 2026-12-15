@@ -41,6 +41,7 @@ var commands = map[string]func(context.Context, []string, Env) int{
 	"status-car":            queue.RunStatusCar,
 	"shipped-car":           queue.RunShippedCar,
 	"train":                 train.Run,
+	"train-block":           train.RunBlock,
 	"train-guard":           guard.Run,
 	"train-settings-errors": train.RunErrors,
 	"wake":                  wake.Run,
