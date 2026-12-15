@@ -319,7 +319,12 @@ cli: govulncheck ./..."
   run sed -n '/^  go:$/,/^  secrets:$/p' "$REPO_ROOT/.github/workflows/ci.yml"
   # shellcheck disable=SC2016 # GitHub's syntax, not the shell's
   assert_output --partial 'name: go (${{ matrix.os }})'
-  assert_output --partial 'os: [macos-latest, ubuntu-latest]'
+  # Both systems, except on a push whose files already passed on a Mac (#247).
+  # shellcheck disable=SC2016
+  assert_line "        os: \${{ fromJSON(needs.repeat.outputs.tested == 'true' && '[\"ubuntu-latest\"]' || '[\"macos-latest\", \"ubuntu-latest\"]') }}"
+  assert_line '    needs: repeat'
+  # shellcheck disable=SC2016
+  assert_line '    if: ${{ !cancelled() }}'
   assert_output --partial 'run: go version'
   assert_output --partial 'run: make test-map'
   run grep -rn 'self-hosted' "$REPO_ROOT/.github/workflows"
