@@ -564,7 +564,8 @@ gh_workflow_file() { # owner/repo FILE REF
 }
 
 # Runs CMD in a subshell whose gh calls all end within SECONDS: each gets what is left, is killed
-# when that is over, and isn't started when nothing is left. GH_UNTIL is when that is.
+# when that is over, and isn't started when nothing is left. GH_UNTIL is when that is. Without perl a
+# call that has started isn't cut off (gh_until).
 GH_UNTIL=""
 gh_within() { # SECONDS CMD...
   local GH_REAL="$GH" GH_UNTIL
@@ -578,11 +579,17 @@ gh_within() { # SECONDS CMD...
 gh_left() { if [ -n "$GH_UNTIL" ]; then printf '%s' $((GH_UNTIL - $(now))); else printf 3600; fi; }
 
 # gh with the time that is left; 124 when it ran out. macOS has no timeout command. The command gets
-# a process group of its own, so that whatever it started ends with it.
+# a process group of its own, so that whatever it started ends with it. The gate refuses a train that
+# needs this when perl is missing, but one that has merged goes on: gh then runs without the limit, as
+# a deploy that can't be watched would be reverted (#230).
 gh_until() { # gh's arguments
   local left
   left="$(gh_left)"
   [ "$left" -gt 0 ] || return 124
+  if ! command -v perl >/dev/null 2>&1; then
+    "$GH_REAL" "$@"
+    return
+  fi
   perl -e '
     use strict;
     my ($limit, $pid, $cut) = (shift, 0, 0);

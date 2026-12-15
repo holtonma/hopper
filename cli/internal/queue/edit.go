@@ -159,6 +159,15 @@ func (e *editor) hasStatus(name string) error {
 	return err
 }
 
+// hasPriority fails when the board has no such priority, for before the first write.
+func (e *editor) hasPriority(priority string) error {
+	if _, err := e.board.FieldID("Priority"); err != nil {
+		return err
+	}
+	_, err := e.board.OptionID("Priority", priority)
+	return err
+}
+
 // setQueueAt gives an item its place in the queue.
 func (e *editor) setQueueAt(ctx context.Context, itemID string, at int64) error {
 	field, err := e.board.FieldID("Queue")

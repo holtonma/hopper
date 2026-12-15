@@ -34,6 +34,14 @@ merge_only() { # SETTINGS-JSON
   jq -e '.deploy.none == true' >/dev/null 2>&1 <<<"$1"
 }
 
+# Why this machine can't watch failed CI for a deploy (deploy.rerun_failed_ci), or nothing. Looked for
+# on hopper's own PATH, not the settings' env: gh_until runs it in hopper's process.
+perl_problem() { # SETTINGS-JSON
+  jq -e '.deploy.rerun_failed_ci == true' >/dev/null 2>&1 <<<"$1" || return 0
+  command -v perl >/dev/null 2>&1 ||
+    printf 'perl is missing, and deploy.rerun_failed_ci needs it; install perl (apt install perl), or turn the setting off'
+}
+
 trains_dir() { printf '%s/hopper/trains' "${XDG_STATE_HOME:-$HOME/.local/state}"; }
 
 # The registry folder of owner/repo; names are lower-cased, as GitHub ignores case.
@@ -514,7 +522,7 @@ cmd_train_check() {
 #   GATE_CARS      every car with all its data (number, head_branch, files, item_number,
 #                  review, reasons, ready, and exclusions: the reasons that are exclusions)
 #   GATE_HARD      the problems other than the window, as a JSON list: stopped, not enabled,
-#                  settings missing or invalid
+#                  settings missing or invalid, perl missing when the settings need it
 #   GATE_DEF       the default branch;  GATE_CO  the main checkout ("" when there is none)
 #   GATE_SETTINGS  the committed settings when valid, else ""
 # and caches the result for train status and the status line (enabled repos only).
@@ -567,7 +575,9 @@ train_gate() { # owner/repo
   [ "$stopped" = null ] || addp "stopped: $(jq -r '.reason' <<<"$stopped")"
 
   if [ -z "$errs" ]; then
-    local w
+    local w perl
+    perl="$(perl_problem "$SETTINGS_TEXT")"
+    [ -z "$perl" ] || addp "$perl"
     w="$(window_state "$SETTINGS_TEXT" "$(date +%s)")" || w="closed: couldn't work out the deploy window"
     window="$(window_json "$w")"
     [ "$w" = open ] || addp "window ${w}"
@@ -677,9 +687,12 @@ train_gate() { # owner/repo
   exclude="$BUILTIN_EXCLUSIONS"
   mig=""
   forbid=""
+  local rules="{}" conflict="conflicts with the default branch"
   if [ "$settings" != null ]; then
     # A list that can't be read isn't an empty one.
     local unread="couldn't read the exclusions in $repo's settings; run hopper train check $repo again."
+    rules="$(jq -c '.trains.merge_rules // {}' <<<"$settings")" ||
+      die "couldn't read the merge rules in $repo's settings; run hopper train check $repo again."
     exclude="$exclude
 $(jq -r '(.exclusions.paths // [])[]' <<<"$settings")" || die "$unread"
     mig="$(jq -r '(.exclusions.migrations.paths // [])[]' <<<"$settings")" || die "$unread"
@@ -771,6 +784,12 @@ $(jq -r '(.exclusions.paths // [])[]' <<<"$settings")" || die "$unread"
           ;;
         *) adde "review: $why" ;;
       esac
+    fi
+    # GitHub doesn't know the repo's merge rules: try them.
+    if [ "$rules" != "{}" ] && [ -n "$co" ] &&
+      jq -e --arg c "$conflict" '.reasons | index($c) != null' >/dev/null <<<"$car" &&
+      rules_solve "$co" "refs/remotes/origin/$def" "$head" "$rules"; then
+      car="$(jq -c --arg c "$conflict" '.reasons -= [$c]' <<<"$car")"
     fi
     # A train passes each of its cars to jq as one argument, which Linux keeps under 128 KB, so a
     # bigger car isn't ready.

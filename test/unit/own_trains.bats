@@ -29,6 +29,61 @@ setup() { use_temp_home; }
   [ -f "$REPO_ROOT/.github/workflows/$(jq -r .deploy.on_merge "$SETTINGS")" ]
 }
 
+# The Nth step of the deploy workflow that uses ACTION, one trimmed line each, without comments.
+pages_step() { # ACTION N
+  awk -v action="uses: $1@" -v n="$2" '
+    function flush() { if (index(step, action) && ++seen == n) printf "%s", step; step = "" }
+    /^ *#/ { next }
+    /^      - / { flush() }
+    { sub(/^ *(- )?/, ""); step = step $0 "\n" }
+    END { flush() }' "$REPO_ROOT/.github/workflows/pages.yml"
+}
+
+# shellcheck disable=SC2016 # the expression is GitHub's, not the shell's
+@test "own trains: each attempt of the deploy has its own artifact (#251)" {
+  local name='github-pages-${{ github.run_attempt }}'
+  # A re-run uploads again, and deploy-pages fails when the run has two artifacts of one name.
+  pages_step actions/upload-pages-artifact 1 | grep -qxF "name: $name"
+  pages_step actions/deploy-pages 1 | grep -qxF "artifact_name: $name"
+  pages_step actions/deploy-pages 2 | grep -qxF "artifact_name: $name"
+  run pages_step actions/upload-pages-artifact 2
+  assert_output ''
+}
+
+@test "own trains: a failed deploy is tried once more, and then fails the run (#251)" {
+  local first second
+  first="$(pages_step actions/deploy-pages 1)"
+  second="$(pages_step actions/deploy-pages 2)"
+  grep -qxF 'id: deploy' <<<"$first"
+  grep -qxF 'continue-on-error: true' <<<"$first"
+  grep -qxF "if: steps.deploy.outcome == 'failure'" <<<"$second"
+  run grep -F continue-on-error <<<"$second"
+  assert_failure
+  assert_equal "$(grep '^uses:' <<<"$second")" "$(grep '^uses:' <<<"$first")"
+  run pages_step actions/deploy-pages 3
+  assert_output ''
+}
+
+@test "own trains: both tries of the deploy fit in the time a train waits for it (#251)" {
+  local n ms total=0
+  for n in 1 2; do
+    ms="$(pages_step actions/deploy-pages "$n" | sed -n 's/^timeout: //p')"
+    [ -n "$ms" ]
+    total=$((total + ms))
+  done
+  [ "$total" -lt $(($(jq .deploy.timeout_minutes "$SETTINGS") * 60000)) ]
+}
+
+@test "own trains: a busy queue for Mac runners doesn't end a good train (#247)" {
+  run jq -e '.ci.timeout_minutes >= 90' "$SETTINGS"
+  assert_success
+}
+
+@test "own trains: nothing needs the Mac checks on main, which CI leaves out there (#247)" {
+  run jq -e '(.deploy.none // false) == false and (.deploy.rerun_failed_ci // false) == false' "$SETTINGS"
+  assert_success
+}
+
 @test "build-site: writes the commit, health and an index page" {
   run "$REPO_ROOT/scripts/build-site" "$SHA" "$BATS_TEST_TMPDIR/site"
   assert_success

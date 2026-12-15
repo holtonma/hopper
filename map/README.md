@@ -18,6 +18,7 @@ Only GET and HEAD, and only on 127.0.0.1 unless `--lan` is given (see "On the lo
 | Route | What |
 |---|---|
 | `/`, `/map.css`, `/layout.js`, `/live.js`, `/map.js` | the page. `layout.js` holds the geometry, the wording and what an event does to the map, and `live.js` when to read what; `test/unit/map_page.bats` runs both in Node. `map.js` draws |
+| `/manifest.webmanifest`, `/icon.svg`, `/icon-180.png`, `/icon-192.png`, `/icon-512.png` | what a phone needs for its home screen. `internal/install` makes them; the PNGs are drawn when first asked for |
 | `/snapshot.json` | `hopper map --json` with the live commits, refreshed when it is asked for and 5 seconds have passed, or an event came since the last refresh began (then at least 2 seconds after that one ended). 502 and `{"error": ...}` when there has been none yet |
 | `/events.json` | `{"end": 153, "events": [...], "reset": false}`: the newest 50 events, oldest first |
 | `/events.json?since=N` | the events after line N; ask again with `since` set to the last `end`. When the log is shorter than N, the newest 50 and `"reset": true` |
@@ -61,6 +62,28 @@ nothing, the port can be reached from outside too, though nothing answers there 
 
 `--lan` and `--link` need `--token-file`; `--name` is the machine's name for the link, and `--show-link`
 prints the link at the start.
+
+## Always on
+
+`hopper map install [--lan] [--port N]` keeps the map running without a terminal. On macOS it builds the
+server, writes a launchd agent (`~/Library/LaunchAgents/com.github.holtonma.hopper.map.plist`) and starts it.
+The agent runs `hopper map --no-open` when you log in, and again when it stops, at most once every 30
+seconds. `--dry-run` prints the plist and changes nothing; `hopper map uninstall` stops and removes the agent.
+
+- **After an update**, run the same install command again, with the same options: the running server stays the
+  old one until then. That is also how to change the options.
+- **The link** of `--lan` is never in the output or the log. Print it with `hopper map --link`, and the same
+  `--port`.
+- **What it gets**: a `PATH` with the folders of hopper, jq, gh and go (go to build the server again after an
+  update), and `XDG_STATE_HOME`, `XDG_CONFIG_HOME`, `HOPPER_OWNER` and `HOPPER_PROJECT` when they are set as you
+  install it. A `GH_TOKEN` isn't passed on, so log in with `gh auth login`.
+- **The log** is `map.log` in hopper's state folder (`~/.local/state/hopper/`). When it is over 1 MB as the
+  map starts, it is copied to `map.log.1` and emptied.
+- **The macOS firewall**, when it is on, may ask with `--lan` whether the server may accept connections, and
+  again after each build.
+
+On Linux, `hopper map install` prints a systemd user unit instead, with the commands to enable it, and writes
+nothing. Its output goes to the journal: `journalctl --user -u hopper-map`.
 
 ## Rules it keeps
 

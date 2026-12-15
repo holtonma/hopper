@@ -14,7 +14,8 @@ import (
 )
 
 // desk is a world whose gh takes changes too. It notes them in the file writes, answers a call from
-// the file a.<operation> (a.<operation>.2 for its second call), and fails those named in fail.
+// the file a.<operation> (a.<operation>.2 for its second call), and fails those named in fail. A file
+// term.<operation> makes it send us TERM during that call, which then still does its work.
 type desk struct{ *world }
 
 const fields = `[{"id":"PRI","name":"Priority","options":[{"id":"p0","name":"P0"},{"id":"p1","name":"P1"},{"id":"p2","name":"P2"},{"id":"p3","name":"P3"}]},
@@ -48,6 +49,8 @@ case "$op" in
     done
     echo >>writes ;;
 esac
+# The signal is in before gh ends: it waits for this process to have taken it.
+if [ -f "term.$op" ]; then kill -TERM $PPID; sleep 0.2; fi
 if grep -qx -e "$op" -e "$op.$n" fail 2>/dev/null; then echo "no $op" >&2; exit 1; fi
 if [ -f "a.$op.$n" ]; then cat "a.$op.$n"; elif [ -f "a.$op" ]; then cat "a.$op"; fi
 `
@@ -303,9 +306,64 @@ func TestAdd(t *testing.T) {
 
 	d.does(RunAdd, words("11"), "HopperItemId", "no HopperItemId", "hopper: can't find issue or PR o/app#11. Check the ref and that gh can see the repo.", "exit 1")
 	d.does(RunAdd, words("11"), "HopperAdd", "no HopperAdd", "hopper: couldn't add o/app#11 to the project.", one[0], "exit 1")
-	d.does(RunAdd, words("11"), "HopperSetOption", "no HopperSetOption", "hopper: couldn't set Status to Todo.", one[0], one[1], "exit 1")
+	d.does(RunAdd, words("11"), "HopperSetOption", "no HopperSetOption", "hopper: couldn't set Status to Todo.",
+		"hopper: o/app#11 was added, but without a Status, which counts as Todo.", one[0], one[1],
+		"event queued o/app o/app#11: o/app#11 added (notify false)", "exit 1")
 	d.does(RunAdd, words("1 --priority P2"), "HopperSetOption", "no HopperSetOption", "hopper: couldn't set Priority to P2.",
+		"hopper: o/app#1 was on the board already, but its priority wasn't set. Set it with: hopper set o/app#1 --priority P2",
 		"HopperSetOption item=I1 field=PRI option=p2", "exit 1")
+}
+
+// An item that is on the board counts as added, also when a later write fails (#229).
+func TestAddStopsAfterTheItemIsOnTheBoard(t *testing.T) {
+	d := newDesk(t)
+	add, status, pri := "HopperAdd content=C_new", "HopperSetOption item=I_new field=ST option=todo", "HopperSetOption item=I_new field=PRI option=p1"
+	event := "event queued o/app o/app#11: o/app#11 added (notify false)"
+	set := "hopper set o/app#11 --priority P1"
+	for was, says := range map[string]string{
+		"":        "but without a Status, which counts as Todo.",
+		"todo":    "and its Status was Todo already.",
+		"Backlog": "but its Status is still Backlog. If nobody has taken it, set it with: hopper status o/app#11 todo.",
+	} {
+		d.write("a.HopperAdd", "I_new "+was+"\n")
+		says = "hopper: o/app#11 was added, " + says
+		d.does(RunAdd, words("11 12"), "HopperSetOption", "no HopperSetOption", "hopper: couldn't set Status to Todo.", says, add, status, event, "exit 1")
+		d.does(RunAdd, words("11 12 --priority P1"), "HopperSetOption", "no HopperSetOption", "hopper: couldn't set Status to Todo.",
+			says+" Set its priority with: "+set, add, status, event, "exit 1")
+	}
+	d.write("a.HopperAdd", "I_new \n")
+	noPriority := []string{"no HopperSetOption", "hopper: couldn't set Priority to P1.", "hopper: o/app#11 was added, but without its priority. Set it with: " + set}
+	d.does(RunAdd, words("11 12 --priority P1"), "HopperSetOption.2", append(noPriority, add, status, pri, event, "exit 1")...)
+	d.write("a.issues", "1\n11\n12\n")
+	d.does(RunAdd, words("--repo o/app --open --priority P1"), "HopperSetOption.2", append(noPriority, "1 added from o/app.", add, status, pri,
+		"event queued o/app -: 1 added from o/app (notify false)", "exit 1")...)
+
+	// Someone else added it and moved it on.
+	d.write("a.HopperAdd", "I_new In Progress\n")
+	d.does(RunAdd, words("--repo o/app --open --priority P1"), "HopperSetOption", "no HopperSetOption", "hopper: couldn't set Priority to P1.",
+		"hopper: o/app#11 was on the board already, but its priority wasn't set. Set it with: "+set, "0 added from o/app.", add, pri, "exit 1")
+}
+
+func TestAddChecksThePriorityFirst(t *testing.T) {
+	d := newDesk(t)
+	d.items("a.HopperProject", strings.Replace(fields, `"Priority"`, `"Other"`, 1))
+	d.does(RunAdd, words("11 --priority P0"), "", "hopper: the project has no Priority field. Run: hopper init", "exit 1")
+	d.items("a.HopperProject", strings.Replace(fields, `"P0"`, `"Urgent"`, 1))
+	d.does(RunAdd, words("11 --priority P0"), "", `hopper: the Priority field has no option "P0". Run: hopper init`, "exit 1")
+}
+
+// A signal stops the next write, not the one that is on its way, and what is on the board has its event.
+func TestASignalDuringAdd(t *testing.T) {
+	d := newDesk(t)
+	add, status := "HopperAdd content=C_new", "HopperSetOption item=I_new field=ST option=todo"
+	event := "event queued o/app o/app#11: o/app#11 added (notify false)"
+	d.write("term.HopperAdd", "")
+	d.does(RunAdd, words("11 12"), "", "hopper: o/app#11 was added, but without a Status, which counts as Todo.", add, event, "exit 143")
+	if err := os.Remove(filepath.Join(d.home, "term.HopperAdd")); err != nil {
+		t.Fatal(err)
+	}
+	d.write("term.HopperSetOption", "")
+	d.does(RunAdd, words("11 12"), "", "added: o/app#11", add, status, event, "exit 143")
 }
 
 func TestAddAll(t *testing.T) {

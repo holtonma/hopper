@@ -81,11 +81,11 @@ func (e *editor) add(ctx context.Context, args []string) error {
 	}
 	for _, ref := range all {
 		what, _, err := e.addOne(ctx, ref, p)
+		if what != "" {
+			e.queued(context.WithoutCancel(ctx), ref.Repo, ref.String(), what) // also after a signal
+		}
 		if err != nil {
 			return err
-		}
-		if what != "" {
-			e.queued(ctx, ref.Repo, ref.String(), what)
 		}
 	}
 	return nil
@@ -120,13 +120,13 @@ func (e *editor) addAll(ctx context.Context, repo, p string, open, dependabot bo
 			continue
 		}
 		_, isNew, err := e.addOne(ctx, ref, p)
-		if err != nil {
-			// It stops here, but what was added before it still gets its event (#223).
-			stopped = &lanes.Failure{Code: lanes.Exit(ctx, e.env, err)}
-			break
-		}
 		if isNew {
 			added++
+		}
+		if err != nil {
+			// It stops here, but what was added still gets its event (#223).
+			stopped = &lanes.Failure{Code: lanes.Exit(ctx, e.env, err)}
+			break
 		}
 	}
 	done := fmt.Sprintf("%d added from %s", added, repo)
@@ -137,8 +137,10 @@ func (e *editor) addAll(ctx context.Context, repo, p string, open, dependabot bo
 	return stopped
 }
 
-// addOne puts an item on the board. what is what it changed, for the event: "" when nothing.
+// addOne puts an item on the board. what is what it changed, for the event: "" when nothing. When it
+// added the item and a later write failed, what and isNew are set beside the error (#229).
 func (e *editor) addOne(ctx context.Context, ref refs.Ref, p string) (what string, isNew bool, err error) {
+	fix := fmt.Sprintf("hopper set %s --priority %s", ref, p)
 	item, there := e.board.Find(ref)
 	if !there {
 		content, err := e.client.ContentID(ctx, ref.Repo, strconv.Itoa(ref.Number))
@@ -147,6 +149,11 @@ func (e *editor) addOne(ctx context.Context, ref refs.Ref, p string) (what strin
 		}
 		if err := e.hasStatus("Todo"); err != nil {
 			return "", false, err
+		}
+		if p != "" {
+			if err := e.hasPriority(p); err != nil {
+				return "", false, err
+			}
 		}
 		// An item with no Status counts as Todo, so a lane could claim it before its first Status is
 		// written, and lose it to that Todo. Hence the lane lock around both, for this item only.
@@ -162,24 +169,33 @@ func (e *editor) addOne(ctx context.Context, ref refs.Ref, p string) (what strin
 		case "in progress", "needs you", "in review", "done":
 			// Added by someone else since the board was read, and moved on: that Status stays.
 		default:
+			// It is on the board now, whatever fails.
+			isNew, what = true, ref.String()+" added"
 			if err := e.setStatus(ctx, id, "Todo"); err != nil {
-				return "", false, err
+				e.locks.ReleaseLane()
+				left := statusLeft(ref, status)
+				if p != "" {
+					left += " Set its priority with: " + fix
+				}
+				return what, true, e.unfinished(ctx, err, "%s was added, %s", ref, left)
 			}
-			isNew = true
 		}
 		e.locks.ReleaseLane()
 	}
 	with := ""
 	if p != "" {
 		if err := e.setPriority(ctx, item.ItemID, p); err != nil {
-			return "", false, err
+			if isNew {
+				return what, true, e.unfinished(ctx, err, "%s was added, but without its priority. Set it with: %s", ref, fix)
+			}
+			return "", false, e.unfinished(ctx, err, "%s was on the board already, but its priority wasn't set. Set it with: %s", ref, fix)
 		}
 		with = " (priority " + p + ")"
 	}
 	switch {
 	case isNew:
 		e.say("added: %s%s", ref, with)
-		return ref.String() + " added" + with, true, nil
+		return what + with, true, nil
 	case item.Archived:
 		e.say("already present, archived: %s%s. Unarchive it on the board to see it here.", ref, with)
 	default:
@@ -189,4 +205,23 @@ func (e *editor) addOne(ctx context.Context, ref refs.Ref, p string) (what strin
 		what = ref.String() + ": priority " + p
 	}
 	return what, false, nil
+}
+
+// statusLeft says where an added item stands whose Status couldn't be set. status is the one it had.
+func statusLeft(ref refs.Ref, status string) string {
+	switch jsontext.Lower(status) {
+	case "":
+		return "but without a Status, which counts as Todo."
+	case "todo":
+		return "and its Status was Todo already."
+	}
+	return fmt.Sprintf("but its Status is still %s. If nobody has taken it, set it with: hopper status %s todo.", status, ref)
+}
+
+// unfinished tells why a write failed, and then what is left to do. It does so at once, since after a
+// signal the end of the command says nothing. The error it returns has only the exit code.
+func (e *editor) unfinished(ctx context.Context, err error, format string, args ...any) error {
+	code := lanes.Exit(ctx, e.env, err)
+	e.env.Note(fmt.Sprintf(format, args...))
+	return lanes.Fail(code, "")
 }

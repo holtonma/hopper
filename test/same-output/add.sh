@@ -65,6 +65,32 @@ case_failures() {
   hopper_run add 1 --priority P1
 }
 
+# The item is on the board, and a later write fails (#229).
+case_half_added() {
+  local was
+  board
+  answer api-rest '[{"number": 1}, {"number": 21}, {"number": 23}]'
+  for was in null '{"name": "todo"}' '{"name": "Backlog"}' '{"name": "In Progress"}'; do
+    answer HopperAdd '{"data":{"addProjectV2ItemById":{"item":{"id":"I_new","fieldValueByName":'"$was"'}}}}'
+    failing 'HopperSetOption.1 HopperSetOption.2 HopperSetOption.3 HopperSetOption.4' add 11 12 --priority P1
+    failing 'HopperSetOption.1 HopperSetOption.2' add 11 12
+    failing 'HopperSetOption.1 HopperSetOption.2 HopperSetOption.4' add --repo o/app --open --priority P2
+    failing 'HopperSetOption.1 HopperSetOption.2' add --repo o/app --open
+  done
+  failing HopperSetOption add 1 6 --priority P0
+}
+
+case_no_priority() {
+  board "$ITEMS" "$(jq 'map(select(.name != "Priority"))' <<<"$STD_FIELDS")"
+  hopper_run add 11 --priority P0
+  hopper_run add 1 --priority P0
+  hopper_run add 11
+  board "$ITEMS" "$(jq 'map(if .name == "Priority" then .options |= map(select(.name != "P0")) else . end)' <<<"$STD_FIELDS")"
+  hopper_run add 11 --priority P0
+  hopper_run add 1 --priority P0
+  hopper_run add 11 --priority P1
+}
+
 case_locks() {
   board
   locked lane-locks/o/app.lock add 11

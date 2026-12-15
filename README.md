@@ -212,7 +212,7 @@ See [docs/conductor.md](docs/conductor.md).
 
 `hopper map` opens a live, read-only view of every repo: its hopper, its platform of cars, its
 trains and the commit that is live (it needs Go). `hopper map --lan` opens it to your phone too, behind a private link.
-`hopper map --json` prints a snapshot of it. See
+`hopper map install` keeps it running without a terminal. `hopper map --json` prints a snapshot of it. See
 [docs/map.md](docs/map.md).
 
 ## Development
