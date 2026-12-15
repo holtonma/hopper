@@ -1,7 +1,7 @@
 # hopper map
 
 `hopper map` is a live, read-only picture of every repo's hopper and release trains, on this
-machine, drawn as a transit map.
+machine or [your other devices](#on-your-phone), drawn as a transit map.
 
 ```sh
 hopper map                       # build and start it, and open http://127.0.0.1:7811/
@@ -11,6 +11,42 @@ hopper map --port 8080 --no-open # another port, and no browser
 It runs until Ctrl-C. It needs Go the first time, and again after `map/` changed, to build its
 server into hopper's state folder (`~/.local/state/hopper/map/`). `hopper doctor` says whether it
 can run. The server is described in [map/README.md](../map/README.md).
+
+## On your phone
+
+```sh
+hopper map --lan       # serve the map to this network, and print its private link
+hopper map --link      # print the link again
+hopper map --new-token # make a new link, and shut out the old one and every device that used it
+```
+
+Open the printed link on the phone or the other laptop. It lets that browser in for 90 days; after that,
+open the link again. Anyone with the link can read the map, private issue titles included, but change
+nothing. This machine needs the link too while `--lan` runs. With `--port N`, give `--link` the same port.
+
+- Use it only on a network you trust: it is plain HTTP, so whoever can watch the traffic can read it.
+  Where the network gives machines public IPv6 addresses and filters nothing, the port can be reached from
+  the internet too, though nothing answers there without the link.
+- Other web programs on the same hostname can receive the map's cookie, since browsers send it to every port
+  of a host. Whoever has it can read the map until its 90 days are over or you make a new link. If the
+  machine runs web programs that shouldn't see the map, use a hostname only the map has: add one to your
+  network's DNS, and put it in the link in place of the name there.
+- `--lan` prints the link only on a terminal. Don't run `--link` where the output is kept, such as in a
+  log or a Claude session.
+- `.local` names need Bonjour, which macOS has and Linux gets from Avahi. If the name isn't found, use the
+  second link, with the address.
+- macOS may ask whether the map may accept connections, again after each build. Allow it.
+- If you follow the link from another website, such as web mail, the first page may say the map is
+  private. Choose "Go to the map" there.
+- To have the map on the home screen, open it and choose "Add to Home Screen" in the browser's menu. Over
+  plain HTTP, Android may add only a shortcut that opens the browser. Links to GitHub open in the browser.
+- A map added to the phone's home screen can have its own cookies, and then starts at that page too. When
+  its 90 days are over, or after `--new-token`, open the new link in the browser, remove the icon and add
+  it again.
+
+In a window narrower than 700 pixels the map is upright: one line below another, each from its hopper down
+to its terminus, with no desk. Tap a line to see its card, which has the links to its cars. On a wider touch
+screen a tap on the map does the same.
 
 ## The page
 

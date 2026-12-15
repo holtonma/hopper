@@ -102,6 +102,7 @@ EOF
   # the workflow runs that $HOME/runs prints as a list (none without it; a failure there is a
   # failed read).
   cat >"$MOCK_GH_DIR/api-rest.sh" <<'EOF'
+[ ! -f "$HOME/api-hook" ] || bash "$HOME/api-hook" "$@"
 for a in "$@"; do
   case "$a" in */pulls/*/files\?*)
     n="${a#*/pulls/}"
@@ -111,6 +112,21 @@ for a in "$@"; do
   esac
 done
 case "$*" in
+  *actions/runs/*/rerun-failed-jobs) # noted in $HOME/reruns; $HOME/on-rerun that fails loses the answer
+    id="${*%/rerun-failed-jobs}"
+    echo "${id##*/}" >>"$HOME/reruns"
+    [ ! -f "$HOME/on-rerun" ] || bash "$HOME/on-rerun" || exit 1
+    st="$(cat "$HOME/rerun-status" 2>/dev/null || echo 'HTTP/2.0 201 Created')"
+    printf '%s\r\nContent-Type: application/json\r\n\r\n{}\n' "$st"
+    case "$st" in *' 2'*) exit 0 ;; *) exit 1 ;; esac
+    ;;
+  *contents/.github/workflows/*) # $HOME/wf/<ref>, or $HOME/wf/default-branch; else one that a push starts
+    ref=default-branch
+    for a in "$@"; do case "$a" in *'?ref='*) ref="${a##*\?ref=}" ;; esac; done
+    [ "$(cat "$HOME/wf/$ref" 2>/dev/null)" != unread ] || exit 1
+    cat "$HOME/wf/$ref" 2>/dev/null || printf 'on:\n  push:\n    branches: [main]\n'
+    exit 0
+    ;;
   *actions/runs/[0-9]*) # one run: $HOME/ciruns/<id>
     [ ! -f "$HOME/ciruns/hook" ] || bash "$HOME/ciruns/hook"
     for a in "$@"; do case "$a" in repos/*) id="${a##*/}" ;; esac; done
@@ -271,20 +287,33 @@ main_gets() { # FILE TEXT
   git -C "$m" rev-parse HEAD
 }
 
-# Time passes only when hopper sleeps: sleep N moves `date +%s` on by N seconds at once.
+# Time passes only when hopper sleeps: sleep N moves `date +%s` on by N seconds at once. The time
+# the machine really takes doesn't count, or a slow one would reach a timeout too early (#187).
 fake_clock() {
   export HOPPER_POLL_SECONDS=30
   echo 0 >"$HOME/slept"
+  /bin/date +%s >"$HOME/clock-start"
   cat >"$HOME/bin/sleep" <<'EOF'
 #!/bin/bash
+case "$1" in *.*) exec /bin/sleep "$1" ;; esac # a lock's short pause
 echo $(($(cat "$HOME/slept") + $1)) >"$HOME/slept"
 EOF
   cat >"$HOME/bin/date" <<'EOF'
 #!/bin/bash
 [ "$*" = +%s ] || exec /bin/date "$@"
-echo $(($(/bin/date +%s) + $(cat "$HOME/slept")))
+echo $(($(cat "$HOME/clock-start") + $(cat "$HOME/slept")))
 EOF
   chmod +x "$HOME/bin/sleep" "$HOME/bin/date"
+}
+
+@test "fake_clock: real time doesn't move it, only sleep does (regression: slow polls used up a wait)" {
+  fake_clock
+  local t
+  t="$(date +%s)"
+  /bin/sleep 1.1
+  assert_equal "$(date +%s)" "$t"
+  sleep 30
+  assert_equal "$(date +%s)" "$((t + 30))"
 }
 
 # A deploy that steps aside, as golfmajors' does, when main has moved past its commit. The
@@ -681,6 +710,83 @@ EOF
   assert_equal "$(jq -r 'select(.kind == "bumped") | .ref' "$XDG_STATE_HOME/hopper/events.jsonl" | paste -sd, -)" o/app#1,o/app#3
 }
 
+@test "assemble: two bumped cars get two places at the front of the queue (#179)" {
+  cars_ab
+  car 303 3 car-c "$HEAD_car_c" b.txt
+  main_gets a.txt 'a from main'
+  with_live_queue '[{"id": "I1", "ref": "o/app#1", "status": "In review"},
+    {"id": "I2", "ref": "o/app#2", "status": "In review"},
+    {"id": "I3", "ref": "o/app#3", "status": "In review"},
+    {"id": "I4", "ref": "o/app#4", "queue": 1}]'
+  assemble
+  assert_success
+  assert_equal "$(jq -c '.bumped | map(.pr)' <<<"$output")" '["o/app#301","o/app#303"]'
+  [[ "$stderr" != *"first in the queue"* ]] || false
+  # Each bump goes first, and reads what the one before it wrote.
+  assert_equal "$(live_queue I3) $(live_queue I1) $(live_queue I4)" '1 2 3'
+  [ ! -e "$XDG_STATE_HOME/hopper/board.lock" ]
+}
+
+@test "bump: Ctrl-C while it waits for the board lock stops the train, not only that step (#179)" {
+  local rc
+  for rc in 130 143 1; do
+    # shellcheck disable=SC2016 # the code's own variables
+    run env RC="$rc" bash -uc '
+      . "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_depart.sh"
+      cmd_status() { :; }
+      queue_add() { exit "$RC"; }
+      events_append() { echo "recorded $1"; }
+      bump_car o/app 20261214-1 "{\"item\": \"o/app#1\", \"pr\": \"o/app#301\"}" why true
+      echo went on' _ "$REPO_ROOT"
+    if [ "$rc" = 1 ]; then
+      assert_success
+      assert_output "hopper: couldn't put o/app#1 first in the queue.
+recorded bumped
+went on"
+    else
+      assert_failure "$rc"
+      assert_output ""
+    fi
+  done
+}
+
+@test "bump, revert and park: Ctrl-C while the status change waits for its lock stops the train (#179)" {
+  local rc call
+  for call in bump revert-issue revert-pr park; do
+    for rc in 130 143 1; do
+      # shellcheck disable=SC2016 # the code's own variables
+      run env RC="$rc" CALL="$call" bash -uc '
+        . "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_depart.sh"
+        cmd_status() { exit "$RC"; }
+        queue_add() { :; }
+        events_append() { :; }
+        repo_dir() { printf "%s" "$HOME"; }
+        now() { echo 1; }
+        reload_project() { :; }
+        car() {
+          jq -nc --arg kind "$1" "{item: \"o/app#1\", pr: \"o/app#301\", kind: \$kind, reasons: [\"x\"], exclusions: [\"x\"]}"
+        }
+        case "$CALL" in
+          bump) bump_car o/app 20261214-1 "$(car issue)" why true ;;
+          revert-*) revert_car o/app 20261214-1 "$(car "${CALL#revert-}")" true ;;
+          park)
+            GATE_CARS="[$(car issue)]"
+            parked="$(park_excluded o/app)" || exit
+            ;;
+        esac
+        echo went on' _ "$REPO_ROOT"
+      if [ "$rc" = 1 ]; then
+        assert_success
+        assert_output --partial "hopper: couldn't "
+        assert_output --partial 'went on'
+      else
+        assert_failure "$rc"
+        assert_output ""
+      fi
+    done
+  done
+}
+
 @test "assemble: when the tests fail, the last car is dropped and bumped, and the rest rebuilt" {
   cars_ab
   # The tests fail whenever b.txt was changed (car-b is in the train). Two commands, in order.
@@ -691,6 +797,169 @@ EOF
   assert_equal "$(jq -c '[.cars, (.bumped | map(.pr))]' <<<"$output")" '[["o/app#301"],["o/app#302"]]'
   grep -q 'tests failed with o/app#302 added to o/app#301' "$MOCK_GH_LOG"
   run ! git -C "$HOME/origin.git" merge-base --is-ancestor "$HEAD_car_b" "$(state | jq -r .release.branch)"
+}
+
+# A test command, NAME, that adds its name and what it was given to $HOME/tried, as "NAME first" or
+# "NAME again: <the list>", and then runs BODY.
+tester() { # NAME BODY
+  cat >"$HOME/bin/$1" <<EOF
+#!/bin/bash
+if [ -n "\${HOPPER_RETRY_TESTS:-}" ]; then
+  [ -z "\${HOPPER_FAILED_TESTS:-}" ] || echo "$1 has both" >>"\$HOME/tried"
+  echo "$1 again: \$(tr '\t\n' '|,' <"\$HOPPER_RETRY_TESTS")" >>"\$HOME/tried"
+  again=true
+else
+  echo "$1 first" >>"\$HOME/tried"
+  again=false
+fi
+$2
+EOF
+  chmod +x "$HOME/bin/$1"
+}
+
+@test "assemble: failed tests that pass when run once more send nothing back, and the report names them (#187)" {
+  cars_ab
+  tester before ''
+  tester flaky '$again || { printf "t/a.bats\tis slow\nt/b.bats\tis too\a" >"$HOPPER_FAILED_TESTS"; exit 1; }'
+  tester after ''
+  SETTINGS="$(jq -c '.tests = [["before"], ["flaky", "x"], ["after"]]' <<<"$SETTINGS")"
+  settings '.'
+  assemble
+  assert_success
+  # The runner gets its own list back, byte for byte.
+  assert_equal "$(paste -sd';' - <"$HOME/tried")" \
+    $'before first;flaky first;flaky again: t/a.bats|is slow,t/b.bats|is too\a;after first'
+  local want='[{"command":"flaky x","with":"o/app#301, o/app#302","tests":["t/a.bats: is slow","t/b.bats: is too"]}]'
+  assert_equal "$(jq -c '[.cars, .bumped, .flaky_tests]' <<<"$output")" "[[\"o/app#301\",\"o/app#302\"],[],$want]"
+  assert_equal "$(state | jq -c .flaky_tests)" "$want"
+  [[ "$stderr" == *"flaky test: t/a.bats: is slow (failed once with o/app#301, o/app#302, then passed)"* ]] || false
+  assert_equal "$(writes HopperSetOption)$(writes HopperSetNumber)" ''
+  run ! grep -q '^arg=Train bump: ' "$MOCK_GH_LOG"
+  depart
+  assert_success
+  run "$HOPPER" train report o/app
+  assert_line '## Flaky tests'
+  assert_line '- t/a.bats: is slow (with o/app#301, o/app#302)'
+  assert_line '- t/b.bats: is too (with o/app#301, o/app#302)'
+}
+
+@test "assemble: tests that fail again bump the last car, after one more run only (#187)" {
+  cars_ab
+  tester flaky 'grep -qx b b.txt || { [ -z "${HOPPER_FAILED_TESTS:-}" ] || echo "a test" >"$HOPPER_FAILED_TESTS"; exit 1; }'
+  SETTINGS="$(jq -c '.tests = [["flaky"]]' <<<"$SETTINGS")"
+  settings '.'
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, (.bumped | map(.pr)), .flaky_tests]' <<<"$output")" '[["o/app#301"],["o/app#302"],[]]'
+  # With both cars, once more, then main without any car (#75), then 301 alone.
+  assert_equal "$(cat "$HOME/tried")" "flaky first
+flaky again: a test,
+flaky first
+flaky first"
+  assert_equal "$(state | jq 'has("flaky_tests")')" false
+  depart
+  assert_success
+  run "$HOPPER" train report o/app
+  refute_output --partial 'Flaky'
+}
+
+@test "assemble: without a list of failed tests, or with over 20, the tests aren't run again (#187)" {
+  cars_ab
+  local list
+  for list in ':' 'printf "\n \n" >"$HOPPER_FAILED_TESTS"' 'seq 1 21 >"$HOPPER_FAILED_TESTS"'; do
+    rm -f "$HOME/tried"
+    tester broken "grep -qx b b.txt || { $list; exit 1; }"
+    SETTINGS="$(jq -c '.tests = [["broken"]]' <<<"$SETTINGS")"
+    settings '.'
+    assemble
+    assert_success
+    assert_equal "$(jq -c '[.cars, (.bumped | map(.pr))]' <<<"$output")" '[["o/app#301"],["o/app#302"]]'
+    # With both cars, then main without any car (#75), then 301 alone.
+    assert_equal "$(cat "$HOME/tried")" "broken first
+broken first
+broken first"
+    "$HOPPER" train abandon o/app "$(train_id)"
+  done
+}
+
+@test "assemble: a failed test with a very long line can pass the second time too (audit 1, #187)" {
+  cars_ab
+  tester flaky '$again || { printf "%0200000d\n" 7 >"$HOPPER_FAILED_TESTS"; exit 1; }'
+  # What the list was the second time is too long for this test's log.
+  sed -i.bak 's/^  echo "flaky again.*/  wc -c <"$HOPPER_RETRY_TESTS" | tr -d " " >>"$HOME\/tried"/' "$HOME/bin/flaky"
+  SETTINGS="$(jq -c '.tests = [["flaky"]]' <<<"$SETTINGS")"
+  settings '.'
+  assemble
+  assert_success
+  assert_equal "$(paste -sd, - <"$HOME/tried")" 'flaky first,200001'
+  assert_equal "$(jq -c '[.cars, .bumped, (.flaky_tests[0].tests | map(length))]' <<<"$output")" \
+    '[["o/app#301","o/app#302"],[],[300]]'
+}
+
+@test "assemble: a runner that empties its list the second time still has its tests named (audit 2, #187)" {
+  cars_ab
+  tester flaky 'if $again; then : >"$HOPPER_RETRY_TESTS"; else echo "a test" >"$HOPPER_FAILED_TESTS"; exit 1; fi'
+  SETTINGS="$(jq -c '.tests = [["flaky"]]' <<<"$SETTINGS")"
+  settings '.'
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, (.flaky_tests | map(.tests))]' <<<"$output")" '[["o/app#301","o/app#302"],[["a test"]]]'
+}
+
+@test "assemble: only the tests see the list of failed tests, never the deploy or a hook (#187)" {
+  slots
+  export HOPPER_FAILED_TESTS="$HOME/outer" HOPPER_RETRY_TESTS="$HOME/outer"
+  printf '#!/bin/bash\necho "$1:${HOPPER_FAILED_TESTS:+failed}${HOPPER_RETRY_TESTS:+retry}" >>"$HOME/slots"\n' >"$HOME/tools/slot"
+  # Nor do settings with the names of hopper's own variables change what they see (audit 1).
+  settings '.tests = [["slot", "tests"]] | .post_deploy = [["slot", "post"]]
+    | .env = {set: {FAILED_TESTS: "other", RETRY_TESTS: "other"}}'
+  cars_ab
+  assemble
+  assert_success
+  depart
+  assert_success
+  assert_equal "$(sort -u "$HOME/slots")" 'deploy:
+post:
+push:
+tests:failed'
+}
+
+@test "assemble: with hopper's own scripts/test, a test that fails once sends nothing back (#187)" {
+  cars_ab
+  local suite="$HOME/suite" i
+  mkdir -p "$suite/scripts" "$suite/test"
+  cp "$REPO_ROOT/scripts/test" "$suite/scripts/"
+  ln -s "$REPO_ROOT/.deps" "$suite/.deps"
+  # printf, because bats rewrites a line here that starts with @test.
+  for i in 1 2 3 4 5 6 7 8; do
+    printf '@test "good %s" {\n  echo good >>"$HOME/ran"\n}\n' "$i"
+  done >"$suite/test/a.bats"
+  printf '@test "slow (one)" {\n  echo slow >>"$HOME/ran"\n  [ "$(grep -c slow "$HOME/ran")" -ge 2 ]\n}\n' >>"$suite/test/a.bats"
+  # As if from a shell: without the variables of the bats that runs this test.
+  cat >"$HOME/bin/suite" <<'EOF'
+#!/bin/bash
+export TMPDIR="$HOME"
+unset $(compgen -v BATS_) JOBS PART RESULTS 2>/dev/null
+exec "$HOME/suite/scripts/test" test 3>&-
+EOF
+  chmod +x "$HOME/bin/suite"
+  SETTINGS="$(jq -c '.tests = [["suite"]]' <<<"$SETTINGS")"
+  settings '.'
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, .bumped, (.flaky_tests | map(.tests))]' <<<"$output")" \
+    '[["o/app#301","o/app#302"],[],[["test/a.bats: slow (one)"]]]'
+  assert_equal "$(sort "$HOME/ran" | uniq -c | awk '{ print $1, $2 }' | paste -sd, -)" '8 good,2 slow'
+}
+
+@test "fake_clock: only sleep moves it, however long the machine takes (#187)" {
+  fake_clock
+  local start
+  start="$(date +%s)"
+  /bin/sleep 1.1
+  assert_equal "$(date +%s)" "$start"
+  sleep 30
+  assert_equal "$(date +%s)" $((start + 30))
 }
 
 @test "assemble: --skip leaves cars out; an open train refuses another" {
@@ -756,6 +1025,19 @@ EOF
   grep -Fxq -- '- o/app#302: ["b.txt"]' "$plan"
   grep -q '^None by file.' "$plan"
   grep -q '^#### Plan for hopper-app-1' "$plan"
+}
+
+@test "assemble: when trains.review can't be read there is no train, not one without a review (#199)" {
+  cars_ab
+  review_on
+  use_failing_jq
+  export JQ_FAILS_ON='.trains.review != false'
+  assemble
+  export JQ_FAILS_ON=""
+  assert_failure 1
+  [[ "$stderr" == *"couldn't read whether o/app reviews its trains; run hopper train assemble o/app again."* ]] || false
+  run ! grep -qx 'arg=create' "$MOCK_GH_LOG"
+  [ ! -d "$STATE/o/app/runs" ] || false
 }
 
 @test "assemble: the plan lists a renamed file under both names, so a finding about the old one has its car (#137)" {
@@ -1086,6 +1368,73 @@ long_names() { # NUMBER COUNT LENGTH
   run ! grep -qx 'arg=merge' "$MOCK_GH_LOG"
 }
 
+# depart_review on its own, as other steps read the same; STUBS replaces functions of hopper.
+depart_review_with() { # STUBS
+  run bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_train.sh"; . "$1/lib/hopper/cmd_depart.sh"
+    state_phase() { :; }
+    '"$1"'
+    depart_review o/app "$2"
+    echo went on' _ "$REPO_ROOT" "$(train_id)"
+}
+
+@test "depart: a review that can't be looked up or checked isn't skipped (#199)" {
+  cars_ab
+  review_on
+  assemble
+  assert_success
+  local id rid unread
+  id="$(train_id)"
+  rid="$(state | jq -r .review_id)"
+  unread="couldn't read whether train $id needs a review; run hopper train depart o/app again."
+  use_failing_jq
+  export JQ_FAILS_ON='.review_id // empty'
+  depart_review_with ''
+  export JQ_FAILS_ON=""
+  assert_failure 1
+  assert_output --partial "$unread"
+  depart_review_with 'state_read() { return 1; }'
+  assert_failure 1
+  assert_output --partial "$unread"
+  depart_review_with 'state_read() { :; }' # an empty file
+  assert_failure 1
+  assert_output --partial "$unread"
+  mkdir -p "$REX_PAIR_PLANS/rex-pair-reviews/abc/runs/$rid"
+  depart_review_with 'run_problem() { return 1; }'
+  assert_failure 1
+  assert_output --partial "review train $id first (rex-pair review ID $rid): couldn't check the review."
+}
+
+# review_done on its own, with the assembled train's state; STUB replaces run_problem.
+review_done_with() { # STUB
+  run bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_train.sh"; . "$1/lib/hopper/cmd_depart.sh"
+    '"$1"'
+    if review_done o/app "$2"; then echo finished; else echo unfinished; fi' _ "$REPO_ROOT" "$(state)"
+  assert_success
+}
+
+@test "next: a look at the review that fails without a word isn't a finished review (#211)" {
+  cars_ab
+  review_on
+  assemble
+  assert_success
+  local rid runs
+  rid="$(state | jq -r .review_id)"
+  runs="$REX_PAIR_PLANS/rex-pair-reviews"
+  mkdir -p "$runs/abc/runs/$rid"
+  review_done_with 'run_problem() { return 1; }'
+  assert_output unfinished
+  review_done_with 'run_problem() { printf "no diff audit"; return 1; }'
+  assert_output unfinished
+  review_done_with 'run_problem() { printf "no diff audit"; }'
+  assert_output unfinished
+  review_done_with 'run_problem() { :; }'
+  assert_output finished
+  # Another folder with the same review ID still counts.
+  mkdir -p "$runs/def/runs/$rid"
+  review_done_with 'run_problem() { case "$1" in */abc/*) return 1 ;; esac; }'
+  assert_output finished
+}
+
 @test "depart: a train with no review yet waits, open" {
   cars_ab
   SETTINGS="$(jq -c '.trains.review = true' <<<"$SETTINGS")"
@@ -1230,6 +1579,11 @@ queue() { jq -r 'map(select(.queue != null)) | sort_by(.queue) | map(.ref) | joi
   grep -q '^- any finding caused by combining the cars' "$plan"
   grep -q '^Otherwise say \*\*SHIP\*\*, and still list every finding' "$plan"
   run ! grep -q 'for every finding' "$plan"
+  # The mark that says which cars a HOLD sends back (#184).
+  grep -q '^Under each finding, write `Holds the train: yes` when it is on that list' "$plan"
+  grep -q '^`Holds the train: no` otherwise. A HOLD sends back only the cars with a finding that holds' "$plan"
+  grep -q '^Without that line a finding holds it, and a High one always does.$' "$plan"
+  grep -q 'when it is about several, first the one that should$' "$plan"
   "$HOPPER" train abandon o/app "$(train_id)"
   review_on '.trains.hold_on = "any"'
   assemble
@@ -1238,6 +1592,8 @@ queue() { jq -r 'map(select(.queue != null)) | sort_by(.queue) | map(.ref) | joi
   grep -q 'holds its trains for every finding' "$plan"
   grep -q '^severity. Say \*\*SHIP\*\* only when there is none.$' "$plan"
   run ! grep -q 'real danger' "$plan"
+  # Every finding holds, so there is nothing to mark.
+  run ! grep -q 'Holds the train:' "$plan"
 }
 
 @test "depart: a HOLD of either review, a missing one and a SHIP for another head are refused (#171)" {
@@ -1319,6 +1675,23 @@ The review found these and let the train ship.
   followups "$id"
   assert_failure 3
   assert_equal "$(calls)" ''
+}
+
+@test "followups: a finding with its mark is still one finding, with its car and place (#184)" {
+  issue_fakes
+  reviewed_train 'No findings.' '1. **Low — the docs lag**
+   o/app#302, `b.txt:1`: a reader gets it wrong.
+   Holds the train: no
+2. **Medium — a slow path**
+   Holds the train: no
+   o/app#301, `a.txt:1`: it reads twice.'
+  depart
+  assert_success
+  followups
+  assert_success
+  assert_equal "$(filed)" 50.json,51.json
+  [[ "$(jq -r .body "$HOME/issues/50.json")" == *'**Car:** o/app#301'*'**Where:** `a.txt:1`'*'Holds the train: no'*'it reads twice.'* ]] || false
+  [[ "$(jq -r .body "$HOME/issues/51.json")" == *'**Car:** o/app#302'*'**Where:** `b.txt:1`'*'Holds the train: no'* ]] || false
 }
 
 @test "followups: interrupted anywhere, a rerun files and queues each finding once (#171)" {
@@ -1661,11 +2034,13 @@ waits() { # SECONDS
   run "$HOPPER" train bump o/app 999 --train "$(train_id)" --reason x
   assert_failure 1
   assert_output --partial "o/app#999 isn't a car of train"
+  released
   run "$HOPPER" train bump o/app 302 --train "$(train_id)" --reason "review HOLD: races with 301"
   assert_success
   grep -q '^arg=Train bump: .*' "$MOCK_GH_LOG"
   grep -q '^review HOLD: races with 301' "$MOCK_GH_LOG"
   assert_equal "$(state | jq -r '.bumped[0].pr')" o/app#302
+  released
 }
 
 @test "abandon: closes an open train; a merged one can't be abandoned" {
@@ -2478,6 +2853,243 @@ EOF
 item=I2 field=F_ST option=o_todo'
 }
 
+# Cars that a revert couldn't send back (#179). The lane lock of o/app, held by this test's process.
+lane_held() { mkdir -p "$XDG_STATE_HOME/hopper/lane-locks/o/app.lock" && : >"$XDG_STATE_HOME/hopper/lane-locks/o/app.lock/pid.$$"; }
+lane_free() { rm -r "$XDG_STATE_HOME/hopper/lane-locks/o/app.lock"; }
+owed() { state | jq -c '[(.unreturned // [])[].number]'; }
+notes() { grep -c '^arg=Train revert: ' "$MOCK_GH_LOG" || true; }
+later() { edit_state '.return_tries.at = 1'; } # the pause before the next try is over
+# A train that is rolled back and reverted once the merge has closed its issues.
+closing_train() {
+  cars_ab
+  project_page '[{"id": "I1", "ref": "o/app#1", "status": "In review"},
+    {"id": "I2", "ref": "o/app#2", "status": "In review"}]' >"$MOCK_GH_DIR/open.json"
+  project_page '[{"id": "I1", "ref": "o/app#1", "status": "Done", "state": "CLOSED"},
+    {"id": "I2", "ref": "o/app#2", "status": "Done", "state": "CLOSED"}]' >"$MOCK_GH_DIR/closed.json"
+  cat >"$MOCK_GH_DIR/HopperProject.sh" <<'EOF'
+if [ -f "$HOME/prs/900.merged" ]; then cat "$MOCK_GH_DIR/closed.json"; else cat "$MOCK_GH_DIR/open.json"; fi
+EOF
+  assemble
+  echo 500 >"$HOME/site/health"
+  : >"$MOCK_GH_LOG"
+}
+# Writes of ITEM's status fail for as long as $HOME/refuse has its ID.
+refusing() { # ITEM-ID
+  echo "$1" >"$HOME/refuse"
+  cat >"$MOCK_GH_DIR/HopperSetOption.sh" <<'EOF'
+case " $* " in *" item=$(cat "$HOME/refuse") "*) exit 1 ;; esac
+echo '{"data":{}}'
+EOF
+}
+
+@test "revert: cars that can't go back while a lane holds the lock go back later, with no second rollback (#179)" {
+  closing_train
+  lane_held
+  export HOPPER_LANE_LOCK_WAIT=0
+  depart
+  assert_failure 1
+  [[ "$stderr" == *"couldn't set o/app#1 to Todo; hopper train depart o/app tries again"* ]] || false
+  assert_equal "$(state | jq -c '[.status, .cars_returned, .return_tries.n]')" '["reverted",false,0]'
+  assert_equal "$(owed) $(notes)" '[301,302] 0'
+  assert_equal "$(writes HopperSetOption)" ''
+  run "$HOPPER" train report o/app
+  assert_line '- Not back in its lane yet: o/app#1 (o/app#301). `hopper train depart o/app` tries again'
+  local deploys main
+  deploys="$(cat "$HOME/site/deploys")"
+  main="$(git -C "$HOME/origin.git" rev-parse main)"
+  # Departures are stopped, and the cars still come first.
+  next_is wait
+  later
+  next_is depart
+  depart
+  assert_failure 1
+  [[ "$stderr" == *"couldn't send back from a reverted train: o/app#1 (train $(train_id)), o/app#2 (train $(train_id))"* ]] || false
+  assert_equal "$(state | jq .return_tries.n) $(owed)" '1 [301,302]'
+  next_is wait
+
+  lane_free
+  # The verification steps in the report are kept, without asking GitHub for the PRs.
+  local steps='/^## Your verification steps$/,$p'
+  echo 'Look at the page.' >>"$STATE/o/app/runs/$(train_id)/report.md"
+  sed -n "$steps" "$STATE/o/app/runs/$(train_id)/report.md" >"$HOME/steps"
+  [ -s "$HOME/steps" ]
+  local reads
+  reads="$(count_op HopperPullState)"
+  [ "$reads" -gt 0 ] # the revert has asked
+  depart
+  assert_success
+  assert_equal "$(count_op HopperPullState)" "$reads"
+  assert_equal "$(sed -n "$steps" "$STATE/o/app/runs/$(train_id)/report.md")" "$(cat "$HOME/steps")"
+  assert_output "back from a reverted train: o/app#1 (train $(train_id)), o/app#2 (train $(train_id))"
+  assert_equal "$(state | jq -c '[.status, .cars_returned, .returned, .return_tries]')" '["reverted",true,[301,302],null]'
+  assert_equal "$(owed) $(notes)" '[] 2'
+  assert_equal "$(grep -A1 -x 'arg=reopen' "$MOCK_GH_LOG" | grep -v -e 'arg=reopen' -e '^--' | paste -sd, -)" 'arg=1,arg=2'
+  assert_equal "$(writes HopperSetOption)" 'item=I1 field=F_ST option=o_todo
+item=I2 field=F_ST option=o_todo'
+  assert_equal "$(cat "$HOME/site/deploys")" "$deploys"
+  assert_equal "$(git -C "$HOME/origin.git" rev-parse main)" "$main"
+  run "$HOPPER" train report o/app
+  refute_output --partial 'Not back in its lane'
+  depart
+  assert_failure 3
+  assert_equal "$(notes)" 2
+  next_is stopped
+}
+
+@test "revert: only the car that didn't go back is tried again (#179)" {
+  closing_train
+  refusing I1
+  depart
+  assert_failure 1
+  assert_equal "$(owed) $(state | jq -c .returned)" '[301] [302]'
+  rm "$HOME/refuse"
+  : >"$MOCK_GH_LOG"
+  depart
+  assert_success
+  assert_equal "$(writes HopperSetOption)" 'item=I1 field=F_ST option=o_todo'
+  assert_equal "$(owed) $(notes)" '[] 1'
+}
+
+@test "revert: a car whose comment failed after its status was set is back (#179)" {
+  closing_train
+  answer_exit issue-comment 1
+  depart
+  assert_failure 1
+  [[ "$stderr" == *"set o/app#1 to Todo, but couldn't post the comment"* ]] || false
+  assert_equal "$(owed) $(state | jq -c '[.cars_returned, .returned]')" '[] [true,[301,302]]'
+}
+
+@test "revert: a late try leaves an item alone that a lane has by now, also when the comment fails (#179)" {
+  local code record="$XDG_STATE_HOME/hopper/lanes/o/app/1.json"
+  closing_train
+  refusing I1
+  depart
+  rm "$HOME/refuse"
+  project_page '[{"id": "I1", "ref": "o/app#1", "status": "In Progress"}, {"id": "I2", "ref": "o/app#2"}]' >"$MOCK_GH_DIR/closed.json"
+  mkdir -p "${record%/*}"
+  echo '{"lane": "lane-1", "ref": "o/app#1", "claimed_at": "2026-12-12T15:04:05Z"}' >"$record"
+  for code in 0 1; do
+    edit_state '.unreturned = [{number: 301, told: ""}] | .returned = [302] | .cars_returned = false'
+    : >"$MOCK_GH_LOG"
+    answer_exit issue-comment "$code"
+    depart
+    assert_success
+    assert_equal "$(writes HopperSetOption)" ''
+    assert_equal "$(owed) $(notes)" '[] 1'
+    [ -f "$record" ]
+  done
+  [[ "$stderr" == *"left o/app#1 as it is (In Progress), but couldn't post the comment"* ]] || false
+}
+
+@test "revert: In progress that may come from a workflow for reopened issues stays, and the comment says so (#179)" {
+  local record="$XDG_STATE_HOME/hopper/lanes/o/app/1.json"
+  closing_train
+  refusing I1
+  depart
+  assert_equal "$(state | jq -c '.unreturned | map([.number, .reopened])')" '[[301,true]]'
+  state >"$HOME/owed.json"
+  # Another try that fails, with the issue open now, still knows it.
+  project_page '[{"id": "I1", "ref": "o/app#1", "status": "In review"}, {"id": "I2", "ref": "o/app#2"}]' >"$MOCK_GH_DIR/closed.json"
+  depart
+  assert_failure 1
+  assert_equal "$(state | jq -c '.unreturned | map([.number, .reopened])')" '[[301,true]]'
+  project_page '[{"id": "I1", "ref": "o/app#1", "status": "In Progress"}, {"id": "I2", "ref": "o/app#2"}]' >"$MOCK_GH_DIR/closed.json"
+  rm "$HOME/refuse"
+  : >"$MOCK_GH_LOG"
+  depart
+  assert_success
+  # It may be the owner's own doing, so it isn't overwritten.
+  assert_equal "$(writes HopperSetOption) $(owed) $(notes)" ' [] 1'
+  [[ "$stderr" == *"o/app#1 is In progress, but no lane is known to have it; if nobody does, run hopper status o/app#1 todo."* ]] || false
+  grep -q 'If nobody has it, run `hopper status o/app#1 todo`' "$MOCK_GH_LOG"
+  # A claim leaves a record, also one without a lane's name.
+  cp "$HOME/owed.json" "$STATE/o/app/runs/$(train_id)/state.json"
+  mkdir -p "${record%/*}"
+  echo '{"lane": null, "ref": "o/app#1", "claimed_at": "2026-12-12T15:04:05Z"}' >"$record"
+  : >"$MOCK_GH_LOG"
+  depart
+  assert_success
+  assert_equal "$(writes HopperSetOption) $(owed) $(notes)" ' [] 1'
+  run ! grep -q 'If nobody has it' "$MOCK_GH_LOG"
+}
+
+@test "revert: after 3 tries a car no longer holds up the trains, nor hides another train's (#179)" {
+  closing_train
+  refusing I1
+  depart
+  local n id
+  for n in 1 2 3; do
+    later
+    next_is depart
+    depart
+    assert_failure 1
+    assert_equal "$(state | jq .return_tries.n)" "$n"
+  done
+  later
+  next_is stopped
+  # Asked for by hand, it is still tried. An unknown train changes nothing.
+  : >"$MOCK_GH_LOG"
+  run --separate-stderr "$HOPPER" train depart o/app --train 20261201-99
+  assert_failure 1
+  [[ "$stderr" == *"no train 20261201-99"* ]] || false
+  assert_equal "$(writes HopperSetOption)$(state | jq .return_tries.n)" 3
+  id="$(train_id)"
+  mkdir "$STATE/o/app/runs/20990101-1"
+  jq '.id = "20990101-1" | .return_tries.n = 0' "$STATE/o/app/runs/$id/state.json" >"$STATE/o/app/runs/20990101-1/state.json"
+  assert_equal "$("$HOPPER" train next o/app --json | jq -r '"\(.action) \(.train)"')" 'depart 20990101-1'
+  rm "$HOME/refuse"
+  : >"$MOCK_GH_LOG"
+  depart
+  assert_success
+  assert_output "back from a reverted train: o/app#1 (train $id), o/app#1 (train 20990101-1)"
+  # Owed by both, it goes back once (#224).
+  assert_equal "$(writes HopperSetOption) $(notes)" 'item=I1 field=F_ST option=o_todo 1'
+  for n in "$id" 20990101-1; do
+    assert_equal "$(jq -c '[.unreturned, (.returned | index(301) != null), .cars_returned]' "$STATE/o/app/runs/$n/state.json")" '[[],true,true]'
+  done
+}
+
+# An older train that owes o/app#1 too, as car 301 with ITEM, from what this train owes. REOPENED is its flag.
+older_owes() { # ITEM REOPENED
+  mkdir "$STATE/o/app/runs/20260101-1"
+  state | jq --arg item "$1" --argjson r "$2" '.id = "20260101-1" | .return_tries.at = 1
+    | .cars |= map(if .number == 301 then .item = $item else . end)
+    | .unreturned |= map(if .number == 301 then .reopened = $r else . end)' >"$STATE/o/app/runs/20260101-1/state.json"
+}
+
+@test "revert: an item two trains owe is tried once when it can't go back, and both still owe it (#224)" {
+  closing_train
+  refusing I1
+  depart
+  older_owes o/App#1 true
+  later
+  : >"$MOCK_GH_LOG"
+  depart
+  assert_failure 1
+  assert_equal "$(writes HopperSetOption | grep -c 'item=I1 ')" 1
+  assert_equal "$(notes)" 0
+  assert_equal "$(owed) $(jq -c '[.unreturned[].number]' "$STATE/o/app/runs/20260101-1/state.json")" '[301] [301]'
+  [[ "$stderr" == *"couldn't send back from a reverted train: o/App#1 (train 20260101-1), o/app#1 (train $(train_id))"* ]] || false
+}
+
+@test "revert: an item two trains owe keeps the no-lane warning when only the later train reopened it (#224)" {
+  closing_train
+  refusing I1
+  depart
+  assert_equal "$(state | jq -c '.unreturned | map([.number, .reopened])')" '[[301,true]]'
+  older_owes o/app#1 false
+  project_page '[{"id": "I1", "ref": "o/app#1", "status": "In Progress"}, {"id": "I2", "ref": "o/app#2"}]' >"$MOCK_GH_DIR/closed.json"
+  rm "$HOME/refuse"
+  later
+  : >"$MOCK_GH_LOG"
+  depart
+  assert_success
+  assert_equal "$(writes HopperSetOption) $(owed) $(notes)" ' [] 1'
+  [[ "$stderr" == *"o/app#1 is In progress, but no lane is known to have it; if nobody does, run hopper status o/app#1 todo."* ]] || false
+  grep -q 'If nobody has it, run `hopper status o/app#1 todo`' "$MOCK_GH_LOG"
+  assert_equal "$(jq -c '[.unreturned, .returned, .cars_returned]' "$STATE/o/app/runs/20260101-1/state.json")" '[[],[301,302],true]'
+}
+
 @test "depart: a merging event goes out before the merge, once; the conductor's waiter sees it during the deploy (#29)" {
   cars_ab
   assemble
@@ -2554,6 +3166,148 @@ EOF
   grep -q 'o/app#303 conflicts with the default branch in a.txt' "$MOCK_GH_LOG"
 }
 
+# A db/schema.rb at VERSION, with LINE in it.
+schema_rb() { # VERSION [LINE]
+  printf '%s\n' "ActiveRecord::Schema[7.1].define(version: $1) do" '  one' '  two' '  three'
+  [ -z "${2:-}" ] || printf '%s\n' "$2"
+  printf '%s\n' '  four' '  five' 'end'
+}
+
+# main has a db/schema.rb; rb-x, rb-y and rb-z each change its version, and so conflict. rb-y adds a
+# line to it too, and rb-z changes a.txt.
+schemas() {
+  local w="$HOME/seed" b
+  git -C "$w" switch -q main
+  mkdir -p "$w/db"
+  schema_rb 2026_01_01 >"$w/db/schema.rb"
+  git -C "$w" add -A
+  git -C "$w" commit -q -m schema
+  git -C "$w" push -q "$HOME/origin.git" main
+  for b in rb-x rb-y rb-z; do
+    git -C "$w" switch -q -c "$b" main
+    case "$b" in
+      rb-x) schema_rb 2026_03_03 ;;
+      rb-y) schema_rb 2026_02_02 '  rb-y' ;;
+      rb-z)
+        printf 'a from rb-z\n' >"$w/a.txt"
+        schema_rb 2026_04_04
+        ;;
+    esac >"$w/db/schema.rb"
+    git -C "$w" commit -q -am "$b"
+    git -C "$w" push -q "$HOME/origin.git" "$b"
+  done
+  HEAD_rb_x="$(git -C "$w" rev-parse rb-x)"
+  HEAD_rb_y="$(git -C "$w" rev-parse rb-y)"
+  HEAD_rb_z="$(git -C "$w" rev-parse rb-z)"
+  SETTINGS="$(jq -c '.trains.merge_rules = {"db/schema.rb": "rails-schema"} | .trains.review = true' <<<"$SETTINGS")"
+  settings '.'
+}
+
+@test "assemble: two cars with a migration each ride one train, merged by rule (#66)" {
+  needs_merge_tree
+  schemas
+  car 301 1 rb-x "$HEAD_rb_x" db/schema.rb
+  car 302 2 rb-y "$HEAD_rb_y" db/schema.rb
+  # A clean merge runs no pre-commit hook, so a merge by rule doesn't either.
+  mkdir -p "$HOME/hooks"
+  printf '#!/bin/bash\nexit 1\n' >"$HOME/hooks/pre-commit"
+  chmod +x "$HOME/hooks/pre-commit"
+  git config --global core.hooksPath "$HOME/hooks"
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, .bumped, .left_out, .merged_by_rule]' <<<"$output")" \
+    '[["o/app#301","o/app#302"],[],[],[{"pr":"o/app#302","files":[{"path":"db/schema.rb","rule":"rails-schema"}]}]]'
+  [[ "$stderr" == *"merged by rule: o/app#302 in \"db/schema.rb\" (rails-schema)"* ]] || false
+  local wt="$HOME/git/app-train" id plan
+  id="$(jq -r .train <<<"$output")"
+  plan="$(jq -r .plan <<<"$output")"
+  assert_equal "$(cat "$wt/db/schema.rb")" "$(schema_rb 2026_03_03 '  rb-y')"
+  assert_equal "$(git -C "$wt" status --porcelain)" ''
+  assert_equal "$(git -C "$wt" rev-parse HEAD^2)" "$HEAD_rb_y"
+  git -C "$wt" log -1 --format=%B | grep -qx 'Merged by rule: db/schema.rb (rails-schema)'
+  grep -qx -- '- o/app#302: "db/schema.rb" (rails-schema)' "$HOME/prs/900.body"
+  grep -qx '## Merged by rule' "$plan"
+  grep -qx -- '- o/app#302: "db/schema.rb" (rails-schema)' "$plan"
+  local log
+  log="$(find "$STATE/o/app" -path "*/$id/train.log")"
+  grep -qx 'merged by rule in o/app#302: "db/schema.rb" (rails-schema)' "$log"
+  assert_equal "$(jq -c '[.cars[].merged_by_rule]' "${log%/*}/state.json")" \
+    '[[],[{"path":"db/schema.rb","rule":"rails-schema"}]]'
+}
+
+@test "assemble: a car GitHub says conflicts isn't sent back when the rules solve it, and it departs (#66)" {
+  needs_merge_tree
+  schemas
+  car 301 1 rb-x "$HEAD_rb_x" db/schema.rb
+  edit_car 301 '.mergeable = "CONFLICTING"'
+  main_gets db/schema.rb "$(schema_rb 2026_02_22 '  main')"
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, .bumped, .conflicts]' <<<"$output")" '[["o/app#301"],[],[]]'
+  assert_equal "$(writes HopperSetOption)" ''
+  BASE="$(jq -r .base <<<"$output")"
+  review "$(jq -r .review_id <<<"$output")" "$(git -C "$HOME/git/app-train" rev-parse HEAD)"
+  depart
+  assert_success
+  assert_equal "$(git -C "$HOME/origin.git" show main:db/schema.rb)" "$(schema_rb 2026_03_03 '  main')"
+}
+
+@test "assemble: a conflict outside the rules still bumps the car, and leaves the folder clean (#66)" {
+  schemas
+  car 303 3 rb-z "$HEAD_rb_z" db/schema.rb
+  car 302 2 car-b "$HEAD_car_b" b.txt
+  main_gets db/schema.rb "$(schema_rb 2026_02_22 '  main')"
+  main_gets a.txt 'a from main'
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, (.bumped | map(.pr)), .merged_by_rule]' <<<"$output")" '[["o/app#302"],["o/app#303"],[]]'
+  grep -q 'o/app#303 conflicts with the default branch in a.txt, db/schema.rb' "$MOCK_GH_LOG"
+  assert_equal "$(git -C "$HOME/git/app-train" status --porcelain)" ''
+}
+
+@test "assemble: a car whose conflict with main the rules solve, but not the one with a car, is left out (#66)" {
+  needs_merge_tree
+  schemas
+  car 301 1 car-a "$HEAD_car_a" a.txt
+  car 303 3 rb-z "$HEAD_rb_z" db/schema.rb
+  main_gets db/schema.rb "$(schema_rb 2026_02_22 '  main')"
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, .bumped, (.left_out | map(.pr))]' <<<"$output")" '[["o/app#301"],[],["o/app#303"]]'
+}
+
+@test "assemble: a car merged by rule is merged again when another train takes the number (#66)" {
+  needs_merge_tree
+  schemas
+  car 301 1 rb-x "$HEAD_rb_x" db/schema.rb
+  car 302 2 rb-y "$HEAD_rb_y" db/schema.rb
+  on_release_push '[ -f "$HOME/taken" ] || { echo "$b" >"$HOME/taken"; "$real" -C "$HOME/origin.git" branch "$b" main; }'
+  assemble
+  assert_success
+  local id
+  id="$(jq -r .train <<<"$output")"
+  [[ "$id" == *-2 ]] || false
+  [[ "$stderr" == *"another train took the number ${id%-2}-1; this one is now $id"* ]] || false
+  assert_equal "$(jq -c '[.cars, .merged_by_rule]' <<<"$output")" \
+    '[["o/app#301","o/app#302"],[{"pr":"o/app#302","files":[{"path":"db/schema.rb","rule":"rails-schema"}]}]]'
+  assert_equal "$(git -C "$HOME/origin.git" show "$(state | jq -r .release.branch):db/schema.rb")" "$(schema_rb 2026_03_03 '  rb-y')"
+  assert_equal "$(state | jq -c '[.cars[].merged_by_rule | length]')" '[0,1]'
+}
+
+@test "assemble: with a git that can't try a merge, a car the rules would solve is left out (#66)" {
+  schemas
+  car 301 1 rb-x "$HEAD_rb_x" db/schema.rb
+  car 302 2 rb-y "$HEAD_rb_y" db/schema.rb
+  local real
+  real="$(command -v git)"
+  printf '#!/bin/bash\ncase " $* " in *" merge-tree "*) exit 129 ;; esac\nexec "%s" "$@"\n' "$real" >"$HOME/bin/git"
+  chmod +x "$HOME/bin/git"
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, .merged_by_rule, (.left_out | map(.pr))]' <<<"$output")" '[["o/app#301"],[],["o/app#302"]]'
+  assert_equal "$(git -C "$HOME/git/app-train" status --porcelain)" ''
+}
+
 @test "assemble: after failing tests the rest is proven, then the train is filled (#29)" {
   cars_ab
   car 304 4 car-d "$HEAD_car_d" d.txt
@@ -2568,7 +3322,7 @@ EOF
   assemble
   assert_success
   assert_equal "$(jq -c '[.cars, (.bumped | map(.pr))]' <<<"$output")" '[["o/app#301","o/app#304"],["o/app#302"]]'
-  assert_equal "$(paste -sd, - <"$HOME/tried")" 'car-a+car-b,car-a,car-a+car-d'
+  assert_equal "$(paste -sd, - <"$HOME/tried")" 'car-a+car-b,,car-a,car-a+car-d' # the second is main without any car
 }
 
 @test "assemble: a bad first car doesn't get the cars that would fill the train bumped (#29)" {
@@ -3211,6 +3965,33 @@ EOF
   recover --redeploy
   assert_failure 1
   [[ "$stderr" == *"the revert of train $TRAIN is merged"* ]] || false
+}
+
+@test "revert-failed: cars that are owed go back, and production is still checked; --redeploy ships them (#179)" {
+  lane_held
+  export HOPPER_LANE_LOCK_WAIT=0
+  revert_failed
+  assert_equal "$(owed)" '[301,302]'
+  # Put back, the train ships its cars, so none is owed.
+  cp "$STATE/o/app/runs/$TRAIN/state.json" "$HOME/failed.json"
+  lane_free
+  echo "$BASE" >"$HOME/site/version"
+  rm "$HOME/site/health"
+  "$HOPPER" train start o/app >/dev/null
+  recover --redeploy
+  assert_success
+  assert_equal "$(state | jq -r .status) $(owed) $(notes)" 'shipped [] 0'
+  cp "$HOME/failed.json" "$STATE/o/app/runs/$TRAIN/state.json"
+  echo "$M" >"$HOME/site/version"
+  depart
+  assert_failure 1
+  [[ "$stderr" == *"back from a reverted train: o/app#1"*"still revert-failed"* ]] || false
+  assert_equal "$(owed) $(notes)" '[] 2'
+  echo "$BASE" >"$HOME/site/version"
+  echo SUCCESS >"$HOME/ci/901"
+  recover --revert
+  assert_failure 1
+  assert_equal "$(state | jq -r .status) $(notes)" 'reverted 2'
 }
 
 @test "revert-failed: --redeploy needs trains started; it ships and closes the revert PR (#36)" {
@@ -3881,6 +4662,23 @@ tests train'
   run ! grep -v ' train$' "$HOME/slots"
 }
 
+@test "slot: so does a fsmonitor hook while a car is merged by rule (#66)" {
+  needs_merge_tree
+  slots
+  # shellcheck disable=SC2016 # expanded when it runs
+  printf '#!/bin/bash\nslot fsmonitor\nprintf "token\\0/\\0"\n' >"$HOME/tools/fsmonitor"
+  chmod +x "$HOME/tools/fsmonitor"
+  git -C "$HOME/git/app-train" config core.fsmonitor "$HOME/tools/fsmonitor"
+  schemas
+  car 301 1 rb-x "$HEAD_rb_x" db/schema.rb
+  car 302 2 rb-y "$HEAD_rb_y" db/schema.rb
+  assemble
+  assert_success
+  assert_equal "$(jq -r '.merged_by_rule[].pr' <<<"$output")" 'o/app#302'
+  grep -qx 'fsmonitor train' "$HOME/slots"
+  run ! grep -v ' train$' "$HOME/slots"
+}
+
 @test "slot: so do the git hooks while an old worktree becomes a clone (#58)" {
   old_worktree
   mkdir -p "$HOME/hooks"
@@ -4058,12 +4856,10 @@ FAKE
 
 # ---- merge-only trains (#86) -------------------------------------------------------------
 
-# o/app has nowhere to deploy. The checks of a commit on main are what $HOME/checks/<sha> says, else
-# $HOME/checks/default, else SUCCESS: a conclusion or status, "missing", "nostart" (a job that got no
-# runner), or a whole JSON list of contexts.
-merge_only() { # [JQ-EDIT]
-  SETTINGS="$(jq -c ".deploy = {none: true} | ${1:-.}" <<<"$SETTINGS")"
-  settings '.'
+# The checks of a commit on main are what $HOME/checks/<sha> says, else $HOME/checks/default, else
+# SUCCESS: a conclusion or status, "missing", "nostart" (a job that got no runner), or a whole JSON
+# list of contexts.
+commit_checks() {
   mkdir -p "$HOME/checks"
   cat >"$MOCK_GH_DIR/HopperCommitChecks.sh" <<'SH'
 [ ! -f "$HOME/checks/hook" ] || bash "$HOME/checks/hook"
@@ -4088,6 +4884,13 @@ jq -n --arg o "$oid" --argjson c "$c" --argjson a "$after" '{data: {repository: 
     checkSuite: {app: {slug: "github-actions"},
       workflowRun: {databaseId: (.run // 1), event: (.event // "push"), workflow: {databaseId: 7}}}}]}}}}}}'
 SH
+}
+
+# o/app has nowhere to deploy.
+merge_only() { # [JQ-EDIT]
+  SETTINGS="$(jq -c ".deploy = {none: true} | ${1:-.}" <<<"$SETTINGS")"
+  settings '.'
+  commit_checks
   answer HopperBranchChecks '{"data": {"repository": {"defaultBranchRef": {"target": {"history": {
     "pageInfo": {"hasNextPage": false, "endCursor": "c"}, "nodes": [{"oid": "a", "parents": {"nodes": []},
     "statusCheckRollup": {"contexts": {"pageInfo": {"hasNextPage": false}, "nodes": [{"__typename": "StatusContext", "context": "test", "state": "SUCCESS"},
@@ -4197,7 +5000,7 @@ assert_unproven() {
   assert_failure 1
   [[ "$stderr" == *"could NOT be reverted (revert PR #901): main still holds it"* ]] || false
   assert_equal "$(state | jq -r .status)" revert-failed
-  grep -q "Its revert (PR #901) isn't merged yet and needs the owner" "$MOCK_GH_LOG"
+  grep -q "When it failed, its revert (PR #901) wasn't merged yet and needed the owner" "$MOCK_GH_LOG"
   depart
   assert_failure 1
   [[ "$stderr" == *"still revert-failed: main still holds it"* ]] || false
@@ -4704,6 +5507,52 @@ This reverts commit $(merge_sha)."
   done
 }
 
+@test "merge-only: a car reverted by hand that can't go back yet goes back after the train shipped (#179)" {
+  cut_off '.verified == true'
+  hand_revert "$(car_a_merge)"
+  refusing I1
+  depart
+  assert_success
+  assert_equal "$(state | jq -r .status) $(owed)" 'shipped [301]'
+  run "$HOPPER" train report o/app
+  assert_line --regexp '^- Reverted by hand: o/app#301, in [0-9a-f]{7}; it goes back to its lane$'
+  rm "$HOME/refuse"
+  later
+  next_is depart
+  : >"$MOCK_GH_LOG"
+  depart
+  assert_success
+  assert_equal "$(writes HopperSetOption)" 'item=I1 field=F_ST option=o_todo'
+  assert_equal "$(state | jq -r .status) $(owed)" 'shipped []'
+  grep -q 'this car was reverted by hand in' "$MOCK_GH_LOG"
+}
+
+@test "depart: an item that ships isn't owed by an older train any more (#179)" {
+  local old="$STATE/o/app/runs/20260101-1"
+  cars_ab
+  assemble
+  mkdir "$old"
+  jq '.id = "20260101-1" | .status = "reverted" | .cars_returned = false | .return_tries = {n: 3, at: 1}
+    | .cars += [.cars[0] | .number = 250 | .item = "o/app#3"]
+    | .unreturned = [{number: 301, told: ""}, {number: 250, told: ""}]
+    | .reverted_cars = [{number: 301, by: "abcdef1234"}]' \
+    "$STATE/o/app/runs/$(train_id)/state.json" >"$old/state.json"
+  printf '%s\n' '- Not back in its lane yet: o/app#1' '' '## Your verification steps' '' 'Look.' >"$old/report.md"
+  depart
+  assert_success
+  assert_equal "$(jq -c '[.unreturned[].number, .cars_returned, .return_tries.n]' "$old/state.json")" '[250,false,3]'
+  run cat "$old/report.md"
+  refute_output --partial 'Not back in its lane yet: o/app#1'
+  assert_output --partial 'Not back in its lane yet: o/app#3'
+  assert_line "- Reverted by hand: o/app#301, in abcdef1; a later train shipped its item"
+  assert_equal "${lines[${#lines[@]} - 1]}" 'Look.'
+  jq '.unreturned = [{number: 301, told: ""}]' "$old/state.json" >"$HOME/x" && mv "$HOME/x" "$old/state.json"
+  edit_state '.status = "open"'
+  depart
+  assert_success
+  assert_equal "$(jq -c '[.unreturned, .cars_returned, .return_tries]' "$old/state.json")" '[[],true,null]'
+}
+
 @test "merge-only: a car that went back before the cut-off isn't sent back again (#86)" {
   merge_only
   cars_ab
@@ -4789,7 +5638,7 @@ busy_records() { find "$STATE/o/app" -name 'busy.*'; }
   cars_ab
   car 304 4 car-d "$HEAD_car_d" d.txt
   busy_spy
-  # car-b and car-d both fail. So: a+b, a, a+d, and then a again without a run.
+  # car-b and car-d both fail. So: a+b, main alone (once), a, a+d, and then a again without a run.
   SETTINGS="$(jq -c '.trains.cars_per_train = 2
     | .tests = [["spy"], ["grep", "-qx", "b", "b.txt"], ["test", "!", "-e", "d.txt"]]' <<<"$SETTINGS")"
   settings '.'
@@ -4798,6 +5647,7 @@ busy_records() { find "$STATE/o/app" -name 'busy.*'; }
   assert_success
   assert_equal "$(jq -c .cars <<<"$output")" '["o/app#301"]'
   assert_equal "$(cat "$HOME/records")" 'assemble 301+302
+assemble 
 assemble 301
 assemble 301+304
 assemble '
@@ -4805,6 +5655,8 @@ assemble '
   id="$(train_id)"
   assert_equal "$(busy_events)" "busy|$id|false|train $id: assembling
 busy|$id|false|train $id: testing o/app#301, o/app#302
+busy|$id|false|train $id: assembling
+busy|$id|false|train $id: testing main without cars
 busy|$id|false|train $id: assembling
 busy|$id|false|train $id: testing o/app#301
 busy|$id|false|train $id: assembling
@@ -4891,6 +5743,477 @@ EOF
   assert_equal "$(busy_records)" "$rec"
 }
 
+# ---- the default branch moves while a train is made (#75) ----------------------------------
+
+# The train's tests become a script: each run logs its cars and whether new.txt is there, then runs
+# BODY, where $N is the number of the run. It can use main_gets.
+tests_run() { # BODY
+  export -f main_gets
+  {
+    cat <<'EOF'
+#!/bin/bash
+echo "$(cat a.txt b.txt d.txt 2>/dev/null | grep -o 'car-.' | paste -sd+ -)$([ ! -f new.txt ] || echo " $(cat new.txt)")" >>"$HOME/tried"
+N="$(grep -c '' "$HOME/tried")"
+EOF
+    printf '%s\n' "$1"
+  } >"$HOME/bin/try"
+  chmod +x "$HOME/bin/try"
+  SETTINGS="$(jq -c '.tests = [["try"]]' <<<"$SETTINGS")"
+  settings '.'
+}
+tried() { paste -sd, - <"$HOME/tried"; }
+origin_main() { git -C "$HOME/origin.git" rev-parse main; }
+
+# Nothing is left of an assembly that made no train.
+no_train_left() {
+  assert_equal "$(find "$STATE/o/app/runs" -mindepth 1 2>/dev/null)" ''
+  assert_equal "$(git -C "$HOME/origin.git" for-each-ref --format='%(refname)' refs/heads/release)" ''
+  assert_equal "$(git -C "$HOME/git/app-train" for-each-ref --format='%(refname)' refs/heads/release)" ''
+  [ ! -f "$HOME/prs/900" ] || fail "a release PR was opened"
+}
+
+@test "moved: main moves once during the tests; it is merged in, tested, recorded, and the train ships (#75)" {
+  cars_ab
+  SETTINGS="$(jq -c '.trains.review = true' <<<"$SETTINGS")"
+  tests_run '[ "$N" -gt 1 ] || main_gets new.txt one'
+  assemble
+  assert_success
+  [[ "$stderr" == *"main moved to $(origin_main | cut -c1-7) while the train was tested"* ]] || fail "$stderr"
+  assert_equal "$(tried)" 'car-a+car-b,car-a+car-b one'
+  assert_equal "$(jq -r .base <<<"$output")" "$(origin_main)"
+  assert_equal "$(state | jq -r .base)" "$(origin_main)"
+  git -C "$HOME/origin.git" merge-base --is-ancestor "$(origin_main)" "$(state | jq -r .release.head)"
+  assert_equal "$(grep -c '^arg=--base$' "$MOCK_GH_LOG")" 1
+  grep -q 'the release branch also merges main itself' "$(state | jq -r .plan)"
+  edit_state '.review_id = null'
+  depart
+  assert_success
+  assert_equal "$(kinds)" assembled,merging,shipped
+}
+
+@test "moved: main moves twice; the train is on the last commit (#75)" {
+  cars_ab
+  tests_run '[ "$N" -gt 2 ] || main_gets new.txt "$N"'
+  assemble
+  assert_success
+  assert_equal "$(tried)" 'car-a+car-b,car-a+car-b 1,car-a+car-b 2'
+  assert_equal "$(state | jq -r .base)" "$(origin_main)"
+}
+
+@test "moved: main keeps moving; after two tries there is no train, and the next assemble works (#75)" {
+  cars_ab
+  tests_run '[ "$N" -gt 3 ] || main_gets new.txt "$N"'
+  assemble
+  assert_failure 3
+  [[ "$stderr" == *"no train for o/app: main kept moving while the train was tested; run hopper train assemble o/app again."* ]] || fail "$stderr"
+  no_train_left
+  assert_equal "$(kinds)" abandoned
+  assemble
+  assert_success
+  assert_equal "$(state | jq -r .base)" "$(origin_main)"
+}
+
+@test "moved: new commits that conflict with a car bump that car; the rest goes on the new base (#75)" {
+  cars_ab
+  tests_run '[ "$N" -gt 1 ] || main_gets a.txt "a from main"'
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, (.bumped | map(.pr))]' <<<"$output")" '[["o/app#302"],["o/app#301"]]'
+  [[ "$(jq -r '.bumped[0].reason' <<<"$output")" == *"conflicts with the default branch in a.txt"* ]] || fail "$output"
+  assert_equal "$(tried)" 'car-a+car-b,car-b'
+  assert_equal "$(state | jq -r .base)" "$(origin_main)"
+}
+
+@test "moved: when the rules solve the conflict with the new commits, the train is built again and says so (#66, #75)" {
+  needs_merge_tree
+  schemas
+  car 301 1 rb-x "$HEAD_rb_x" db/schema.rb
+  export MAIN_SCHEMA
+  MAIN_SCHEMA="$(schema_rb 2026_02_22 '  main')"
+  tests_run '[ "$N" -gt 1 ] || main_gets db/schema.rb "$MAIN_SCHEMA"'
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, .bumped, .merged_by_rule]' <<<"$output")" \
+    '[["o/app#301"],[],[{"pr":"o/app#301","files":[{"path":"db/schema.rb","rule":"rails-schema"}]}]]'
+  assert_equal "$(grep -c '' "$HOME/tried")" 2
+  assert_equal "$(state | jq -r .base)" "$(origin_main)"
+  assert_equal "$(git -C "$HOME/origin.git" show "$(state | jq -r .release.branch):db/schema.rb")" "$(schema_rb 2026_03_03 '  main')"
+  # Built again on the new commits, not caught up: the car's own merge is the last one.
+  assert_equal "$(git -C "$HOME/origin.git" rev-parse "$(state | jq -r .release.branch)^1")" "$(origin_main)"
+  grep -qx '## Merged by rule' "$(state | jq -r .plan)"
+}
+
+@test "moved: a car that fails the tests only with the new commits is bumped; the rest passes (#75)" {
+  cars_ab
+  tests_run '[ "$N" -gt 1 ] || main_gets new.txt one
+[ ! -f new.txt ] || ! grep -q car-b b.txt'
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, (.bumped | map(.pr))]' <<<"$output")" '[["o/app#301"],["o/app#302"]]'
+  assert_equal "$(tried)" 'car-a+car-b,car-a+car-b one, one,car-a one'
+}
+
+@test "moved: a force-pushed main is built on and tested again, though the same cars fit (#75)" {
+  cars_ab
+  main_gets old.txt old >/dev/null
+  tests_run '[ "$N" -gt 1 ] || {
+  git -C "$HOME/merger" reset -q --hard HEAD^ && echo forced >"$HOME/merger/new.txt"
+  git -C "$HOME/merger" add -A && git -C "$HOME/merger" commit -q -m forced
+  git -C "$HOME/merger" push -q -f origin main
+}'
+  assemble
+  assert_success
+  assert_equal "$(tried)" 'car-a+car-b,car-a+car-b forced'
+  assert_equal "$(state | jq -r .base)" "$(origin_main)"
+  run git -C "$HOME/origin.git" cat-file -e "$(state | jq -r .release.head):old.txt"
+  assert_failure
+}
+
+@test "moved: a tracked file that the tests changed isn't taken for a conflict (#75)" {
+  car 302 2 car-b "$HEAD_car_b" b.txt
+  tests_run '[ "$N" -gt 1 ] || main_gets a.txt "a from main" >/dev/null
+echo changed >>a.txt'
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, .bumped]' <<<"$output")" '[["o/app#302"],[]]'
+  assert_equal "$(tried)" 'car-b,car-b'
+  assert_equal "$(git -C "$HOME/origin.git" show "$(state | jq -r .release.head):a.txt")" 'a from main'
+}
+
+@test "moved: a fetch by the tests doesn't hide that main moved (#75)" {
+  cars_ab
+  tests_run '[ "$N" -gt 1 ] || { main_gets new.txt one && git fetch -q origin; }'
+  assemble
+  assert_success
+  assert_equal "$(tried)" 'car-a+car-b,car-a+car-b one'
+  assert_equal "$(state | jq -r .base)" "$(origin_main)"
+}
+
+@test "broken main: new commits that fail the tests alone bump nobody; next waits until main moves (#75)" {
+  cars_ab
+  tests_run '[ "$N" -gt 1 ] || main_gets new.txt broken
+! grep -qs broken new.txt'
+  assemble
+  assert_failure 3
+  [[ "$stderr" == *"the tests fail on main at $(origin_main | cut -c1-7) without any car"* ]] || fail "$stderr"
+  assert_equal "$(tried)" 'car-a+car-b,car-a+car-b broken, broken'
+  no_train_left
+  next_action
+  [[ "$NA" == "wait|the tests fail on main at $(origin_main | cut -c1-7)"* ]] || fail "$NA"
+  [ "$(jq -r .until <<<"$output")" -ge $((ASKED + 1800)) ]
+  # By hand it can be tried again, and still bumps nobody.
+  assemble
+  assert_failure 3
+  assert_equal "$(kinds)" abandoned,abandoned
+  # A branch that can't be read ends no wait.
+  mv "$MOCK_GH_DIR/HopperBranchHead.sh" "$HOME/head.sh"
+  printf 'exit 1\n' >"$MOCK_GH_DIR/HopperBranchHead.sh"
+  next_action
+  [[ "$NA" == wait* ]] || fail "$NA"
+  mv "$HOME/head.sh" "$MOCK_GH_DIR/HopperBranchHead.sh"
+  main_gets new.txt fixed
+  next_action
+  [[ "$NA" == assemble* ]] || fail "$NA"
+  assemble
+  assert_success
+  [ ! -e "$STATE/o/app/broken-base" ]
+}
+
+@test "broken main: broken from the start, a ready car with the fix ends the wait (#75)" {
+  cars_ab
+  main_gets new.txt broken
+  tests_run '! grep -qs broken new.txt || [ -f d.txt ]'
+  assemble
+  assert_failure 3
+  assert_equal "$(tried)" 'car-a+car-b broken, broken'
+  no_train_left
+  next_action
+  [[ "$NA" == wait* ]] || fail "$NA"
+  car 304 4 car-d "$HEAD_car_d" d.txt
+  next_action
+  [[ "$NA" == assemble* ]] || fail "$NA"
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, .bumped]' <<<"$output")" '[["o/app#301","o/app#302","o/app#304"],[]]'
+  assert_equal "$(kinds)" abandoned,assembled
+}
+
+@test "broken main: a car whose CI failed is still sent back to its lane, then next waits (#75)" {
+  cars_ab
+  main_gets new.txt broken
+  tests_run '! grep -qs broken new.txt'
+  assemble
+  assert_failure 3
+  car 304 4 car-d "$HEAD_car_d" d.txt
+  edit_car 304 '.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[0].conclusion = "FAILURE"'
+  next_action
+  [[ "$NA" == "assemble|1 car(s) failed CI"* ]] || fail "$NA"
+  assemble
+  assert_failure 3
+  assert_equal "$(events | jq -r 'select(.kind == "bumped") | .ref')" 'o/app#4'
+  # As GitHub and the board have it now.
+  with_project '[{"id": "I1", "ref": "o/app#1", "status": "In review"},
+    {"id": "I2", "ref": "o/app#2", "status": "In review"}, {"id": "I4", "ref": "o/app#4", "status": "Todo"}]'
+  next_action
+  [[ "$NA" == "wait|the tests fail on main at "* ]] || fail "$NA"
+}
+
+@test "broken main: an excluded car is still parked for the owner, then next waits (#75)" {
+  cars_ab
+  main_gets new.txt broken
+  tests_run '! grep -qs broken new.txt'
+  assemble
+  assert_failure 3
+  car 303 3 car-c "$HEAD_car_c" app/auth/session.rb
+  # One that just couldn't be parked doesn't make next assemble again at once.
+  date +%s >"$STATE/o/app/park-failed"
+  next_action
+  [[ "$NA" == "wait|the tests fail on main at "* ]] || fail "$NA"
+  rm "$STATE/o/app/park-failed"
+  next_action
+  [[ "$NA" == "assemble|1 item(s) excluded from trains"* ]] || fail "$NA"
+  assemble
+  assert_failure 3
+  assert_equal "$(parked)" 'o/app#3'
+  # As the board has it now.
+  with_project '[{"id": "I1", "ref": "o/app#1", "status": "In review"},
+    {"id": "I2", "ref": "o/app#2", "status": "In review"}, {"id": "I3", "ref": "o/app#3", "status": "Needs you"}]'
+  next_action
+  [[ "$NA" == "wait|the tests fail on main at "* ]] || fail "$NA"
+}
+
+@test "broken main: a damaged record of it counts as none (#75)" {
+  cars_ab
+  printf '{"sha": \n' >"$STATE/o/app/broken-base"
+  next_action
+  [[ "$NA" == assemble* ]] || fail "$NA"
+}
+
+@test "moved: a car merged by hand meanwhile is dropped, not bumped (#75)" {
+  cars_ab
+  tests_run '[ "$N" -gt 1 ] || {
+  main_gets new.txt one && git -C "$HOME/merger" merge -q --no-ff -m "Merge car-a" origin/car-a &&
+    git -C "$HOME/merger" push -q origin main
+}'
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, .bumped]' <<<"$output")" '[["o/app#302"],[]]'
+  [[ "$stderr" == *"o/app#301 is merged into main already"* ]] || fail "$stderr"
+  assert_equal "$(kinds)" assembled
+}
+
+@test "moved: so is one merged with a squash; with no car left there is no train (#75)" {
+  cars_ab
+  tests_run '[ "$N" -gt 1 ] || {
+  main_gets a.txt "a, squashed"
+  echo car-a >"$HOME/prs/301" && git -C "$HOME/origin.git" rev-parse main >"$HOME/prs/301.merged"
+}'
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, .bumped]' <<<"$output")" '[["o/app#302"],[]]'
+  "$HOPPER" train abandon o/app "$(train_id)"
+  rm -rf "$HOME/prs/301"* "$HOME/prs/900" "$HOME/tried" "$STATE/o/app/runs"
+  git -C "$HOME/origin.git" for-each-ref --format='%(refname)' refs/heads/release | xargs -n 1 git -C "$HOME/origin.git" update-ref -d
+  CARS='[]'
+  car 302 2 car-b "$HEAD_car_b" b.txt
+  tests_run '[ "$N" -gt 1 ] || {
+  main_gets b.txt "b, squashed"
+  echo car-b >"$HOME/prs/302" && git -C "$HOME/origin.git" rev-parse main >"$HOME/prs/302.merged"
+}'
+  assemble
+  assert_failure 3
+  [[ "$stderr" == *"no car is left; merged into main by hand meanwhile: o/app#302"* ]] || fail "$stderr"
+  no_train_left
+}
+
+# The settings file as GitHub has it at a commit: what AT prints, and the usual one on main.
+settings_at() { # AT
+  cp "$MOCK_GH_DIR/api-rest.sh" "$HOME/rest.sh"
+  {
+    printf 'case "$*" in *actions/runs* | *ref=main*) exec bash "$HOME/rest.sh" "$@" ;; esac\n'
+    printf '%s\n' "$1"
+  } >"$MOCK_GH_DIR/api-rest.sh"
+}
+
+@test "moved: settings that changed or went away meanwhile stop the assembly (#75)" {
+  cars_ab
+  tests_run 'main_gets new.txt "after $(git -C "$HOME/origin.git" rev-parse main)"' # it moves every time
+  local at why="no train for o/app: .hopper/conductor.json changed on main meanwhile"
+  # Between the gate and the first fetch; during the tests; deleted during the tests.
+  for at in 'jq ".tests = [[\"false\"]]" "$MOCK_GH_DIR/api-rest.out"' \
+    'if [ -f "$HOME/tried" ]; then jq ".tests = [[\"false\"]]" "$MOCK_GH_DIR/api-rest.out"; else cat "$MOCK_GH_DIR/api-rest.out"; fi' \
+    'if [ -f "$HOME/tried" ]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; else cat "$MOCK_GH_DIR/api-rest.out"; fi'; do
+    rm -f "$HOME/tried"
+    settings_at "$at"
+    assemble
+    assert_failure 3
+    [[ "$stderr" == *"$why"* ]] || fail "$at: $stderr"
+    no_train_left
+    mv "$HOME/rest.sh" "$MOCK_GH_DIR/api-rest.sh"
+  done
+}
+
+@test "moved: settings the gate would refuse count as changed, though jq reads them as the same (#75)" {
+  cars_ab
+  tests_run 'main_gets new.txt "after $(git -C "$HOME/origin.git" rev-parse main)"' # it moves every time
+  local at served why="no train for o/app: .hopper/conductor.json changed on main meanwhile"
+  local odd='sed "s/\"cars_per_train\":5,/\"cars_per_train\":05,/" "$MOCK_GH_DIR/api-rest.out"'
+  served="$(sed 's/"cars_per_train":5,/"cars_per_train":05,/' "$MOCK_GH_DIR/api-rest.out")"
+  grep -q '"cars_per_train":05,' <<<"$served" || fail "the settings weren't changed: $served"
+  # Only the Go rules tell them apart: jq alone, as same_settings_at once compared them, can't.
+  assert_equal "$(jq -S . <<<"$served")" "$(jq -S . "$MOCK_GH_DIR/api-rest.out")"
+  # From the start, read after the gate; only once the tests ran.
+  for at in "$odd" "if [ -f \"\$HOME/tried\" ]; then $odd; else cat \"\$MOCK_GH_DIR/api-rest.out\"; fi"; do
+    rm -f "$HOME/tried"
+    settings_at "$at"
+    assemble
+    assert_failure 3
+    [[ "$stderr" == *"$why"* ]] || fail "$at: $stderr"
+    no_train_left
+    refute grep -q '"kind":"bumped"' "$XDG_STATE_HOME/hopper/events.jsonl"
+    mv "$HOME/rest.sh" "$MOCK_GH_DIR/api-rest.sh"
+  done
+}
+
+@test "moved: a train renumbered after it caught up is rebuilt with main merged in, and not tested again (#75, #113)" {
+  cars_ab
+  tests_run '[ "$N" -gt 1 ] || main_gets new.txt one'
+  # The other train's branch is at the moved main, which ours contains: a plain push would move it.
+  on_release_push '[ -f "$HOME/taken" ] || { echo "$b" >"$HOME/taken"; "$real" -C "$HOME/origin.git" branch "$b" main; }'
+  assemble
+  assert_success
+  local day id first main
+  id="$(jq -r .train <<<"$output")"
+  first="$(cat "$HOME/taken")"
+  day="${first#release/}"
+  day="${day%-1}"
+  main="$(origin_main)"
+  assert_equal "$id" "${day//-/}-2"
+  assert_equal "$(tried)" 'car-a+car-b,car-a+car-b one'
+  git -C "$HOME/origin.git" merge-base --is-ancestor "$main" "release/$day-2"
+  assert_equal "$(state | jq -r .base)" "$main"
+  assert_equal "$(git -C "$HOME/origin.git" log --first-parent --format=%s "$BASE..release/$day-2")" \
+    "Train $id: main at ${main:0:7}
+Train $id: o/app#302 PR 302
+Train $id: o/app#301 PR 301"
+  depart
+  assert_success
+  assert_equal "$(state | jq -r .status)" shipped
+}
+
+@test "moved: a renumbered train that caught up keeps what was merged by rule (#66, #75)" {
+  needs_merge_tree
+  schemas
+  car 301 1 rb-x "$HEAD_rb_x" db/schema.rb
+  car 302 2 rb-y "$HEAD_rb_y" db/schema.rb
+  tests_run '[ "$N" -gt 1 ] || main_gets new.txt one'
+  on_release_push '[ -f "$HOME/taken" ] || { echo "$b" >"$HOME/taken"; "$real" -C "$HOME/origin.git" branch "$b" main; }'
+  assemble
+  assert_success
+  local id branch
+  id="$(jq -r .train <<<"$output")"
+  branch="$(state | jq -r .release.branch)"
+  [[ "$id" == *-2 ]] || fail "$id"
+  assert_equal "$(grep -c '' "$HOME/tried")" 2
+  assert_equal "$(jq -c '[.cars, .merged_by_rule]' <<<"$output")" \
+    '[["o/app#301","o/app#302"],[{"pr":"o/app#302","files":[{"path":"db/schema.rb","rule":"rails-schema"}]}]]'
+  assert_equal "$(git -C "$HOME/origin.git" rev-parse "$branch^2")" "$(origin_main)"
+  assert_equal "$(git -C "$HOME/origin.git" show "$branch:db/schema.rb")" "$(schema_rb 2026_03_03 '  rb-y')"
+}
+
+@test "out of date: next says assemble for an open train, reviewed or not; assemble replaces it (#75)" {
+  cars_ab
+  SETTINGS="$(jq -c '.trains.review = true' <<<"$SETTINGS")"
+  settings '.'
+  assemble
+  assert_success
+  local first
+  first="$(train_id)"
+  next_action
+  [[ "$NA" == review* ]] || fail "$NA"
+  main_gets new.txt one
+  next_action
+  [[ "$NA" == "assemble|train $first is out of date: main moved"* ]] || fail "$NA"
+  assert_equal "$(jq -r .train <<<"$output")" "$first"
+  edit_state '.review_id = null' # as if reviewed
+  next_action
+  [[ "$NA" == assemble* ]] || fail "$NA"
+  # With the window closed, assemble would be refused, and changes nothing.
+  settings '.windows.blackouts = [{from: "2000-01-01T00:00", to: "2100-01-01T00:00"}]'
+  next_action
+  [[ "$NA" == "wait|train $first is out of date"* ]] || fail "$NA"
+  assemble
+  assert_failure 1
+  assert_equal "$(state | jq -r .status)" open
+  settings '.'
+  assemble
+  assert_success
+  [[ "$stderr" == *"train $first was out of date"* ]] || fail "$stderr"
+  assert_equal "$(jq -r .status "$STATE/o/app/runs/$first/state.json")" abandoned
+  [ "$(train_id)" != "$first" ]
+  assert_equal "$(state | jq -r '"\(.status) \(.base)"')" "open $(origin_main)"
+  assert_equal "$(kinds)" assembled,abandoned,assembled
+}
+
+@test "out of date: a train at merge, or a main that can't be read, changes nothing (#75)" {
+  cars_ab
+  assemble
+  assert_success
+  cp "$MOCK_GH_DIR/HopperBranchHead.sh" "$HOME/head.sh"
+  main_gets new.txt one
+  printf 'exit 1\n' >"$MOCK_GH_DIR/HopperBranchHead.sh"
+  next_action
+  [[ "$NA" == depart* ]] || fail "$NA"
+  assemble
+  assert_failure 1
+  [[ "$stderr" == *"is still open; depart or abandon it first"* ]] || fail "$stderr"
+  cp "$HOME/head.sh" "$MOCK_GH_DIR/HopperBranchHead.sh"
+  edit_state '.phase = "merge"'
+  next_action
+  [[ "$NA" == depart* ]] || fail "$NA"
+  assemble
+  assert_failure 1
+  assert_equal "$(state | jq -r .status)" open
+}
+
+@test "out of date: with no ready car the train is still abandoned, so next doesn't loop (#75)" {
+  cars_ab
+  assemble
+  assert_success
+  main_gets new.txt one
+  edit_car 301 '.isDraft = true'
+  edit_car 302 '.isDraft = true'
+  next_action
+  [[ "$NA" == assemble* ]] || fail "$NA"
+  assemble
+  assert_failure 3
+  assert_equal "$(state | jq -r .status)" abandoned
+  next_action
+  [[ "$NA" == wait* ]] || fail "$NA"
+}
+
+@test "out of date: a train that a live depart works on is left alone; a dead one's record doesn't count (#75)" {
+  cars_ab
+  assemble
+  assert_success
+  local id rec="$STATE/o/app/busy.$$.json"
+  id="$(train_id)"
+  main_gets new.txt one
+  jq -nc --argjson pid "$$" --arg s "$(LC_ALL=C TZ=UTC ps -o lstart= -p $$ | tr -s ' ')" --arg id "$id" \
+    '{train: $id, doing: "depart", since: "2026-12-13T10:00:00Z", testing: [], pid: $pid, started: $s}' >"$rec"
+  next_action
+  [[ "$NA" == "wait|train $id waits: a depart is still working on it" ]] || fail "$NA"
+  assemble
+  assert_failure 1
+  [[ "$stderr" == *"hopper train depart is still working on train $id"* ]] || fail "$stderr"
+  assert_equal "$(state | jq -r .status)" open
+  jq -c '.started = "another time"' "$rec" >"$rec.x" && mv "$rec.x" "$rec"
+  next_action
+  [[ "$NA" == assemble* ]] || fail "$NA"
+  assemble
+  assert_success
+}
+
 # ---- cars the exclusions keep off every train (#32) ------------------------------------------
 
 # The first line of each train comment posted.
@@ -4974,6 +6297,13 @@ CASES
   rm "$MOCK_GH_DIR/pr-diff.exit"
   answer pr-diff '+++ b/db/migrate/002_x.rb
 +remove_column :users, :nick'
+  # Nor does anybody when the check of it fails (#199).
+  use_failing_jq
+  export JQ_FAILS_ON='migration \($f) adds'
+  assemble
+  export JQ_FAILS_ON=""
+  assert_failure 3
+  no_writes
   assemble
   assert_failure 3
   assert_equal "$(writes HopperSetOption)" 'item=I3 field=F_ST option=o_need'
@@ -5098,6 +6428,825 @@ CASES
   [ ! -e "$STATE/o/app/park-failed" ]
 }
 
+# ---- failed CI while an on-merge deploy waits for it (#110) --------------------------------
+
+# deploy.yml waits for green CI on the commit, up to 20 minutes, and then deploys it. CI is run 10
+# of ci.yml, and has failed. A re-run is noted in $HOME/reruns and makes $HOME/on-rerun happen.
+ci_waits() { # [JQ-EDIT]
+  cars_ab
+  fake_clock
+  SETTINGS="$(jq -c '.deploy += {on_merge: "deploy.yml", rerun_failed_ci: true, timeout_minutes: 30}'" | ${1:-.}" <<<"$SETTINGS")"
+  settings '.'
+  commit_checks
+  mkdir -p "$HOME/ciruns"
+  ci_is FAILURE
+  ci_run 10 completed failure 1
+  cat >"$MOCK_GH_DIR/run-list.sh" <<'EOF'
+[ ! -f "$HOME/on-poll" ] || bash "$HOME/on-poll"
+while [ $# -gt 0 ]; do case "$1" in --commit) sha="$2"; shift 2 ;; *) shift ;; esac; done
+[ -f "$HOME/first-poll" ] || cat "$HOME/slept" >"$HOME/first-poll"
+event="$(cat "$HOME/deploy-event" 2>/dev/null || echo push)"
+if [ -f "$HOME/deploy-fails" ]; then
+  echo "[{\"databaseId\": 1, \"status\": \"completed\", \"conclusion\": \"failure\", \"event\": \"$event\"}]"
+elif [ "$(jq -r '[.[].r] | unique | join(",")' "$HOME/checks/default")" = SUCCESS ]; then
+  echo "$sha" >"$HOME/site/version"
+  echo "[{\"databaseId\": 1, \"status\": \"completed\", \"conclusion\": \"success\", \"event\": \"$event\"}]"
+elif [ $(($(cat "$HOME/slept") - $(cat "$HOME/first-poll"))) -ge 1200 ]; then
+  rm "$HOME/first-poll"
+  echo "[{\"databaseId\": 1, \"status\": \"completed\", \"conclusion\": \"failure\", \"event\": \"$event\"}]"
+else
+  echo "[{\"databaseId\": 1, \"status\": \"in_progress\", \"conclusion\": null, \"event\": \"$event\"}]"
+fi
+EOF
+  mkdir -p "$HOME/wf"
+  # What the scripts above and those of a test use.
+  export -f ci_is ci_run
+}
+ci_is() { # CONCLUSION [RUN] [NAME]
+  printf '[{"name": "%s", "r": "%s", "run": %s}]\n' "${3:-test}" "$1" "${2:-10}" >"$HOME/checks/default"
+}
+ci_run() { # ID STATUS CONCLUSION ATTEMPT [PATH]
+  jq -n --argjson i "$1" --arg s "$2" --arg c "$3" --argjson a "$4" --arg p "${5:-.github/workflows/ci.yml}" \
+    '{id: $i, status: $s, conclusion: (if $c == "" then null else $c end), run_attempt: $a, path: $p,
+      html_url: "https://github.com/o/app/actions/runs/\($i)"}' >"$HOME/ciruns/$1"
+}
+reruns() { cat "$HOME/reruns" 2>/dev/null | wc -l | tr -d ' '; }
+# The report's CI re-runs section, without its heading.
+report_reruns() {
+  "$HOPPER" train report o/app | awk '/^## / { on = ($0 == "## CI re-runs"); next } on && NF'
+}
+first_failed() { printf -- '- test failed on %s (https://github.com/o/app/actions/runs/10/attempts/1).' "$(head -c 7 "$HOME/prs/900.merged")"; }
+UNRELIABLE="The same code passed CI on the release PR, so the check is probably unreliable: fix it."
+
+@test "ci re-run: CI that fails once on the merge commit is re-run once, and the train ships (#110)" {
+  ci_waits
+  echo 'ci_is SUCCESS; ci_run 10 completed success 2' >"$HOME/on-rerun"
+  assemble
+  depart
+  assert_success
+  assert_equal "$(cat "$HOME/reruns")" 10
+  assert_equal "$(state | jq -r .status)" shipped
+  [[ "$output" == *"re-running the failed jobs of ci.yml once"* ]] || fail "$output"
+  assert_equal "$(report_reruns)" "$(first_failed) The failed jobs were re-run once and passed. $UNRELIABLE"
+}
+
+@test "ci re-run: CI that fails twice is re-run once, and the train is reverted (#110)" {
+  ci_waits
+  echo 'ci_run 10 completed failure 2' >"$HOME/on-rerun"
+  assemble
+  depart
+  assert_failure 1
+  assert_equal "$(reruns)" 1
+  assert_equal "$(state | jq -r .status)" reverted
+  [[ "$(state | jq -r .failure)" == "deploy failed: the deploy.yml run failure" ]] || fail "$(state | jq -r .failure)"
+  assert_equal "$(report_reruns)" "$(first_failed) The failed jobs were re-run once and failed again: test. $UNRELIABLE"
+}
+
+@test "ci re-run: a deploy that fails itself is never re-run (#110)" {
+  ci_waits
+  ci_is SUCCESS
+  touch "$HOME/deploy-fails"
+  assemble
+  depart
+  assert_failure 1
+  assert_equal "$(reruns)" 0
+  assert_equal "$(state | jq -r .status)" reverted
+  assert_equal "$(report_reruns)" ""
+}
+
+@test "ci re-run: off by default, CI on the merge commit isn't even looked at (#110)" {
+  ci_waits 'del(.deploy.rerun_failed_ci)'
+  assemble
+  depart
+  assert_failure 1
+  assert_equal "$(reruns)" 0
+  [ ! -f "$HOME/checks/asked" ] || false
+}
+
+@test "ci re-run: waits until the run with the failed job has finished (#110)" {
+  ci_waits
+  ci_run 10 in_progress "" 1
+  echo '[ "$(cat "$HOME/slept")" -lt 300 ] || [ -f "$HOME/reruns" ] || ci_run 10 completed failure 1' >"$HOME/ciruns/hook"
+  echo 'cp "$HOME/slept" "$HOME/rerun-at"; ci_is SUCCESS; ci_run 10 completed success 2' >"$HOME/on-rerun"
+  assemble
+  depart
+  assert_success
+  assert_equal "$(reruns)" 1
+  [ "$(cat "$HOME/rerun-at")" -ge 300 ] || false
+}
+
+@test "ci re-run: a refused re-run is tried 3 times, and the deploy still decides (#110)" {
+  ci_waits
+  echo 'HTTP/2.0 403 Forbidden' >"$HOME/rerun-status"
+  assemble
+  depart
+  assert_failure 1
+  assert_equal "$(reruns)" 3
+  assert_equal "$(state | jq -r .status)" reverted
+  assert_equal "$(report_reruns)" "$(first_failed) GitHub refused to re-run the failed jobs. $UNRELIABLE"
+}
+
+@test "ci re-run: a run that was re-run by hand is left alone (#110)" {
+  ci_waits
+  ci_run 10 completed failure 2
+  assemble
+  depart
+  assert_failure 1
+  assert_equal "$(reruns)" 0
+}
+
+@test "ci re-run: never a run of the on-merge deploy workflow (#110)" {
+  ci_waits
+  ci_run 10 completed failure 1 .github/workflows/deploy.yml@refs/heads/main
+  assemble
+  depart
+  assert_failure 1
+  grep -q 'actions/runs/10$' "$MOCK_GH_LOG" # it was looked at
+  assert_equal "$(reruns)" 0
+}
+
+@test "ci re-run: never a run of the rollback's workflow (#110)" {
+  ci_waits '.deploy.rollback = [.deploy.command[0], "{sha}", "roll.yml"]'
+  ci_run 10 completed failure 1 .github/workflows/roll.yml
+  assemble
+  depart
+  assert_failure 1
+  grep -q 'actions/runs/10$' "$MOCK_GH_LOG"
+  assert_equal "$(reruns)" 0
+}
+
+@test "ci re-run: only for a required check that ran and failed (#110)" {
+  ci_waits
+  echo '[{"name": "test", "r": "CANCELLED", "run": 10}, {"name": "extra", "r": "FAILURE", "run": 10}]' >"$HOME/checks/default"
+  assemble
+  depart
+  assert_failure 1
+  assert_equal "$(reruns)" 0
+}
+
+@test "ci re-run: a depart that was cut off doesn't re-run again (#110)" {
+  ci_waits
+  echo 'ci_run 10 in_progress "" 2; touch "$HOME/cut"' >"$HOME/on-rerun"
+  # Cut off at the poll after the re-run.
+  cat >"$HOME/on-poll" <<'EOF'
+[ -f "$HOME/cut" ] || exit 0
+rm "$HOME/cut"
+kill -9 "$(cat "$HOME/depart-pid")"
+EOF
+  assemble
+  run bash -c 'echo $$ >"$HOME/depart-pid"; exec "$1" train depart o/app' _ "$HOPPER"
+  assert_failure
+  assert_equal "$(reruns)" 1
+  assert_equal "$(state | jq -c '[.status, .ci_reruns[0].started]')" '["open",true]'
+  ci_is SUCCESS
+  ci_run 10 completed success 2
+  depart
+  assert_success
+  assert_equal "$(reruns)" 1
+}
+
+@test "ci re-run: CI of a revert that is deployed is re-run too (#110)" {
+  ci_waits '.deploy.command = ["bin/never"]'
+  cat >"$HOME/on-rerun" <<'EOF'
+if [ -f "$HOME/ciruns/20" ]; then ci_is SUCCESS 20; ci_run 20 completed success 2; else ci_run 10 completed failure 2; fi
+EOF
+  # The revert's commit has a run of its own.
+  echo '[ ! -f "$HOME/prs/901.merged" ] || [ -f "$HOME/ciruns/20" ] || { ci_is FAILURE 20; ci_run 20 completed failure 1; }' >"$HOME/on-poll"
+  assemble
+  depart
+  assert_failure 1
+  assert_equal "$(paste -sd, - <"$HOME/reruns")" 10,20
+  assert_equal "$(state | jq -r .status)" reverted
+  local line
+  line="$(report_reruns | sed -n 2p)"
+  [[ "$line" == *"/runs/20/attempts/1). The failed jobs were re-run once and passed." ]] || fail "$line"
+}
+
+@test "ci re-run: a later run of the same workflow isn't re-run either (#110)" {
+  ci_waits
+  echo 'ci_run 10 completed failure 2; ci_is FAILURE 11; ci_run 11 completed failure 1' >"$HOME/on-rerun"
+  assemble
+  depart
+  assert_failure 1
+  assert_equal "$(reruns)" 1
+  assert_equal "$(report_reruns)" "$(first_failed) The failed jobs were re-run once and failed again. $UNRELIABLE"
+}
+
+@test "ci re-run: old answers after a re-run don't start another (#110)" {
+  ci_waits
+  assemble
+  depart # run 10 stays at attempt 1
+  assert_failure 1
+  assert_equal "$(reruns)" 1
+  assert_equal "$(report_reruns)" "$(first_failed) The failed jobs were re-run once, and hadn't finished when the deploy ended. $UNRELIABLE"
+}
+
+@test "ci re-run: not for a deploy that finished CI starts (#110)" {
+  ci_waits
+  echo workflow_run >"$HOME/deploy-event"
+  assemble
+  depart
+  assert_failure 1
+  assert_equal "$(reruns)" 0
+}
+
+@test "ci re-run: not for a deploy that finished CI can start as well (#110)" {
+  ci_waits
+  # One run waits for CI, and CI that finished started another.
+  cat >"$MOCK_GH_DIR/run-list.sh" <<'EOF'
+echo '[{"databaseId": 1, "status": "in_progress", "conclusion": null, "event": "push"},
+  {"databaseId": 2, "status": "completed", "conclusion": "skipped", "event": "workflow_run"}]'
+EOF
+  assemble
+  depart
+  assert_failure 1
+  [[ "$(state | jq -r .failure)" == *"didn't finish within 30 minutes" ]] || fail "$(state | jq -r .failure)"
+  assert_equal "$(reruns)" 0
+}
+
+@test "ci re-run: not when depart is about to give up (#110)" {
+  ci_waits '.deploy.timeout_minutes = 10'
+  ci_run 10 in_progress "" 1
+  # The run finishes only for the look at the timeout.
+  cat >"$HOME/on-poll" <<'EOF'
+[ -f "$HOME/first-poll" ] || exit 0
+[ $(($(cat "$HOME/slept") - $(cat "$HOME/first-poll"))) -lt 600 ] || ci_run 10 completed failure 1
+EOF
+  assemble
+  depart
+  assert_failure 1
+  [[ "$(state | jq -r .failure)" == *"didn't finish within 10 minutes" ]] || fail "$(state | jq -r .failure)"
+  assert_equal "$(jq -r .status "$HOME/ciruns/10")" completed
+  assert_equal "$(reruns)" 0
+}
+
+# What depart cancelled: the run IDs of gh run cancel calls, one a line.
+cancelled() { awk '/^--- call/ { if (c) print id; c = 0; n = 0; next } { n++ } n == 1 && $0 == "arg=run" { r = 1; next }
+  n == 2 { c = (r && $0 == "arg=cancel") } n == 3 { id = substr($0, 5) } n == 1 { r = 0 }
+  END { if (c) print id }' "$MOCK_GH_LOG"; }
+
+@test "ci re-run: a deploy run that still waits for re-run CI when depart gives up is cancelled (#110)" {
+  ci_waits '.deploy.timeout_minutes = 10'
+  # The re-run is still going when depart gives up, so CI would turn green only after the rollback.
+  echo 'ci_run 10 in_progress "" 2' >"$HOME/on-rerun"
+  assemble
+  : >"$MOCK_GH_LOG"
+  depart
+  assert_failure 1
+  assert_equal "$(reruns)" 1
+  [[ "$(state | jq -r .failure)" == *"didn't finish within 10 minutes" ]] || fail "$(state | jq -r .failure)"
+  assert_equal "$(cancelled | sort -n | tr '\n' ' ')" "1 10 "
+  assert_equal "$(state | jq -r .status)" reverted
+  [[ "$output" == *"cancelled it, so it can't deploy after the rollback"* ]] || fail "$output"
+  assert_equal "$(report_reruns)" "$(first_failed) The failed jobs were re-run once, and hadn't finished when the deploy ended. The deploy gave up while its run still waited, so depart cancelled that run: a re-run that passed later couldn't deploy the train after its rollback. $UNRELIABLE"
+}
+
+@test "ci re-run: a waiting deploy run that can't be cancelled is in the report (#110)" {
+  ci_waits '.deploy.timeout_minutes = 10'
+  echo 'ci_run 10 in_progress "" 2' >"$HOME/on-rerun"
+  answer_exit run-cancel 1
+  assemble
+  depart
+  assert_failure 1
+  assert_equal "$(state | jq -r .status)" reverted
+  [[ "$output" == *"couldn't cancel the deploy.yml run of"* ]] || fail "$output"
+  [[ "$(report_reruns)" == *"depart couldn't cancel that run: check that it didn't deploy the train after its rollback. $UNRELIABLE" ]] || fail "$(report_reruns)"
+}
+
+@test "ci re-run: a deploy run that times out without a re-run isn't cancelled (#110)" {
+  ci_waits '.deploy.timeout_minutes = 10'
+  ci_is SUCCESS
+  echo 'echo "[{\"databaseId\": 1, \"status\": \"in_progress\", \"conclusion\": null, \"event\": \"push\"}]"' >"$MOCK_GH_DIR/run-list.sh"
+  assemble
+  : >"$MOCK_GH_LOG"
+  depart
+  assert_failure 1
+  assert_equal "$(reruns)" 0
+  assert_equal "$(cancelled)" ""
+}
+
+@test "ci re-run: not while there is no deploy run yet (#110)" {
+  ci_waits
+  echo "echo '[]'" >"$MOCK_GH_DIR/run-list.sh"
+  assemble
+  depart
+  assert_failure 1
+  [[ "$(state | jq -r .failure)" == *"no deploy.yml run started for"* ]] || fail "$(state | jq -r .failure)"
+  assert_equal "$(reruns)" 0
+}
+
+@test "ci re-run: the report has the second failure, though the deploy failed first (#110)" {
+  ci_waits
+  echo 'ci_run 10 in_progress "" 2' >"$HOME/on-rerun"
+  echo '[ ! -f "$HOME/reruns" ] || { ci_run 10 completed failure 2; touch "$HOME/deploy-fails"; }' >"$HOME/on-poll"
+  assemble
+  depart
+  assert_failure 1
+  [[ "$(report_reruns)" == *"re-run once and failed again: test."* ]] || fail "$(report_reruns)"
+}
+
+# deploy.yml gives up while CI's re-run is still going. Its own retry (#130) finds CI green.
+@test "ci re-run: CI whose re-run ends during the deploy's retry is reported, and the train ships (#110)" {
+  ci_waits
+  echo "$BASE" >"$HOME/site/version"
+  ci_run 1 completed failure 1 .github/workflows/deploy.yml
+  answer run-view '{"jobs": [{"name": "deploy", "conclusion": "failure"}]}'
+  echo 'ci_run 10 in_progress "" 2; touch "$HOME/deploy-fails"' >"$HOME/on-rerun"
+  cat >"$MOCK_GH_DIR/run-rerun.sh" <<'EOF'
+ci_is SUCCESS
+ci_run 10 completed success 2
+ci_run 1 completed success 2 .github/workflows/deploy.yml
+cat "$HOME/prs/900.merged" >"$HOME/site/version"
+EOF
+  assemble
+  depart
+  assert_success
+  assert_equal "$(reruns)" 1
+  assert_equal "$(state | jq -r '[.status, .deploy_retry.result] | join(" ")')" 'shipped success'
+  assert_equal "$(report_reruns)" "$(first_failed) The failed jobs were re-run once and passed. $UNRELIABLE"
+}
+
+@test "ci re-run: names of checks that can't be read once are read again at the next poll (#110)" {
+  ci_waits
+  echo 'ci_run 10 completed failure 2; echo unread >"$HOME/checks/default"' >"$HOME/on-rerun"
+  # The first poll after the re-run can't read them, the second one can.
+  cat >"$HOME/on-poll" <<'EOF'
+[ -f "$HOME/reruns" ] || exit 0
+[ ! -f "$HOME/unread-once" ] || ci_is FAILURE
+touch "$HOME/unread-once"
+EOF
+  assemble
+  depart
+  assert_failure 1
+  assert_equal "$(reruns)" 1
+  [[ "$(report_reruns)" == *"re-run once and failed again: test."* ]] || fail "$(report_reruns)"
+}
+
+@test "ci re-run: a re-run whose answer got lost counts (#110)" {
+  ci_waits
+  echo 'ci_run 10 in_progress "" 2; exit 1' >"$HOME/on-rerun"
+  assemble
+  depart
+  assert_failure 1
+  assert_equal "$(reruns)" 1
+  [[ "$(report_reruns)" == *"re-run once, and hadn't finished when the deploy ended."* ]] || fail "$(report_reruns)"
+}
+
+@test "ci re-run: without a record there is no re-run, and the wait goes on (#110)" {
+  [ "$(id -u)" != 0 ] || skip "root can write anywhere"
+  ci_waits
+  local d
+  assemble
+  d="$STATE/o/app/runs/$(train_id)"
+  # No writing from the look at the run until CI is green.
+  echo "[ -f \"\$HOME/seen\" ] || { touch \"\$HOME/seen\"; chmod a-w '$d'; }" >"$HOME/ciruns/hook"
+  echo "[ ! -f \"\$HOME/seen\" ] || { chmod u+w '$d'; ci_is SUCCESS; }" >"$HOME/on-poll"
+  depart
+  assert_success
+  [ -f "$HOME/seen" ] || false
+  assert_equal "$(reruns)" 0
+}
+
+# The request for run 10 got no answer; later run 11 of the same workflow fails as well.
+@test "ci re-run: after a request whose answer got lost, no other run of the workflow is re-run (#110)" {
+  ci_waits
+  echo 'ci_is FAILURE 11; ci_run 11 completed failure 1; exit 1' >"$HOME/on-rerun"
+  assemble
+  depart
+  assert_failure 1
+  assert_equal "$(cat "$HOME/reruns")" 10
+  assert_equal "$(state | jq -c '[.ci_reruns[] | [.run, .started, .pending]]')" '[[10,false,true]]'
+  assert_equal "$(report_reruns)" "$(first_failed) It isn't known whether the failed jobs were re-run. $UNRELIABLE"
+}
+
+@test "ci re-run: a server error doesn't say whether it was re-run, so it isn't asked again (#110)" {
+  ci_waits
+  echo 'HTTP/2.0 502 Bad Gateway' >"$HOME/rerun-status"
+  assemble
+  depart
+  assert_failure 1
+  assert_equal "$(reruns)" 1
+  [[ "$(report_reruns)" == *"It isn't known whether"* ]] || fail "$(report_reruns)"
+}
+
+@test "ci re-run: refusals count for the workflow, and each run keeps its own record (#110)" {
+  ci_waits
+  echo 'HTTP/2.0 403' >"$HOME/rerun-status"
+  echo 'ci_is FAILURE 11; ci_run 11 completed failure 1' >"$HOME/on-rerun"
+  assemble
+  depart
+  assert_failure 1
+  assert_equal "$(paste -sd, - <"$HOME/reruns")" 10,11,11
+  assert_equal "$(state | jq -c '[.ci_reruns[] | [.run, .refused, .started, .pending]]')" '[[10,1,false,false],[11,2,false,false]]'
+}
+
+@test "ci re-run: a refused run that someone re-runs by hand isn't taken for hopper's (#110)" {
+  ci_waits
+  echo 'HTTP/2.0 403 Forbidden' >"$HOME/rerun-status"
+  echo 'ci_run 10 completed success 2; ci_is SUCCESS' >"$HOME/on-rerun"
+  assemble
+  depart
+  assert_success
+  assert_equal "$(report_reruns)" "$(first_failed) GitHub refused to re-run the failed jobs. $UNRELIABLE"
+}
+
+@test "ci re-run: a depart killed during the request doesn't ask again (#110)" {
+  ci_waits
+  echo 'kill -9 "$(cat "$HOME/depart-pid")"; exit 1' >"$HOME/on-rerun"
+  assemble
+  run bash -c 'echo $$ >"$HOME/depart-pid"; exec "$1" train depart o/app' _ "$HOPPER"
+  assert_failure
+  assert_equal "$(state | jq -c '[.status, .ci_reruns[0].pending]')" '["open",true]'
+  depart
+  assert_failure 1
+  assert_equal "$(reruns)" 1
+}
+
+# Only the push run is listed in these: the workflow's file has to tell.
+BY_CI='on:
+  push:
+  workflow_run:
+    workflows: [CI]'
+no_rerun_with() { # REF CONTENT
+  ci_waits
+  assemble
+  local ref="$1"
+  [ "$ref" != base ] || ref="$(state | jq -r .base)"
+  printf '%s' "$2" >"$HOME/wf/$ref"
+  depart
+  assert_failure 1
+  grep -q 'contents/.github/workflows/deploy.yml' "$MOCK_GH_LOG"
+  assert_equal "$(reruns)" 0
+  assert_equal "$(state | jq -c '.ci_reruns // []')" '[]'
+}
+
+@test "ci re-run: not when the deploy's file has workflow_run, though no such run is listed (#110)" {
+  no_rerun_with default-branch "$BY_CI"
+}
+
+@test "ci re-run: not when the revert would bring workflow_run back (#110)" {
+  no_rerun_with base "$BY_CI"
+}
+
+@test "ci re-run: not when the deploy's file can't be read (#110)" {
+  no_rerun_with default-branch unread
+}
+
+@test "ci re-run: not when the file from before the train can't be read (#110)" {
+  no_rerun_with base unread
+}
+
+@test "ci re-run: not when the deploy's file is empty (#110)" {
+  no_rerun_with default-branch ''
+}
+
+@test "ci re-run: not when an escape could spell workflow_run (#110)" {
+  no_rerun_with default-branch 'on: ["push", "workflow\x5frun"]'
+}
+
+@test "ci re-run: not when an escaped line break splits workflow_run (#110)" {
+  no_rerun_with default-branch '"on":
+  push:
+  ? "workflow_\
+    run"
+  : workflows: [CI]'
+}
+
+@test "ci re-run: a backslash at the end of a shell line in the deploy's file is fine (#110)" {
+  ci_waits
+  cat >"$HOME/wf/default-branch" <<'EOF'
+on: push
+jobs:
+  deploy:
+    steps:
+      - run: |
+          deploy \
+            --now
+EOF
+  echo 'ci_is SUCCESS; ci_run 10 completed success 2' >"$HOME/on-rerun"
+  assemble
+  depart
+  assert_success
+  assert_equal "$(reruns)" 1
+}
+
+# The train lock keeps a second depart out, but what a killed depart left running may still be about to
+# ask. So in these two tests the first one's lock is gone by the time the second starts.
+@test "ci re-run: two departs of one train ask once between them (#110)" {
+  ci_waits
+  echo 'ci_is SUCCESS; ci_run 10 completed success 2' >"$HOME/on-rerun"
+  assemble
+  # While the first is between its checks and its request, a second one does it all.
+  cat >"$HOME/api-hook" <<EOF
+case "\$*" in *contents/.github/workflows/*) ;; *) exit 0 ;; esac
+[ ! -f "\$HOME/second" ] || exit 0
+touch "\$HOME/second"
+rm -r "$STATE/o/app/train.lock"
+"$HOPPER" train depart o/app >"\$HOME/second" 2>&1
+EOF
+  depart
+  grep -q 're-running the failed jobs of ci.yml once' "$HOME/second" || fail "$(cat "$HOME/second")"
+  assert_equal "$(reruns)" 1
+  assert_equal "$(state | jq -r .status)" shipped
+}
+
+@test "ci re-run: two departs of one train get 3 refusals between them, not 4 (#110)" {
+  ci_waits
+  echo 'HTTP/2.0 403 Forbidden' >"$HOME/rerun-status"
+  echo '[ "$(wc -l <"$HOME/reruns")" -lt 3 ] || ci_is SUCCESS' >"$HOME/on-rerun"
+  assemble
+  # After two refusals, a second depart gets the third while the first is between its checks and
+  # its request.
+  cat >"$HOME/api-hook" <<EOF
+case "\$*" in *contents/.github/workflows/*) ;; *) exit 0 ;; esac
+[ "\$(cat "\$HOME/reruns" 2>/dev/null | wc -l)" -eq 2 ] && [ ! -f "\$HOME/second" ] || exit 0
+touch "\$HOME/second"
+rm -r "$STATE/o/app/train.lock"
+"$HOPPER" train depart o/app >"\$HOME/second" 2>&1
+EOF
+  depart
+  assert_equal "$(reruns)" 3
+  assert_equal "$(state | jq -c '[.ci_reruns[] | [.refused, .pending]]')" '[[3,false]]'
+  [ -z "$(find "$STATE" -name 'rerun.*')" ] || false
+}
+
+@test "ci re-run: refusals in a resumed train's state count (#110)" {
+  ci_waits
+  echo 'HTTP/2.0 403 Forbidden' >"$HOME/rerun-status"
+  assemble
+  local f
+  f="$STATE/o/app/runs/$(train_id)/state.json"
+  # Two refusals, from before depart was started again.
+  cat >"$HOME/on-poll" <<EOF
+[ ! -f "\$HOME/resumed" ] || exit 0
+jq -c --arg sha "\$(cat "\$HOME/prs/900.merged")" '.ci_reruns = [{sha: \$sha, workflow: "ci.yml", run: 10, checks: ["test"],
+  url: "https://github.com/o/app/actions/runs/10", refused: 2, started: false, pending: false}]' "$f" >"\$HOME/resumed" &&
+  cp "\$HOME/resumed" "$f"
+EOF
+  depart
+  assert_failure 1
+  assert_equal "$(reruns)" 1
+  assert_equal "$(state | jq -c '[.ci_reruns[] | .refused]')" '[3]'
+}
+
+# Another process reads the state before the request is noted, and writes after it, if it can.
+@test "ci re-run: another command's edit of the state at the same time loses nothing (#110)" {
+  ci_waits
+  echo 'ci_is SUCCESS; ci_run 10 completed success 2' >"$HOME/on-rerun"
+  assemble
+  cat >"$HOME/other-edit" <<EOF
+. "$REPO_ROOT/lib/hopper/common.sh"; . "$REPO_ROOT/lib/hopper/cmd_depart.sh"
+repo_dir() { echo "$STATE/o/app"; }
+jq() {
+  command jq "\$@"
+  touch "\$HOME/other-read"
+  # Until the request is out, or for 3 seconds: with the lock it has to wait.
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do [ -f "\$HOME/reruns" ] || /bin/sleep 0.2; done
+}
+state_edit o/app "$(train_id)" '.other = true'
+EOF
+  cat >"$HOME/api-hook" <<'EOF'
+case "$*" in *contents/.github/workflows/*) ;; *) exit 0 ;; esac
+[ ! -f "$HOME/other-read" ] || exit 0
+# In a group of its own: gh's is ended with gh.
+perl -e 'setpgrp(0, 0); exec @ARGV' bash "$HOME/other-edit" >"$HOME/other-out" 2>&1 3>&- &
+for i in $(seq 100); do [ -f "$HOME/other-read" ] || /bin/sleep 0.1; done
+EOF
+  depart
+  assert_success
+  assert_equal "$(reruns)" 1
+  assert_equal "$(cat "$HOME/other-out")" ""
+  assert_equal "$(state | jq -c '[.other, (.ci_reruns | length), .ci_reruns[0].result]')" '[true,1,"success"]'
+  assert_equal "$(report_reruns)" "$(first_failed) The failed jobs were re-run once and passed. $UNRELIABLE"
+  [ -z "$(find "$STATE" -name '*.lock')" ] || false
+}
+
+# $$ is the killed hopper's pid in a subshell that it leaves running, so the lock must not go by that.
+@test "ci re-run: a state edit that outlives its hopper keeps the state's lock until it is done (#110)" {
+  mkdir -p "$HOME/repo/runs/T"
+  echo '{}' >"$HOME/repo/runs/T/state.json"
+  cat >"$HOME/lib" <<EOF
+. "$REPO_ROOT/lib/hopper/common.sh"; . "$REPO_ROOT/lib/hopper/cmd_depart.sh"
+repo_dir() { echo "\$HOME/repo"; }
+EOF
+  cat >"$HOME/orphan" <<'EOF'
+. "$HOME/lib"
+jq() {
+  command jq "$@"
+  touch "$HOME/was-read"
+  # Until the other edit is done, or for 3 seconds: with the lock it has to wait.
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do [ -f "$HOME/other-done" ] || sleep 0.2; done
+}
+(state_edit o/app T '.orphan = true'; touch "$HOME/orphan-done") >/dev/null 2>&1 3>&- &
+while [ ! -f "$HOME/was-read" ]; do sleep 0.1; done
+kill -9 $$
+EOF
+  run bash "$HOME/orphan"
+  assert_failure
+  run bash -c '. "$HOME/lib"; state_edit o/app T ".other = true"; touch "$HOME/other-done"'
+  assert_success
+  for i in $(seq 300); do [ -f "$HOME/orphan-done" ] || sleep 0.1; done
+  assert_equal "$(jq -c . "$HOME/repo/runs/T/state.json")" '{"orphan":true,"other":true}'
+  [ ! -e "$HOME/repo/runs/T/state.json.lock" ] || false
+}
+
+# Another command has the state's lock when the request is to be noted, and keeps it for SECONDS of
+# the 120 that a look at CI may take.
+slow_lock() { # SECONDS
+  ci_waits
+  echo 'grep -c "contents/.github/workflows/" "$MOCK_GH_LOG" >"$HOME/reads"; ci_is SUCCESS; ci_run 10 completed success 2' >"$HOME/on-rerun"
+  assemble
+  local d
+  d="$STATE/o/app/runs/$(train_id)"
+  cat >"$HOME/holder" <<EOF
+. "$REPO_ROOT/lib/hopper/common.sh"
+lock_take "$d/state.json.lock" 50 || exit 1
+touch "\$HOME/held"
+for i in \$(seq 100); do ls "$d"/rerun.* >/dev/null 2>&1 && break; /bin/sleep 0.1; done
+echo \$((\$(cat "\$HOME/slept") + $1)) >"\$HOME/slept"
+lock_drop "$d/state.json.lock"
+EOF
+  cat >"$HOME/api-hook" <<'EOF'
+case "$*" in *contents/.github/workflows/*) ;; *) exit 0 ;; esac
+[ ! -f "$HOME/held" ] || exit 0
+# In a group of its own: gh's is ended with gh.
+perl -e 'setpgrp(0, 0); exec @ARGV' bash "$HOME/holder" >/dev/null 2>&1 3>&- &
+for i in $(seq 100); do [ -f "$HOME/held" ] || /bin/sleep 0.1; done
+EOF
+  depart
+  assert_success
+  [ -f "$HOME/held" ] || false
+  # Asked once, at a later look: each look reads the workflow's file twice.
+  assert_equal "$(reruns)" 1
+  assert_equal "$(cat "$HOME/reads")" 4
+  assert_equal "$(state | jq -c '[.ci_reruns[] | [.started, .pending, .result]]')" '[[true,false,"success"]]'
+}
+
+@test "ci re-run: no request when the wait for the state's lock left too little time for it (#110)" {
+  slow_lock 106
+}
+
+@test "ci re-run: no request when the wait for the state's lock took all the time (#110)" {
+  slow_lock 130
+}
+
+@test "ci re-run: a claim that a killed depart left without a record is explained in the log (#110)" {
+  ci_waits
+  assemble
+  # The claim is made right after the last read of the workflow file.
+  cat >"$HOME/api-hook" <<EOF
+case "\$*" in *contents/.github/workflows/*) ;; *) exit 0 ;; esac
+touch "$STATE/o/app/runs/$(train_id)/rerun.\$(cat "\$HOME/prs/900.merged").ci.yml"
+EOF
+  depart
+  assert_failure 1
+  assert_equal "$(reruns)" 0
+  grep -q "(ci.yml) isn't re-run: another depart is asking for it now, or was cut off" "$STATE/o/app/runs/"*/train.log
+}
+
+@test "ci re-run: a file that can't be read once is read again at the next poll (#110)" {
+  ci_waits
+  echo unread >"$HOME/wf/default-branch"
+  # It can be read from the third poll on.
+  echo 'echo >>"$HOME/polls"; [ "$(wc -l <"$HOME/polls")" -lt 3 ] || rm -f "$HOME/wf/default-branch"' >"$HOME/on-poll"
+  echo 'ci_is SUCCESS; ci_run 10 completed success 2' >"$HOME/on-rerun"
+  assemble
+  depart
+  assert_success
+  assert_equal "$(reruns)" 1
+  grep -q "couldn't tell from deploy.yml (default branch)" "$STATE/o/app/runs/"*/train.log
+}
+
+# Every call takes long, though never as long as its own limit: 50 seconds for the list of runs,
+# and 35 for each look at CI.
+slow_github() {
+  ci_run 10 in_progress "" 1
+  echo 'sleep 35' | tee "$HOME/checks/hook" >"$HOME/ciruns/hook"
+  echo 'sleep 50' >"$HOME/on-poll"
+}
+
+@test "ci re-run: slow answers from GitHub count towards the deploy's timeout (#110)" {
+  ci_waits '.deploy.timeout_minutes = 15 | del(.deploy.rollback)'
+  slow_github
+  cat >>"$HOME/on-poll" <<'EOF'
+[ -f "$HOME/prs/901.merged" ] || cp "$HOME/slept" "$HOME/last-poll"
+[ -f "$HOME/began" ] || cp "$HOME/slept" "$HOME/began"
+EOF
+  assemble
+  depart
+  assert_failure 1
+  [[ "$(state | jq -r .failure)" == *"didn't finish within 15 minutes" ]] || fail "$(state | jq -r .failure)"
+  local took=$(($(cat "$HOME/last-poll") - $(cat "$HOME/began")))
+  # 15 minutes, and at most a poll and a look at CI more.
+  [ "$took" -ge 700 ] && [ "$took" -le 1120 ] || fail "gave up after $took seconds"
+}
+
+@test "ci re-run: a deploy that finishes during the last look at CI still ships (#110)" {
+  ci_waits '.deploy.timeout_minutes = 3'
+  ci_run 10 in_progress "" 1
+  # The second look at CI takes all the time that is left, and CI passes meanwhile.
+  cat >"$HOME/ciruns/hook" <<'EOF'
+echo >>"$HOME/looks"
+[ "$(wc -l <"$HOME/looks")" -ge 2 ] || { sleep 100; exit 0; }
+sleep 110
+ci_is SUCCESS
+EOF
+  assemble
+  depart
+  assert_success
+  assert_equal "$(wc -l <"$HOME/looks" | tr -d ' ')" 2
+  assert_equal "$(state | jq -r .status)" shipped
+}
+
+@test "ci re-run: a gh that hangs is ended with all it started, and the wait goes on (#110)" {
+  ci_waits
+  export HOPPER_CI_LOOK_SECONDS=2
+  cat >"$HOME/ciruns/hook" <<'EOF'
+[ ! -f "$HOME/hung" ] || exit 0
+/bin/sleep 300 &
+echo $! >"$HOME/hung"
+wait
+EOF
+  echo '[ ! -f "$HOME/hung" ] || ci_is SUCCESS' >"$HOME/on-poll"
+  assemble
+  depart
+  assert_success
+  assert_equal "$(reruns)" 0
+  ! kill -0 "$(cat "$HOME/hung")" 2>/dev/null || fail "the hung call's child is still running"
+}
+
+@test "wait_count: counts slow work in full, but not a machine that slept or a clock set back (#110)" {
+  run bash -c '
+    . "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_depart.sh"
+    now() { echo "$T"; }
+    T=1000; wait_start
+    T=1100; wait_count 120; echo "$WAITED"
+    T=9000; wait_count 120; echo "$WAITED"
+    T=8000; wait_count 120; echo "$WAITED"
+    T=8010; wait_count 120; echo "$WAITED"' _ "$REPO_ROOT"
+  assert_success
+  assert_output $'100\n220\n220\n230'
+}
+
+@test "gh_until: gives gh's output and exit code, and starts nothing when no time is left (#110)" {
+  run bash -c '
+    now() { echo 5; }
+    . "$1/lib/hopper/common.sh"; . "$1/lib/hopper/gh.sh"
+    GH=/bin/sh
+    call() { "$GH" "$@"; }
+    gh_within 10 call -c "echo \"\$1\"; exit 7" sh "a  b"; echo "$?"
+    gh_within 0 call -c "echo started"; echo "$?"
+    "$GH" -c "echo as before"' _ "$REPO_ROOT"
+  assert_success
+  assert_output $'a  b\n7\n124\nas before'
+}
+
+@test "gh_ask_rerun: a request that is cut off after the first line of a refusal is unknown (#110)" {
+  printf '#!/bin/bash\necho "HTTP/2.0 403 Forbidden"\n[ ! -f "$HOME/hangs" ] || exec sleep 300\nexit 1\n' >"$HOME/fake-gh"
+  chmod +x "$HOME/fake-gh"
+  touch "$HOME/hangs"
+  run bash -c '
+    now() { date +%s; }
+    . "$1/lib/hopper/common.sh"; . "$1/lib/hopper/gh.sh"
+    GH="$HOME/fake-gh"
+    gh_within 3 gh_ask_rerun o/app 10 2>/dev/null
+    rm "$HOME/hangs"
+    gh_within 100 gh_ask_rerun o/app 10 2>/dev/null' _ "$REPO_ROOT"
+  assert_success
+  assert_output $'unknown\nrefused'
+}
+
+@test "gh_within: a read isn't tried again when the pause before it takes the time that is left (#110)" {
+  printf '#!/bin/bash\necho >>"$HOME/tries"\necho "connection refused" >&2\nexit 1\n' >"$HOME/fake-gh"
+  chmod +x "$HOME/fake-gh"
+  run bash -c '
+    echo 0 >"$HOME/clock"
+    now() { cat "$HOME/clock"; }
+    sleep() { echo $(($(now) + $1)) >"$HOME/clock"; }
+    . "$1/lib/hopper/common.sh"; . "$1/lib/hopper/gh.sh"
+    GH="$HOME/fake-gh" HOPPER_RETRY_SECONDS=2
+    for s in 2 5 100; do
+      : >"$HOME/tries"; echo 0 >"$HOME/clock"
+      gh_within "$s" gh_read api x 2>/dev/null
+      echo "$? $(wc -l <"$HOME/tries" | tr -d " ") $(now)"
+    done' _ "$REPO_ROOT"
+  assert_success
+  assert_output $'75 1 0\n75 2 2\n75 3 6'
+}
+
+@test "gh_until: what gh leaves running can't hold its output open (#110)" {
+  run bash -c '
+    now() { date +%s; }
+    . "$1/lib/hopper/common.sh"; . "$1/lib/hopper/gh.sh"
+    GH=/bin/sh
+    call() { "$GH" "$@"; }
+    out="$(gh_within 100 call -c "sleep 300 & echo \$!")"
+    # Killed by now, but a busy machine may take a while to clean it up. By itself it would stay 300 seconds.
+    for ((i = 0; i < 600; i++)); do kill -0 "$out" 2>/dev/null || { echo gone; break; }; sleep 0.1; done' _ "$REPO_ROOT"
+  assert_success
+  assert_output gone
+}
+
 # ---- one more try for a failed deploy (#130) ---------------------------------------------
 
 # deploy.yml is the on-merge deploy. Its run 10 of the merge has failed, at its job "pages", and the
@@ -5127,7 +7276,6 @@ deploy_run() { # STATUS CONCLUSION ATTEMPT
     run_attempt: $a, path: ".github/workflows/deploy.yml", html_url: "https://github.com/o/app/actions/runs/10"}' >"$HOME/ciruns/10"
 }
 goes_live() { cat "$HOME/prs/900.merged" >"$HOME/site/version"; }
-reruns() { cat "$HOME/reruns" 2>/dev/null | wc -l | tr -d ' '; }
 rerun_never_started() {
   assert_equal "$(state | jq -r '[.status, .deploy_retry.result, .failure] | join("|")')" \
     "reverted|not-started|deploy failed: the deploy.yml run failed and couldn't be re-run"
@@ -5738,6 +7886,48 @@ look_at_holder() {
   released
 }
 
+@test "lock: while a train departs, a bump of its car changes nothing, so the merge stays recorded (#193)" {
+  local id before calls
+  cars_ab
+  assemble
+  assert_success
+  depart_to_gate
+  id="$(train_id)"
+  before="$(state)"
+  calls="$(gh_calls)"
+  run "$HOPPER" train bump o/app 302 --train "$id" --reason "races with 301"
+  assert_failure 1
+  assert_output "hopper: train $id of o/app is departing in process $FIRST; wait until it ends."
+  assert_equal "$(gh_calls)" "$calls"
+  assert_equal "$(state)" "$before"
+  : >"$HOME/go"
+  wait "$FIRST"
+  assert_equal "$(state | jq -r '"\(.status) \(.merge != null) \(.bumped | length)"')" 'shipped true 0'
+  released
+}
+
+@test "lock: while a car is bumped, a depart changes nothing (#193)" {
+  local id before first
+  cars_ab
+  assemble
+  assert_success
+  id="$(train_id)"
+  before="$(state)"
+  gate_command
+  echo '"$HOME/bin/gate"' >"$MOCK_GH_DIR/issue-comment.sh"
+  "$HOPPER" train bump o/app 302 --train "$id" --reason "races with 301" >"$HOME/first" 2>&1 &
+  first=$!
+  wait_for_file "$HOME/at-gate"
+  depart
+  assert_failure 1
+  assert_equal "$stderr" "hopper: train $id of o/app is having a car bumped by process $first; wait until it ends."
+  assert_equal "$(state)" "$before"
+  : >"$HOME/go"
+  wait "$first"
+  assert_equal "$(state | jq -r '"\(.status) \(.bumped | map(.pr) | join(" "))"')" 'open o/app#302'
+  released
+}
+
 @test "lock: let go after success, a refusal and nothing to do; a killed holder's is taken over (#106)" {
   cars_ab
   depart
@@ -5876,6 +8066,9 @@ look_at_holder() {
   run "$HOPPER" train depart o/other
   assert_failure 3
   run "$HOPPER" train abandon o/other 20261214-1
+  assert_failure 1
+  assert_output 'hopper: no train 20261214-1 for o/other.'
+  run "$HOPPER" train bump o/other 301 --train 20261214-1 --reason x
   assert_failure 1
   assert_output 'hopper: no train 20261214-1 for o/other.'
   [ ! -e "$STATE/o/other" ]

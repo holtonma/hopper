@@ -161,3 +161,17 @@ func TestLower(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+func TestDelete(t *testing.T) {
+	o := &Object{}
+	o.Delete("none")
+	for _, key := range []string{"a", "b", "c"} {
+		o.Set(key, key)
+	}
+	o.Delete("b")
+	o.Delete("b")
+	o.Set("d", nil)
+	if got := Compact(o); got != `{"a":"a","c":"c","d":null}` || o.Has("b") {
+		t.Errorf("got %s", got)
+	}
+}

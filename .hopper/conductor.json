@@ -10,7 +10,7 @@
   "tests": [["make", "deps"], ["make", "check"]],
   "ci": {
     "required": ["lint", "secrets", "test (macos-latest)", "test (ubuntu-latest)", "go (macos-latest)", "go (ubuntu-latest)"],
-    "timeout_minutes": 40
+    "timeout_minutes": 90
   },
   "deploy": {
     "on_merge": "pages.yml",

@@ -13,11 +13,12 @@ go run . --hopper /full/path/to/a/script --events /path/to/events.jsonl --port 7
 
 ## What it serves
 
-Only on 127.0.0.1, and only GET and HEAD.
+Only GET and HEAD, and only on 127.0.0.1 unless `--lan` is given (see "On the local network").
 
 | Route | What |
 |---|---|
 | `/`, `/map.css`, `/layout.js`, `/live.js`, `/map.js` | the page. `layout.js` holds the geometry, the wording and what an event does to the map, and `live.js` when to read what; `test/unit/map_page.bats` runs both in Node. `map.js` draws |
+| `/manifest.webmanifest`, `/icon.svg`, `/icon-180.png`, `/icon-192.png`, `/icon-512.png` | what a phone needs for its home screen. `internal/install` makes them; the PNGs are drawn when first asked for |
 | `/snapshot.json` | `hopper map --json` with the live commits, refreshed when it is asked for and 5 seconds have passed, or an event came since the last refresh began (then at least 2 seconds after that one ended). 502 and `{"error": ...}` when there has been none yet |
 | `/events.json` | `{"end": 153, "events": [...], "reset": false}`: the newest 50 events, oldest first |
 | `/events.json?since=N` | the events after line N; ask again with `since` set to the last `end`. When the log is shorter than N, the newest 50 and `"reset": true` |
@@ -34,17 +35,47 @@ The stream's messages:
 `internal/follow` reads the log once a second for all streams, and keeps its newest 10,000 lines. A
 line that isn't a JSON object is left out, but keeps its number.
 
+## On the local network
+
+`hopper map --lan` listens on every network address of the machine, IPv4 and IPv6. The map stays
+read-only, and every request needs the private link or the cookie it was swapped for:
+
+- The token is 32 random bytes in the file `token` beside the built server, for this user only (mode
+  600). `hopper map` makes and replaces it; the server only reads it, on every request, and refuses
+  everyone when other users could read it, or when it isn't a regular file (a named pipe doesn't hold
+  it up). It compares in constant time, and logs no requests.
+- `/?t=TOKEN` sets a cookie (HttpOnly, SameSite=Strict, 90 days) and redirects to `/`, so the
+  token leaves the address bar. Only `/` takes a token.
+- The cookie is its expiry and a signature of that, made with the token, which can't be turned back into the
+  token. The server checks both, so a copied cookie ends after 90 days too, as does a stream it opened.
+  Using the map doesn't renew it; opening the link again does.
+- The cookie's name ends in the map's port (`hopper_map_7811`), so two maps on one host don't replace each
+  other's cookies. But browsers send it to every port of the host, so other web programs on the same hostname
+  can receive it, and read the map with it. Where that matters, use a hostname only the map has.
+- Everything else without the cookie, unknown paths too, gets the same 401 page.
+- `hopper map --new-token` ends the old link and every cookie at once. An answer under way becomes a
+  401, and an open `/events` stream ends before it sends anything more.
+
+It is plain HTTP, so anyone who can watch the network's traffic can read the titles, the link and the cookie.
+Use it only on a network you trust. Where the network gives machines public IPv6 addresses and filters
+nothing, the port can be reached from outside too, though nothing answers there without the token.
+
+`--lan` and `--link` need `--token-file`; `--name` is the machine's name for the link, and `--show-link`
+prints the link at the start.
+
 ## Rules it keeps
 
 - It changes nothing. `internal/hopper` is the only package that starts a process, and it can run
   only `hopper map --json --board-max-age 55`, `hopper events --json --since N` and `hopper events
-  --end`. Tests (`readonly_test.go` and the package's own) fail on anything else, and on any function that writes a file. A new command
+  --end`. Tests (`readonly_test.go` and the package's own) fail on anything else, and on any function that writes a file;
+  `internal/door` may use `os.OpenFile`, but only with the flags that read without waiting. A new command
   must be read-only, and goes into both the package and its test.
 - When the map stops, or a command takes too long, the command's whole process group is killed, so
   no `gh` is left running.
 - The snapshot can hold titles of private issues. So a request must name this machine in its Host
-  header (or any web page could read the map through DNS rebinding), and the page may load and
-  send nothing elsewhere. Both are in `secure` in `internal/server`.
+  header (or any web page could read the map through DNS rebinding), or with `--lan` have the cookie,
+  and the page may load and send nothing elsewhere. These are `onlyHere`, `onlyInvited` and `headers` in
+  `internal/server`; `internal/door` checks the token and the cookie.
 - Anyone can append to the events log. So each line is decoded and encoded again before it is sent:
   a raw line break in it could otherwise add fields to the stream.
 - Text from the board and the events log is data: the page sets it with `textContent`. Its only
@@ -63,7 +94,7 @@ job run it too. For this module and then `cli/`, in order, stopping at the first
 
 1. `gofmt -l`: no file needs formatting.
 2. `go vet ./...`
-3. `go test -race ./...`, which includes a test that `go.mod` has no dependencies.
+3. `go test -count=1 -race ./...`, which includes a test that `go.mod` has no dependencies.
 4. Every package but `package main` has at least 90% of its statements run by the tests.
 5. `staticcheck ./...`
 6. `govulncheck ./...`: no known security hole in the code or the standard library it uses.

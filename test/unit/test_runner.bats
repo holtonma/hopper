@@ -32,7 +32,7 @@ become() { # COMMAND...
   # One variable name per word; bats makes one of its own read-only, which does no harm.
   # shellcheck disable=SC2046
   unset $(compgen -v BATS_) 2>/dev/null || true
-  unset JOBS PART RESULTS MAKEFLAGS MFLAGS MAKEOVERRIDES MAKELEVEL HOPPER_TEST_SHARED
+  unset JOBS PART RESULTS HOPPER_FAILED_TESTS HOPPER_RETRY_TESTS MAKEFLAGS MFLAGS MAKEOVERRIDES MAKELEVEL HOPPER_TEST_SHARED
   cd "$REPO" && exec "$@" 3>&-
 }
 outside() { (become "$@"); }
@@ -380,6 +380,206 @@ results() { # LINES... "GROUP GROUPS FILE TESTS SECONDS", tab-separated in $BATS
   assert_equal "$(grep 'test/f1.bats' <<<"$output" | tr -s ' ')" ' 150 7 test/f1.bats'
 }
 
+# ---- the failed tests, once more (#187) ------------------------------------------------------
+
+# Samples that pass and, until $RAN.fixed is there, two that fail.
+failing_suite() {
+  many a 8
+  # shellcheck disable=SC2016 # for the sample to expand
+  local body='echo x >>"$RAN"; echo start >>"$RAN.order"; sleep 0.3; echo end >>"$RAN.order"; [ -e "$RAN.fixed" ]'
+  # shellcheck disable=SC2016 # as a test file has it
+  sample a 'is $5 (or .*) [x] \"quoted\"' "$body"
+  sample b 'b fails' "$body"
+  many b 2
+  LIST="$BATS_TEST_TMPDIR/list"
+}
+
+@test "once more: the list has the failed tests, and only those run again, one at a time" {
+  failing_suite
+  run outside env JOBS=4 HOPPER_FAILED_TESTS="$LIST" scripts/test test
+  assert_failure 1
+  # shellcheck disable=SC2016 # as the test file has it
+  assert_equal "$(sort "$LIST")" "$(printf 'test/a.bats\t%s\ntest/b.bats\t%s' 'is $5 (or .*) [x] \"quoted\"' 'b fails')"
+  run outside env JOBS=4 HOPPER_RETRY_TESTS="$LIST" scripts/test test
+  assert_failure 1
+  assert_output --partial 'test: 2 tests, 2 failed, '
+  touch "$RAN.fixed"
+  : >"$RAN"
+  rm "$RAN.order"
+  run outside env JOBS=4 HOPPER_RETRY_TESTS="$LIST" scripts/test test
+  assert_success
+  assert_output --partial 'test: 2 tests, 0 failed, '
+  assert_output --partial ', 1 at a time'
+  assert_equal "$(paste -sd, - <"$RAN")" x,x
+  assert_equal "$(paste -sd, - <"$RAN.order")" start,end,start,end
+  assert_equal "$(leftovers)" ''
+}
+
+@test "once more: JOBS=1 writes the list too; a part, or a flag for the whole run, writes none" {
+  failing_suite
+  run outside env JOBS=1 HOPPER_FAILED_TESTS="$LIST" scripts/test test
+  assert_failure 1
+  assert_equal "$(wc -l <"$LIST" | tr -d ' ')" 2
+  rm "$LIST"
+  run outside env HOPPER_FAILED_TESTS="$LIST" scripts/test test --filter 'b fails'
+  assert_failure 1
+  assert_line --partial 'not ok 1 b fails'
+  [ ! -e "$LIST" ]
+  run outside env HOPPER_FAILED_TESTS="$LIST" PART=1/1 scripts/test test
+  assert_failure 1
+  [ ! -e "$LIST" ]
+}
+
+@test "once more: another problem beside the failed tests empties the list" {
+  failing_suite
+  many c 2
+  printf 'no_such_command\n' >>"$REPO/test/c.bats"
+  echo 'from before' >"$LIST"
+  run outside env JOBS=2 HOPPER_FAILED_TESTS="$LIST" scripts/test test
+  assert_failure 1
+  [ -e "$LIST" ]
+  [ ! -s "$LIST" ]
+}
+
+@test "once more: a setup_file or teardown_file that fails isn't taken for its file's only test" {
+  local which
+  LIST="$BATS_TEST_TMPDIR/list"
+  for which in setup_file teardown_file; do
+    rm -f "$REPO/test/a.bats"
+    many a 1
+    printf '%s() { false; }\n' "$which" >>"$REPO/test/a.bats"
+    rm -f "$LIST"
+    run outside env HOPPER_FAILED_TESTS="$LIST" scripts/test test
+    assert_failure 1
+    assert_output --partial "$which failed"
+    [ -e "$LIST" ]
+    [ ! -s "$LIST" ]
+  done
+}
+
+@test "once more: a test is told from a setup_file by whether it started, not by its name" {
+  LIST="$BATS_TEST_TMPDIR/list"
+  sample a 'setup_file failed' 'false'
+  many a 2
+  run outside env HOPPER_FAILED_TESTS="$LIST" scripts/test test --print-output-on-failure
+  assert_failure 1
+  assert_equal "$(cat "$LIST")" $'test/a.bats\tsetup_file failed'
+  assert_line 'not ok 1 setup_file failed'
+  refute_line --regexp '^(begin|suite) '
+  # The same name, and now it is the setup_file that fails.
+  rm "$REPO/test/a.bats" "$LIST"
+  sample a 'setup_file failed' 'true'
+  printf 'setup_file() { false; }\n' >>"$REPO/test/a.bats"
+  run outside env HOPPER_FAILED_TESTS="$LIST" scripts/test test
+  assert_failure 1
+  [ -e "$LIST" ]
+  [ ! -s "$LIST" ]
+}
+
+@test "once more: a failed test that is skipped the second time hasn't passed (audit 3)" {
+  LIST="$BATS_TEST_TMPDIR/list"
+  many a 2
+  # shellcheck disable=SC2016 # for the sample to expand
+  local where again='if [ -e "$RAN.again" ]; then skip "unavailable"; fi'
+  for where in test file; do
+    rm -f "$REPO/test/b.bats" "$RAN.again" "$LIST"
+    if [ "$where" = test ]; then
+      sample b 'b' "$again; false"
+    else
+      sample b 'b' 'false'
+      printf 'setup_file() { %s; }\n' "$again" >>"$REPO/test/b.bats"
+    fi
+    run outside env HOPPER_FAILED_TESTS="$LIST" scripts/test test
+    assert_failure 1
+    assert_equal "$(cat "$LIST")" $'test/b.bats\tb'
+    touch "$RAN.again"
+    run outside env HOPPER_RETRY_TESTS="$LIST" scripts/test test
+    assert_failure 1
+    assert_line --partial '# skip unavailable'
+    assert_output --partial "was skipped when it ran again, so nothing shows that it passes: b"
+    # In a whole run, a skipped test is no failure.
+    run outside scripts/test test
+    assert_success
+  done
+}
+
+@test "once more: a name with # skip in it is no skipped test, unless it is skipped (audit 4)" {
+  LIST="$BATS_TEST_TMPDIR/list"
+  local name flag
+  for name in 'accepts # skip directive' 'ends in # skip'; do
+    for flag in '' --timing; do
+      rm -f "$REPO/test/a.bats" "$RAN.again" "$RAN.skip" "$LIST"
+      # shellcheck disable=SC2016 # for the sample to expand
+      sample a "$name" 'if [ -e "$RAN.skip" ]; then skip; fi; [ -e "$RAN.again" ]'
+      run outside env HOPPER_FAILED_TESTS="$LIST" scripts/test test ${flag:+"$flag"}
+      assert_failure 1
+      assert_equal "$(cat "$LIST")" $'test/a.bats\t'"$name"
+      touch "$RAN.again"
+      run outside env HOPPER_RETRY_TESTS="$LIST" scripts/test test ${flag:+"$flag"}
+      assert_success
+      assert_line --partial "ok 1 $name"
+      refute_line --regexp '^(begin|suite) '
+      touch "$RAN.skip"
+      run outside env HOPPER_RETRY_TESTS="$LIST" scripts/test test ${flag:+"$flag"}
+      assert_failure 1
+      assert_output --partial "was skipped when it ran again, so nothing shows that it passes: $name"
+    done
+  done
+}
+
+@test "once more: a folder that the list doesn't name runs whole" {
+  mkdir "$REPO/test/unit" "$REPO/test/unit_extra"
+  many unit/a 3
+  many unit_extra/a 2
+  LIST="$BATS_TEST_TMPDIR/list"
+  printf 'test/unit_extra/a.bats\tunit_extra/a 2\n' >"$LIST"
+  run outside env HOPPER_RETRY_TESTS="$LIST" scripts/test test/unit
+  assert_success
+  assert_equal "$(sort "$RAN" | paste -sd, -)" 'unit/a 1,unit/a 2,unit/a 3'
+}
+
+@test "once more: what can't work is refused before a test runs" {
+  many a 3
+  LIST="$BATS_TEST_TMPDIR/list"
+  again() { run outside env HOPPER_RETRY_TESTS="$LIST" "$@"; }
+  again scripts/test test
+  assert_failure 2
+  assert_output --partial "can't read HOPPER_RETRY_TESTS"
+  printf 'test/a.bats\ta 9\n' >"$LIST"
+  again scripts/test test
+  assert_failure 2
+  assert_output --partial "isn't in test/a.bats exactly once: a 9"
+  printf 'test/gone.bats\ta 1\n' >"$LIST"
+  again scripts/test test
+  assert_failure 2
+  assert_output --partial "a test file that isn't there: test/gone.bats"
+  printf 'test/a.bats\ta 1\n' >"$LIST"
+  again PART=1/1 scripts/test test
+  assert_failure 2
+  again RESULTS="$BATS_TEST_TMPDIR/results" scripts/test test
+  assert_failure 2
+  again scripts/test test --filter a
+  assert_failure 2
+  assert_output --partial "doesn't work with --filter"
+  [ ! -s "$RAN" ]
+  assert_equal "$(leftovers)" ''
+}
+
+@test "once more: relative paths are from the folder it was started in, and the tests see neither" {
+  many a 2
+  # shellcheck disable=SC2016 # for the sample to expand
+  sample a 'sees nothing' '[ -z "${HOPPER_FAILED_TESTS+x}${HOPPER_RETRY_TESTS+x}" ]'
+  sample a 'fails' 'false'
+  mkdir "$REPO/sub"
+  run outside bash -c 'cd sub && HOPPER_FAILED_TESTS=list ../scripts/test test'
+  assert_failure 1
+  assert_equal "$(cat "$REPO/sub/list")" $'test/a.bats\tfails'
+  printf '  \ntest/a.bats\tsees nothing\n\n \t \n' >"$REPO/sub/list" # blank lines don't count
+  run outside bash -c 'cd sub && HOPPER_RETRY_TESTS=list ../scripts/test test'
+  assert_success
+  assert_output --partial 'test: 1 tests, 0 failed, '
+}
+
 @test "ci: the required Mac check needs every part, and the parts are 1 to N" {
   local ci="$REPO_ROOT/.github/workflows/ci.yml" list
   run sed -n '/^  test-macos-parts:$/,/^  test-macos:$/p' "$ci"
@@ -391,8 +591,9 @@ results() { # LINES... "GROUP GROUPS FILE TESTS SECONDS", tab-separated in $BATS
   assert_equal "$list" "$(seq 1 "$(wc -l <<<"$list")")"
   run sed -n '/^  test-macos:$/,/^  go:$/p' "$ci"
   assert_line '    name: test (macos-latest)'
-  assert_line '    needs: test-macos-parts'
-  assert_line '    if: always()'
+  assert_line '    needs: [repeat, test-macos-parts]'
+  # shellcheck disable=SC2016
+  assert_line "    if: \${{ always() && needs.repeat.outputs.tested != 'true' }}"
   # shellcheck disable=SC2016
   assert_line '          PARTS: ${{ needs.test-macos-parts.result }}'
   # shellcheck disable=SC2016
@@ -400,4 +601,23 @@ results() { # LINES... "GROUP GROUPS FILE TESTS SECONDS", tab-separated in $BATS
   assert_output --partial 'scripts/test-parts test '
   assert_equal "$(grep -c 'name: test (macos-latest)$' "$ci")" 1
   assert_equal "$(grep -c 'name: test (ubuntu-latest)$' "$ci")" 1
+}
+
+@test "ci: the Mac jobs are left out only on a push that repeats a train's run (#247)" {
+  local ci="$REPO_ROOT/.github/workflows/ci.yml"
+  run sed -n '/^  repeat:$/,/^  lint:$/p' "$ci"
+  assert_line "    if: github.event_name == 'push'"
+  assert_line '      actions: read'
+  assert_line '          fetch-depth: 0'
+  # shellcheck disable=SC2016 # the workflow's variable
+  assert_output --partial 'scripts/ci-repeats "$GITHUB_SHA"'
+  run sed -n '/^  test-macos-parts:$/,/^  test-macos:$/p' "$ci"
+  assert_line '    needs: repeat'
+  assert_line "    if: \${{ !cancelled() && needs.repeat.outputs.tested != 'true' }}"
+}
+
+@test "ci: a newer push cancels the older run, but never a release branch's (#247)" {
+  run sed -n '/^concurrency:$/,/^$/p' "$REPO_ROOT/.github/workflows/ci.yml"
+  assert_line "  group: ci-\${{ github.ref }}\${{ startsWith(github.head_ref, 'release/') && format('-{0}', github.run_id) || '' }}"
+  assert_line '  cancel-in-progress: true'
 }

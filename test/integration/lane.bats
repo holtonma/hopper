@@ -12,7 +12,7 @@ setup() {
   use_mock_gh
   write_config owner=o project=1
   export XDG_STATE_HOME="$HOME/state"
-  LOCK="$XDG_STATE_HOME/hopper/lanes/o/app.lock"
+  LOCK="$XDG_STATE_HOME/hopper/lane-locks/o/app.lock"
   answer HopperLaneItems '{"data":{"nodes":[]}}'
 }
 
@@ -205,6 +205,16 @@ pick() { jq -r "$1" <<<"$output"; }
 
 TLS_TIMEOUT='Post "https://api.github.com/graphql": net/http: TLS handshake timeout'
 
+@test "comments of a wrong type are an error before anything is claimed (#154)" {
+  with_project '[{"ref": "o/app#1", "status": "Todo"}]'
+  answer HopperLaneItems '{"data":{"nodes":[{"id":"C_o/app#1","comments":{"nodes":"x"}}]}}'
+  run --separate-stderr "$HOPPER" lane next o/app --claim --json
+  assert_equal "$status" 1
+  assert_equal "$output" ''
+  [[ "$stderr" == *"can't order the items of o/app"* ]] || false
+  run ! grep -q mutation "$MOCK_GH_LOG"
+}
+
 @test "a read that fails once is tried again, and the claim goes on (#149)" {
   with_project '[{"id": "I1", "ref": "o/app#1"}]'
   answer_exit HopperProject.1 1 "$TLS_TIMEOUT"
@@ -350,7 +360,7 @@ SH
   : >"$LOCK/pid.$$"
   HOPPER_LANE_LOCK_WAIT=1 run "$HOPPER" lane next o/app --claim --json
   assert_failure 4
-  assert_output --partial "another lane is holding the lock for o/app"
+  assert_output --partial "another hopper command is holding the lock for o/app"
   assert_equal "$(ls "$LOCK")" "pid.$$"
   [ "$(count_op HopperProject)" = 0 ]
   # It never had the lock, so it traces neither taking it nor letting go.
@@ -387,7 +397,7 @@ SH
   : >"$LOCK/pid.$$"
   HOPPER_LANE_LOCK_WAIT=1 run "$HOPPER" lane next o/app --claim --json
   assert_failure 4
-  assert_output --partial "another lane is holding the lock for o/app"
+  assert_output --partial "another hopper command is holding the lock for o/app"
   [ -e "$LOCK/pid.$$" ]
   [ "$(count_op HopperProject)" = 0 ]
   rm -f "$LOCK/pid.$$"
@@ -505,16 +515,33 @@ settings_answer() { # JQ-FILTER
   run --separate-stderr "$HOPPER" train settings o/app --json
   assert_success
   assert_equal "$(jq -c '[.repo, .branch, .settings.lanes]' <<<"$output")" \
-    '["o/app","main",{"count":5,"reviewer":"codex","fallback":["agy"]}]'
+    '["o/app","main",{"count":5,"reviewer":"codex","fallback":["agy"],"reviewers":["codex","agy"]}]'
   grep -qx 'arg=repos/o/app/contents/.hopper/conductor.json?ref=main' "$MOCK_GH_LOG"
   run "$HOPPER" train settings
-  assert_output 'o/app (main): valid; lanes 5, reviewer codex, fallback agy'
+  assert_output 'o/app (main): valid; lanes 5, reviewers codex, agy'
   settings_answer 'del(.lanes.fallback)'
   run "$HOPPER" train settings o/app
-  assert_output 'o/app (main): valid; lanes 5, reviewer codex'
+  assert_output 'o/app (main): valid; lanes 5, reviewers codex'
   settings_answer '.lanes.fallback = []'
   run "$HOPPER" train settings o/app
-  assert_output 'o/app (main): valid; lanes 5, reviewer codex'
+  assert_output 'o/app (main): valid; lanes 5, reviewers codex'
+}
+
+@test "train settings: lanes.reviewers gives the same order as reviewer and fallback, under both names (#218)" {
+  local old
+  settings_answer '.lanes = {count: 5, reviewer: "agy", fallback: ["codex", "claude"]}'
+  run --separate-stderr "$HOPPER" train settings o/app --json
+  assert_success
+  old="$(jq -cS .settings <<<"$output")"
+  settings_answer '.lanes = {count: 5, reviewers: ["agy", "codex", "claude"]}'
+  run --separate-stderr "$HOPPER" train settings o/app --json
+  assert_success
+  assert_equal "$(jq -cS .settings <<<"$output")" "$old"
+  # reviewer and fallback are for a rex-pair that doesn't know reviewers yet.
+  assert_equal "$(jq -c '.settings.lanes | [.reviewers, .reviewer, .fallback]' <<<"$output")" \
+    '[["agy","codex","claude"],"agy",["codex","claude"]]'
+  run "$HOPPER" train settings o/app
+  assert_output 'o/app (main): valid; lanes 5, reviewers agy, codex, claude'
 }
 
 @test "train settings: missing, unreadable or invalid settings are errors" {

@@ -118,7 +118,9 @@ moved() { # COMMAND
 # Run one case with one version, in folders that are the same for both, and keep all it left in
 # $work/KEEP. The environment is made from nothing, so no case can reach the real hopper's state.
 run_case() { # KEEP IMPL TREE FILE CASE
-  local run="$work/run" status=0 v
+  local run="$work/run" status=0 v tree
+  # shellcheck disable=SC2016 # sed's own signs
+  tree="$(printf '%s' "$3" | sed 's/[][\.*^$+?(){}|]/\\&/g')"
   local env=(PATH="$root/test/fixtures/bin:$PATH" HOME="$run/user" XDG_STATE_HOME="$run/user/state"
     XDG_CONFIG_HOME="$run/user/.config" TMPDIR="$run/tmp" BATS_TEST_TMPDIR="$run/tmp"
     HOPPER_IMPL="$2" SAME_ROOT="$root" SAME_HOPPER="$3/bin/hopper" SAME_OUT="$run/out")
@@ -131,9 +133,10 @@ run_case() { # KEEP IMPL TREE FILE CASE
     die "$5 in $4 broke off with the $2 version (above); fix the case."
   fi
   chmod -R u+rwX "$run"
-  # Only the time differs between two good runs.
+  # Only the time differs between two good runs, and the version's own folder, which wake install prints.
   find "$run" -name .git -prune -o -type f -print | while IFS= read -r f; do
-    LC_ALL=C sed -E 's/20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z/TIME/g' "$f" >"$work/plain" &&
+    LC_ALL=C sed -E -e 's/20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z/TIME/g' \
+      -e "s|$tree/bin/hopper|HOPPER|g" -e "s|$tree/bin:|HOPPER-BIN:|g" "$f" >"$work/plain" &&
       cat "$work/plain" >"$f"
   done
   mv "$run" "$work/$1"

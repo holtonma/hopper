@@ -100,15 +100,15 @@ func folders(root string) []string {
 // release trains.
 func isCheckoutOf(ctx context.Context, dir, repo string) (bool, error) {
 	url, ok, err := git(ctx, dir, "remote", "get-url", "origin")
-	if !ok || err != nil || !strings.EqualFold(origin(url), repo) {
+	if !ok || err != nil || !strings.EqualFold(Origin(url), repo) {
 		return false, err
 	}
 	release, _, err := git(ctx, dir, "config", "--local", "--get", "hopper.releaseFolder")
 	return release != "true", err
 }
 
-// origin returns the owner/repo of a remote's URL on github.com, or "".
-func origin(url string) string {
+// Origin returns the owner/repo of a remote's URL on github.com, or "".
+func Origin(url string) string {
 	rest := ""
 	for _, start := range []string{"git@github.com:", "ssh://git@github.com/", "https://github.com/", "http://github.com/"} {
 		if after, ok := strings.CutPrefix(url, start); ok {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -59,6 +60,33 @@ func ask(t *testing.T, h http.Handler, method, host, target string) *httptest.Re
 
 const here = "127.0.0.1:7811"
 
+// Every file that the page and the manifest name is served.
+func TestNamedFilesAreServed(t *testing.T) {
+	h := New(7811, page.Files, fakeSnapshots{}, fakeLog{}, nil)
+	var named []string
+	for _, match := range regexp.MustCompile(`(?:href|src)="(/[^"]*)"`).FindAllStringSubmatch(ask(t, h, "GET", here, "/").Body.String(), -1) {
+		named = append(named, match[1])
+	}
+	var manifest struct{ Icons []struct{ Src, Type string } }
+	if err := json.Unmarshal(ask(t, h, "GET", here, "/manifest.webmanifest").Body.Bytes(), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if len(named) != 7 || len(manifest.Icons) != 3 {
+		t.Errorf("the page names %q and the manifest %v, want 7 files and 3 icons", named, manifest.Icons)
+	}
+	for _, icon := range manifest.Icons {
+		named = append(named, icon.Src)
+		if got := ask(t, h, "GET", here, icon.Src).Header().Get("Content-Type"); got != icon.Type {
+			t.Errorf("%s is %q, want %q", icon.Src, got, icon.Type)
+		}
+	}
+	for _, path := range named {
+		if res := ask(t, h, "GET", here, path); res.Code != 200 {
+			t.Errorf("%s answers %d", path, res.Code)
+		}
+	}
+}
+
 func TestRoutes(t *testing.T) {
 	h := New(7811, page.Files, fakeSnapshots{data: `{"v":1}`}, fakeLog{lines: 2}, nil)
 	tests := []struct {
@@ -73,6 +101,12 @@ func TestRoutes(t *testing.T) {
 		{"GET", "/map.js", 200, "text/javascript; charset=utf-8", "textContent"},
 		{"GET", "/live.js", 200, "text/javascript; charset=utf-8", "followLog"},
 		{"GET", "/layout.js", 200, "text/javascript; charset=utf-8", "pointAt"},
+		{"GET", "/manifest.webmanifest", 200, "application/manifest+json", `"start_url":"/"`},
+		{"GET", "/icon.svg", 200, "image/svg+xml", "<svg"},
+		{"GET", "/icon-180.png", 200, "image/png", "PNG"},
+		{"GET", "/icon-192.png", 200, "image/png", "PNG"},
+		{"GET", "/icon-512.png", 200, "image/png", "PNG"},
+		{"GET", "/icon-64.png", 404, "", ""},
 		{"GET", "/snapshot.json", 200, "application/json", `{"v":1}`},
 		{"HEAD", "/snapshot.json", 200, "application/json", ""},
 		{"GET", "/events.json", 200, "application/json", `{"end":2,"events":[{"n":1},{"n":2}],"reset":false}`},

@@ -160,7 +160,7 @@ JS
   page <<'JS'
 const assert = require('node:assert');
 const quiet = ['stop', 'ready', 'claimed', 'queued', 'started', 'in-review', 'busy', 'idle'];
-const loud = ['assembled', 'merging', 'shipped', 'bumped', 'reverted', 'revert-failed', 'push-refused', 'stopped', 'post-deploy-failed', 'parked', 'abandoned', 'paused', 'resumed'];
+const loud = ['assembled', 'merging', 'shipped', 'bumped', 'reverted', 'revert-failed', 'push-refused', 'stopped', 'post-deploy-failed', 'parked', 'abandoned', 'paused', 'continued', 'resumed'];
 assert.deepEqual(shownEvents(quiet.map((kind) => ({ kind }))), []);
 assert.deepEqual(shownEvents(loud.map((kind) => ({ kind, notify: false }))).map((e) => e.kind), loud);
 assert(sameRepo('Orchard/Web', 'orchard/web') && !sameRepo('orchard/web', 'orchard/api'));
@@ -929,7 +929,9 @@ globalThis.document = { hidden: false, activeElement: null, documentElement: { c
   querySelector: () => root, createElement: (tag) => new El(tag), createElementNS: (ns, tag) => new El(tag) };
 globalThis.addEventListener = () => {};
 const motion = { matches: true }; // prefers-reduced-motion
-globalThis.matchMedia = () => motion;
+const turned = []; // what the page does when the phone is turned
+const narrow = { matches: false, addEventListener: (name, act) => turned.push(act) };
+globalThis.matchMedia = (query) => (query.includes('max-width') ? narrow : motion);
 let frames = [];
 globalThis.requestAnimationFrame = (act) => frames.push(act);
 globalThis.cancelAnimationFrame = () => {};
@@ -1003,6 +1005,18 @@ await reply('/snapshot.json', snap('deploy'));
 assert.equal(phase(), 'deploy');
 await pass(50);
 assert.deepEqual(waitingFor(), []);
+JS
+}
+
+@test "map page: a device that is no longer let in says so, though the 401 is a page and not JSON (#40)" {
+  browser <<'JS'
+globalThis.location = { port: '7899' };
+await reply('/events.json', { end: 5, events: [], reset: false });
+asked.splice(asked.findIndex((a) => a.url === '/snapshot.json'), 1)[0]
+  .done({ ok: false, status: 401, json: async () => JSON.parse('<!doctype html>') });
+await settle();
+everySecond();
+assert.match(ids.why.textContent, /this device is no longer let in; open the link that hopper map --link --port 7899 prints/);
 JS
 }
 
@@ -1569,4 +1583,169 @@ assert(row.all((el) => el.tag === 'td' && el.attrs.class === 'muted').length ===
 takeEvents([written(0, abandoned)], { first: false, reset: false });
 assert.equal(ids.events.all((el) => el.attrs.class === 'muted' && /abandoned/.test(el.textContent)).length, 1);
 JS
+}
+
+# ---- On a phone (#45) ----
+
+@test "map page: on a phone each line has its own strip and runs down it, to the same scale (#45)" {
+  page <<'JS'
+const assert = require('node:assert');
+const wide = layout(1).lines[0];
+const along = (line) => line.stations.map((s) => Math.round((s.distance - line.stations[0].distance) * 100) / 100);
+assert.deepEqual(layout(0, '', true).lines, []);
+for (let n = 1; n <= 12; n++) {
+  const map = layout(n, 'box.local', true);
+  assert.deepEqual([map.upright, map.desk, map.lines.length, map.zones.length, map.notes.length], [true, null, n, 2 * n, n]);
+  map.lines.forEach((line, i) => {
+    for (const [x, y] of line.points) assert(x > 0 && x < map.width && y > line.top && y < line.top + 585);
+    assert.equal(line.top, i * 585);
+    assert.deepEqual(along(line), along(wide)); // a turned phone leaves the trains at their stations
+    let before = -1;
+    for (const s of line.stations) {
+      assert.deepEqual(pointAt(line, s.distance), { x: s.x, y: s.y, angle: 90 });
+      assert(s.y > before);
+      before = s.y;
+    }
+    assert.equal(line.stations.at(-1).name, 'Terminus');
+    const inside = (zone, s) => s.y > zone.y && s.y < zone.y + zone.h;
+    const [github, here] = map.zones.slice(2 * i);
+    assert.equal(here.name, 'box');
+    assert.deepEqual(line.stations.map((s) => (inside(here, s) ? 'here' : inside(github, s) ? 'github' : 'production')),
+      ['here', 'here', 'here', 'github', 'github', 'production', 'production', 'production']);
+  });
+  assert.equal(map.height, n * 585);
+}
+// Beside the line and behind the platform, in every direction.
+const [right, left] = layout(2).lines;
+const down = layout(1, '', true).lines[0];
+const step = (line) => {
+  const { x, y } = line.stations[1];
+  return [...berths(line, [{ pr: 1 }, { pr: 2 }]).values()].map((p) => [Math.round(p.x - x), Math.round(p.y - y)]);
+};
+assert.deepEqual([step(right), step(left), step(down)], [[[0, -17], [-13, -17]], [[0, -17], [13, -17]], [[-17, 0], [-17, -13]]]);
+JS
+}
+
+# What the tests of the upright map share. `boxes` has the place of each text, by a generous estimate.
+PHONE="
+narrow.matches = true;
+const turn = (to) => { narrow.matches = to; turned.forEach((act) => act()); };
+const boxes = () => root.all((el) => el.tag === 'text' && el.textContent !== '').map((el) => {
+  const classes = (el.attrs.class || '').split(' ');
+  const w = 6.6 * el.textContent.length;
+  const x = Number(el.attrs.x) - (classes.includes('end') ? w : classes.includes('middle') ? w / 2 : 0);
+  return { words: el.textContent, x, y: Number(el.attrs.y) - 11, w, h: 11 };
+});
+const clear = (what) => {
+  const all = boxes();
+  all.forEach((a, i) => {
+    assert(a.x >= 0 && a.x + a.w <= plan.width && a.y >= 0 && a.y + a.h <= plan.height, what + ': outside: ' + a.words);
+    for (const b of all.slice(i + 1)) {
+      assert(a.x >= b.x + b.w || b.x >= a.x + a.w || a.y >= b.y + b.h - 0.01 || b.y >= a.y + a.h - 0.01, what + ': ' + a.words + ' over ' + b.words);
+    }
+  });
+};
+const loco = () => onMap('loco')[0].attrs.transform;
+const atStation = (name) => { const s = lineOf('o/app').stations.find((x) => x.name === name); return 'translate(' + s.x + ' ' + s.y + ') rotate('; };
+const gone = () => snap(null, { last_train: { id: '20261212-1', status: 'shipped', when: new Date(time).toISOString(), merge_only: false, cars: [301] } }).repos;
+"
+phone() { # the test's JavaScript on stdin
+  {
+    printf '%s' "$PHONE"
+    cat
+  } | browser
+}
+
+@test "map page: on a phone no words lie over others or leave the map, wherever the train is (#45)" {
+  phone <<'JS'
+const reason = { reasons: ['draft'] };
+const full = {
+  signal: 'stop', lanes: [1, 2, 3, 4, 5, 6, 7, 8].map((n) => ({ lane: null, ref: 'o/app#10' + n })),
+  platform: { checked_at: null, ready: [2, 3, 4, 5, 6, 7, 8, 9].map((n) => car(300 + n)), parked: [1, 2, 3, 4, 5, 6].map((n) => car(320 + n, reason)) },
+  destination: { host: 'o.github.io', version_url: `https://o.github.io/${'a'.repeat(60)}/version`, commit: null },
+  last_train: { id: '20261211-9', status: 'abandoned', cause: 'base-moved', when: '2026-12-11T14:05:00Z', merge_only: false, cars: [] },
+};
+const hopper = { ...snap(null).repos[0].hopper, queued: 12, needs_you: 3 };
+const name = 'o/' + 'long-name-'.repeat(5);
+const draws1 = (phaseNow, more) => {
+  const { repos: [repo] } = snap(phaseNow, { ...full, hopper, ...more });
+  show([{ ...repo, repo: name }, { ...repo, repo: 'o/other', train: null }]);
+};
+await reply('/snapshot.json', snap(null));
+const many = { train: (p) => ({ id: '20261214-18', phase: p, since: '2026-12-11T03:00:00Z', working: false, cars: Array.from({ length: 12 }, (_, i) => car(400 + i)), release_pr: 900 }) };
+for (const p of ['assembled', 'review', 'ci', 'merge', 'deploy', 'verify', 'checks', 'finish', 'a-phase-that-this-page-does-not-know']) {
+  draws1(p, { train: many.train(p) });
+  select(name);
+  clear(p);
+  for (const el of onMap('loco')) assert.match(el.attrs.transform, /rotate\(90\)/);
+}
+draws1(null, { assembling: { id: '20261214-18', since: '2026-12-11T03:00:00Z', testing: [302] } });
+clear('assembling');
+assert(boxes().some((b) => b.words === 'assembling 20261214-18'));
+drawBump(find(name), Array.from({ length: 9 }, (_, i) => 'o/app#' + (500 + i)));
+clear('bumped');
+// The card still has the whole sentence, and the cars on the left keep apart.
+assert.match(ids.card.textContent, /Last train: called off, the default branch moved, Dec 11 14:05\. Nothing merged\./);
+const rects = [...onMap('ready'), ...onMap('parked')].slice(0, 6).map((el) => Number(el.attrs.x));
+assert(rects.every((x) => x + 10 < 113)); // where the track begins
+const right = Math.max(...onMap('parked').map((el) => Number(el.attrs.x) + 10));
+assert(right < Math.min(...onMap('ready').map((el) => Number(el.attrs.x))));
+JS
+}
+
+@test "map page: turning the phone puts a sliding train at its station, and lets a shipped one go (#45)" {
+  phone <<'JS'
+motion.matches = false;
+const event = (what) => takeEvents([written(0, what)], { first: false, reset: false });
+assert.equal(turned.length, 1);
+turn(false); // before the first snapshot
+turn(true);
+await reply('/snapshot.json', snap('ci'));
+assert(loco().startsWith(atStation('CI')));
+for (const [phaseNow, station, to] of [['merge', 'Merge', false], ['deploy', 'Deploy', true]]) {
+  event(stop(phaseNow));
+  draws(10);
+  draws(700);
+  assert(!loco().startsWith(atStation(station)));
+  turn(to);
+  assert.equal(plan.upright, to);
+  assert(loco().startsWith(atStation(station)), loco());
+  draws(10);
+  assert(loco().startsWith(atStation(station)), loco());
+}
+// A shipped train on its way to the terminus goes, and its quiet line with it.
+event(stop('finish'));
+draws(10);
+draws(700);
+show(gone());
+assert.equal(onMap('loco').length, 1);
+turn(false);
+assert.equal(onMap('loco').length, 0);
+assert.equal(trains.size, 0);
+assert.deepEqual(ranked.lines, []);
+JS
+}
+
+@test "map page: a tap on a phone's line selects it and shows its card, and a wide map stays put (#45)" {
+  phone <<'JS'
+let shown = 0;
+const app = snap('ci').repos[0];
+await reply('/snapshot.json', { ...snap('ci'), repos: [app, { ...app, repo: 'o/two', train: null, hopper: { ...app.hopper, in_progress: 1 } }] });
+ids.card.scrollIntoView = () => { shown += 1; };
+const tap = (i) => onMap('repo')[i].say('click', { target: { closest: () => null } });
+assert.equal(onMap('strip').length, 2);
+tap(1);
+assert.deepEqual([selected, shown], ['o/two', 1]);
+onMap('repo')[0].say('click', { target: { closest: () => true } }); // a car's link
+assert.deepEqual([selected, shown], ['o/two', 1]);
+turn(false);
+assert.equal(onMap('strip').length, 0);
+tap(0);
+assert.deepEqual([selected, shown], ['o/app', 1]);
+JS
+  # The page and its style sheet turn at the same width.
+  run grep -c '(max-width: 699.98px)' "$REPO_ROOT/map/internal/page/map.js"
+  assert_output 1
+  run grep -c '^@media.*(max-width: 699.98px)' "$REPO_ROOT/map/internal/page/map.css"
+  assert_output 2
 }

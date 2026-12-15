@@ -73,6 +73,29 @@ SH
   export PATH="$bin:$PATH"
 }
 
+# A jq on PATH that fails without a word when one of its arguments contains JQ_FAILS_ON (or is all
+# of it, when that starts with "="). Every other call goes to the real one.
+use_failing_jq() {
+  local bin="$BATS_TEST_TMPDIR/failing-jq"
+  mkdir -p "$bin"
+  REAL_JQ="$(command -v jq)"
+  export REAL_JQ JQ_FAILS_ON=""
+  cat >"$bin/jq" <<'SH'
+#!/bin/bash
+if [ -n "${JQ_FAILS_ON:-}" ]; then
+  for a in "$@"; do
+    case "$JQ_FAILS_ON" in
+      =*) [ "$a" != "${JQ_FAILS_ON#=}" ] || exit 5 ;;
+      *) case "$a" in *"$JQ_FAILS_ON"*) exit 5 ;; esac ;;
+    esac
+  done
+fi
+exec "$REAL_JQ" "$@"
+SH
+  chmod +x "$bin/jq"
+  export PATH="$bin:$PATH"
+}
+
 # Wait up to 30 s for FILE: much longer than it takes, for when many tests run at once.
 wait_for_file() { # FILE
   for _ in {1..300}; do
@@ -139,9 +162,10 @@ STD_FIELDS='[
 # has up to 100 of them, as GitHub's would: label-N for those without a name here.
 # Optional: FIELDS (default STD_FIELDS), HAS_NEXT/CURSOR for pagination.
 project_page() { # ITEMS [FIELDS] [HAS_NEXT] [CURSOR]
-  jq -n --argjson items "$1" --argjson fields "${2:-$STD_FIELDS}" \
+  # The items come on stdin: those of a big board are too long for an argument.
+  printf '%s\n' "$1" | jq -n --argjson fields "${2:-$STD_FIELDS}" \
     --argjson next "${3:-false}" --arg cursor "${4:-}" '
-    {data: {repositoryOwner: {projectV2: {
+    input as $items | {data: {repositoryOwner: {projectV2: {
       id: "PROJ", title: "Hopper", url: "https://github.com/users/o/projects/1",
       fields: {nodes: ($fields + [{}])},
       items: {
@@ -177,8 +201,51 @@ with_project() { # ITEMS [FIELDS]
   answer HopperProject "$(project_page "$1" "${2:-$STD_FIELDS}")"
 }
 
+# A board that remembers the queue numbers written to it, where with_project's never changes.
+# Reading it takes SECONDS, so that two commands at once both read it before either writes,
+# unless a lock keeps them apart.
+with_live_queue() { # ITEMS [SECONDS]
+  export LIVE="$BATS_TEST_TMPDIR/live" LIVE_SECONDS="${2:-0}"
+  mkdir -p "$LIVE"
+  project_page "$1" >"$LIVE/page"
+  cat >"$MOCK_GH_DIR/HopperProject.sh" <<'SH'
+numbers="$(cd "$LIVE" && for f in queue.*; do
+  [ ! -f "$f" ] || jq -nc --arg id "${f#queue.}" --arg n "$(cat "$f")" '{($id): $n}'
+done | jq -sc 'add // {}')"
+sleep "$LIVE_SECONDS"
+jq --argjson q "$numbers" '.data.repositoryOwner.projectV2.items.nodes[]
+  |= if $q[.id] == null then . elif $q[.id] == "" then .queue = null
+     else .queue = {number: ($q[.id] | tonumber)} end' "$LIVE/page"
+SH
+  # Both writes: a cleared number is an empty file.
+  cat >"$MOCK_GH_DIR/HopperSetNumber.sh" <<'SH'
+item="" number=""
+for a in "$@"; do
+  case "$a" in item=*) item="${a#item=}" ;; number=*) number="${a#number=}" ;; esac
+done
+printf '%s' "$number" >"$LIVE/queue.$item"
+printf '{"data":{}}\n'
+SH
+  cp "$MOCK_GH_DIR/HopperSetNumber.sh" "$MOCK_GH_DIR/HopperClear.sh"
+}
+live_queue() { # ITEM-ID -> its number now
+  cat "$LIVE/queue.$1"
+}
+
+# Sets DEAD_PID to the pid of a process that has ended.
+dead_pid() {
+  sleep 0 &
+  DEAD_PID=$!
+  wait "$DEAD_PID"
+}
+
 # The logged calls whose route (first GraphQL op or gh subcommand) matches, as text.
 calls() { cat "$MOCK_GH_LOG"; }
 
 # Count of logged calls to a GraphQL operation.
 count_op() { grep -c "^arg=query=$1\$" "$MOCK_GH_LOG" || true; }
+
+# Skip a test that merges by rule (trains.merge_rules) where git is older than 2.38: it can't.
+needs_merge_tree() {
+  git merge-tree -h 2>&1 | grep -q -e --write-tree || skip "git before 2.38"
+}

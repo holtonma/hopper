@@ -54,6 +54,13 @@ func isFolder(v any) bool {
 	return isPlain(v) && (strings.HasPrefix(s, "/") || strings.HasPrefix(s, "~/")) && !strings.Contains(s, ":")
 }
 
+// isRepoPath says whether a text is the path of one file in a repo, as git writes it.
+func isRepoPath(path string) bool {
+	return isPlain(path) && !slices.ContainsFunc(strings.Split(path, "/"), func(part string) bool {
+		return part == "" || part == "." || part == ".."
+	})
+}
+
 // all says whether a value is a list whose items all pass.
 func all(v any, pass func(any) bool) bool {
 	items, ok := v.([]any)
@@ -154,14 +161,60 @@ func check(doc *jsontext.Object) []string {
 }
 
 func (c *checker) lanes(v any) {
-	o := c.object("lanes", v, keys("count", "reviewer", "fallback"), keys("count", "reviewer"))
+	// One list, or the older way to write the same: the first reviewer, and those after it.
+	given := object(v)
+	older := given.Has("reviewer") || given.Has("fallback")
+	order := "reviewers"
+	if older && !given.Has("reviewers") {
+		order = "reviewer"
+	}
+	o := c.object("lanes", v, keys("count", "reviewers", "reviewer", "fallback"), keys("count", order))
 	c.whole(o, "lanes", "count", 1, 20)
+	before := len(c.problems)
+	if older && o.Has("reviewers") {
+		c.add("lanes.reviewers can't be combined with lanes.reviewer or lanes.fallback; use lanes.reviewers alone")
+	}
+	c.has(o, "reviewers", func(v any) bool { return some(v, isSlug) },
+		"lanes.reviewers must be a non-empty list of reviewer names, first choice first")
 	c.has(o, "reviewer", isSlug, "lanes.reviewer must be a reviewer name (a-z, 0-9, -)")
 	c.has(o, "fallback", func(v any) bool { return all(v, isSlug) }, "lanes.fallback must be a list of reviewer names")
+	if len(c.problems) > before {
+		return
+	}
+	names := reviewers(o)
+	for i, name := range names {
+		if first := slices.Index(names, name); first < i {
+			if !slices.Contains(names[first+1:i], name) { // said once, however often it is there
+				c.add("lanes: the reviewer %s is there more than once; name each reviewer once", name)
+			}
+		} else if !slices.Contains(knownReviewers, name) {
+			c.add("lanes: %s is not a reviewer that rex-pair has; use %s", name, strings.Join(knownReviewers, ", "))
+		}
+	}
+}
+
+// knownReviewers are the reviewers that rex-pair has.
+var knownReviewers = []string{"agy", "agy-claude", "claude", "codex"}
+
+// reviewers returns the one order of reviewers that lanes has, whichever way it was written. As
+// isSlug lets a name end with a line end, that is dropped here.
+func reviewers(lanes *jsontext.Object) []string {
+	written := list(lanes.Get("reviewers"))
+	if !lanes.Has("reviewers") {
+		if lanes.Has("reviewer") {
+			written = append(written, lanes.Get("reviewer"))
+		}
+		written = append(written, list(lanes.Get("fallback"))...)
+	}
+	var names []string
+	for _, name := range written {
+		names = append(names, strings.TrimSuffix(jsontext.Text(name), "\n"))
+	}
+	return names
 }
 
 func (c *checker) trains(v any) {
-	o := c.object("trains", v, keys("cars_per_train", "every_hours", "per_day", "review", "hold_on", "bump_after_failed"),
+	o := c.object("trains", v, keys("cars_per_train", "every_hours", "per_day", "review", "hold_on", "bump_after_failed", "merge_rules"),
 		keys("cars_per_train", "every_hours", "per_day"))
 	c.whole(o, "trains", "cars_per_train", 1, 20)
 	c.has(o, "review", isBool, "trains.review must be true or false")
@@ -169,6 +222,29 @@ func (c *checker) trains(v any) {
 	c.whole(o, "trains", "bump_after_failed", 1, 5)
 	c.whole(o, "trains", "per_day", 1, 50)
 	c.has(o, "every_hours", func(v any) bool { return number(v) > 0 }, "trains.every_hours must be a number above 0")
+	if o.Has("merge_rules") {
+		c.mergeRules(o.Get("merge_rules"), o.Get("review") == false)
+	}
+}
+
+// mergeRules checks the files that trains merge by rule, and the rule of each.
+func (c *checker) mergeRules(v any, unreviewed bool) {
+	rules, ok := v.(*jsontext.Object)
+	if !ok {
+		c.add(`trains.merge_rules must be an object of paths and rules, like {"db/schema.rb": "rails-schema"}`)
+		return
+	}
+	for _, path := range rules.Keys() {
+		if !isRepoPath(path) {
+			c.add("trains.merge_rules: %s must be the path of one file in the repo, like db/schema.rb", jsontext.Compact(path))
+		}
+		if rules.Get(path) != "rails-schema" {
+			c.add("trains.merge_rules: the rule of %s must be rails-schema", jsontext.Compact(path))
+		}
+	}
+	if unreviewed && len(rules.Keys()) > 0 {
+		c.add("trains.merge_rules needs trains.review: only the train's review reads what the rules merged")
+	}
 }
 
 func (c *checker) windows(v any) {
@@ -237,7 +313,7 @@ func (c *checker) ci(v any) {
 }
 
 func (c *checker) deploy(v any) {
-	real := keys("command", "verify", "on_merge", "rollback", "timeout_minutes")
+	real := keys("command", "verify", "on_merge", "rerun_failed_ci", "rollback", "timeout_minutes")
 	given := object(v)
 	none := given.Get("none") == true
 	required := keys("command", "verify")
@@ -257,6 +333,10 @@ func (c *checker) deploy(v any) {
 	c.command(o, "command", `deploy.command must be a list of words like ["bin/deploy"]`)
 	c.command(o, "rollback", "deploy.rollback must be a list of words, with {sha} for the commit to go back to")
 	c.has(o, "on_merge", isWorkflow, "deploy.on_merge must be a workflow file name like deploy.yml")
+	c.has(o, "rerun_failed_ci", isBool, "deploy.rerun_failed_ci must be true or false")
+	if o.Get("rerun_failed_ci") == true && !none && !o.Has("on_merge") {
+		c.add("deploy.rerun_failed_ci needs deploy.on_merge: CI is re-run only while that workflow waits for it")
+	}
 	c.whole(o, "deploy", "timeout_minutes", 1, 180)
 	if !o.Has("verify") {
 		return
