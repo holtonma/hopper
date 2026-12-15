@@ -3,6 +3,8 @@ package proc
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -73,5 +75,27 @@ func TestStopsWithItsContext(t *testing.T) {
 func TestFind(t *testing.T) {
 	if !Find("sh") || Find("hopper-no-such-program") {
 		t.Error("sh is on PATH, and the other is not")
+	}
+}
+
+// A shell runs a program from a folder that PATH names relative to this one, and so does hopper.
+func TestARelativeFolderInPath(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.Mkdir("bin", 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("bin/hopper-odd", []byte("#!/bin/sh\necho ran\n"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", "./bin:"+os.Getenv("PATH"))
+	want := filepath.Join(os.Getenv("PWD"), "bin", "hopper-odd")
+	if path, err := Path("hopper-odd"); path != want || err != nil || !Find("hopper-odd") {
+		t.Errorf("Path = %q, %v, want %q", path, err, want)
+	}
+	if out, err := Run(t.Context(), Cmd{Name: "hopper-odd", Timeout: long}); string(out) != "ran\n" || err != nil {
+		t.Errorf("Run = %q, %v", out, err)
+	}
+	if path, err := Path("hopper-none"); err == nil || Find("hopper-none") {
+		t.Errorf("a program that isn't there: %q", path)
 	}
 }

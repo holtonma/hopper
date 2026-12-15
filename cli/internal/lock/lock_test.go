@@ -298,3 +298,15 @@ func TestNoPermission(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// hopper wake run writes events while it holds its own lock.
+func TestAnotherLockWhileOneIsHeld(t *testing.T) {
+	dir := t.TempDir()
+	first, err := Take(t.Context(), clock.Real(), filepath.Join(dir, "a"), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := Take(t.Context(), clock.Real(), filepath.Join(dir, "b"), time.Second)
+	held(t, second, err)
+	held(t, first, nil)
+}

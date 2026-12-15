@@ -155,7 +155,12 @@ M_CREATE_PROJECT='mutation HopperCreateProject($ownerId: ID!, $title: String!) {
 }'
 
 M_ADD='mutation HopperAdd($project: ID!, $content: ID!) {
-  addProjectV2ItemById(input: {projectId: $project, contentId: $content}) { item { id } }
+  addProjectV2ItemById(input: {projectId: $project, contentId: $content}) {
+    item {
+      id
+      fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } }
+    }
+  }
 }'
 
 M_SET_OPTION='mutation HopperSetOption($project: ID!, $item: ID!, $field: ID!, $option: String!) {
@@ -247,7 +252,12 @@ gh_item_kind() { # owner/repo NUMBER
 }
 
 gh_create_project() { gql "$M_CREATE_PROJECT" -f ownerId="$1" -f title="$2"; }
-gh_add_item() { gql "$M_ADD" -f project="$1" -f content="$2" --jq '.data.addProjectV2ItemById.item.id'; }
+# "<item id> <status>". One that is in the project already is answered as it is, with its Status; a new
+# one has none, or what a workflow of the project gave it.
+gh_add_item() { # PROJECT CONTENT-ID
+  gql "$M_ADD" -f project="$1" -f content="$2" \
+    --jq '.data.addProjectV2ItemById.item | select(.id != null) | "\(.id) \(.fieldValueByName.name // "")"'
+}
 gh_set_option() { gql "$M_SET_OPTION" -f project="$1" -f item="$2" -f field="$3" -f option="$4" >/dev/null; }
 gh_set_number() { gql "$M_SET_NUMBER" -f project="$1" -f item="$2" -f field="$3" -F number="$4" >/dev/null; }
 gh_clear() { gql "$M_CLEAR" -f project="$1" -f item="$2" -f field="$3" >/dev/null; }

@@ -49,8 +49,6 @@ fi
 . "$LIB_DIR/cmd_followups.sh"
 # shellcheck source=../lib/hopper/events.sh
 . "$LIB_DIR/events.sh"
-# shellcheck source=../lib/hopper/cmd_wake.sh
-. "$LIB_DIR/cmd_wake.sh"
 # shellcheck source=../lib/hopper/cmd_prune.sh
 . "$LIB_DIR/cmd_prune.sh"
 # shellcheck source=../lib/hopper/cmd_map.sh
@@ -105,8 +103,10 @@ Usage:
   hopper set REF --priority P0..P3              set the priority
   hopper move REF (--before REF2 | --after REF2 | --top)
                                                 reorder; takes REF2's priority
-  hopper claim REF [--lane NAME]                In progress, and assign it to you; NAME is who
-                                                has it, for the map (default: this lane)
+  hopper claim REF [--lane NAME] [--force]      In progress, and assign it to you; NAME is who
+                                                has it, for the map (default: this lane);
+                                                refused when another lane has it In progress,
+                                                unless --force
   hopper status REF STATUS [--comment TEXT] [--no-close]
                                                 todo, in-progress, needs-you, in-review, done;
                                                 done closes the issue (unless --no-close), and
@@ -247,11 +247,15 @@ main() {
     review-id) cmd_review_id "$@" ;; # for the skill; not in --help
     install-skill) cmd_install_skill "$@" ;;
     train) cmd_train "$@" ;; # before need_basics: the guard must never fail open
-    wake) cmd_wake "$@" ;;   # local only, and run by a timer: never needs gh
     desk) cmd_desk "$@" ;;   # only the board's part of the brief needs gh
+    wake)
+      # Its commands have moved to Go; what is left is no command, or an unknown one.
+      [ -n "${1:-}" ] || cmd_help wake
+      usage_error "unknown wake command: $1 (see hopper wake --help)"
+      ;;
   esac
   case "$cmd" in
-    review-id | install-skill | train | wake | desk) return 0 ;;
+    review-id | install-skill | train | desk) return 0 ;;
   esac
   need_basics
   case "$cmd" in

@@ -30,6 +30,14 @@ func (o *Object) Set(key string, value any) {
 	o.values[key] = value
 }
 
+// Delete removes a key, if it is there.
+func (o *Object) Delete(key string) {
+	if _, ok := o.values[key]; ok {
+		delete(o.values, key)
+		o.keys = slices.DeleteFunc(o.keys, func(k string) bool { return k == key })
+	}
+}
+
 // Get returns the value of a key, or nil.
 func (o *Object) Get(key string) any { return o.values[key] }
 
