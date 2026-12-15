@@ -3038,9 +3038,56 @@ item=I2 field=F_ST option=o_todo'
   jq '.id = "20990101-1" | .return_tries.n = 0' "$STATE/o/app/runs/$id/state.json" >"$STATE/o/app/runs/20990101-1/state.json"
   assert_equal "$("$HOPPER" train next o/app --json | jq -r '"\(.action) \(.train)"')" 'depart 20990101-1'
   rm "$HOME/refuse"
+  : >"$MOCK_GH_LOG"
   depart
   assert_success
   assert_output "back from a reverted train: o/app#1 (train $id), o/app#1 (train 20990101-1)"
+  # Owed by both, it goes back once (#224).
+  assert_equal "$(writes HopperSetOption) $(notes)" 'item=I1 field=F_ST option=o_todo 1'
+  for n in "$id" 20990101-1; do
+    assert_equal "$(jq -c '[.unreturned, (.returned | index(301) != null), .cars_returned]' "$STATE/o/app/runs/$n/state.json")" '[[],true,true]'
+  done
+}
+
+# An older train that owes o/app#1 too, as car 301 with ITEM, from what this train owes. REOPENED is its flag.
+older_owes() { # ITEM REOPENED
+  mkdir "$STATE/o/app/runs/20260101-1"
+  state | jq --arg item "$1" --argjson r "$2" '.id = "20260101-1" | .return_tries.at = 1
+    | .cars |= map(if .number == 301 then .item = $item else . end)
+    | .unreturned |= map(if .number == 301 then .reopened = $r else . end)' >"$STATE/o/app/runs/20260101-1/state.json"
+}
+
+@test "revert: an item two trains owe is tried once when it can't go back, and both still owe it (#224)" {
+  closing_train
+  refusing I1
+  depart
+  older_owes o/App#1 true
+  later
+  : >"$MOCK_GH_LOG"
+  depart
+  assert_failure 1
+  assert_equal "$(writes HopperSetOption | grep -c 'item=I1 ')" 1
+  assert_equal "$(notes)" 0
+  assert_equal "$(owed) $(jq -c '[.unreturned[].number]' "$STATE/o/app/runs/20260101-1/state.json")" '[301] [301]'
+  [[ "$stderr" == *"couldn't send back from a reverted train: o/App#1 (train 20260101-1), o/app#1 (train $(train_id))"* ]] || false
+}
+
+@test "revert: an item two trains owe keeps the no-lane warning when only the later train reopened it (#224)" {
+  closing_train
+  refusing I1
+  depart
+  assert_equal "$(state | jq -c '.unreturned | map([.number, .reopened])')" '[[301,true]]'
+  older_owes o/app#1 false
+  project_page '[{"id": "I1", "ref": "o/app#1", "status": "In Progress"}, {"id": "I2", "ref": "o/app#2"}]' >"$MOCK_GH_DIR/closed.json"
+  rm "$HOME/refuse"
+  later
+  : >"$MOCK_GH_LOG"
+  depart
+  assert_success
+  assert_equal "$(writes HopperSetOption) $(owed) $(notes)" ' [] 1'
+  [[ "$stderr" == *"o/app#1 is In progress, but no lane is known to have it; if nobody does, run hopper status o/app#1 todo."* ]] || false
+  grep -q 'If nobody has it, run `hopper status o/app#1 todo`' "$MOCK_GH_LOG"
+  assert_equal "$(jq -c '[.unreturned, .returned, .cars_returned]' "$STATE/o/app/runs/20260101-1/state.json")" '[[],[301,302],true]'
 }
 
 @test "depart: a merging event goes out before the merge, once; the conductor's waiter sees it during the deploy (#29)" {
