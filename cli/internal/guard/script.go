@@ -59,6 +59,7 @@ type command struct {
 type assign struct {
 	name  string
 	value word
+	naked bool // export NAME: it is given no value
 }
 
 // redirect is an output redirection; toFD says that its target is another descriptor, not a file.
@@ -295,7 +296,7 @@ func (f *flattener) stmt(stmt *syntax.Stmt, before string) {
 
 func (f *flattener) assign(out *command, a *syntax.Assign) {
 	if a.Name != nil {
-		out.assigns = append(out.assigns, assign{name: a.Name.Value, value: f.read.word(a.Value)})
+		out.assigns = append(out.assigns, assign{name: a.Name.Value, value: f.read.word(a.Value), naked: a.Naked})
 	}
 }
 

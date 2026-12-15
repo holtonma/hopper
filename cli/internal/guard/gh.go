@@ -578,10 +578,11 @@ func (c *checker) checkAPI(one call, args []word, text string, sc scope) string 
 		if strings.EqualFold(found[1], "jobs") {
 			which = unknownWord("")
 		}
-		if sc.guess {
-			return ""
+		if !sc.guess {
+			if why := c.deploysAgain(target, which, one.guess); why != "" {
+				return why
+			}
 		}
-		return c.deploysAgain(target, which, one.guess)
 	}
 	if !c.blocked(target) {
 		return ""

@@ -182,6 +182,8 @@ func TestPullInVariable(t *testing.T) {
 		`N=5 & gh pr merge "$N" -R o/solo`, `gh pr merge "$N" -R o/solo; N=5`, `N=5; bash -c 'gh pr merge "$N" -R o/solo'`, `N=5; { . ./x; }; gh pr merge "$N" -R o/solo`,
 		`if true; then N=5; fi; gh pr merge "$N" -R o/solo`, `for n in $(seq 3); do gh pr merge "$n" -R o/solo; done`, `for n in 5; do :; done; gh pr merge "$n" -R o/solo`,
 		`for n in *; do gh pr merge "$n" -R o/solo; done`, `for n; do gh pr merge "$n" -R o/solo; done`, `for ((n=1; n<3; n++)); do gh pr merge "$n" -R o/solo; done`,
+		`[ -n "$N" ] || N=5; export N; gh pr merge "$N" -R o/solo`, `false && N=5; export N; gh pr merge "$N" -R o/solo`, `export N; gh pr merge "$N" -R o/solo; N=5`,
+		`N=5; printf -vN %s x; gh pr merge "$N" -R o/solo`, `N=5; read -r 'N?which '; gh pr merge "$N" -R o/solo`, `u=x; declare -n N=u; gh pr merge "$N" -R o/solo`, `N=5; declare -n r=N; r=x; gh pr merge "$N" -R o/solo`,
 		`select n in 5; do gh pr merge "$n" -R o/solo; done`, `for a b in 1 2; do gh pr merge "$a" -R o/solo; done`, `for n in {a,b}{1,2,3}{1,2,3}; do gh pr merge "$n" -R o/solo; done`,
 	} {
 		w.refuses([]verdict{{"solo", command, "its number out"}})
@@ -200,6 +202,8 @@ func TestPullInVariable(t *testing.T) {
 		{"solo", `url=https://github.com/o/solo/pull/5 && gh pr merge "$url"`, ""},
 		{"app", `for n in 5 6; do gh pr merge "$n" -R o/solo; done`, ""},
 		{"solo", `gh pr merge "#$N"`, ""},
+		{"solo", `N=5; export N; gh pr merge "$N" -d -R o/solo`, ""},
+		{"solo", `for d in 5 6; do gh pr merge "$d" -d -R o/solo; done`, ""},
 		{"solo", `gh pr merge "#$(gh pr view --json number -q .number)" --squash`, ""},
 		{"solo", `gh pr merge "feature-$X"`, ""},
 		{"solo", `gh pr merge "https://github.com/o/solo/pull/$N"`, ""},
@@ -261,7 +265,10 @@ esac
 		}
 		return strings.Count(string(text), "\n")
 	}
-	w.allows([]verdict{{"app", "gh run rerun 5", ""}}) // no block text starts a workflow
+	w.allows([]verdict{{"app", "gh run rerun 5", ""}, {"app", "$GH run rerun 5", ""}}) // no block text starts a workflow
+	// A file with such a name is a commit to the default branch, as before.
+	const commit = "gh api -X PUT repos/o/app/contents/.github/actions/runs/7/rerun -f message=m"
+	w.refuses([]verdict{{"app", commit, writing}})
 	if n := calls(); n != 0 {
 		t.Errorf("without a workflow that deploys, GitHub was asked %d times", n)
 	}
@@ -274,6 +281,11 @@ esac
 	} {
 		w.refuses([]verdict{{"app", command, deploys}})
 	}
+	w.refuses([]verdict{
+		{"app", commit, writing}, {"app", `export ID; gh run rerun "$ID"; ID=7`, sayRun},
+		{"app", "$GH run rerun 5", sayProgram}, {"app", "echo 'gh run rerun 5' | bash", sayText}, {"app", `bash -c "$X" # gh api runs/5/rerun`, sayText},
+	})
+	w.allows([]verdict{{"app", "$PY -m pytest --reruns 3", ""}})
 	calls()
 	w.refuses([]verdict{{"app", "gh run rerun 7; gh run rerun 7; gh run rerun 5", deploys}})
 	if n := calls(); n != 2 {

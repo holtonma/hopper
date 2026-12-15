@@ -36,6 +36,14 @@ func (f *flattener) findValues(file *syntax.File) {
 			assigns(node.Assigns)
 		case *syntax.DeclClause:
 			assigns(node.Args)
+			if slices.ContainsFunc(node.Args, func(a *syntax.Assign) bool { return isReference(f.read.word(a.Value)) }) {
+				for _, a := range node.Args { // each name now means another variable
+					if a.Name != nil {
+						note(a.Name.Value, unknownWord("$"))
+						note(f.read.word(a.Value).text, unknownWord("$"))
+					}
+				}
+			}
 		case *syntax.ParamExp: // ${NAME:=value}
 			if node.Param != nil && node.Exp != nil && (node.Exp.Op == syntax.AssignUnset || node.Exp.Op == syntax.AssignUnsetOrNull) {
 				note(node.Param.Value, unknownWord("$"))
@@ -66,10 +74,22 @@ func (f *flattener) findValues(file *syntax.File) {
 		return true
 	})
 	for name := range f.values {
-		if slices.ContainsFunc(f.words, func(w word) bool { return w.text == name }) {
+		if slices.ContainsFunc(f.words, func(w word) bool { return mayBeSet(w.text, name) }) {
 			note(name, unknownWord("$"))
 		}
 	}
+}
+
+// isReference says that a word is the -n of declare -n.
+func isReference(w word) bool {
+	return w.isFlag() && !strings.HasPrefix(w.text, "--") && strings.Contains(w.text, "n")
+}
+
+// mayBeSet says that a word may be the name of a variable to set: NAME, the end of printf -vNAME or
+// read -aNAME, or zsh's read NAME?prompt.
+func mayBeSet(text, name string) bool {
+	flag := strings.HasPrefix(text, "-") && !strings.HasPrefix(text, "--") && len(text) > len(name)+1 && strings.HasSuffix(text, name)
+	return text == name || flag || strings.HasPrefix(text, name+"?")
 }
 
 func (v values) and(more values) values {
@@ -136,6 +156,7 @@ func (f *followed) note(st step, either bool) {
 	}
 	for _, a := range st.assigns {
 		switch {
+		case a.naked:
 		case st.before == "" || st.before == ";":
 			f.sure[a.name] = true
 		case !either:

@@ -18,6 +18,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -146,8 +147,9 @@ func decide(ctx context.Context, env run.Env) string {
 	}
 	c := &checker{
 		ctx: ctx, registry: reg, folders: where,
-		suspect: suspect(string(raw)+"\n"+command, env.Getenv("XDG_STATE_HOME"), reg.blocks),
-		github:  gh.New(env), runs: map[string]string{},
+		suspect: suspect(string(raw)+"\n"+command, env.Getenv("XDG_STATE_HOME"), reg.blocks) ||
+			len(reg.deploys) > 0 && rerunWords.MatchString(command),
+		github: gh.New(env), runs: map[string]string{},
 	}
 	why := c.check(command, scope{dir: hook.cwd})
 	if why == "" && c.failed != nil {
@@ -183,6 +185,9 @@ func checkFile(hook hookCall, where folders) string {
 var suspectWords = []string{"push", "merge", "deploy", "hopper train", "hopper_", "hopper/trains", "trains/",
 	"stop-all", "git/refs", "contents/", "updateref", "createcommitonbranch", "deleteref", "xdg_state_home",
 	".local", "rex-pair-reviews", "update-ref", "symbolic-ref"}
+
+// rerunWords are about running a workflow again, which counts only where one deploys.
+var rerunWords = regexp.MustCompile(`(?is)\brun\b.*[\s'"]rerun\b|/rerun`)
 
 // suspect says whether a text mentions something the rules are about.
 func suspect(text, state string, blocks []string) bool {
