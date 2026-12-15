@@ -156,10 +156,9 @@ cmd_doctor() {
   [ "$bad" -eq 0 ]
 }
 
-# For each repo with release trains: does GitHub itself require its CI checks, and is perl here when its
-# settings need it? Never fails doctor.
+# For each repo with release trains: does GitHub itself require its CI checks? Never fails doctor.
 doctor_trains() {
-  local repo def warnings perl
+  local repo def warnings
   while IFS= read -r repo; do
     [ -n "$repo" ] || continue
     SETTINGS_TEXT=""
@@ -171,8 +170,6 @@ doctor_trains() {
     else
       jq -r --arg r "$repo" '.[] | "warning  \($r): \(.)"' <<<"$warnings"
     fi
-    perl="$(perl_problem "${SETTINGS_TEXT:-null}")"
-    [ -z "$perl" ] || printf 'warning  %s: %s\n' "$repo" "$perl"
   done < <(enabled_repos)
 }
 
