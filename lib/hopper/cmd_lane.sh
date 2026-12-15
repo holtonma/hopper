@@ -163,15 +163,6 @@ board_lock() {
   esac
 }
 
-# The board lock, then the board as it is now. The trap lets go when the command ends, or the
-# subshell it runs in. It writes events, so the Go program is built before the lock.
-lock_and_load_board() {
-  events_ready
-  board_lock
-  reload_project
-  load_project
-}
-
 # ---- who has what --------------------------------------------------------------------------
 # One file per claimed item, <lanes_dir>/<owner>/<repo>/<number>.json: {lane, ref, claimed_at,
 # block}. block is the Rex pane that claimed it for itself, or null. Written by a claim, removed
@@ -221,29 +212,6 @@ lane_record_set() { # REF LANE
     done
   fi
   lock_drop "$dir/.lock"
-  return 0
-}
-
-# The lane that REF's record names; nothing without a record, or when it is damaged or has no
-# name. See lane_records: the board says whether the claim still holds.
-lane_record_lane() { # REF
-  local lane
-  # Checked in jq too: $(...) would drop a line end, and make a damaged name a good one.
-  lane="$(jq -r 'select(type == "object") | .lane | strings | select(test("[^A-Za-z0-9._:-]") | not)' \
-    "$(lane_records_dir "${1%#*}")/${1##*#}.json" 2>/dev/null)" || return 0
-  if valid_lane "$lane"; then printf '%s' "$lane"; fi
-}
-
-# Has REF a record, with a name in it or not?
-lane_has_record() { [ -e "$(lane_records_dir "${1%#*}")/${1##*#}.json" ]; } # REF
-
-# No lane has REF any more. Call it with the lane lock held, since before the Status was written: else
-# the record can be that of a lane that has claimed REF in between.
-lane_record_clear() { # REF
-  local f
-  f="$(lane_records_dir "${1%#*}")/${1##*#}.json"
-  [ -e "$f" ] || return 0
-  rm -f "$f" 2>/dev/null || printf "hopper: couldn't remove the lane record %s; remove it by hand.\n" "$f" >&2
   return 0
 }
 
