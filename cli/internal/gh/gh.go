@@ -52,11 +52,11 @@ func Installed() bool { return proc.Find("gh") }
 // GraphQL sends a query or a mutation. args are gh's: -f name=text, -F name=number, --jq filter.
 // What gh says about a failure goes to the user. Only a query is tried again.
 func (c *Client) GraphQL(ctx context.Context, query string, args ...string) (string, error) {
-	send := c.once
+	args = append([]string{"api", "graphql", "-f", "query=" + query}, args...)
 	if strings.HasPrefix(query, "query ") {
-		send = c.call
+		return c.call(ctx, oneCall, c.env.Stderr, args...)
 	}
-	return send(ctx, oneCall, c.env.Stderr, append([]string{"api", "graphql", "-f", "query=" + query}, args...)...)
+	return c.write(ctx, c.env.Stderr, args...)
 }
 
 // pages gets every page of a list from the REST API. What gh says about a failure goes to the user.

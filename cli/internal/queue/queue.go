@@ -1,6 +1,10 @@
-// Package queue has the commands that read the board and the issues on it: hopper list, next, queue
-// (without a subcommand), brief, name and where. Those that change the queue are still in
-// lib/hopper/cmd_edit.sh (#96).
+// Package queue has the commands that read the board and the issues on it (hopper list, next, queue,
+// brief, name and where) and those that change them: add, set, move, claim, status, done, shipped, hold
+// and queue add, rm and clear.
+//
+// A command that changes something checks every argument before its first write, and takes the lock
+// that its decision needs (internal/lanes) before it reads the board. A failed write ends it before
+// the event of that change.
 package queue
 
 import (
@@ -78,8 +82,8 @@ func RunNext(ctx context.Context, args []string, env run.Env) int {
 	return show(env, found[:1], false, false)
 }
 
-// RunQueue is hopper queue, which shows it. It is about the whole board.
-func RunQueue(ctx context.Context, args []string, env run.Env) int {
+// showQueue is hopper queue without a subcommand. It is about the whole board.
+func showQueue(ctx context.Context, args []string, env run.Env) int {
 	if !gh.Installed() {
 		return env.Fail(run.Error, noGH)
 	}
