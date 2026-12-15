@@ -38,7 +38,26 @@ nothing. This machine needs the link too while `--lan` runs. With `--port N`, gi
 - macOS may ask whether the map may accept connections, again after each build. Allow it.
 - If you follow the link from another website, such as web mail, the first page may say the map is
   private. Choose "Go to the map" there.
-- A map added to the phone's home screen can have its own cookies, and then starts at that page too.
+- To have the map on the home screen, open it and choose "Add to Home Screen" in the browser's menu. Over
+  plain HTTP, Android may add only a shortcut that opens the browser. Links to GitHub open in the browser.
+- A map added to the phone's home screen can have its own cookies, and then starts at that page too. When
+  its 90 days are over, or after `--new-token`, open the new link in the browser, remove the icon and add
+  it again.
+
+In a window narrower than 700 pixels the map is upright: one line below another, each from its hopper down
+to its terminus, with no desk. Tap a line to see its card, which has the links to its cars. On a wider touch
+screen a tap on the map does the same.
+
+## Always on
+
+```sh
+hopper map install --lan # keep it running, also after you log in again (with --port N, if you like)
+hopper map uninstall     # stop that
+```
+
+On macOS this sets up a launchd agent; on Linux it prints a systemd user unit to install by hand. After an
+update, run the same install command again. See [map/README.md](../map/README.md#always-on) for the log and
+the rest.
 
 ## The page
 
@@ -95,7 +114,8 @@ the first Escape only closes that.) A new order also waits until a shipped train
 
 Item, pull request and train numbers link to GitHub. The page loads nothing from outside.
 
-After an update, stop and start `hopper map`, and reload its open tabs. A tab that was open since before
+After an update, stop and start `hopper map` (or, if it is [always on](#always-on), install it again), and
+reload its open tabs. A tab that was open since before
 the snapshot's format 2 can't tell by itself that it is too old; later ones say so.
 
 The page is live: the server follows hopper's events log and sends each new line to the open pages, so

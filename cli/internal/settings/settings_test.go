@@ -46,6 +46,8 @@ func TestValid(t *testing.T) {
 		{"version", "1", "lanes.count", "20", "lanes.reviewer", `"codex\n"`, "lanes.fallback", "[]"},
 		{"trains.every_hours", "999999999", "trains.review", "false", "trains.bump_after_failed", "5", "trains.hold_on", `"any"`},
 		{"trains.hold_on", `"danger"`},
+		{"trains.merge_rules", `{"db/schema.rb": "rails-schema", ".a/..b": "rails-schema"}`},
+		{"trains.merge_rules", "{}", "trains.review", "false"},
 		{"deploy", `{"none": true}`},
 		{"deploy.rerun_failed_ci", "false"},
 		{
@@ -66,9 +68,13 @@ func TestValid(t *testing.T) {
 
 // Every rule, with all it says. scripts/same-output compared far more inputs with the shell version.
 func TestProblems(t *testing.T) {
-	const together = "lanes.reviewers can't be combined with lanes.reviewer or lanes.fallback; use lanes.reviewers alone"
-	const names = "lanes.reviewers must be a non-empty list of reviewer names, first choice first"
-	const command = `deploy.command must be a list of words like ["bin/deploy"]`
+	const (
+		together   = "lanes.reviewers can't be combined with lanes.reviewer or lanes.fallback; use lanes.reviewers alone"
+		names      = "lanes.reviewers must be a non-empty list of reviewer names, first choice first"
+		command    = `deploy.command must be a list of words like ["bin/deploy"]`
+		mergeRules = `trains.merge_rules must be an object of paths and rules, like {"db/schema.rb": "rails-schema"}`
+		onePath    = " must be the path of one file in the repo, like db/schema.rb"
+	)
 	tests := []struct {
 		path, value string
 		want        []string
@@ -103,6 +109,17 @@ func TestProblems(t *testing.T) {
 			"trains.cars_per_train must be a whole number from 1 to 20", "trains.review must be true or false", `trains.hold_on must be "danger" or "any"`,
 			"trains.bump_after_failed must be a whole number from 1 to 5", "trains.per_day must be a whole number from 1 to 50",
 			"trains.every_hours must be a number above 0",
+		}},
+		{"trains.merge_rules", `["db/schema.rb"]`, []string{mergeRules}},
+		{"trains.merge_rules", "null", []string{mergeRules}},
+		{"trains.merge_rules", `{"/x": "rails-schema", "a/../b": "rails-schema", "": "rails-schema", "a//b": "rails-schema", "./a": "rails-schema", "a/": "rails-schema", "a\nb": "union", "n.md": 1}`, []string{
+			`trains.merge_rules: "/x"` + onePath, `trains.merge_rules: "a/../b"` + onePath, `trains.merge_rules: ""` + onePath,
+			`trains.merge_rules: "a//b"` + onePath, `trains.merge_rules: "./a"` + onePath, `trains.merge_rules: "a/"` + onePath,
+			`trains.merge_rules: "a\nb"` + onePath, `trains.merge_rules: the rule of "a\nb" must be rails-schema`,
+			`trains.merge_rules: the rule of "n.md" must be rails-schema`,
+		}},
+		{"trains", `{"cars_per_train": 1, "per_day": 1, "every_hours": 1, "review": false, "merge_rules": {"a": "rails-schema"}}`, []string{
+			"trains.merge_rules needs trains.review: only the train's review reads what the rules merged",
 		}},
 		{"trains.hold_on", `["any"]`, []string{`trains.hold_on must be "danger" or "any"`}},
 		{"windows.timezone", `""`, []string{"windows.timezone must be a time zone name"}},

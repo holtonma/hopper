@@ -101,7 +101,7 @@ nested at most 16 levels deep. Anything else is refused, because the tools that 
 | `guard.block` | more command texts only `train depart` may run, besides `deploy.command` |
 | `notify.push` | push notifications for this repo's events (default true); `email_fallback` is reserved |
 | `deploy.on_merge` | optional: a workflow file (`deploy.yml`) that deploys by itself when the merge lands; depart waits for its run of the merge commit instead of running `deploy.command` |
-| `deploy.rerun_failed_ci` | optional (default false), only with `deploy.on_merge`: when required CI fails on the merge commit while that workflow waits for it, re-run the failed jobs once. See [the deploy stop](#hopper-train-depart) |
+| `deploy.rerun_failed_ci` | optional (default false), only with `deploy.on_merge`: when required CI fails on the merge commit while that workflow waits for it, re-run the failed jobs once. Needs `perl` on the machine that departs. See [the deploy stop](#hopper-train-depart) |
 | `deploy.rollback` | optional: the command that deploys an earlier commit, with `{sha}` in its [words](#words-of-a-command). Without it, `deploy.command` is used when it has `{sha}` |
 | `deploy.timeout_minutes` | optional, 1 to 180 (default 30): how long a deploy may take, and the wait for `version_url` after a rollback or a deployed revert. Time the machine spends asleep doesn't count, here or in `ci.timeout_minutes` |
 | `deploy.verify.grace_minutes` | optional, 1 to 180 (default 3): how long `version_url` may lag once the deploy has finished (caches, the CDN) before the train fails. A `deploy.command` that only *starts* a deploy finishes at once: use `deploy.on_merge`, or a grace as long as the deploy |
@@ -109,6 +109,35 @@ nested at most 16 levels deep. Anything else is refused, because the tools that 
 | `trains.review` | optional (default true): review each train with rex-pair before it departs |
 | `trains.hold_on` | optional: what the review holds a train for, `"danger"` (default) or `"any"` finding (see [What holds a train](#what-holds-a-train)) |
 | `trains.bump_after_failed` | optional, 1 to 5 (default 2): failed trains (train CI) before a car is bumped |
+| `trains.merge_rules` | optional: files whose simple conflicts hopper merges itself, see [Merge rules](#merge-rules) |
+
+### Merge rules
+
+Some conflicts between good cars need no judgment, like two new migrations that both changed the version
+line of `db/schema.rb`. List such files, by their exact path, with a rule for each:
+
+```json
+"trains": {"merge_rules": {"db/schema.rb": "rails-schema"}}
+```
+
+| Rule | What it merges | What it leaves to the lane |
+|---|---|---|
+| `rails-schema` | both sides changed the version in `ActiveRecord::Schema[7.1].define(version: ...) do`: the higher one is kept | a conflict anywhere else in the file, and a version lower than before (a migration rolled back) |
+
+There is no rule for changelogs: keep one changelog file per change instead, as
+[`train assemble`](#hopper-train-assemble) says, and they never conflict.
+
+- A car is merged by rule only when the rules solve **every** conflict it has. Otherwise it goes back
+  to its lane or waits, as without rules. So does a car when either side added, deleted or
+  renamed the file, renamed another file onto its path, or changed its mode.
+- GitHub doesn't know the rules and says such a car conflicts. `train check` tries the merge in the
+  local checkout, without touching its files, and calls the car ready when the rules solve it.
+- The rules need git 2.38 or newer. With an older one they solve nothing, and the car is sent back or waits.
+- The `tests` run on the result. No car's own audit saw the merged lines, so the train's review must:
+  `merge_rules` with `trains.review: false` is an error. The release PR, the train's plan and the
+  merge commit name the files.
+- Update hopper on the machine that runs the trains before adding this key: an older hopper says it
+  is unknown, and nothing departs.
 
 ### Words of a command
 
@@ -410,14 +439,16 @@ itself or the one board issue it closes. A car is **ready** when all of these ho
   the reason says so. That isn't an exclusion, so nothing is parked: the next check looks again.
 
 The **gate** is ok when the repo is enabled, its settings are valid, neither kill switch is
-set, and the deploy window is open. Exit codes: 0 ok with at least one car ready, 1 refused
+set, and the deploy window is open. With `deploy.rerun_failed_ci` it also needs `perl` on this
+machine. Exit codes: 0 ok with at least one car ready, 1 refused
 (the reasons are listed), 3 ok but nothing ready. `train depart` will depart only on 0 and
 take only the ready cars.
 
 `check` also looks at what GitHub itself requires on the default branch, by its rulesets and its
 classic branch protection. A check in `ci.required` that GitHub doesn't require is a **warning**
 (`warnings` in the JSON): a PR could be merged without it, outside a train. A warning doesn't change
-the gate or the exit code. `hopper doctor` gives the same warning for every enabled repo.
+the gate or the exit code. `hopper doctor` gives the same warning for every enabled repo, and warns
+when `perl` is missing and the repo's `deploy.rerun_failed_ci` needs it.
 
 ## The registry and the kill switch
 
@@ -738,7 +769,8 @@ One action, decided in this order:
 2. with no open train, **depart** when cars of a reverted train aren't back in their lanes yet, or **wait**
    until 2 minutes after the last try ([below](#handing-cars-back-to-lanes)). After 3 such tries they
    hold nothing up any more;
-3. **stopped** when the repo is stopped, disabled or its settings are invalid;
+3. **stopped** when the repo is stopped, disabled or its settings are invalid, or when
+   `deploy.rerun_failed_ci` is on and this machine has no `perl`;
 4. for an open train that hasn't merged: **wait** while a `train depart` is still working on it.
    When the default branch has moved since it was assembled, the train could never merge, so
    **assemble** (which replaces it), or **wait** while the window is closed or the budget is spent.
@@ -773,8 +805,8 @@ First it sends back to their lanes the cars no train can take (In review, not dr
 
 - their CI failed: a failed, errored, cancelled or timed-out check. Bumped with `Train bump:
   ci-<date>`, naming the checks;
-- GitHub says they conflict with the default branch. Bumped with `Train bump:
-  conflict-<date>`.
+- GitHub says they conflict with the default branch, and the repo's [merge rules](#merge-rules)
+  don't solve it. Bumped with `Train bump: conflict-<date>`.
 
 `train next` says `assemble` when there is such a car, even with nothing ready. Pending
 checks, and cars GitHub is still checking for conflicts, are left alone.
@@ -798,7 +830,8 @@ Then it goes through the ready cars in `train check`'s order (`--skip N,N` left 
 [release folder](#the-release-folder) (`<checkout>-train`), until the train has
 `cars_per_train` cars or none are left:
 
-1. merges each car onto the default branch with its own merge commit. A car that conflicts
+1. merges each car onto the default branch with its own merge commit. Conflicts that the
+   [merge rules](#merge-rules) solve are merged (`merged_by_rule` in the output). A car that conflicts
    with the default branch is **bumped** (below). One that conflicts only with a car already
    in this train is **left out** (`left_out` in the output): it stays In review, since
    merging the default branch in couldn't help yet. Once this train has shipped, it rides
@@ -834,8 +867,9 @@ A train can merge only onto the commit it was tested on (its `base`).
 - **It moves during the tests.** assemble fetches it again before it opens the PR. New commits are
   merged into the release branch, the tests run again, and they become the `base`. When they
   conflict with a car, or the branch was force-pushed, the train is built again on them, and the car
-  that conflicts is bumped. A car that was merged by hand meanwhile is dropped, not bumped. This
-  happens at most twice; if the branch moves once more, no train is made (exit 3).
+  that conflicts is bumped, unless the [merge rules](#merge-rules) solve it. A car that was merged by
+  hand meanwhile is dropped, not bumped. This happens at most twice; if the branch moves once more, no
+  train is made (exit 3).
 - **Its settings changed.** When `.hopper/conductor.json` is another one at the new commit, no train
   is made (exit 3): run assemble again, with the new settings.
 - **It moves once the train is assembled.** `train next` says `assemble`, and assemble abandons the
@@ -1000,6 +1034,10 @@ its findings that didn't hold it aren't kept, and the next train's review lists 
      minutes to stop, so depart first waits up to 6 minutes for the run to be over. The report says
      whether it was cancelled, ended some other way, or wasn't seen to stop; in the last case, or
      when the cancel failed, check the run by hand.
+   - It needs `perl`, which limits how long each `gh` call may take. Without it the gate refuses, so
+     nothing is merged, and `--redeploy` is refused too. A train that has already merged goes on
+     without those limits, so a `gh` call that hangs can make `deploy.timeout_minutes`, and the wait
+     for a cancelled run, run late.
    - `gh` needs permission to re-run workflows (write access to Actions);
 6. **verify**: `version_url` shows the merge commit, or a newer commit of the default branch
    that contains it, within `grace_minutes`; `health_url` and every page answer 2xx;

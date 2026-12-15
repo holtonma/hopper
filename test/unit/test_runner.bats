@@ -591,8 +591,9 @@ failing_suite() {
   assert_equal "$list" "$(seq 1 "$(wc -l <<<"$list")")"
   run sed -n '/^  test-macos:$/,/^  go:$/p' "$ci"
   assert_line '    name: test (macos-latest)'
-  assert_line '    needs: test-macos-parts'
-  assert_line '    if: always()'
+  assert_line '    needs: [repeat, test-macos-parts]'
+  # shellcheck disable=SC2016
+  assert_line "    if: \${{ always() && needs.repeat.outputs.tested != 'true' }}"
   # shellcheck disable=SC2016
   assert_line '          PARTS: ${{ needs.test-macos-parts.result }}'
   # shellcheck disable=SC2016
@@ -600,4 +601,23 @@ failing_suite() {
   assert_output --partial 'scripts/test-parts test '
   assert_equal "$(grep -c 'name: test (macos-latest)$' "$ci")" 1
   assert_equal "$(grep -c 'name: test (ubuntu-latest)$' "$ci")" 1
+}
+
+@test "ci: the Mac jobs are left out only on a push that repeats a train's run (#247)" {
+  local ci="$REPO_ROOT/.github/workflows/ci.yml"
+  run sed -n '/^  repeat:$/,/^  lint:$/p' "$ci"
+  assert_line "    if: github.event_name == 'push'"
+  assert_line '      actions: read'
+  assert_line '          fetch-depth: 0'
+  # shellcheck disable=SC2016 # the workflow's variable
+  assert_output --partial 'scripts/ci-repeats "$GITHUB_SHA"'
+  run sed -n '/^  test-macos-parts:$/,/^  test-macos:$/p' "$ci"
+  assert_line '    needs: repeat'
+  assert_line "    if: \${{ !cancelled() && needs.repeat.outputs.tested != 'true' }}"
+}
+
+@test "ci: a newer push cancels the older run, but never a release branch's (#247)" {
+  run sed -n '/^concurrency:$/,/^$/p' "$REPO_ROOT/.github/workflows/ci.yml"
+  assert_line "  group: ci-\${{ github.ref }}\${{ startsWith(github.head_ref, 'release/') && format('-{0}', github.run_id) || '' }}"
+  assert_line '  cancel-in-progress: true'
 }

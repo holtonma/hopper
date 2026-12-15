@@ -1,0 +1,40 @@
+#!/bin/bash
+# Did CI already pass on exactly this commit's files? Prints true or false.
+#
+#   scripts/ci-repeats SHA     in the repo's full history, with GITHUB_REPOSITORY set and gh logged in
+#
+# true only for a train's merge, when the pull request run of its release branch passed. CI then
+# leaves out the Mac jobs on main, which would test the same files again. Any doubt is false, so
+# the tests run.
+set -u
+
+no() {
+  [ $# -eq 0 ] || printf 'ci-repeats: %s\n' "$*" >&2
+  echo false
+  exit 0
+}
+
+if [ $# -ne 1 ] || ! [[ "$1" =~ ^[0-9a-f]{40}$ ]] || [ -z "${GITHUB_REPOSITORY:-}" ]; then
+  echo 'ci-repeats: give one full commit SHA, and set GITHUB_REPOSITORY to OWNER/REPO.' >&2
+  exit 2
+fi
+
+line="$(git rev-list --parents -n 1 "$1" --)" || no "can't read commit $1, so its tests run."
+read -r _ base head more <<<"$line"
+[ -n "${head:-}" ] && [ -z "${more:-}" ] || no # not a merge of two
+
+# A pull request's run tests its head merged with the base of that moment. The base branch only moves
+# forward, so when the merge's first parent is in the head, so was that base: the run tested the
+# head's own files. They must be the merge's files too.
+git merge-base --is-ancestor "$base" "$head" || no
+git diff --quiet "$head" "$1" -- || no
+
+runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$head&event=pull_request&status=success")" ||
+  no "can't read the CI runs of $head, so the tests run again."
+# Only a train's own release branch, whose pull request always goes to the default branch.
+found="$(jq --arg repo "$GITHUB_REPOSITORY" --arg head "$head" 'any(.workflow_runs[];
+  .head_sha == $head and .event == "pull_request" and .conclusion == "success"
+  and .head_repository.full_name == $repo and (.head_branch | startswith("release/")))' <<<"$runs")" ||
+  no "can't understand GitHub's list of the CI runs of $head, so the tests run again."
+[ "$found" = true ] || no
+echo true

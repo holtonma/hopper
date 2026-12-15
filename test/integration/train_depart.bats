@@ -3038,9 +3038,56 @@ item=I2 field=F_ST option=o_todo'
   jq '.id = "20990101-1" | .return_tries.n = 0' "$STATE/o/app/runs/$id/state.json" >"$STATE/o/app/runs/20990101-1/state.json"
   assert_equal "$("$HOPPER" train next o/app --json | jq -r '"\(.action) \(.train)"')" 'depart 20990101-1'
   rm "$HOME/refuse"
+  : >"$MOCK_GH_LOG"
   depart
   assert_success
   assert_output "back from a reverted train: o/app#1 (train $id), o/app#1 (train 20990101-1)"
+  # Owed by both, it goes back once (#224).
+  assert_equal "$(writes HopperSetOption) $(notes)" 'item=I1 field=F_ST option=o_todo 1'
+  for n in "$id" 20990101-1; do
+    assert_equal "$(jq -c '[.unreturned, (.returned | index(301) != null), .cars_returned]' "$STATE/o/app/runs/$n/state.json")" '[[],true,true]'
+  done
+}
+
+# An older train that owes o/app#1 too, as car 301 with ITEM, from what this train owes. REOPENED is its flag.
+older_owes() { # ITEM REOPENED
+  mkdir "$STATE/o/app/runs/20260101-1"
+  state | jq --arg item "$1" --argjson r "$2" '.id = "20260101-1" | .return_tries.at = 1
+    | .cars |= map(if .number == 301 then .item = $item else . end)
+    | .unreturned |= map(if .number == 301 then .reopened = $r else . end)' >"$STATE/o/app/runs/20260101-1/state.json"
+}
+
+@test "revert: an item two trains owe is tried once when it can't go back, and both still owe it (#224)" {
+  closing_train
+  refusing I1
+  depart
+  older_owes o/App#1 true
+  later
+  : >"$MOCK_GH_LOG"
+  depart
+  assert_failure 1
+  assert_equal "$(writes HopperSetOption | grep -c 'item=I1 ')" 1
+  assert_equal "$(notes)" 0
+  assert_equal "$(owed) $(jq -c '[.unreturned[].number]' "$STATE/o/app/runs/20260101-1/state.json")" '[301] [301]'
+  [[ "$stderr" == *"couldn't send back from a reverted train: o/App#1 (train 20260101-1), o/app#1 (train $(train_id))"* ]] || false
+}
+
+@test "revert: an item two trains owe keeps the no-lane warning when only the later train reopened it (#224)" {
+  closing_train
+  refusing I1
+  depart
+  assert_equal "$(state | jq -c '.unreturned | map([.number, .reopened])')" '[[301,true]]'
+  older_owes o/app#1 false
+  project_page '[{"id": "I1", "ref": "o/app#1", "status": "In Progress"}, {"id": "I2", "ref": "o/app#2"}]' >"$MOCK_GH_DIR/closed.json"
+  rm "$HOME/refuse"
+  later
+  : >"$MOCK_GH_LOG"
+  depart
+  assert_success
+  assert_equal "$(writes HopperSetOption) $(owed) $(notes)" ' [] 1'
+  [[ "$stderr" == *"o/app#1 is In progress, but no lane is known to have it; if nobody does, run hopper status o/app#1 todo."* ]] || false
+  grep -q 'If nobody has it, run `hopper status o/app#1 todo`' "$MOCK_GH_LOG"
+  assert_equal "$(jq -c '[.unreturned, .returned, .cars_returned]' "$STATE/o/app/runs/20260101-1/state.json")" '[[],[301,302],true]'
 }
 
 @test "depart: a merging event goes out before the merge, once; the conductor's waiter sees it during the deploy (#29)" {
@@ -3117,6 +3164,148 @@ EOF
   assert_failure 3
   assert_equal "$(writes HopperSetOption)" 'item=I3 field=F_ST option=o_todo'
   grep -q 'o/app#303 conflicts with the default branch in a.txt' "$MOCK_GH_LOG"
+}
+
+# A db/schema.rb at VERSION, with LINE in it.
+schema_rb() { # VERSION [LINE]
+  printf '%s\n' "ActiveRecord::Schema[7.1].define(version: $1) do" '  one' '  two' '  three'
+  [ -z "${2:-}" ] || printf '%s\n' "$2"
+  printf '%s\n' '  four' '  five' 'end'
+}
+
+# main has a db/schema.rb; rb-x, rb-y and rb-z each change its version, and so conflict. rb-y adds a
+# line to it too, and rb-z changes a.txt.
+schemas() {
+  local w="$HOME/seed" b
+  git -C "$w" switch -q main
+  mkdir -p "$w/db"
+  schema_rb 2026_01_01 >"$w/db/schema.rb"
+  git -C "$w" add -A
+  git -C "$w" commit -q -m schema
+  git -C "$w" push -q "$HOME/origin.git" main
+  for b in rb-x rb-y rb-z; do
+    git -C "$w" switch -q -c "$b" main
+    case "$b" in
+      rb-x) schema_rb 2026_03_03 ;;
+      rb-y) schema_rb 2026_02_02 '  rb-y' ;;
+      rb-z)
+        printf 'a from rb-z\n' >"$w/a.txt"
+        schema_rb 2026_04_04
+        ;;
+    esac >"$w/db/schema.rb"
+    git -C "$w" commit -q -am "$b"
+    git -C "$w" push -q "$HOME/origin.git" "$b"
+  done
+  HEAD_rb_x="$(git -C "$w" rev-parse rb-x)"
+  HEAD_rb_y="$(git -C "$w" rev-parse rb-y)"
+  HEAD_rb_z="$(git -C "$w" rev-parse rb-z)"
+  SETTINGS="$(jq -c '.trains.merge_rules = {"db/schema.rb": "rails-schema"} | .trains.review = true' <<<"$SETTINGS")"
+  settings '.'
+}
+
+@test "assemble: two cars with a migration each ride one train, merged by rule (#66)" {
+  needs_merge_tree
+  schemas
+  car 301 1 rb-x "$HEAD_rb_x" db/schema.rb
+  car 302 2 rb-y "$HEAD_rb_y" db/schema.rb
+  # A clean merge runs no pre-commit hook, so a merge by rule doesn't either.
+  mkdir -p "$HOME/hooks"
+  printf '#!/bin/bash\nexit 1\n' >"$HOME/hooks/pre-commit"
+  chmod +x "$HOME/hooks/pre-commit"
+  git config --global core.hooksPath "$HOME/hooks"
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, .bumped, .left_out, .merged_by_rule]' <<<"$output")" \
+    '[["o/app#301","o/app#302"],[],[],[{"pr":"o/app#302","files":[{"path":"db/schema.rb","rule":"rails-schema"}]}]]'
+  [[ "$stderr" == *"merged by rule: o/app#302 in \"db/schema.rb\" (rails-schema)"* ]] || false
+  local wt="$HOME/git/app-train" id plan
+  id="$(jq -r .train <<<"$output")"
+  plan="$(jq -r .plan <<<"$output")"
+  assert_equal "$(cat "$wt/db/schema.rb")" "$(schema_rb 2026_03_03 '  rb-y')"
+  assert_equal "$(git -C "$wt" status --porcelain)" ''
+  assert_equal "$(git -C "$wt" rev-parse HEAD^2)" "$HEAD_rb_y"
+  git -C "$wt" log -1 --format=%B | grep -qx 'Merged by rule: db/schema.rb (rails-schema)'
+  grep -qx -- '- o/app#302: "db/schema.rb" (rails-schema)' "$HOME/prs/900.body"
+  grep -qx '## Merged by rule' "$plan"
+  grep -qx -- '- o/app#302: "db/schema.rb" (rails-schema)' "$plan"
+  local log
+  log="$(find "$STATE/o/app" -path "*/$id/train.log")"
+  grep -qx 'merged by rule in o/app#302: "db/schema.rb" (rails-schema)' "$log"
+  assert_equal "$(jq -c '[.cars[].merged_by_rule]' "${log%/*}/state.json")" \
+    '[[],[{"path":"db/schema.rb","rule":"rails-schema"}]]'
+}
+
+@test "assemble: a car GitHub says conflicts isn't sent back when the rules solve it, and it departs (#66)" {
+  needs_merge_tree
+  schemas
+  car 301 1 rb-x "$HEAD_rb_x" db/schema.rb
+  edit_car 301 '.mergeable = "CONFLICTING"'
+  main_gets db/schema.rb "$(schema_rb 2026_02_22 '  main')"
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, .bumped, .conflicts]' <<<"$output")" '[["o/app#301"],[],[]]'
+  assert_equal "$(writes HopperSetOption)" ''
+  BASE="$(jq -r .base <<<"$output")"
+  review "$(jq -r .review_id <<<"$output")" "$(git -C "$HOME/git/app-train" rev-parse HEAD)"
+  depart
+  assert_success
+  assert_equal "$(git -C "$HOME/origin.git" show main:db/schema.rb)" "$(schema_rb 2026_03_03 '  main')"
+}
+
+@test "assemble: a conflict outside the rules still bumps the car, and leaves the folder clean (#66)" {
+  schemas
+  car 303 3 rb-z "$HEAD_rb_z" db/schema.rb
+  car 302 2 car-b "$HEAD_car_b" b.txt
+  main_gets db/schema.rb "$(schema_rb 2026_02_22 '  main')"
+  main_gets a.txt 'a from main'
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, (.bumped | map(.pr)), .merged_by_rule]' <<<"$output")" '[["o/app#302"],["o/app#303"],[]]'
+  grep -q 'o/app#303 conflicts with the default branch in a.txt, db/schema.rb' "$MOCK_GH_LOG"
+  assert_equal "$(git -C "$HOME/git/app-train" status --porcelain)" ''
+}
+
+@test "assemble: a car whose conflict with main the rules solve, but not the one with a car, is left out (#66)" {
+  needs_merge_tree
+  schemas
+  car 301 1 car-a "$HEAD_car_a" a.txt
+  car 303 3 rb-z "$HEAD_rb_z" db/schema.rb
+  main_gets db/schema.rb "$(schema_rb 2026_02_22 '  main')"
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, .bumped, (.left_out | map(.pr))]' <<<"$output")" '[["o/app#301"],[],["o/app#303"]]'
+}
+
+@test "assemble: a car merged by rule is merged again when another train takes the number (#66)" {
+  needs_merge_tree
+  schemas
+  car 301 1 rb-x "$HEAD_rb_x" db/schema.rb
+  car 302 2 rb-y "$HEAD_rb_y" db/schema.rb
+  on_release_push '[ -f "$HOME/taken" ] || { echo "$b" >"$HOME/taken"; "$real" -C "$HOME/origin.git" branch "$b" main; }'
+  assemble
+  assert_success
+  local id
+  id="$(jq -r .train <<<"$output")"
+  [[ "$id" == *-2 ]] || false
+  [[ "$stderr" == *"another train took the number ${id%-2}-1; this one is now $id"* ]] || false
+  assert_equal "$(jq -c '[.cars, .merged_by_rule]' <<<"$output")" \
+    '[["o/app#301","o/app#302"],[{"pr":"o/app#302","files":[{"path":"db/schema.rb","rule":"rails-schema"}]}]]'
+  assert_equal "$(git -C "$HOME/origin.git" show "$(state | jq -r .release.branch):db/schema.rb")" "$(schema_rb 2026_03_03 '  rb-y')"
+  assert_equal "$(state | jq -c '[.cars[].merged_by_rule | length]')" '[0,1]'
+}
+
+@test "assemble: with a git that can't try a merge, a car the rules would solve is left out (#66)" {
+  schemas
+  car 301 1 rb-x "$HEAD_rb_x" db/schema.rb
+  car 302 2 rb-y "$HEAD_rb_y" db/schema.rb
+  local real
+  real="$(command -v git)"
+  printf '#!/bin/bash\ncase " $* " in *" merge-tree "*) exit 129 ;; esac\nexec "%s" "$@"\n' "$real" >"$HOME/bin/git"
+  chmod +x "$HOME/bin/git"
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, .merged_by_rule, (.left_out | map(.pr))]' <<<"$output")" '[["o/app#301"],[],["o/app#302"]]'
+  assert_equal "$(git -C "$HOME/git/app-train" status --porcelain)" ''
 }
 
 @test "assemble: after failing tests the rest is proven, then the train is filled (#29)" {
@@ -4473,6 +4662,23 @@ tests train'
   run ! grep -v ' train$' "$HOME/slots"
 }
 
+@test "slot: so does a fsmonitor hook while a car is merged by rule (#66)" {
+  needs_merge_tree
+  slots
+  # shellcheck disable=SC2016 # expanded when it runs
+  printf '#!/bin/bash\nslot fsmonitor\nprintf "token\\0/\\0"\n' >"$HOME/tools/fsmonitor"
+  chmod +x "$HOME/tools/fsmonitor"
+  git -C "$HOME/git/app-train" config core.fsmonitor "$HOME/tools/fsmonitor"
+  schemas
+  car 301 1 rb-x "$HEAD_rb_x" db/schema.rb
+  car 302 2 rb-y "$HEAD_rb_y" db/schema.rb
+  assemble
+  assert_success
+  assert_equal "$(jq -r '.merged_by_rule[].pr' <<<"$output")" 'o/app#302'
+  grep -qx 'fsmonitor train' "$HOME/slots"
+  run ! grep -v ' train$' "$HOME/slots"
+}
+
 @test "slot: so do the git hooks while an old worktree becomes a clone (#58)" {
   old_worktree
   mkdir -p "$HOME/hooks"
@@ -5618,6 +5824,25 @@ no_train_left() {
   assert_equal "$(state | jq -r .base)" "$(origin_main)"
 }
 
+@test "moved: when the rules solve the conflict with the new commits, the train is built again and says so (#66, #75)" {
+  needs_merge_tree
+  schemas
+  car 301 1 rb-x "$HEAD_rb_x" db/schema.rb
+  export MAIN_SCHEMA
+  MAIN_SCHEMA="$(schema_rb 2026_02_22 '  main')"
+  tests_run '[ "$N" -gt 1 ] || main_gets db/schema.rb "$MAIN_SCHEMA"'
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, .bumped, .merged_by_rule]' <<<"$output")" \
+    '[["o/app#301"],[],[{"pr":"o/app#301","files":[{"path":"db/schema.rb","rule":"rails-schema"}]}]]'
+  assert_equal "$(grep -c '' "$HOME/tried")" 2
+  assert_equal "$(state | jq -r .base)" "$(origin_main)"
+  assert_equal "$(git -C "$HOME/origin.git" show "$(state | jq -r .release.branch):db/schema.rb")" "$(schema_rb 2026_03_03 '  main')"
+  # Built again on the new commits, not caught up: the car's own merge is the last one.
+  assert_equal "$(git -C "$HOME/origin.git" rev-parse "$(state | jq -r .release.branch)^1")" "$(origin_main)"
+  grep -qx '## Merged by rule' "$(state | jq -r .plan)"
+}
+
 @test "moved: a car that fails the tests only with the new commits is bumped; the rest passes (#75)" {
   cars_ab
   tests_run '[ "$N" -gt 1 ] || main_gets new.txt one
@@ -5874,6 +6099,26 @@ Train $id: o/app#301 PR 301"
   depart
   assert_success
   assert_equal "$(state | jq -r .status)" shipped
+}
+
+@test "moved: a renumbered train that caught up keeps what was merged by rule (#66, #75)" {
+  needs_merge_tree
+  schemas
+  car 301 1 rb-x "$HEAD_rb_x" db/schema.rb
+  car 302 2 rb-y "$HEAD_rb_y" db/schema.rb
+  tests_run '[ "$N" -gt 1 ] || main_gets new.txt one'
+  on_release_push '[ -f "$HOME/taken" ] || { echo "$b" >"$HOME/taken"; "$real" -C "$HOME/origin.git" branch "$b" main; }'
+  assemble
+  assert_success
+  local id branch
+  id="$(jq -r .train <<<"$output")"
+  branch="$(state | jq -r .release.branch)"
+  [[ "$id" == *-2 ]] || fail "$id"
+  assert_equal "$(grep -c '' "$HOME/tried")" 2
+  assert_equal "$(jq -c '[.cars, .merged_by_rule]' <<<"$output")" \
+    '[["o/app#301","o/app#302"],[{"pr":"o/app#302","files":[{"path":"db/schema.rb","rule":"rails-schema"}]}]]'
+  assert_equal "$(git -C "$HOME/origin.git" rev-parse "$branch^2")" "$(origin_main)"
+  assert_equal "$(git -C "$HOME/origin.git" show "$branch:db/schema.rb")" "$(schema_rb 2026_03_03 '  rb-y')"
 }
 
 @test "out of date: next says assemble for an open train, reviewed or not; assemble replaces it (#75)" {
@@ -6259,6 +6504,38 @@ UNRELIABLE="The same code passed CI on the release PR, so the check is probably 
   assert_equal "$(state | jq -r .status)" reverted
   [[ "$(state | jq -r .failure)" == "deploy failed: the deploy.yml run failure" ]] || fail "$(state | jq -r .failure)"
   assert_equal "$(report_reruns)" "$(first_failed) The failed jobs were re-run once and failed again: test. $UNRELIABLE"
+}
+
+@test "ci re-run: without perl a train doesn't depart, and stays open (#230)" {
+  ci_waits
+  ci_is SUCCESS
+  assemble
+  assert_success
+  without_perl "$HOPPER" train depart o/app
+  assert_failure 1
+  [[ "$stderr" == *"can't depart: perl is missing, and deploy.rerun_failed_ci needs it; install perl"*"It stays open."* ]] || fail "$stderr"
+  assert_equal "$(state | jq -c '[.status, .merge]')" '["open",null]'
+  [ ! -f "$HOME/prs/900.merged" ] || false
+  depart
+  assert_success
+  assert_equal "$(state | jq -r .status)" shipped
+}
+
+@test "ci re-run: a merged train that goes on without perl ships, and isn't reverted (#230)" {
+  ci_waits
+  # Cut off at the first poll, while the deploy still waits for CI.
+  echo 'kill -9 "$(cat "$HOME/depart-pid")"' >"$HOME/on-poll"
+  assemble
+  run bash -c 'echo $$ >"$HOME/depart-pid"; exec "$1" train depart o/app' _ "$HOPPER"
+  assert_failure
+  rm "$HOME/on-poll"
+  assert_equal "$(state | jq -c '[.status, .phase, .merge != null]')" '["open","deploy",true]'
+  [ ! -e "$HOME/site/version" ] || fail "the deploy is live already"
+  echo 'ci_is SUCCESS; ci_run 10 completed success 2' >"$HOME/on-rerun"
+  without_perl "$HOPPER" train depart o/app
+  assert_success
+  assert_equal "$(reruns)" 1
+  assert_equal "$(state | jq -r .status)" shipped
 }
 
 @test "ci re-run: a deploy that fails itself is never re-run (#110)" {
@@ -7148,6 +7425,18 @@ EOF
     "$GH" -c "echo as before"' _ "$REPO_ROOT"
   assert_success
   assert_output $'a  b\n7\n124\nas before'
+}
+
+@test "gh_until: without perl gh runs all the same, with no time limit (#230)" {
+  without_perl bash -c '
+    now() { echo 5; }
+    . "$1/lib/hopper/common.sh"; . "$1/lib/hopper/gh.sh"
+    GH=/bin/sh
+    call() { "$GH" "$@"; }
+    gh_within 10 call -c "echo \"\$1\"; exit 7" sh "a  b"; echo "$?"
+    gh_within 0 call -c "echo started"; echo "$?"' _ "$REPO_ROOT"
+  assert_success
+  assert_output $'a  b\n7\n124'
 }
 
 @test "gh_ask_rerun: a request that is cut off after the first line of a refusal is unknown (#110)" {
