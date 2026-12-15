@@ -101,7 +101,7 @@ nested at most 16 levels deep. Anything else is refused, because the tools that 
 | `guard.block` | more command texts only `train depart` may run, besides `deploy.command` |
 | `notify.push` | push notifications for this repo's events (default true); `email_fallback` is reserved |
 | `deploy.on_merge` | optional: a workflow file (`deploy.yml`) that deploys by itself when the merge lands; depart waits for its run of the merge commit instead of running `deploy.command` |
-| `deploy.rerun_failed_ci` | optional (default false), only with `deploy.on_merge`: when required CI fails on the merge commit while that workflow waits for it, re-run the failed jobs once. See [the deploy stop](#hopper-train-depart) |
+| `deploy.rerun_failed_ci` | optional (default false), only with `deploy.on_merge`: when required CI fails on the merge commit while that workflow waits for it, re-run the failed jobs once. Needs `perl` on the machine that departs. See [the deploy stop](#hopper-train-depart) |
 | `deploy.rollback` | optional: the command that deploys an earlier commit, with `{sha}` in its [words](#words-of-a-command). Without it, `deploy.command` is used when it has `{sha}` |
 | `deploy.timeout_minutes` | optional, 1 to 180 (default 30): how long a deploy may take, and the wait for `version_url` after a rollback or a deployed revert. Time the machine spends asleep doesn't count, here or in `ci.timeout_minutes` |
 | `deploy.verify.grace_minutes` | optional, 1 to 180 (default 3): how long `version_url` may lag once the deploy has finished (caches, the CDN) before the train fails. A `deploy.command` that only *starts* a deploy finishes at once: use `deploy.on_merge`, or a grace as long as the deploy |
@@ -439,14 +439,16 @@ itself or the one board issue it closes. A car is **ready** when all of these ho
   the reason says so. That isn't an exclusion, so nothing is parked: the next check looks again.
 
 The **gate** is ok when the repo is enabled, its settings are valid, neither kill switch is
-set, and the deploy window is open. Exit codes: 0 ok with at least one car ready, 1 refused
+set, and the deploy window is open. With `deploy.rerun_failed_ci` it also needs `perl` on this
+machine. Exit codes: 0 ok with at least one car ready, 1 refused
 (the reasons are listed), 3 ok but nothing ready. `train depart` will depart only on 0 and
 take only the ready cars.
 
 `check` also looks at what GitHub itself requires on the default branch, by its rulesets and its
 classic branch protection. A check in `ci.required` that GitHub doesn't require is a **warning**
 (`warnings` in the JSON): a PR could be merged without it, outside a train. A warning doesn't change
-the gate or the exit code. `hopper doctor` gives the same warning for every enabled repo.
+the gate or the exit code. `hopper doctor` gives the same warning for every enabled repo, and warns
+when `perl` is missing and the repo's `deploy.rerun_failed_ci` needs it.
 
 ## The registry and the kill switch
 
@@ -767,7 +769,8 @@ One action, decided in this order:
 2. with no open train, **depart** when cars of a reverted train aren't back in their lanes yet, or **wait**
    until 2 minutes after the last try ([below](#handing-cars-back-to-lanes)). After 3 such tries they
    hold nothing up any more;
-3. **stopped** when the repo is stopped, disabled or its settings are invalid;
+3. **stopped** when the repo is stopped, disabled or its settings are invalid, or when
+   `deploy.rerun_failed_ci` is on and this machine has no `perl`;
 4. for an open train that hasn't merged: **wait** while a `train depart` is still working on it.
    When the default branch has moved since it was assembled, the train could never merge, so
    **assemble** (which replaces it), or **wait** while the window is closed or the budget is spent.
@@ -1029,6 +1032,8 @@ its findings that didn't hold it aren't kept, and the next train's review lists 
      cancels that run (and the re-run, if it hasn't finished) before the rollback: a re-run that
      passed later would let it deploy the train after the rollback. The report says whether that
      worked; when it didn't, check the run by hand.
+   - It needs `perl`, which limits how long each `gh` call may take. Without it the gate refuses, so
+     nothing is merged. A train that has already merged goes on without those limits.
    - `gh` needs permission to re-run workflows (write access to Actions);
 6. **verify**: `version_url` shows the merge commit, or a newer commit of the default branch
    that contains it, within `grace_minutes`; `health_url` and every page answer 2xx;
