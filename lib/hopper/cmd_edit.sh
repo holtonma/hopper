@@ -359,10 +359,20 @@ claim_item() { # ITEM-JSON [LANE]
 }
 
 # The event of a Needs you item (REF), for the owner's desk. Never fails the command.
-parked_event() { # STATUS-NAME COMMENT
+parked_event() { # STATUS-NAME COMMENT REASON DUPLICATE-OF
   [ "$1" = "Needs you" ] || return 0
-  events_append parked "$(lower "$REF_REPO")" "$REF" "$(event_text "${2:-$REF needs you}")"
+  events_append parked "$(lower "$REF_REPO")" "$REF" "$(event_text "${2:-$REF needs you}")" "" "" \
+    "$(park_more "$3" "$4")"
 }
+
+# What else a parked event says; nothing when neither is known. Both are checked before: a code, a ref.
+park_more() { # REASON DUPLICATE-OF
+  [ -z "$2" ] || { printf '{"reason":"duplicate","duplicate_of":"%s"}' "$2" && return 0; }
+  event_reason "$1"
+}
+
+# Why hopper itself parks an item, for park_excluded (cmd_depart.sh); the --reason of everyone else.
+PARK_CODE=""
 
 # true: cmd_status says on fd 3, with "true", that it has written the status. For park_excluded
 # (cmd_depart.sh), which has to know that even when the command fails after it.
@@ -376,12 +386,25 @@ STATUS_KEEP_TAKEN=false
 STATUS_REOPENED=false
 
 cmd_status() {
-  local ref="" slug="" comment="" no_close=false name item state
+  local ref="" slug="" comment="" no_close=false name item state reason="$PARK_CODE" duplicate=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --comment)
         [ $# -ge 2 ] || usage_error "--comment needs text."
         comment="$2"
+        shift 2
+        ;;
+      --reason)
+        [ $# -ge 2 ] || usage_error "--reason needs a value."
+        case "$2" in
+          question | audits | limit | owner-step | not-ready) reason="$2" ;;
+          *) usage_error "--reason takes question, audits, limit, owner-step or not-ready: $2" ;;
+        esac
+        shift 2
+        ;;
+      --duplicate-of)
+        [ $# -ge 2 ] && [ -n "$2" ] || usage_error "--duplicate-of needs an issue ref."
+        duplicate="$2"
         shift 2
         ;;
       --no-close)
@@ -405,10 +428,18 @@ cmd_status() {
   name="$(status_name "$slug")" || exit
   [ "$name" != Waiting ] || usage_error "an item waits for other items: use hopper hold REF --until REF2."
   [ "$no_close" = false ] || [ "$name" = Done ] || usage_error "--no-close only goes with done."
+  [ -z "$reason" ] || [ "$name" = "Needs you" ] || usage_error "--reason only goes with needs-you."
+  if [ -n "$duplicate" ]; then
+    case "$name" in "Needs you" | Done) ;; *) usage_error "--duplicate-of only goes with needs-you or done." ;; esac
+    [ -z "$reason" ] || usage_error "use either --reason or --duplicate-of."
+    parse_ref "$duplicate"
+    duplicate="$REF"
+  fi
   parse_ref "$ref"
+  [ "$(lower "$REF")" != "$(lower "$duplicate")" ] || usage_error "$REF can't be a duplicate of itself."
   # The lane lock, until the comment is there: a claim then sees all of this change or none of it.
-  # Only Needs you has an event, so only that needs the Go program built before the lock.
-  [ "$name" != "Needs you" ] || events_ready
+  # Only Needs you and a duplicate have an event, so only they need the Go program built before the lock.
+  { [ "$name" != "Needs you" ] && [ -z "$duplicate" ]; } || events_ready
   lane_lock "$REF_REPO"
   load_project
   item="$(need_item "$REF")" || exit
@@ -441,9 +472,11 @@ This issue is In progress, but no lane is known to have it: a workflow of the pr
   set_status "$(jget .item_id "$item")" "$name"
   [ "$STATUS_TO_FD3" = false ] || printf true >&3
   [ "$name" = "In progress" ] || lane_record_clear "$REF"
+  [ -z "$duplicate" ] || events_append duplicate "$(lower "$REF_REPO")" "$REF" "$REF is a duplicate of $duplicate" \
+    "" false "$(printf '{"duplicate_of":"%s"}' "$duplicate")"
   if [ -n "$comment" ]; then
     if ! comment_on "$item" "$comment"; then
-      parked_event "$name" "$comment" # the item has left the queue: the owner must still hear of it
+      parked_event "$name" "$comment" "$reason" "$duplicate" # the item has left the queue: the owner must still hear of it
       die "set $REF to $name, but couldn't post the comment."
     fi
     note commented
@@ -455,7 +488,7 @@ This issue is In progress, but no lane is known to have it: a workflow of the pr
     state="$(jq -r "$WAITING_JQ"'.repo as $r | [open_blockers[].ref] | short_refs($r)' <<<"$item")"
     [ -z "$state" ] || note "still waiting for $state; hopper hold $REF --clear ends that"
   fi
-  parked_event "$name" "$comment"
+  parked_event "$name" "$comment" "$reason" "$duplicate"
   lane_unlock
   say "$REF: $name${NOTES:+ ($NOTES)}"
 }

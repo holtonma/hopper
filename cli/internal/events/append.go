@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -19,6 +20,9 @@ const lockLimit = 9 * time.Second
 type Event struct {
 	Kind, Repo, Ref, Text, Train string
 	Notify                       *bool // left out of the line when nil
+	// More has the fields that only some events have, such as reason. They come last; one named as
+	// a field above is left out.
+	More *jsontext.Object
 }
 
 // line returns the event as its line of the log.
@@ -38,6 +42,13 @@ func (ev Event) line(at time.Time) string {
 	o.Set("train", orNull(ev.Train))
 	if ev.Notify != nil {
 		o.Set("notify", *ev.Notify)
+	}
+	if ev.More != nil {
+		for _, key := range ev.More.Keys() {
+			if key != "notify" && !o.Has(key) {
+				o.Set(key, ev.More.Get(key))
+			}
+		}
 	}
 	return jsontext.Compact(&o) + "\n"
 }
@@ -82,16 +93,38 @@ func appendLine(ctx context.Context, env run.Env, ev Event) (err error) {
 }
 
 // RunAppend is events_append in lib/hopper/events.sh, for the commands that are still shell:
-// KIND REPO REF TEXT TRAIN NOTIFY, where NOTIFY is true, false or empty.
+// KIND REPO REF TEXT TRAIN NOTIFY [MORE], where NOTIFY is true, false or empty, and MORE is a JSON
+// object with further fields.
 func RunAppend(ctx context.Context, args []string, env run.Env) int {
-	if len(args) != 6 {
-		return env.Fail(run.Usage, "events-append takes KIND REPO REF TEXT TRAIN NOTIFY.")
+	if len(args) != 6 && len(args) != 7 {
+		return env.Fail(run.Usage, "events-append takes KIND REPO REF TEXT TRAIN NOTIFY [MORE].")
 	}
 	ev := Event{Kind: args[0], Repo: args[1], Ref: args[2], Text: args[3], Train: args[4]}
 	if args[5] != "" {
 		notify := args[5] == "true"
 		ev.Notify = &notify
 	}
+	if len(args) == 7 {
+		more, err := object(args[6])
+		if err != nil {
+			env.Note(fmt.Sprintf("the %s event is recorded without its further fields, which aren't one JSON object.", ev.Kind))
+		}
+		ev.More = more
+	}
 	Append(ctx, env, ev)
 	return run.OK
+}
+
+// object returns the one JSON object that text is.
+func object(text string) (*jsontext.Object, error) {
+	values := jsontext.NewDecoder([]byte(text))
+	value, err := values.Next()
+	if err != nil {
+		return nil, err
+	}
+	found, ok := value.(*jsontext.Object)
+	if _, err := values.Next(); !ok || !errors.Is(err, io.EOF) {
+		return nil, errors.New("not one JSON object")
+	}
+	return found, nil
 }

@@ -147,8 +147,12 @@ Ask the user in the session, as you normally would. If they say to park it (or t
 away and asked you to keep going), post the question on the issue and move on:
 
 ```sh
-hopper status REF needs-you --comment "<the question, self-contained>"
+hopper status REF needs-you --reason question --comment "<the question, self-contained>"
 ```
+
+`--reason` is why it waits: `question`, `audits` (no audits left), `limit` (every reviewer is at its
+limit), `owner-step` or `not-ready`. An item that repeats another has `--duplicate-of REF2` in its
+place, also with `hopper status REF done` when there is nothing left to do.
 
 An item that needs nobody, only another issue to ship first, is held instead:
 

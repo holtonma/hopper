@@ -621,6 +621,44 @@ events_of() { jq -c "$1" "$XDG_STATE_HOME/hopper/events.jsonl"; }
     'o/app#2 is In review: o/app#34'
 }
 
+@test "status: --reason says in the event why an item is parked; without it nothing is guessed (#256)" {
+  with_project '[{"id": "I1", "ref": "o/app#1"}]'
+  local r
+  for r in question audits limit owner-step not-ready; do
+    run "$HOPPER" status 1 needs-you --reason "$r" --comment 'This is a duplicate of #2'
+    assert_success
+  done
+  run "$HOPPER" status 1 needs-you
+  assert_success
+  assert_equal "$(events_of '[.kind, .reason, has("reason")]' | paste -sd ' ' -)" \
+    '["parked","question",true] ["parked","audits",true] ["parked","limit",true] ["parked","owner-step",true] ["parked","not-ready",true] ["parked",null,false]'
+}
+
+@test "status: --duplicate-of records which item it duplicates, parked or done (#256)" {
+  with_project '[{"id": "I1", "ref": "o/app#1"}, {"id": "I2", "ref": "o/app#2"}]'
+  run "$HOPPER" status 1 needs-you --duplicate-of O/Web#9 --comment 'Same bug.'
+  assert_success
+  run "$HOPPER" status 2 "done" --duplicate-of 1
+  assert_success
+  assert_equal "$(events_of '[.kind, .ref, .reason, .duplicate_of, .notify]' | paste -sd ' ' -)" \
+    '["duplicate","o/app#1",null,"O/Web#9",false] ["parked","o/app#1","duplicate","O/Web#9",null] ["duplicate","o/app#2",null,"o/app#1",false]'
+}
+
+@test "status: a bad --reason or --duplicate-of changes nothing (#256)" {
+  with_project '[{"id": "I1", "ref": "o/app#1"}]'
+  local args
+  for args in 'needs-you --reason' 'needs-you --reason audit' 'needs-you --reason exclusion' 'needs-you --reason duplicate' \
+    'todo --reason question' 'done --reason question' 'needs-you --duplicate-of' 'needs-you --duplicate-of x' \
+    'needs-you --duplicate-of 1' 'needs-you --duplicate-of O/App#1' 'todo --duplicate-of 2' 'in-review --duplicate-of 2' \
+    'needs-you --reason question --duplicate-of 2'; do
+    # shellcheck disable=SC2086 # one word per argument
+    run "$HOPPER" status 1 $args
+    assert_equal "$args: $status" "$args: 2"
+  done
+  assert_equal "$(writes HopperSetOption)" ''
+  [ ! -e "$XDG_STATE_HOME/hopper/events.jsonl" ]
+}
+
 @test "events: a log that can't be written never fails the command" {
   mkdir -p "$XDG_STATE_HOME/hopper/events.jsonl" # a folder where the log should be
   with_project '[{"id": "I1", "ref": "o/app#1"}]'

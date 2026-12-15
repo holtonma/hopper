@@ -390,6 +390,14 @@ events() { cat "$XDG_STATE_HOME/hopper/events.jsonl"; }
 # The kinds in order, without the quiet stop, ready, busy and idle events.
 kinds() { jq -r '.kind | select(IN("stop", "ready", "busy", "idle") | not)' "$XDG_STATE_HOME/hopper/events.jsonl" | paste -sd, -; }
 
+# "KIND REASON" of each event that has a reason, or should have one.
+reasons_why() {
+  jq -r 'select(.kind | IN("bumped", "parked", "abandoned", "stopped")) | "\(.kind) \(.reason)"' \
+    "$XDG_STATE_HOME/hopper/events.jsonl" | paste -sd, -
+}
+# The conflict of each bumped event, without its base.
+conflicts() { jq -c 'select(.kind == "bumped") | .conflict | del(.base?)' "$XDG_STATE_HOME/hopper/events.jsonl"; }
+
 stops() { jq -r 'select(.kind == "stop") | .text | sub(".* at "; "")' "$XDG_STATE_HOME/hopper/events.jsonl" | paste -sd, -; }
 stop_keys() { state | jq -r '.stops | keys_unsorted | join(",")'; }
 # The report's Stops section, without its heading.
@@ -708,6 +716,11 @@ EOF
   grep -qx 'arg=number=1' "$MOCK_GH_LOG"
   assert_equal "$(kinds)" bumped,bumped,assembled # the queue change adds no queued event
   assert_equal "$(jq -r 'select(.kind == "bumped") | .ref' "$XDG_STATE_HOME/hopper/events.jsonl" | paste -sd, -)" o/app#1,o/app#3
+  # Nobody's PR brought the change.
+  assert_equal "$(reasons_why)" 'bumped conflict,bumped conflict'
+  assert_equal "$(conflicts | uniq)" '{"real":true,"paths":["a.txt"],"path_count":1,"with":[]}'
+  assert_equal "$(jq -r 'select(.kind == "bumped") | .conflict.base' "$XDG_STATE_HOME/hopper/events.jsonl" | uniq)" \
+    "$(git -C "$HOME/origin.git" rev-parse main)"
 }
 
 @test "assemble: two bumped cars get two places at the front of the queue (#179)" {
@@ -736,7 +749,7 @@ EOF
       cmd_status() { :; }
       queue_add() { exit "$RC"; }
       events_append() { echo "recorded $1"; }
-      bump_car o/app 20261214-1 "{\"item\": \"o/app#1\", \"pr\": \"o/app#301\"}" why true
+      bump_car o/app 20261214-1 "{\"item\": \"o/app#1\", \"pr\": \"o/app#301\"}" why true ci
       echo went on' _ "$REPO_ROOT"
     if [ "$rc" = 1 ]; then
       assert_success
@@ -797,6 +810,8 @@ went on"
   assert_equal "$(jq -c '[.cars, (.bumped | map(.pr))]' <<<"$output")" '[["o/app#301"],["o/app#302"]]'
   grep -q 'tests failed with o/app#302 added to o/app#301' "$MOCK_GH_LOG"
   run ! git -C "$HOME/origin.git" merge-base --is-ancestor "$HEAD_car_b" "$(state | jq -r .release.branch)"
+  assert_equal "$(reasons_why)" 'bumped train-tests'
+  assert_equal "$(jq -c 'select(.kind == "bumped") | [.pr, has("conflict")]' "$XDG_STATE_HOME/hopper/events.jsonl")" '["o/app#302",false]'
 }
 
 # A test command, NAME, that adds its name and what it was given to $HOME/tried, as "NAME first" or
@@ -1364,6 +1379,7 @@ long_names() { # NUMBER COUNT LENGTH
   [[ "$stderr" == *"abandoned: o/app#302 "* ]] || false
   assert_equal "$(state | jq -r .status)" abandoned
   assert_equal "$(cause)" car-changed
+  assert_equal "$(reasons_why)" 'abandoned car-changed'
   grep -qx 'arg=close' "$MOCK_GH_LOG"
   run ! grep -qx 'arg=merge' "$MOCK_GH_LOG"
 }
@@ -1819,6 +1835,7 @@ The review found these and let the train ship.
   depart
   assert_failure 1
   assert_equal "$(grep -c '^arg=Train bump' "$MOCK_GH_LOG")" 2
+  assert_equal "$(reasons_why)" 'abandoned ci,bumped train-ci,bumped train-ci,abandoned ci'
   [ ! -s "$STATE/o/app/failures" ] || false
 }
 
@@ -1892,6 +1909,8 @@ The review found these and let the train ship.
   grep -qx 'arg=option=o_todo' "$MOCK_GH_LOG"
   grep -qx 'arg=option=o_done' "$MOCK_GH_LOG"
   assert_equal "$(kinds)" assembled,merging,stopped,reverted
+  assert_equal "$(reasons_why)" 'stopped verification'
+  assert_equal "$(state | jq -r .failure_reason)" verification
   # next says stopped; a new depart has nothing open.
   run --separate-stderr "$HOPPER" train next o/app --json
   assert_success
@@ -2040,6 +2059,11 @@ waits() { # SECONDS
   grep -q '^arg=Train bump: .*' "$MOCK_GH_LOG"
   grep -q '^review HOLD: races with 301' "$MOCK_GH_LOG"
   assert_equal "$(state | jq -r '.bumped[0].pr')" o/app#302
+  assert_equal "$(reasons_why)" 'bumped review'
+  edit_state '.phase = "ci"'
+  run "$HOPPER" train bump o/app 301 --train "$(train_id)" --reason "by hand"
+  assert_success
+  assert_equal "$(reasons_why)" 'bumped review,bumped conductor'
   released
 }
 
@@ -2093,6 +2117,7 @@ waits() { # SECONDS
   assert_equal "$(called_off "$bumped | .phase = \"ci\"")" conductor
   # Bumped while the train was put together, so it never was one of its cars.
   assert_equal "$(called_off '.bumped = [{pr: "o/app#303", item: null, reason: "conflict"}]')" conductor
+  assert_equal "$(reasons_why)" 'abandoned conductor,abandoned review,abandoned review,abandoned review,abandoned conductor,abandoned conductor'
   called_off '.updated = "2020-01-01T00:00:00Z"' >/dev/null
   assert_equal "$("$HOPPER" train status o/app --json | jq '.[0].last_train.when | now - fromdateiso8601 < 600')" true
 }
@@ -2774,6 +2799,7 @@ EOF
   depart
   assert_failure 1
   [[ "$stderr" == *"failed (deploy failed: the deploy command failed (see the train log)) and was rolled back; revert PR #901 merged"* ]] || false
+  assert_equal "$(reasons_why)" 'stopped deploy'
 }
 
 @test "depart: a post_deploy checkout that fails is recorded, and the train stays shipped (#29)" {
@@ -3378,6 +3404,9 @@ EOF
   assert_equal "$(jq -c '[.cars, .ci_failed, .conflicts]' <<<"$output")" '[["o/app#302"],["o/app#301"],["o/app#301"]]'
   assert_equal "$(grep -c '^arg=Train bump: ci-' "$MOCK_GH_LOG")" 1
   grep -q 'required checks failed (test failure), and it conflicts with the default branch' "$MOCK_GH_LOG"
+  # git finds no conflict: GitHub's answer was old.
+  assert_equal "$(reasons_why)" 'bumped ci'
+  assert_equal "$(conflicts)" '{"real":false,"paths":[],"path_count":0,"with":[]}'
 }
 
 @test "next: a car that only waits for CI is looked at again in 3 minutes (#29)" {
@@ -4243,6 +4272,7 @@ EOF
   [[ "$stderr" == *"production already shows it"*"Departures are stopped again. Put production back on ${BASE:0:7}"* ]] || false
   assert_equal "$(jq -S . "$f")" "$was"
   [ -f "$STATE/o/app/stop" ] || false
+  assert_equal "$(reasons_why | sed 's/.*,//')" 'stopped redeploy-refused'
   [ ! -f "$HOME/started" ] || false
   # No answer: production may be on the train.
   rm "$HOME/site/version"
@@ -4985,6 +5015,7 @@ assert_unproven() {
   assert_failure 1
   [[ "$stderr" == *"failed (its checks failed on main: test failure); revert PR #901 merged"* ]] || false
   assert_reverted
+  assert_equal "$(reasons_why)" 'stopped checks'
   assert_equal "$(kinds)" assembled,merging,stopped,reverted
   [ ! -f "$HOME/forbidden" ] || false
   grep -q 'was merged, but its checks failed on main: test failure. It is reverted in' "$MOCK_GH_LOG"
@@ -5036,6 +5067,7 @@ assert_unproven() {
     gone "$what"
     assert_unproven
     assert_equal "$(kinds)" assembled,merging,stopped
+    assert_equal "$(reasons_why)" 'stopped checks-unproven'
     assert_equal "$(state | jq -r .phase)" checks
   done
 }
@@ -5078,6 +5110,7 @@ fresh() {
   run --separate-stderr "$HOPPER" train depart o/app --train "$(train_id)" --revert
   assert_failure 1
   assert_reverted
+  assert_equal "$(reasons_why)" 'stopped checks-unproven,stopped owner-revert'
 }
 
 @test "merge-only: an interrupted --revert is finished, not left as unproven (#86)" {
@@ -5134,6 +5167,7 @@ fresh() {
     assert_failure 1
     [[ "$stderr" == *"it was reverted by hand"*"; reverted in "* ]] || false
     assert_reverted
+    assert_equal "$(reasons_why)" 'stopped checks-unproven,stopped by-hand'
     [ ! -f "$HOME/prs/901" ] || false # no second, empty revert
     run "$HOPPER" train report o/app
     assert_line --partial '- Reverted in: '
@@ -5158,6 +5192,7 @@ EOF2
     depart
     assert_failure 1
     assert_reverted
+    case "$what" in SUCCESS) assert_equal "$(reasons_why)" 'stopped by-hand' ;; *) assert_equal "$(reasons_why)" 'stopped checks' ;; esac
     [ ! -f "$HOME/prs/901" ] || false
     rm -f "$HOME/hand"
   done
@@ -5806,6 +5841,7 @@ no_train_left() {
   assemble
   assert_failure 3
   [[ "$stderr" == *"no train for o/app: main kept moving while the train was tested; run hopper train assemble o/app again."* ]] || fail "$stderr"
+  assert_equal "$(reasons_why | sed 's/.*,//')" 'abandoned base-moved'
   no_train_left
   assert_equal "$(kinds)" abandoned
   assemble
@@ -5896,6 +5932,7 @@ echo changed >>a.txt'
   assemble
   assert_failure 3
   [[ "$stderr" == *"the tests fail on main at $(origin_main | cut -c1-7) without any car"* ]] || fail "$stderr"
+  assert_equal "$(reasons_why | sed 's/.*,//')" 'abandoned base-broken'
   assert_equal "$(tried)" 'car-a+car-b,car-a+car-b broken, broken'
   no_train_left
   next_action
@@ -6239,6 +6276,7 @@ no_writes() { assert_equal "$(writes HopperSetOption)$(writes HopperSetNumber)$(
   grep -qxF -- '- `marker CONFIRM_PRODUCTION`' "$MOCK_GH_LOG"
   grep -qx 'Review and merge it yourself, or close it.' "$MOCK_GH_LOG"
   assert_equal "$(parked)" 'o/app#3'
+  assert_equal "$(reasons_why)" 'parked exclusion'
   [[ "$(events | jq -r 'select(.kind == "parked") | .text')" == "Train exclusion: o/app#303 needs the owner's merge"* ]] || false
 }
 
@@ -8072,4 +8110,108 @@ look_at_holder() {
   assert_failure 1
   assert_output 'hopper: no train 20261214-1 for o/other.'
   [ ! -e "$STATE/o/other" ]
+}
+
+# ---- what a conflict bump records (#256) -------------------------------------------------
+
+# A merge into origin's main as GitHub makes it: BRANCH, with SUBJECT.
+merge_on_main() { # BRANCH SUBJECT
+  local m="$HOME/merger"
+  [ -d "$m" ] || git clone -q "$HOME/origin.git" "$m"
+  git -C "$m" fetch -q origin
+  git -C "$m" checkout -q -B main origin/main
+  git -C "$m" merge -q --no-ff -m "$2" "origin/$1"
+  git -C "$m" push -q origin main
+}
+
+@test "conflict: the event has the files and the car that brought them, not the train's PR (#256)" {
+  needs_merge_tree
+  local w="$HOME/seed"
+  # Like a real train: a release branch with the merges of its cars, then GitHub's merge of it.
+  git -C "$w" switch -q -c release/2026-12-01-1 main
+  git -C "$w" merge -q --no-ff -m 'Train 20261201-1: O/App#290 Change a' car-a
+  git -C "$w" merge -q --no-ff -m 'Train 20261201-1: o/app#291 Change b' car-b
+  git -C "$w" push -q "$HOME/origin.git" release/2026-12-01-1
+  merge_on_main release/2026-12-01-1 'Merge pull request #900 from o/release/2026-12-01-1'
+  car 303 3 car-c "$HEAD_car_c" a.txt
+  edit_car 303 '.mergeable = "CONFLICTING"'
+  assemble
+  assert_failure 3
+  assert_equal "$(reasons_why)" 'bumped conflict'
+  assert_equal "$(conflicts)" \
+    '{"real":true,"paths":["a.txt"],"path_count":1,"with":[{"pr":"o/app#290","train":"20261201-1"}]}'
+}
+
+@test "conflict: a number in a branch's own commits is an issue, never a cause (#256)" {
+  needs_merge_tree
+  local w="$HOME/seed"
+  # The PR's branch changes a.txt in a commit that names issue 251, and merges main with it too.
+  main_gets b.txt 'b from main'
+  git -C "$w" fetch -q "$HOME/origin.git" main
+  git -C "$w" switch -q -c topic main
+  printf 'a from topic\n' >"$w/a.txt"
+  git -C "$w" commit -q -am 'Change a (#251)'
+  git -C "$w" merge -q --no-ff -m 'Merge main into topic (#251)' FETCH_HEAD
+  git -C "$w" push -q "$HOME/origin.git" topic
+  merge_on_main topic 'Merge pull request #252 from o/topic'
+  main_gets d.txt 'a squash'
+  # A squash on main, which names its PR.
+  git -C "$HOME/merger" commit -q --amend -m 'Add d (#260)'
+  git -C "$HOME/merger" push -q -f origin main
+  git -C "$w" switch -q -c both main
+  printf 'mine\n' | tee "$w/a.txt" "$w/b.txt" >"$w/d.txt"
+  git -C "$w" add -A
+  git -C "$w" commit -q -m both
+  git -C "$w" push -q "$HOME/origin.git" both
+  car 303 3 both "$(git -C "$w" rev-parse HEAD)" a.txt
+  edit_car 303 '.mergeable = "CONFLICTING"'
+  assemble
+  assert_failure 3
+  assert_equal "$(conflicts)" \
+    '{"real":true,"paths":["a.txt","b.txt","d.txt"],"path_count":3,"with":[{"pr":"o/app#260","train":null},{"pr":"o/app#252","train":null}]}'
+}
+
+@test "conflict: the gate's fetch can fail over another car's branch; the default branch is still fresh (#256)" {
+  needs_merge_tree
+  # Fetched before main moved, so the old refs would show no conflict.
+  git -C "$HOME/git/app" fetch -q origin
+  main_gets a.txt 'a from main'
+  car 303 3 car-c "$HEAD_car_c" a.txt
+  edit_car 303 '.mergeable = "CONFLICTING"'
+  car 302 2 not-on-origin "$HEAD_car_b" b.txt
+  edit_car 302 '.isCrossRepository = true'
+  assemble
+  assert_failure 3
+  assert_equal "$(conflicts)" '{"real":true,"paths":["a.txt"],"path_count":1,"with":[]}'
+}
+
+@test "conflict: a merge that can't be tried is unknown, and the car is still sent back (#256)" {
+  car 303 3 car-c 1111111111111111111111111111111111111111 a.txt
+  edit_car 303 '.mergeable = "CONFLICTING"'
+  assemble
+  assert_failure 3
+  assert_equal "$(reasons_why)" 'bumped conflict'
+  assert_equal "$(conflicts)" '{"real":null,"paths":[],"path_count":0,"with":[]}'
+  [[ "$stderr" != *jq:* ]] || fail "$stderr"
+  assert_equal "$(writes HopperSetOption)" 'item=I3 field=F_ST option=o_todo'
+}
+
+@test "conflict: odd file names stay whole, and over 50 files are cut with their number (#256)" {
+  needs_merge_tree
+  local w="$HOME/seed" i side
+  for side in ours theirs; do
+    git -C "$w" switch -q -c "$side" main
+    printf '%s\n' "$side" >"$w/a, b \"c\" é.txt"
+    for i in $(seq 1 55); do printf '%s\n' "$side" >"$w/f$i.txt"; done
+    git -C "$w" add -A
+    git -C "$w" commit -q -m "$side"
+    git -C "$w" push -q "$HOME/origin.git" "$side"
+  done
+  merge_on_main ours 'Merge pull request #280 from o/ours'
+  car 303 3 theirs "$(git -C "$w" rev-parse theirs)" f1.txt
+  edit_car 303 '.mergeable = "CONFLICTING"'
+  assemble
+  assert_failure 3
+  assert_equal "$(conflicts | jq -c '[.real, (.paths | length), .path_count, .paths[0], .with]')" \
+    '[true,50,56,"a, b \"c\" é.txt",[{"pr":"o/app#280","train":null}]]'
 }

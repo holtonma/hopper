@@ -20,6 +20,7 @@ func TestRun(t *testing.T) {
 		{"nothing", nil, run.Usage, "", "no such command"},
 		{"unknown", []string{"nope"}, run.Usage, "", `no such command: ["nope"]`},
 		{"append", []string{"events-append", "k", "", "", "text", "", ""}, run.OK, "", ""},
+		{"lane", []string{"lane", "next"}, run.Usage, "", "no such lane command"},
 		{"events", []string{"events", "--end"}, run.OK, "1\n\n", ""},
 	}
 	for _, tt := range tests { // in this order: the last reads what the one before wrote

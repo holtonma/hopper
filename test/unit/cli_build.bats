@@ -245,7 +245,12 @@ without_go() { # COMMAND...
   run "$COPY/bin/hopper" train stop o/app --reason 'a "b" $c'
   assert_success
   # shellcheck disable=SC2016
-  assert_equal "$(cat "$LOG.asked")" '[events-append][stopped][o/app][][departures stopped for o/app: a "b" $c][][]'
+  assert_equal "$(cat "$LOG.asked")" '[events-append][stopped][o/app][][departures stopped for o/app: a "b" $c][][][{"reason":"manual"}]'
+  # An event with no further fields has no seventh argument.
+  rm "$LOG.asked"
+  run "$COPY/bin/hopper" train start o/app
+  assert_success
+  assert_equal "$(cat "$LOG.asked")" '[events-append][started][o/app][][departures may resume for o/app][][false]'
 }
 
 @test "help and other commands need no Go program (#92)" {
@@ -289,6 +294,19 @@ without_go() { # COMMAND...
   assert_failure 2
   assert_output 'hopper: unknown train command: nope (see hopper train --help)'
   assert_equal "$(builds)" 1
+}
+
+@test "lane collisions is handed over, and the other lane commands aren't (#256)" {
+  run --separate-stderr "$COPY/bin/hopper" lane collisions o/app --json
+  assert_success
+  assert_output 'built: lane collisions o/app --json'
+  run "$COPY/bin/hopper" lane collisions --help
+  assert_output --partial 'hopper lane collisions [OWNER/REPO] [--days N] [--json]'
+  use_mock_gh
+  write_config owner=o project=1
+  run "$COPY/bin/hopper" lane nope
+  assert_failure 2
+  assert_output 'hopper: unknown lane command: nope (see hopper lane --help)'
 }
 
 # o/app is enabled, and GitHub has its valid settings, with a window that is always open.

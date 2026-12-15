@@ -109,10 +109,13 @@ Usage:
                                                 has it, for the map (default: this lane);
                                                 refused when another lane has it In progress,
                                                 unless --force
-  hopper status REF STATUS [--comment TEXT] [--no-close]
+  hopper status REF STATUS [--comment TEXT] [--no-close] [--reason CODE | --duplicate-of REF2]
                                                 todo, in-progress, needs-you, in-review, done;
                                                 done closes the issue (unless --no-close), and
-                                                todo, in-progress, needs-you reopen a closed one
+                                                todo, in-progress, needs-you reopen a closed one;
+                                                --reason says in the events log why it needs you:
+                                                question, audits, limit, owner-step, not-ready;
+                                                --duplicate-of (needs-you, done) what it repeats
   hopper done REF [--pr N|URL]                  In review, off the queue, PR noted on the issue
                                                 (the issue stays open until the PR merges)
   hopper shipped REF [--commit SHA [--merged]] [--comment TEXT]
@@ -193,6 +196,10 @@ Usage:
                                                 claims it under a lock so lanes never collide;
                                                 exit 4: GitHub or the lock can't be reached
                                                 now, so try again in a few minutes
+  hopper lane collisions [OWNER/REPO] [--days N] [--json]
+                                                how often cars went back to their lanes because
+                                                of a conflict, in which files and with which PRs,
+                                                by week (default: every repo, 28 days)
   hopper map [--port N] [--no-open]             the live map in your browser, on this machine
                                                 only (needs Go; port 7811 unless --port)
   hopper map --lan [--port N]                   the same for your other devices on this network,
