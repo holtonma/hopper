@@ -10,8 +10,9 @@ MAP_NEXT_MAX=5 # items listed in hopper.next
 MAP_PORT=7811
 MAP_LABEL=com.github.holtonma.hopper.map
 MAP_LOG_MAX=1048576 # bytes
-# What the always-on map gets from the shell that installs it, or it could show another board.
-MAP_ENV="XDG_STATE_HOME XDG_CONFIG_HOME HOPPER_OWNER HOPPER_PROJECT"
+# What the always-on map gets from the shell that installs it, or it could show another board,
+# or use another login of gh.
+MAP_ENV="XDG_STATE_HOME XDG_CONFIG_HOME GH_CONFIG_DIR HOPPER_OWNER HOPPER_PROJECT"
 
 # The arguments of --port must be a port.
 map_check_port() { # ARGS...
