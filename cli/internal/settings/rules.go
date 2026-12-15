@@ -283,7 +283,7 @@ func (c *checker) ci(v any) {
 }
 
 func (c *checker) deploy(v any) {
-	real := keys("command", "verify", "on_merge", "rollback", "timeout_minutes")
+	real := keys("command", "verify", "on_merge", "rerun_failed_ci", "rollback", "timeout_minutes")
 	given := object(v)
 	none := given.Get("none") == true
 	required := keys("command", "verify")
@@ -303,6 +303,10 @@ func (c *checker) deploy(v any) {
 	c.command(o, "command", `deploy.command must be a list of words like ["bin/deploy"]`)
 	c.command(o, "rollback", "deploy.rollback must be a list of words, with {sha} for the commit to go back to")
 	c.has(o, "on_merge", isWorkflow, "deploy.on_merge must be a workflow file name like deploy.yml")
+	c.has(o, "rerun_failed_ci", isBool, "deploy.rerun_failed_ci must be true or false")
+	if o.Get("rerun_failed_ci") == true && !none && !o.Has("on_merge") {
+		c.add("deploy.rerun_failed_ci needs deploy.on_merge: CI is re-run only while that workflow waits for it")
+	}
 	c.whole(o, "deploy", "timeout_minutes", 1, 180)
 	if !o.Has("verify") {
 		return

@@ -128,8 +128,10 @@ keep_findings() ( # owner/repo ID DIR
       printf "hopper: couldn't read the findings in %s; look there for any to follow up.\n" "$f" >&2
     fi
   done
-  state_edit "$1" "$2" '.findings = ($new[0] | sort_by({High: 0, Medium: 1, Low: 2}[.severity]))' \
-    --slurpfile new <(printf '%s\n' "$all")
+  # On stdin: bash 3.2 has closed a process substitution by the time the edit's jq runs.
+  printf '%s\n' "$all" |
+    state_edit "$1" "$2" '.findings = ($new[0] | sort_by({High: 0, Medium: 1, Low: 2}[.severity]))' \
+      --slurpfile new /dev/stdin
 ) || true
 
 # ---- the report ----------------------------------------------------------------------------

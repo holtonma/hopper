@@ -382,6 +382,7 @@ review_verdict() { # owner/repo N HEAD DEFAULT CHECKOUT
 #   green; running; red: it ran, and failed;
 #   notrun: it says nothing about the code. GitHub reports a job that got no runner, or hit a
 #   spending limit, as a failure with no steps.
+# With them, run (the workflow run, 0 for none) and actions (is it a GitHub Actions job).
 JQ_BRANCH_CHECKS='
   def branch_checks:
     [.[]? | if .__typename == "CheckRun" then
@@ -395,7 +396,7 @@ JQ_BRANCH_CHECKS='
     | group_by([.name, .workflow])
     | map((map(.run) | max) as $newest | .[] | select(.run == $newest)
         | . as $c
-        | {name, result, status, state: (
+        | {name, result, status, run, actions, state: (
             if .status != "COMPLETED" or .result == "PENDING" or .result == "EXPECTED" then "running"
             elif .result == "SUCCESS" then "green"
             elif (["FAILURE", "TIMED_OUT", "ERROR"] | index($c.result)) and ((.actions and .steps == 0) | not) then "red"

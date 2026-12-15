@@ -101,6 +101,7 @@ nested at most 16 levels deep. Anything else is refused, because the tools that 
 | `guard.block` | more command texts only `train depart` may run, besides `deploy.command` |
 | `notify.push` | push notifications for this repo's events (default true); `email_fallback` is reserved |
 | `deploy.on_merge` | optional: a workflow file (`deploy.yml`) that deploys by itself when the merge lands; depart waits for its run of the merge commit instead of running `deploy.command` |
+| `deploy.rerun_failed_ci` | optional (default false), only with `deploy.on_merge`: when required CI fails on the merge commit while that workflow waits for it, re-run the failed jobs once. See [the deploy stop](#hopper-train-depart) |
 | `deploy.rollback` | optional: the command that deploys an earlier commit, with `{sha}` in its [words](#words-of-a-command). Without it, `deploy.command` is used when it has `{sha}` |
 | `deploy.timeout_minutes` | optional, 1 to 180 (default 30): how long a deploy may take, and the wait for `version_url` after a rollback or a deployed revert. Time the machine spends asleep doesn't count, here or in `ci.timeout_minutes` |
 | `deploy.verify.grace_minutes` | optional, 1 to 180 (default 3): how long `version_url` may lag once the deploy has finished (caches, the CDN) before the train fails. A `deploy.command` that only *starts* a deploy finishes at once: use `deploy.on_merge`, or a grace as long as the deploy |
@@ -621,6 +622,7 @@ While it runs, conductors leave the pushes to it.
 | `continued` | `hopper wake run`, when it typed `continue` after the reset (not pushed) |
 | `resumed` | `hopper wake run`, when a session it sent `continue` to is working again |
 | `ready` | any check of a repo (`train check`, `next`, `assemble`, `depart`) that finds another number of ready cars than the last one (not pushed) |
+| `prunable` | `hopper worktree prune --report`, at most about once a day, when some worktrees can be removed |
 
 An event that can't be written never fails the command; it is a note on stderr.
 `notify.push: false` in a repo's settings keeps its train events off the phone (the desk still
@@ -719,6 +721,9 @@ a reviewer at its limit, see [The order of reviewers](#the-order-of-reviewers).
 - A pane Rex says doesn't exist is unregistered. After any other Rex error it stays registered.
 - The session then carries on from hopper's state: the conductor starts again at
   `hopper train next`, and an interrupted depart resumes where it stopped.
+
+`hopper worktree prune` counts a registered pane's folder as in use, and never removes a lane's folder
+(`<checkout>-lane<N>`) or a release folder; see the README.
 
 `hopper wake list` shows the registered panes, and `hopper wake log [-n N]` the last lines of the
 log (20 by default), so a session never has to read it by its path.
@@ -970,6 +975,30 @@ its findings that didn't hold it aren't kept, and the next train's review lists 
    PR merged. A `merging` event goes out first: don't merge by hand until the train ships;
 5. **deploy** (`deploy.command` with `{sha}`, or wait for the `deploy.on_merge` run), with one more
    try when it fails and production hasn't changed;
+
+   With `deploy.rerun_failed_ci`, depart also watches the `ci.required` checks of the commit while
+   the on-merge run waits. When one ran and failed, depart re-runs the failed jobs of its workflow
+   run **once** for each workflow and commit, as soon as that run has finished. The report's `CI
+   re-runs` section names the failed checks and says what became of them, so an unreliable test gets
+   fixed instead of hidden. Nothing else changes: the deploy run and its timeout still decide, and a
+   second failure reverts the train as usual. This never re-runs a workflow that deploys, nor CI once
+   the deploy has failed or is being verified; a failed deploy has its own single retry (below).
+
+   - **Once** also holds when GitHub's answer to the request gets lost: depart doesn't ask again
+     unless GitHub clearly refused (3 times at most), and the report says when it isn't known.
+   - It does nothing for a deploy workflow that `workflow_run` (CI that finishes) can start: a re-run
+     could then deploy the train again after its rollback. Depart reads the `deploy.on_merge` file on
+     the default branch and at the commit before the train, and re-runs nothing if either has the
+     word `workflow_run`, even in a comment, or can't be read. The train's log says so. Only that
+     file is read: don't turn this on when another workflow that deploys starts when CI finishes.
+   - It helps only a deploy that keeps waiting while CI is red. Keep `deploy.timeout_minutes` longer
+     than the deploy workflow's own wait for CI, so that depart doesn't give up first. The time spent
+     watching CI counts towards it, also when GitHub is slow.
+   - When depart gives up while the deploy run still waits and CI of the commit was re-run, it
+     cancels that run (and the re-run, if it hasn't finished) before the rollback: a re-run that
+     passed later would let it deploy the train after the rollback. The report says whether that
+     worked; when it didn't, check the run by hand.
+   - `gh` needs permission to re-run workflows (write access to Actions);
 6. **verify**: `version_url` shows the merge commit, or a newer commit of the default branch
    that contains it, within `grace_minutes`; `health_url` and every page answer 2xx;
    A [merge-only train](#merge-only-trains) has one stop, **checks**, instead of these two;
