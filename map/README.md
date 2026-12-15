@@ -75,8 +75,9 @@ seconds. `--dry-run` prints the plist and changes nothing; `hopper map uninstall
 - **The link** of `--lan` is never in the output or the log. Print it with `hopper map --link`, and the same
   `--port`.
 - **What it gets**: a `PATH` with the folders of hopper, jq, gh and go (go to build the server again after an
-  update), and `XDG_STATE_HOME`, `XDG_CONFIG_HOME`, `HOPPER_OWNER` and `HOPPER_PROJECT` when they are set as you
-  install it. A `GH_TOKEN` isn't passed on, so log in with `gh auth login`.
+  update), and `XDG_STATE_HOME`, `XDG_CONFIG_HOME`, `GH_CONFIG_DIR`, `HOPPER_OWNER` and `HOPPER_PROJECT` when they
+  are set as you install it. The folders must be absolute paths: the map doesn't start in the folder you are in.
+  A `GH_TOKEN` isn't passed on, so log in with `gh auth login`.
 - **The log** is `map.log` in hopper's state folder (`~/.local/state/hopper/`). When it is over 1 MB as the
   map starts, it is copied to `map.log.1` and emptied.
 - **The macOS firewall**, when it is on, may ask with `--lan` whether the server may accept connections, and
