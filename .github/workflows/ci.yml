@@ -8,8 +8,10 @@ on:
 permissions:
   contents: read
 
+# A newer push cancels the older run of the same branch, but never a train's: each run of a release/*
+# branch is a group of its own.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}${{ startsWith(github.head_ref, 'release/') && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 env:
@@ -19,6 +21,32 @@ env:
   GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
 
 jobs:
+  repeat:
+    # GitHub has few Mac runners, so a push to main skips the Mac jobs when it is a train's merge and
+    # they passed on the same files in the release PR. Linux still runs. On a pull request this job is
+    # skipped, its output is empty, and every job runs.
+    # A merge-only train (deploy.none) and deploy.rerun_failed_ci need every required check on main:
+    # remove this job before turning on either in .hopper/conductor.json.
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tested: ${{ steps.repeat.outputs.tested }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: repeat
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tested="$(scripts/ci-repeats "$GITHUB_SHA")"
+          echo "Mac tests already passed on these files: $tested"
+          echo "tested=$tested" >>"$GITHUB_OUTPUT"
+
   lint:
     runs-on: ubuntu-latest
     steps:
@@ -50,6 +78,8 @@ jobs:
   test-macos-parts:
     # The Mac tests take too long on one machine, so each part runs its share of them.
     name: test (macos-latest) part ${{ matrix.part }}
+    needs: repeat
+    if: ${{ !cancelled() && needs.repeat.outputs.tested != 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -79,9 +109,10 @@ jobs:
   test-macos:
     # The required check: every part passed, and together they ran every group of tests once.
     name: test (macos-latest)
-    needs: test-macos-parts
-    # Without this, a failed part would skip this job, and GitHub counts a skipped check as passed.
-    if: always()
+    needs: [repeat, test-macos-parts]
+    # Without always(), a failed part would skip this job, and GitHub counts a skipped check as passed.
+    # tested is only ever set on a push, so on a pull request this job always runs.
+    if: ${{ always() && needs.repeat.outputs.tested != 'true' }}
     runs-on: ubuntu-latest # it only reads the parts' results
     steps:
       - name: Every part passed
@@ -106,10 +137,12 @@ jobs:
 
   go:
     name: go (${{ matrix.os }})
+    needs: repeat
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest]
+        os: ${{ fromJSON(needs.repeat.outputs.tested == 'true' && '["ubuntu-latest"]' || '["macos-latest", "ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

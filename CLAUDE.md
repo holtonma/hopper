@@ -28,7 +28,6 @@ pushed commit is published.
 - `cli/`: the Go module for the commands that have moved from shell (#56). `lib/hopper/go.sh` names
   them, builds the program into `.build/` and hands over to it. `cli/README.md` has the package
   layout and how to move a command. The help text stays in `bin/hopper`.
-- `lib/hopper/agent.sh`: launchd agents for the shell commands that have one (`worktree prune`, `map`).
 - `lib/hopper/events.sh`: how shell commands write to the events log, through the Go program.
 - `map/`: the Go module for `hopper map`, standard library only. `make test-map` checks both modules.
   Its rules are under "Go" below.

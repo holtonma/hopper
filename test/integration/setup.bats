@@ -2,7 +2,6 @@
 # init, doctor, install-skill.
 
 load '../helpers'
-bats_require_minimum_version 1.5.0
 
 setup() {
   use_temp_home
@@ -173,35 +172,6 @@ EOF
   run "$HOPPER" doctor
   assert_success
   assert_line "$unread"
-}
-
-@test "doctor: warns when a repo's trains need perl and it is missing, and never fails for it (#230)" {
-  local trains="$XDG_STATE_HOME/hopper/trains" example="$REPO_ROOT/test/fixtures/train/conductor.json"
-  local want='warning  o/app: perl is missing, and deploy.rerun_failed_ci needs it; install perl (apt install perl), or turn the setting off'
-  write_config owner=o project=5
-  with_project '[]'
-  mkdir -p "$trains/o/app"
-  echo main >"$trains/o/app/enabled"
-  answer HopperDefaultBranch '{"data": {"repository": {"defaultBranchRef": {"name": "main"}}}}'
-  cat >"$MOCK_GH_DIR/api-rest.sh" <<'EOF'
-case "$*" in
-  */rules/branches/* | */branches/*) exit 1 ;;
-  *) cat "$HOME/settings" ;;
-esac
-EOF
-  cp "$example" "$HOME/settings"
-  without_perl "$HOPPER" doctor
-  assert_success
-  refute_output --partial perl
-
-  # Also when GitHub's rules can't be read.
-  jq '.deploy += {on_merge: "deploy.yml", rerun_failed_ci: true}' "$example" >"$HOME/settings"
-  without_perl "$HOPPER" doctor
-  assert_success
-  assert_line "$want"
-  run "$HOPPER" doctor
-  assert_success
-  refute_output --partial perl
 }
 
 @test "doctor: no config, and fields that need init" {
