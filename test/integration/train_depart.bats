@@ -5114,19 +5114,29 @@ fresh() {
 }
 
 @test "merge-only: an interrupted --revert is finished, not left as unproven (#86)" {
-  gone CANCELLED
-  assert_unproven
-  # Killed while it waits for the revert PR's CI.
-  mkdir -p "$HOME/ci"
-  echo 'kill -9 "$(cat "$HOME/pid")"' >"$HOME/ci/901.hook"
-  run bash -c 'echo $$ >"$HOME/pid"; exec "$0" train depart o/app --train "$1" --revert' "$HOPPER" "$(train_id)"
-  assert_equal "$status" 137
-  assert_equal "$(state | jq -c '[.status, .reverting, .unchecked]')" '["open",true,null]'
-  rm "$HOME/ci/901.hook"
-  next_is depart
-  depart
-  assert_failure 1
-  assert_reverted
+  local was
+  # With the reason of the event in its state, and as a train from before there was one (#256).
+  for was in . 'del(.failure_reason)'; do
+    fresh
+    gone CANCELLED
+    assert_unproven
+    # Killed while it waits for the revert PR's CI.
+    mkdir -p "$HOME/ci"
+    echo 'kill -9 "$(cat "$HOME/pid")"' >"$HOME/ci/901.hook"
+    run bash -c 'echo $$ >"$HOME/pid"; exec "$0" train depart o/app --train "$1" --revert' "$HOPPER" "$(train_id)"
+    assert_equal "$status" 137
+    assert_equal "$(state | jq -c '[.status, .reverting, .unchecked]')" '["open",true,null]'
+    rm "$HOME/ci/901.hook"
+    edit_state "$was"
+    next_is depart
+    depart
+    assert_failure 1
+    assert_reverted
+    case "$was" in
+      .) assert_equal "$(reasons_why)" 'stopped checks-unproven,stopped owner-revert,stopped owner-revert' ;;
+      *) assert_equal "$(reasons_why)" 'stopped checks-unproven,stopped owner-revert,stopped null' ;;
+    esac
+  done
 }
 
 @test "merge-only: cancelled checks follow a newer commit of main; a red one there proves nothing (#86)" {
@@ -6060,6 +6070,7 @@ echo changed >>a.txt'
   assemble
   assert_failure 3
   [[ "$stderr" == *"no car is left; merged into main by hand meanwhile: o/app#302"* ]] || fail "$stderr"
+  assert_equal "$(reasons_why | sed 's/.*,//')" 'abandoned no-cars'
   no_train_left
 }
 
@@ -6085,6 +6096,7 @@ settings_at() { # AT
     assemble
     assert_failure 3
     [[ "$stderr" == *"$why"* ]] || fail "$at: $stderr"
+    assert_equal "$(reasons_why | sed 's/.*,//')" 'abandoned settings-changed'
     no_train_left
     mv "$HOME/rest.sh" "$MOCK_GH_DIR/api-rest.sh"
   done
@@ -6225,6 +6237,7 @@ Train $id: o/app#301 PR 301"
   assemble
   assert_failure 3
   assert_equal "$(state | jq -r .status)" abandoned
+  assert_equal "$(reasons_why)" 'abandoned base-moved'
   next_action
   [[ "$NA" == wait* ]] || fail "$NA"
 }

@@ -672,7 +672,7 @@ Without one, hopper doesn't know, or the event is older than this.
 | Event | `reason` |
 |---|---|
 | `bumped` | `conflict`; `ci`, the car's own checks; `train-tests`; `train-ci`; `review`, a `train bump` before the train's CI; `conductor`, a later one |
-| `parked` | what `--reason` says: `question`, `audits` (none left), `limit` (a reviewer's), `owner-step`, `not-ready`; `duplicate`; `exclusion` |
+| `parked` | what `--reason` says: `question`, `audits` (none left), `limit` (a reviewer's, when the owner asked for a park; lanes wait), `owner-step`, `not-ready`; `duplicate`; `exclusion` |
 | `abandoned` | `review`, `conductor`, `car-changed`, `base-moved`, `ci`; for a train that was never made also `no-cars`, `base-broken`, `settings-changed` |
 | `stopped` | `manual`, `deploy`, `verification`, `checks`, `checks-unproven`, `by-hand` (the train was reverted by hand), `owner-revert`, `redeploy-refused` |
 

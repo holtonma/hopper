@@ -304,6 +304,11 @@ without_go() { # COMMAND...
   assert_output --partial 'hopper lane collisions [OWNER/REPO] [--days N] [--json]'
   use_mock_gh
   write_config owner=o project=1
+  with_project '[{"id": "I1", "ref": "o/app#1", "status": "Todo"}]'
+  answer HopperLaneItems '{"data":{"nodes":[]}}'
+  run --separate-stderr "$COPY/bin/hopper" lane next o/app --json
+  assert_success
+  assert_equal "$(jq -r .ref <<<"$output")" 'o/app#1'
   run "$COPY/bin/hopper" lane nope
   assert_failure 2
   assert_output 'hopper: unknown lane command: nope (see hopper lane --help)'
