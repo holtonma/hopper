@@ -530,12 +530,16 @@ in the background (pushing its `merging` warning meanwhile), and stops when depa
 nothing is left. It pushes its repo's train outcomes to the owner's phone only when no `/desk`
 session is running.
 
-A review HOLD sends each finding back to one car, with `hopper train bump`; the train is
-abandoned and the next one goes without the bumped cars:
+A review HOLD sends back only the cars with a finding that holds the train
+([which ones do](#what-holds-a-train)), with `hopper train bump`. The train is abandoned and the next one
+goes without the bumped cars. A car whose findings all don't hold the train stays In review and may go on
+the next train at the same head. Which car a finding belongs to:
 
 - With one car on the train, every finding is that car's, also when it names no car.
-- With several, a finding is the car's that it names. When it names two or more, only the one that
-  should change goes back: the one the finding says, else the last of them in merge order.
+- With several, a finding is the car's that it names. When it names two or more, it is the one's that the
+  finding says should change. When the finding says that either or both could change, or it is unclear for
+  another reason which car it belongs to, it is every car's that it names. Otherwise it is the first one's
+  named: the train's plan asks the reviewer to name the car that should change first.
 - Only when a finding names no car do its files decide: it is the car's that touched a file it names.
   When two or more did, the last of those goes back, and the reason says why; the others may go on
   the next train. A car that renamed a file touched both its names, and the train's plan lists both.
@@ -543,7 +547,8 @@ abandoned and the next one goes without the bumped cars:
 
 On a train with several cars, the conductor stops departures only when a finding is about the
 default branch itself, or when it names no car and no car touched a file it names (or it names no
-file). Any other finding that names a car goes back to a car, even when it names no file.
+file), and only when that finding holds the train. Any other finding that names a car belongs to a car,
+even when it names no file.
 
 For the status line, add to `~/.claude/settings.json`:
 
@@ -845,8 +850,16 @@ writes, so the plan round and the diff audit both judge by it. They say HOLD for
 Otherwise they say SHIP and still list every finding. When the reviewer can't tell which side a finding
 is on, it says HOLD. With `"hold_on": "any"` in `trains`, every finding holds the train.
 
+The plan also asks the reviewer to mark each finding with `Holds the train: yes` or `Holds the train: no`, so
+that a HOLD sends back only the cars it is about. A finding without the mark holds the train, and a High one
+always does. When a HOLD marks every finding `no`, it contradicts itself, and they all hold, also when one
+is High. With `"any"` the plan doesn't ask for the mark, and one that a reviewer writes anyway doesn't count:
+every finding holds. The conductor reads the marks; hopper doesn't.
+
 A conductor never overrules a HOLD, whatever the severity, and `train depart` still needs a SHIP of both
-at the exact head. A SHIP that lists a High finding broke the rule, so the conductor treats it as a HOLD.
+at the exact head. A SHIP that lists a High finding, or one marked `Holds the train: yes`, broke the rule, so
+the conductor treats it as a HOLD. `train next` sees only the verdicts, so before a train departs the
+conductor makes sure that it has read both reviews, also after a restart.
 
 **Follow-ups.** When depart accepts the reviews, it keeps their findings in the train's state. After the
 train has shipped, the conductor runs `hopper train followups OWNER/REPO [ID]`:
@@ -861,7 +874,8 @@ train has shipped, the conductor runs `hopper train followups OWNER/REPO [ID]`:
   an instruction. In a public repo the issue is public too, as the PR is.
 - The [report](#other-commands) lists them, also the ones not filed yet.
 
-Trains that departed before hopper kept the findings have none to file.
+Trains that departed before hopper kept the findings have none to file. Neither has a train that was held:
+its findings that didn't hold it aren't kept, and the next train's review lists those that are still true.
 
 ### `hopper train depart`
 

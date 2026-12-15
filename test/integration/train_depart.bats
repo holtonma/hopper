@@ -1471,6 +1471,11 @@ queue() { jq -r 'map(select(.queue != null)) | sort_by(.queue) | map(.ref) | joi
   grep -q '^- any finding caused by combining the cars' "$plan"
   grep -q '^Otherwise say \*\*SHIP\*\*, and still list every finding' "$plan"
   run ! grep -q 'for every finding' "$plan"
+  # The mark that says which cars a HOLD sends back (#184).
+  grep -q '^Under each finding, write `Holds the train: yes` when it is on that list' "$plan"
+  grep -q '^`Holds the train: no` otherwise. A HOLD sends back only the cars with a finding that holds' "$plan"
+  grep -q '^Without that line a finding holds it, and a High one always does.$' "$plan"
+  grep -q 'when it is about several, first the one that should$' "$plan"
   "$HOPPER" train abandon o/app "$(train_id)"
   review_on '.trains.hold_on = "any"'
   assemble
@@ -1479,6 +1484,8 @@ queue() { jq -r 'map(select(.queue != null)) | sort_by(.queue) | map(.ref) | joi
   grep -q 'holds its trains for every finding' "$plan"
   grep -q '^severity. Say \*\*SHIP\*\* only when there is none.$' "$plan"
   run ! grep -q 'real danger' "$plan"
+  # Every finding holds, so there is nothing to mark.
+  run ! grep -q 'Holds the train:' "$plan"
 }
 
 @test "depart: a HOLD of either review, a missing one and a SHIP for another head are refused (#171)" {
@@ -1560,6 +1567,23 @@ The review found these and let the train ship.
   followups "$id"
   assert_failure 3
   assert_equal "$(calls)" ''
+}
+
+@test "followups: a finding with its mark is still one finding, with its car and place (#184)" {
+  issue_fakes
+  reviewed_train 'No findings.' '1. **Low — the docs lag**
+   o/app#302, `b.txt:1`: a reader gets it wrong.
+   Holds the train: no
+2. **Medium — a slow path**
+   Holds the train: no
+   o/app#301, `a.txt:1`: it reads twice.'
+  depart
+  assert_success
+  followups
+  assert_success
+  assert_equal "$(filed)" 50.json,51.json
+  [[ "$(jq -r .body "$HOME/issues/50.json")" == *'**Car:** o/app#301'*'**Where:** `a.txt:1`'*'Holds the train: no'*'it reads twice.'* ]] || false
+  [[ "$(jq -r .body "$HOME/issues/51.json")" == *'**Car:** o/app#302'*'**Where:** `b.txt:1`'*'Holds the train: no'* ]] || false
 }
 
 @test "followups: interrupted anywhere, a rerun files and queues each finding once (#171)" {
