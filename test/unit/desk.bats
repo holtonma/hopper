@@ -162,3 +162,42 @@ events() { # COUNT
   desk nope
   assert_failure 2
 }
+
+# desk_machine_json with the functions around it replaced; BROKEN names the one that fails.
+machine_json() { # BROKEN
+  # shellcheck disable=SC2030,SC2031,SC2034,SC2317,SC2329 # a subshell of its own, whose functions desk_machine_json calls
+  (
+    . "$REPO_ROOT/lib/hopper/common.sh"
+    . "$REPO_ROOT/lib/hopper/cmd_desk.sh"
+    cli_ready() { CLI=fake_cli; }
+    fake_cli() { printf '[]\n'; }
+    enabled_repos() { printf 'o/app\n'; }
+    desk_cursor_json() { printf '{}\n'; }
+    desk_train_json() { printf '{"repo":"o/app","open_train":{"id":"20261211-1","phase":"ci"}}\n'; }
+    desk_lane_records() { printf '[{"repo":"o/app","lane":"a","ref":"o/app#1","claimed_at":"x","block":null}]\n'; }
+    desk_panes_json() { printf 'null\n'; }
+    desk_reviews() { printf '{"full":false,"list":[]}\n'; }
+    desk_item_runs() { printf 'hopper-app-1\n'; }
+    state_read() { printf '{"review_id":"train-1"}\n'; }
+    case "$1" in
+      state_read) state_read() { return 1; } ;;
+      desk_item_runs) desk_item_runs() { return 1; } ;;
+      desk_lane_records) desk_lane_records() { return 1; } ;;
+      enabled_repos) enabled_repos() { return 1; } ;;
+      fake_cli) fake_cli() { return 1; } ;;
+    esac
+    desk_machine_json
+  )
+}
+
+@test "desk brief: a review lookup that fails is a failure, not a missing review (#98)" {
+  run machine_json ''
+  assert_success
+  assert_equal "$(jq -c '[.lanes[0].review, .conductors[0].review]' <<<"$output")" '[null,null]'
+  local broken
+  for broken in state_read desk_item_runs desk_lane_records enabled_repos fake_cli; do
+    run machine_json "$broken"
+    assert_failure 1
+    assert_output ''
+  done
+}
