@@ -1194,6 +1194,75 @@ EOF
   [ ! -e "$XDG_STATE_HOME/hopper/lanes/o/web.lock" ]
 }
 
+# A board with o/web#1, and o/web#2, #5 and #6 to add.
+bulk_add_board() {
+  with_project '[{"id": "I1", "ref": "o/web#1"}]'
+  answer api-rest '[{"number":1},{"number":2},{"number":5},{"number":6}]'
+  answer HopperItemId '{"data":{"repository":{"issueOrPullRequest":{"__typename":"Issue","id":"ISS"}}}}'
+  answer HopperAdd '{"data":{"addProjectV2ItemById":{"item":{"id":"NEW"}}}}'
+}
+
+@test "add --repo --open --priority: an item whose priority write fails counts as added (#231)" {
+  bulk_add_board
+  answer_exit HopperSetOption.2 1 # 1 is its Status
+  run "$HOPPER" add --repo o/web --open --priority P1
+  assert_failure 1
+  assert_line "hopper: o/web#2 was added, but its priority isn't set. Run: hopper set o/web#2 --priority P1"
+  assert_line '1 added from o/web.'
+  assert_equal "$(count_op HopperAdd)" 1
+  assert_equal "$(map_events)" 'queued o/web null | 1 added from o/web'
+  [ ! -e "$XDG_STATE_HOME/hopper/lane-locks/o/web.lock" ]
+}
+
+@test "add --repo --open: an item whose Status write fails counts as added (#231)" {
+  bulk_add_board
+  answer_exit HopperSetOption.2 1
+  run "$HOPPER" add --repo o/web --open
+  assert_failure 1
+  assert_line 'added: o/web#2'
+  assert_line "hopper: o/web#5 was added, but its Status isn't set. Unless a lane has taken it since, run: hopper status o/web#5 todo"
+  assert_line '2 added from o/web.'
+  assert_equal "$(count_op HopperAdd)" 2
+  assert_equal "$(map_events)" 'queued o/web null | 2 added from o/web'
+  [ ! -e "$XDG_STATE_HOME/hopper/lane-locks/o/web.lock" ]
+}
+
+@test "add --repo --open --priority: a failed priority write on an item someone else added isn't counted (#231)" {
+  bulk_add_board
+  answer HopperAdd '{"data":{"addProjectV2ItemById":{"item":{"id":"NEW","fieldValueByName":{"name":"In Progress"}}}}}'
+  answer_exit HopperSetOption 1
+  run "$HOPPER" add --repo o/web --open --priority P1
+  assert_failure 1
+  assert_line "hopper: the priority of o/web#2 isn't set. Run: hopper set o/web#2 --priority P1"
+  assert_line '0 added from o/web.'
+  assert_equal "$(count_op HopperAdd)" 1
+  assert_equal "$(map_events)" ""
+}
+
+@test "add REF --priority: a write that fails after the add keeps the event, and stops (#231)" {
+  with_project '[]'
+  answer HopperItemId '{"data":{"repository":{"issueOrPullRequest":{"__typename":"Issue","id":"ISS"}}}}'
+  answer HopperAdd '{"data":{"addProjectV2ItemById":{"item":{"id":"NEW"}}}}'
+  answer_exit HopperSetOption.2 1
+  run "$HOPPER" add 12 13 --priority P1
+  assert_failure 1
+  assert_line "hopper: o/app#12 was added, but its priority isn't set. Run: hopper set o/app#12 --priority P1"
+  assert_equal "$(count_op HopperAdd)" 1
+  assert_equal "$(map_events)" 'queued o/app o/app#12 | o/app#12 added'
+}
+
+@test "add REF --priority: after a failed Status write it names both commands, and doesn't try the priority (#231)" {
+  with_project '[]'
+  answer HopperItemId '{"data":{"repository":{"issueOrPullRequest":{"__typename":"Issue","id":"ISS"}}}}'
+  answer HopperAdd '{"data":{"addProjectV2ItemById":{"item":{"id":"NEW"}}}}'
+  answer_exit HopperSetOption.1 1
+  run "$HOPPER" add 12 --priority P1
+  assert_failure 1
+  assert_line "hopper: o/app#12 was added, but its Status and priority aren't set. Run: hopper set o/app#12 --priority P1 and, unless a lane has taken it since: hopper status o/app#12 todo"
+  assert_equal "$(count_op HopperSetOption)" 1
+  assert_equal "$(map_events)" 'queued o/app o/app#12 | o/app#12 added'
+}
+
 @test "queued events: set and move" {
   with_project "$THREE"
   run "$HOPPER" set 99 --priority P0
