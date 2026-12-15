@@ -73,9 +73,12 @@ new events (below), then run `train next` again.
   in this train; they wait for a later one), `flaky_tests` (tests that failed once and passed when run
   again; no car was bumped for them, so name them to the owner once), `ci_failed` and `conflicts` (cars sent back
   because their CI failed or they conflict with the default branch), and `parked` (cars the repo's
-  exclusions keep off every train; they are the owner's to merge or close). Exit 3 means no train
-  was made, and there is no JSON: stderr says what was sent back or parked. Go on. When stderr says
-  an item couldn't be parked, tell the owner.
+  exclusions keep off every train; they are the owner's to merge or close). With an open train that
+  is out of date (the default branch moved), it abandons that one and builds a new one. Exit 3 means
+  no train was made, and there is no JSON: no car was ready or left, the default branch kept moving,
+  its settings changed, or it fails its own tests. stderr says why, and what was sent back or
+  parked. Go on; `train next` knows what to do. When stderr says an item couldn't be parked, tell
+  the owner.
 - **`review`**: review the train with rex-pair, using `review_id` and `plan` from the JSON,
   the same way as any plan review (the rex-pair rule's loop: `next`, `review --start` for
   round 1, `wait`, read the review).
