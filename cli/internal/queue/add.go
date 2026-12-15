@@ -13,9 +13,13 @@ import (
 )
 
 // RunAdd is hopper add. New items get Status Todo. Items already there keep their Status and their
-// place in the queue; --priority goes to both, since it was asked for.
+// place in the queue; --priority goes to both, since it was asked for. A message that can't be written
+// is no failed add (#231).
 func RunAdd(ctx context.Context, args []string, env run.Env) int {
-	return edit(ctx, env, func(ctx context.Context, e *editor) error { return e.add(ctx, args) })
+	return edit(ctx, env, func(ctx context.Context, e *editor) error {
+		e.unsaidFine = true
+		return e.add(ctx, args)
+	})
 }
 
 // RunAddQuiet is RunAdd without its answers and events, for a train's follow-ups.

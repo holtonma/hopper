@@ -30,6 +30,8 @@ type editor struct {
 	quiet   bool     // no queued events: the caller isn't a queue command
 	silent  bool     // print no answers
 	unsaid  int      // the exit code of an answer that couldn't be printed
+
+	unsaidFine bool // an answer that can't be printed doesn't fail the command
 }
 
 // edit runs do for a command that changes the board, lets go of its locks, also after a signal, and
@@ -58,12 +60,14 @@ func failed(format string, args ...any) error {
 }
 
 // say prints a line of the answer. When it can't, the command still does the rest of its work, and
-// fails at the end.
+// fails at the end. With unsaidFine it doesn't fail, and later answers are still tried.
 func (e *editor) say(format string, args ...any) {
 	if e.silent || e.unsaid != run.OK {
 		return
 	}
-	e.unsaid = say(e.env, fmt.Sprintf(format, args...)+"\n")
+	if code := say(e.env, fmt.Sprintf(format, args...)+"\n"); !e.unsaidFine {
+		e.unsaid = code
+	}
 }
 
 func (e *editor) note(text string) { e.notes = append(e.notes, text) }

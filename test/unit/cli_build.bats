@@ -468,6 +468,7 @@ with_train_settings() {
   without_go "$COPY/bin/hopper" doctor
   assert_success
   assert_line 'note     hopper list, next, queue, brief, name, where, add, set, move, claim, status, done, shipped, hold, worktree, events, notifications and release trains need Go (brew install go, or https://go.dev/dl)'
+  assert_line 'note     the train guard needs Go too: where its hook is installed, it blocks every command until then'
   events
   run "$COPY/bin/hopper" doctor
   assert_line 'ok       events and trains (built)'

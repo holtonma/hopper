@@ -1301,6 +1301,31 @@ no_lane_locks() {
   assert_equal "$(count_op HopperAdd)" 0
 }
 
+# `run` takes hopper's output itself, so the redirect has to be inside what it runs.
+add_to_full_disk() { # ADD-ARG...
+  [ -e /dev/full ] || skip 'this system has no /dev/full'
+  run bash -c '"$@" >/dev/full' _ "$HOPPER" add "$@"
+}
+
+@test "add REF...: a message that can't be written doesn't stop it (#231)" {
+  with_project '[]'
+  answer HopperItemId '{"data":{"repository":{"issueOrPullRequest":{"__typename":"Issue","id":"ISS"}}}}'
+  answer HopperAdd '{"data":{"addProjectV2ItemById":{"item":{"id":"NEW"}}}}'
+  add_to_full_disk 12 13
+  assert_success
+  assert_equal "$(count_op HopperAdd)" 2
+  assert_equal "$(map_events)" 'queued o/app o/app#12 | o/app#12 added
+queued o/app o/app#13 | o/app#13 added'
+}
+
+@test "add --repo --open: a message that can't be written doesn't stop it (#231)" {
+  bulk_add_setup '[{"number":1},{"number":2},{"number":5}]'
+  add_to_full_disk --repo o/web --open
+  assert_success
+  assert_equal "$(count_op HopperAdd)" 2
+  assert_equal "$(map_events)" 'queued o/web null | 2 added from o/web'
+}
+
 @test "queued events: set and move" {
   with_project "$THREE"
   run "$HOPPER" set 99 --priority P0

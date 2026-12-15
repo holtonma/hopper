@@ -516,28 +516,42 @@ func TestStatusCarReopenedBefore(t *testing.T) {
 			"set that when the issue was reopened. If nobody has it, run `hopper status o/app#2 todo`.")
 }
 
-// An answer that can't be printed fails the command, after all of its writes and events.
+// An answer that can't be printed fails the command, after all of its writes and events. Not add: it
+// succeeds when its items were added (#231), and fails only when GitHub does.
 func TestAnswersThatCantBePrinted(t *testing.T) {
+	const unsaid = "hopper: can't print the answer: disk full.\n"
 	d := newDesk(t)
+	d.write("a.issues", "1\n11\n12\n")
 	for _, tt := range []struct {
-		c     command
-		args  string
-		sent  string
-		count int
-	}{{RunQueue, "add 3 7", "HopperSetNumber", 2}, {RunAdd, "11 12", "HopperAdd", 2}} {
+		c              command
+		args, fail     string
+		code           int
+		said           string
+		sent           string
+		writes, events int
+	}{
+		{RunQueue, "add 3 7", "", run.Error, unsaid, "HopperSetNumber", 2, 2},
+		{RunAdd, "11 12", "", run.OK, unsaid + unsaid, "HopperAdd", 2, 2},
+		{RunAdd, "1", "", run.OK, unsaid, "HopperAdd", 0, 0},
+		{RunAdd, "--repo o/app --open", "", run.OK, unsaid + unsaid + unsaid, "HopperAdd", 2, 1},
+		{RunAdd, "--repo o/app --open", "HopperAdd.2", run.Error,
+			unsaid + "no HopperAdd\nhopper: couldn't add o/app#12 to the project.\n" + unsaid, "HopperAdd", 2, 1},
+	} {
 		d.write("writes", "")
+		d.write("n.HopperAdd", "")
+		d.write("fail", tt.fail)
 		d.write(state+"events.jsonl", "")
 		var said strings.Builder
 		code := tt.c(t.Context(), words(tt.args), run.Env{Getenv: func(name string) string { return d.vars[name] },
 			Stdout: full{}, Stderr: &said, Clock: clock.Real()})
-		if code != run.Error || said.String() != "hopper: can't print the answer: disk full.\n" {
-			t.Errorf("%s: exit %d, %q", tt.args, code, said.String())
+		if code != tt.code || said.String() != tt.said {
+			t.Errorf("%s, failing %q: exit %d, %q", tt.args, tt.fail, code, said.String())
 		}
-		if got := strings.Count(d.read("writes"), tt.sent+" "); got != tt.count {
-			t.Errorf("%s: %d times %s, want %d", tt.args, got, tt.sent, tt.count)
+		if got := strings.Count(d.read("writes"), tt.sent+" "); got != tt.writes {
+			t.Errorf("%s, failing %q: %d times %s, want %d", tt.args, tt.fail, got, tt.sent, tt.writes)
 		}
-		if got := strings.Count(d.read(state+"events.jsonl"), "\n"); got != tt.count {
-			t.Errorf("%s: %d events, want %d", tt.args, got, tt.count)
+		if got := strings.Count(d.read(state+"events.jsonl"), "\n"); got != tt.events {
+			t.Errorf("%s, failing %q: %d events, want %d", tt.args, tt.fail, got, tt.events)
 		}
 	}
 }

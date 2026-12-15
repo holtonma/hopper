@@ -1,7 +1,7 @@
 # hopper's Go program
 
 hopper moves from shell to Go one command at a time ([#56](https://github.com/holtonma/hopper/issues/56)).
-This folder holds the commands that have moved: its own Go module, standard library only, and one
+This folder holds the commands that have moved: its own Go module and one
 binary. `bin/hopper` is still the command everyone runs. `lib/hopper/go.sh` names the moved commands,
 builds this program into the checkout's `.build/` when something here is newer than it, and hands
 over to it.
@@ -25,6 +25,7 @@ over to it.
 | `internal/board` | the project: its fields, its items and their order |
 | `internal/checkout` | where a repo is checked out here, and the short name for work on an issue |
 | `internal/settings` | a repo's `.hopper/conductor.json`: the rules for it, and the deploy window |
+| `internal/guard` | `hopper train guard`: which commands an agent may run. The only one that uses a library from outside, `mvdan.cc/sh`, to parse shell commands |
 | `internal/events` | the events log: `hopper events`, and `Append` for everything that writes to it |
 | `internal/queue` | `hopper list`, `next`, `queue`, `brief`, `name` and `where`, and what changes the board: `add`, `set`, `move`, `claim`, `status`, `done`, `shipped`, `hold` and `queue add`, `rm` and `clear` |
 | `internal/train` | `hopper train validate`, `window` and `settings` |
@@ -37,7 +38,6 @@ What the next steps are expected to add, each in its own package:
 
 | Step | Packages |
 |---|---|
-| #94 | `internal/guard` |
 | #97 | `internal/lane`, which uses `internal/lanes` |
 | #99, #100 | the rest of `internal/train` |
 
@@ -79,6 +79,11 @@ have moved what uses it, and `test/unit/train_window.bats` compares it with the 
   `internal/events` names it, or when that package offers others a way to read it.
 - Only `internal/proc` starts a process. Others give it the program's name, written out, and only
   `internal/gh` runs `gh`. `rules_test.go` checks both.
+- Standard library only, but for `mvdan.cc/sh/v3` in `internal/guard`, which the owner allowed there alone.
+  `rules_test.go` pins its version. To raise it, change `go.mod`, run `go mod tidy`, and keep only its own
+  two lines in `go.sum`.
+- `train guard` is not handed over like the others: `lib/hopper/guard.sh` runs the program and turns
+  everything but a clean 0 into 2, because Claude Code goes ahead on any other exit code.
 - Code that waits takes a context and a `clock.Clock`.
 - Tests run at least 90% of each package's statements; `make test-map` checks that and the rest
   (see [map/README.md](../map/README.md#checks)).
