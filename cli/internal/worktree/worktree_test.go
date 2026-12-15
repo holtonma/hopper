@@ -338,7 +338,7 @@ func TestAnAddThatTakesTooLong(t *testing.T) {
 	p := newPlace(t)
 	p.gitThat(`case " $* " in *' worktree add '*) trap 'exit 1' TERM; sleep 60 & wait; exit 1 ;; esac`)
 	var out strings.Builder
-	m := maker{env: p.env(&out), addWithin: 300 * time.Millisecond}
+	m := maker{env: p.env(&out), fetchWithin: fetchLimit, addWithin: 300 * time.Millisecond}
 	started := time.Now()
 	err := m.run(t.Context(), []string{"o/app#1"})
 	want := strings.ReplaceAll("git took more than 300ms to create the worktree "+fresh+", so hopper stopped it. Look at what is left of that folder"+
@@ -348,5 +348,23 @@ func TestAnAddThatTakesTooLong(t *testing.T) {
 	}
 	if took := time.Since(started); took > 40*time.Second {
 		t.Errorf("it waited %s for the child", took)
+	}
+}
+
+func TestAFetchThatTakesTooLong(t *testing.T) {
+	p := newPlace(t)
+	p.gitThat(`case " $* " in *' fetch '*) exec sleep 60 ;; esac`)
+	var out strings.Builder
+	m := maker{env: p.env(&out), fetchWithin: 300 * time.Millisecond, addWithin: addLimit}
+	p.pulls(pull("5", `"fix"`, "T"))
+	want := "git took more than 300ms to fetch fix from origin into " + p.home + "/git/app, so hopper stopped it. Check your network, then try again."
+	if err := m.run(t.Context(), []string{"o/app#1"}); err == nil || err.Error() != want {
+		t.Errorf("got %v\nwant %s", err, want)
+	}
+	// A new branch starts from what is here.
+	p.pulls()
+	if err := m.run(t.Context(), []string{"o/app#1"}); err != nil || !strings.HasPrefix(p.stderr.String(),
+		"hopper: git took more than 300ms to fetch origin/main, so hopper stopped it; starting from the local copy, which may be behind.\n") {
+		t.Errorf("got %v, %q", err, &p.stderr)
 	}
 }

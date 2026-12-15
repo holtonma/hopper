@@ -13,10 +13,11 @@ import (
 	"github.com/holtonma/hopper/cli/internal/clock"
 )
 
-// Mark takes a lock in a folder that may hold other files, waiting up to limit. It is for the lane lock's old folder, which a hopper started before the
-// lock moved still looks at, and which can also hold a repo's lane records. As in Take, the process
-// writes its mark and then looks for others. Only marks are touched: the folder is made when it
-// isn't there, and removed on Drop only when it is empty.
+// Mark takes a lock in a folder that may hold other files, waiting up to limit. It is for the lane
+// lock's old folder, which a hopper started before the lock moved still looks at, and which can
+// also hold a repo's lane records. As in Take, the process writes its mark and then looks for
+// others. Only marks are touched: the folder is made when it isn't there, and removed on Drop only
+// when it is empty.
 func Mark(ctx context.Context, c clock.Clock, dir string, limit time.Duration) (*Lock, error) {
 	goroutines(dir).Lock()
 	l := &Lock{dir: dir, mark: filepath.Join(dir, "pid."+strconv.Itoa(os.Getpid())), how: "fresh"}

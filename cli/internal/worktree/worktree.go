@@ -26,12 +26,13 @@ const (
 
 // maker is one run of hopper worktree.
 type maker struct {
-	env       run.Env
-	client    *gh.Client
-	ref       refs.Ref
-	base      string // the checkout that the worktree is added to
-	path      string // the new worktree
-	addWithin time.Duration
+	env    run.Env
+	client *gh.Client
+	ref    refs.Ref
+	base   string // the checkout that the worktree is added to
+	path   string // the new worktree
+	// how long git may take, shorter in tests
+	fetchWithin, addWithin time.Duration
 }
 
 // problem is an error that ends the command, with its sentence and its exit code.
@@ -54,7 +55,7 @@ func usage(format string, args ...any) error {
 // up-to-date origin/<default>. An issue that has an open pull request, and a pull request, get one on
 // the pull request's branch. It prints only the worktree's path.
 func Run(ctx context.Context, args []string, env run.Env) int {
-	m := maker{env: env, addWithin: addLimit}
+	m := maker{env: env, fetchWithin: fetchLimit, addWithin: addLimit}
 	err := m.run(ctx, args)
 	if err == nil {
 		return say(env, m.path)
@@ -185,7 +186,10 @@ func (m *maker) onBranch(ctx context.Context, branch, pull string) error {
 		return failed("%s's branch name isn't usable here: %s", pull, branch)
 	}
 	local, remote := "refs/heads/"+branch, "refs/remotes/origin/"+branch
-	if err := m.fetch(ctx, "+"+local+":"+remote); err != nil {
+	if err := m.fetch(ctx, "+"+local+":"+remote); errors.Is(err, checkout.ErrSlow) {
+		return failed("git took more than %s to fetch %s from origin into %s, so hopper stopped it. Check your network, then try again.",
+			m.fetchWithin, branch, m.base)
+	} else if err != nil {
 		return failed("couldn't fetch %s from origin. Check your network and access, then try again.", branch)
 	}
 	exists, err := m.has(ctx, local)
@@ -241,7 +245,10 @@ func (m *maker) onNew(ctx context.Context, name string) error {
 	} else if exists {
 		return failed("the branch %s already exists in %s. Use it, or delete it first.", name, m.base)
 	}
-	if m.fetch(ctx, main) != nil {
+	if err := m.fetch(ctx, main); errors.Is(err, checkout.ErrSlow) {
+		m.env.Note(fmt.Sprintf("git took more than %s to fetch origin/%s, so hopper stopped it; starting from the local copy, which may be behind.",
+			m.fetchWithin, main))
+	} else if err != nil {
 		m.env.Note(fmt.Sprintf("couldn't fetch origin/%s; starting from the local copy, which may be behind.", main))
 	}
 	start := "origin/" + main
@@ -265,7 +272,7 @@ func (m *maker) onNew(ctx context.Context, name string) error {
 // works. no_prompt_env in lib/hopper/cmd_checkout.sh is the same.
 func (m *maker) fetch(ctx context.Context, what string) error {
 	g := checkout.Git{Dir: m.base, Args: []string{"fetch", "-q", "origin", what}, Env: []string{"GIT_TERMINAL_PROMPT=0"},
-		Limit: fetchLimit, Writes: true}
+		Limit: m.fetchWithin, Writes: true}
 	if m.env.Getenv("GIT_SSH_COMMAND") == "" {
 		own, _, err := checkout.Ask(ctx, m.base, "config", "--get", "core.sshCommand")
 		if err != nil {
