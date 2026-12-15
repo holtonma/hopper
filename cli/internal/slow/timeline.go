@@ -29,7 +29,7 @@ type span struct {
 	item     string
 	repo     string
 	from, to time.Time
-	more     bool // the rest of a wait that a stop interrupted: not another time
+	wait     int // the same for the parts of one wait that stops interrupted
 }
 
 // item is an issue or PR, and what it waits for now.
@@ -356,11 +356,7 @@ func (t *timeline) finish(now time.Time) {
 		if it.now.cause == nothing {
 			continue
 		}
-		s := it.now
-		if s.canBeStopped() && (t.stops[s.repo] != nil || t.stops[""] != nil) {
-			s.cause = forStart
-		}
-		t.unended = append(t.unended, s)
+		t.unended = append(t.unended, it.now)
 	}
 	for _, s := range t.panes {
 		t.unended = append(t.unended, *s)
@@ -373,17 +369,31 @@ func (s span) canBeStopped() bool {
 	return s.cause == forTrain || s.cause == forReview || s.cause == forCI
 }
 
+// holds says whether a stop is for the train that a wait is for.
+func (s span) holds(wait span) bool { return s.repo == "" || s.repo == wait.repo }
+
+// causeAt is what a wait without an end was for at a time: a stop in force then comes first.
+func (t *timeline) causeAt(s span, at time.Time) cause {
+	for _, halt := range t.halts {
+		if s.canBeStopped() && halt.holds(s) && halt.from.Before(at) && !halt.to.Before(at) {
+			return forStart
+		}
+	}
+	return s.cause
+}
+
 // splitAtStops gives the part of each wait in which departures were stopped to the stop.
 func (t *timeline) splitAtStops() {
 	sortSpans(t.halts)
 	var split []span
-	for _, s := range t.spans {
+	for i, s := range t.spans {
+		s.wait = i
 		if !s.canBeStopped() {
 			split = append(split, s)
 			continue
 		}
 		for _, halt := range t.halts {
-			if halt.repo != "" && halt.repo != s.repo {
+			if !halt.holds(s) {
 				continue
 			}
 			from, to := later(s.from, halt.from), earlier(s.to, halt.to)
@@ -394,10 +404,8 @@ func (t *timeline) splitAtStops() {
 				before := s
 				before.to = from
 				split = append(split, before)
-				s.more = true
 			}
 			during := s
-			during.more = false
 			during.cause, during.why, during.from, during.to = forStart, halt.why, from, to
 			split = append(split, during)
 			s.from = to

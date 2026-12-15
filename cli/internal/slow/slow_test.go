@@ -523,6 +523,23 @@ func TestPastPeriod(t *testing.T) {
 	}
 }
 
+// A stop before the period still leaves one wait in it, and a stop after the period isn't in it at all.
+func TestStopsOutsideThePeriod(t *testing.T) {
+	events := []Event{reviewed(0, "1"), halted(10), resumedTrains(11), halted(50), resumedTrains(51), built(90, "T1", "o/app#10"), reviewed(20, "2"), halted(200)}
+	r := Make(events, "", Period{From: at(20), To: at(168), Now: at(300), Before: at(-128)}, 0)
+	train := find(t, r, forTrain)
+	if train.Times != 1 || train.ItemHours != 69 || train.Open != 1 || len(train.Items) != 2 || train.Items[0].Times != 1 {
+		t.Errorf("train: %+v", train)
+	}
+	if stop := find(t, r, forStart); stop.Open != 0 || len(stop.Items) != 1 {
+		t.Errorf("a later stop: %+v", stop)
+	}
+	r = Make(events, "", Period{From: at(168), To: at(300), Now: at(300), Before: at(36)}, 0)
+	if stop := find(t, r, forStart); stop.Open != 2 || find(t, r, forTrain).Open != 0 {
+		t.Errorf("once stopped: %+v", r.Causes)
+	}
+}
+
 // The JSON is read by others (the map's tab, #258). When this fails, either the change adds a field, so
 // add it here, or it breaks readers, so raise Version too.
 func TestJSONShape(t *testing.T) {

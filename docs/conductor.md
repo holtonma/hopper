@@ -1189,7 +1189,12 @@ no GitHub, no writes, and nothing may decide anything from it. It covers the las
 - A closed deploy window and a spent budget have no event, so they count under `review` or `ci`. Limits that
   rex-pair waits out itself aren't in the log.
 - Reasons come from an event's `reason`. Older events have none: then hopper's own wording gives it, and the report says
-  how many it worked out that way. `not recorded` means that neither said.
+  how many it worked out that way. `not recorded` means that neither said. The names it works out:
+  - bumped: `conflict`, `ci` (the car's own checks), `train-ci`, `train-tests`, `review`
+  - reverted: `reverted`, `reverted by hand`
+  - parked: `exclusion`
+  - abandoned: `review`, `conductor`, `base-moved`, `car-changed`, `ci`, `no-cars`, `settings-changed`, `base-broken`
+  - stopped: `deploy`, `train-failed`, `checks-unproven`, `manual`
 - Beside it is the period before, equally long. A period that isn't over is compared with as much of the one before:
   Monday to Wednesday noon with Monday to Wednesday noon. `previous.covered` is false when the log began later than that.
 

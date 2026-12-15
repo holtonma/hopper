@@ -400,7 +400,7 @@ func (m *maker) addCauses(t *timeline) {
 func (m *maker) oneCause(t *timeline, c cause) (Cause, time.Duration) {
 	var total time.Duration
 	var clock []span
-	why, waited := map[string]*Reason{}, waits{}
+	why, waited, seen := map[string]*Reason{}, waits{}, map[int]bool{}
 	out := Cause{Cause: string(c)}
 	for _, s := range t.spans {
 		s, ok := s.cut(m.from, m.to)
@@ -409,10 +409,13 @@ func (m *maker) oneCause(t *timeline, c cause) (Cause, time.Duration) {
 		}
 		spent := s.to.Sub(s.from)
 		total += spent
-		waited.add(s, spent)
+		// A wait that goes on after a stop is the same one, but each stop is another.
+		again := seen[s.wait] && c != forStart
+		seen[s.wait] = true
+		waited.add(s, spent, again)
 		if c != forStart { // a stop is counted once, not per item
 			clock = append(clock, s)
-			if !s.more {
+			if !again {
 				out.Times++
 			}
 			if s.why.name != "" {
@@ -433,7 +436,7 @@ func (m *maker) oneCause(t *timeline, c cause) (Cause, time.Duration) {
 		}
 	}
 	for _, s := range t.unended {
-		if s.cause == c && s.from.Before(m.to) {
+		if s.from.Before(m.to) && t.causeAt(s, m.to) == c {
 			waited.of(s.item).Open = true
 		}
 	}
@@ -471,10 +474,10 @@ func (w waits) of(name string) *Item {
 	return w[name]
 }
 
-func (w waits) add(s span, spent time.Duration) {
+func (w waits) add(s span, spent time.Duration, again bool) {
 	it := w.of(s.item)
 	it.ItemHours += spent.Hours()
-	if !s.more {
+	if !again {
 		it.Times++
 	}
 	if s.why.name != "" && !slices.Contains(it.Reasons, s.why.name) {
