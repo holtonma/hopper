@@ -491,11 +491,25 @@ with hopper's **absolute path**, so a session with a different `PATH` can't skip
 }
 ```
 
-It allows (exit 0) or blocks (exit 2, with one sentence for Claude). A quick text check
-lets nearly every command through at once. A command that mentions a push, a merge, a
-deploy, hopper's trains folder or rex-pair's review records is looked at closely, and if
-that closer look fails for any reason (bad input, no `jq`, quoting it can't read) the
-command is blocked.
+It allows (exit 0) or blocks (exit 2, with one sentence for Claude). It is part of hopper's Go
+program, and reads each command with a shell parser, as bash and as zsh: what runs inside `if`,
+`for`, `{ }`, functions, `$(...)` or a here-document is checked like any other command.
+A shell that reads a here-document or `<<<` text is checked against that text. When it isn't certain what
+it reads (a block, a function, `exec` or another descriptor gives it), every such text in the command counts.
+
+**It never fails open.** Claude Code goes ahead on every exit code but 2, so whatever goes wrong ends
+in 2: no Go, a failed build, a crash, a check that takes too long, state in the trains folder that
+can't be read. **Without a working build it blocks every command.** After an update the first command
+builds it. If that takes longer than 45 seconds the command is blocked, the build goes on, and the same
+command works a minute later. When sessions are stuck on a broken build, fix it in a terminal, or with `!`.
+
+**What it can't tell**, it blocks where that decides something:
+
+- a command that mentions a push, a merge, a deploy, the trains folder or the review records, and that
+  no shell can parse, whose program is a bare variable (`$CMD push`, while a repo is enabled), or that
+  gives a shell text it can't see (`bash -c "$CMD"`, `curl ... | sh`);
+- `hopper train`, `git` or `gh` with a variable as the subcommand, and a push of a branch in a variable
+  to an enabled repo: write the name out. (`git` and `gh` only while a repo is enabled.)
 
 ### Always, in any session
 
@@ -504,7 +518,7 @@ command is blocked.
   into it, or removing or moving a folder that holds it, like `rm -rf ~/.local/state`). `hopper train stop`, `check` and `validate` are allowed. When a command changes
   folder in a way the guard can't follow and mentions hopper's state folder, it's blocked.
 - **rex-pair's review records** (`rex-pair-reviews/`) can be read but not written: no
-  redirection, `tee`, `mv`, `cp`, `rm`, `sed -i`, interpreters and the like. rex-pair writes
+  redirection (but `2>/dev/null` and `2>&1` are fine), `tee`, `mv`, `cp`, `rm`, `sed -i`, interpreters and the like. rex-pair writes
   them itself, from the review pane.
 - `git update-ref` and `git symbolic-ref` on `refs/remotes/` are blocked.
 - **Text sent to another pane** (`rex send`, `tmux send-keys`) runs where no hook sees it,
@@ -520,8 +534,13 @@ except `hopper train depart` run on its own. That means exactly `hopper train de
 plain flags: no variables, no `;`, `&&`, pipes, redirections or substitutions.
 
 **The folder a command runs in** is `git -C DIR`, a single leading `cd DIR &&`, or the
-session's folder. Any other change of folder (`cd` later on, `pushd`, `(`, `;`) makes it
+session's folder. Any other change of folder (`cd` later on, `pushd`, `(`, `;`, a block or a loop) makes it
 unknown, and an unknown target is treated as an enabled repo.
+
+**What the command itself changes first** counts too. After `git checkout main &&`, a bare `git push` or one of
+`HEAD` is checked for `main` as well as for the branch that is checked out now; after a change of a remote or of
+git's push settings, the target is unknown. Name the branch on both sides (`git push origin feature:feature`)
+when it gets in the way.
 
 **Merges.** `gh pr merge` (and `--auto`), a `gh api` write to a pull's `merge` endpoint or
 the `merges` endpoint, and any `gh api graphql` mutation that mentions `merge`. Read-only
@@ -554,7 +573,10 @@ before the guard was installed aren't seen.
 ### Limits
 
 The guard reads command text. It stops mistakes and casual workarounds, not a session set
-on getting around it: a script file that pushes, or a Python one-liner, gets past it.
+on getting around it: a script file that pushes, or a Python one-liner, gets past it. So does a command behind a program that the guard doesn't know
+to start others (`flock`, `watch`, `strace`, `parallel`, `ssh`) or behind a shell alias.
+An alias of `gh` that was set before, a link in a folder that the command changes to in a way the guard
+can't follow, and `gh run rerun` (it can't tell from a run's number that the run deployed) get past it too.
 Commands the owner types with `!` skip hooks by design. The API rules cover the usual
 `gh api` endpoints, not every GitHub write (`curl` with a token, say). **Branch protection on the default
 branch is the backstop**; turn it on for every conductor repo, with every check in `ci.required`.

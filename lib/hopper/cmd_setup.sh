@@ -121,13 +121,15 @@ cmd_doctor() {
   else
     printf 'note     hopper map needs Go (brew install go, or https://go.dev/dl)\n'
   fi
-  # Nor does the Go program: changing the board works without it. Trains don't depart then.
+  # Nor does the Go program: changing the board works without it. Trains don't depart then, and the
+  # guard blocks.
   if ! cli_outdated "$HOPPER_HOME"; then
     ok "events and trains (built)"
   elif cli_go "$HOPPER_HOME" >/dev/null; then
     ok "events and trains (built on first use)"
   else
     printf 'note     hopper list, next, queue, brief, name, where, worktree, events, notifications and release trains need Go (brew install go, or https://go.dev/dl)\n'
+    printf 'note     the train guard needs Go too: where its hook is installed, it blocks every command until then\n'
   fi
   [ "$bad" -eq 0 ] || return 1
   if reason="$(check_auth)"; then ok "gh auth (project scope)"; else problem "$reason"; fi

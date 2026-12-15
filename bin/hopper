@@ -21,10 +21,22 @@ unset _p _t
 . "$LIB_DIR/common.sh"
 # shellcheck source=../lib/hopper/go.sh
 . "$LIB_DIR/go.sh"
+# shellcheck source=../lib/hopper/guard.sh
+. "$LIB_DIR/guard.sh"
 
 # A command that has moved to Go needs nothing below, except its help.
 if go_command "${1:-}" "${2:-}"; then
   case " $* " in *' --help '* | *' -h '*) ;; *) cli_exec "$@" ;; esac
+fi
+# The guard gets here only when go.sh can't be read. It must not go on and end in anything but 2.
+if [ "${1:-} ${2:-}" = 'train guard' ]; then
+  case " $* " in
+    *' --help '* | *' -h '*) ;;
+    *)
+      printf "hopper: the release-train guard couldn't check this command; ask the owner.\n" >&2
+      exit 2
+      ;;
+  esac
 fi
 
 # shellcheck source=../lib/hopper/gh.sh
@@ -59,8 +71,6 @@ fi
 . "$LIB_DIR/cmd_map.sh"
 # shellcheck source=../lib/hopper/cmd_desk.sh
 . "$LIB_DIR/cmd_desk.sh"
-# shellcheck source=../lib/hopper/guard.sh
-. "$LIB_DIR/guard.sh"
 
 usage() {
   cat <<'USAGE'
@@ -254,7 +264,7 @@ main() {
       ;;
     review-id) cmd_review_id "$@" ;; # for the skill; not in --help
     install-skill) cmd_install_skill "$@" ;;
-    train) cmd_train "$@" ;; # before need_basics: the guard must never fail open
+    train) cmd_train "$@" ;; # its parts differ in what they need
     desk) cmd_desk "$@" ;;   # only the board's part of the brief needs gh
     wake)
       # Its commands have moved to Go; what is left is no command, or an unknown one.

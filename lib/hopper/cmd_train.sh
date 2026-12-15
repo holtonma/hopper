@@ -1,8 +1,8 @@
 # shellcheck shell=bash disable=SC2016 # jq programs are single-quoted on purpose
 # Sourced by bin/hopper. Release trains, the safety floor: the registry of enabled repos and the
-# kill switch (enable, disable, stop, start), and the gate (check). The guard is in guard.sh, and
-# train validate, window and settings are in cli/internal/train. Nothing here merges or deploys.
-# See docs/conductor.md.
+# kill switch (enable, disable, stop, start), and the gate (check). The guard is in
+# cli/internal/guard, and train validate, window and settings are in cli/internal/train. Nothing
+# here merges or deploys. See docs/conductor.md.
 
 # shellcheck source=go.sh
 . "${BASH_SOURCE[0]%/*}/go.sh"
@@ -51,7 +51,6 @@ cmd_train() {
   local sub="${1:-}"
   [ $# -eq 0 ] || shift
   case "$sub" in
-    guard) cmd_train_guard "$@" ;;
     enable | disable | stop | start)
       need_basics
       cmd_train_switch "$sub" "$@"

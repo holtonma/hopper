@@ -25,7 +25,7 @@
   },
   "post_deploy": [["git", "-C", "~/git/hopper", "pull", "--ff-only"]],
   "exclusions": {
-    "paths": ["plugin/hooks/*", "plugin/bin/hopper-guard", "lib/hopper/guard.sh"],
+    "paths": ["plugin/hooks/*", "plugin/bin/hopper-guard", "lib/hopper/guard.sh", "cli/internal/guard/*", "cli/go.mod", "cli/go.sum"],
     "labels": ["needs-owner"],
     "markers": [],
     "dependabot_major": true
