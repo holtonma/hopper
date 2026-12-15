@@ -48,6 +48,17 @@ In a window narrower than 700 pixels the map is upright: one line below another,
 to its terminus, with no desk. Tap a line to see its card, which has the links to its cars. On a wider touch
 screen a tap on the map does the same.
 
+## Always on
+
+```sh
+hopper map install --lan # keep it running, also after you log in again (with --port N, if you like)
+hopper map uninstall     # stop that
+```
+
+On macOS this sets up a launchd agent; on Linux it prints a systemd user unit to install by hand. After an
+update, run the same install command again. See [map/README.md](../map/README.md#always-on) for the log and
+the rest.
+
 ## The page
 
 - **The map**: your desk in the middle and one line per repo that has something going on, dashed when its
@@ -103,7 +114,8 @@ the first Escape only closes that.) A new order also waits until a shipped train
 
 Item, pull request and train numbers link to GitHub. The page loads nothing from outside.
 
-After an update, stop and start `hopper map`, and reload its open tabs. A tab that was open since before
+After an update, stop and start `hopper map` (or, if it is [always on](#always-on), install it again), and
+reload its open tabs. A tab that was open since before
 the snapshot's format 2 can't tell by itself that it is too old; later ones say so.
 
 The page is live: the server follows hopper's events log and sends each new line to the open pages, so

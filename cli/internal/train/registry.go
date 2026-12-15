@@ -20,7 +20,7 @@ import (
 )
 
 // The registry of enabled repos, and the kill switch. The paths are joined as text, not with
-// filepath.Join, which takes a .. after a link for the wrong folder: the guard and depart, in shell,
+// filepath.Join, which takes a .. after a link for the wrong folder: depart, in shell, and the guard
 // must find what is written here.
 
 // target is what enable, disable, stop and start are about.

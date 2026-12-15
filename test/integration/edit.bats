@@ -1030,9 +1030,9 @@ SH
 ship_with_old_board() {
   run bash -uc '
     HOPPER_HOME="$REPO_ROOT"
-    for f in common go gh items events cmd_edit cmd_lane; do . "$REPO_ROOT/lib/hopper/$f.sh"; done
+    for f in common go gh items cmd_depart; do . "$REPO_ROOT/lib/hopper/$f.sh"; done
     PROJECT="$(normalize_project <"$1")"
-    cmd_shipped o/app#1 --commit abcdef1' _ "$BATS_TEST_TMPDIR/old-board"
+    train_shipped o/app#1 --commit abcdef1' _ "$BATS_TEST_TMPDIR/old-board"
 }
 
 @test "shipped: a claim made since the train read the board is ended on the board too, not only its record (#179)" {
@@ -1192,6 +1192,138 @@ EOF
   # The failed item left no lock behind.
   [ ! -e "$XDG_STATE_HOME/hopper/lane-locks/o/web.lock" ]
   [ ! -e "$XDG_STATE_HOME/hopper/lanes/o/web.lock" ]
+}
+
+# A bulk add of o/web's open issues: 1 is on the board already, and the rest are new.
+bulk_add_setup() { # NUMBERS-JSON
+  with_project '[{"id": "I1", "ref": "o/web#1"}]'
+  answer api-rest "$1"
+  answer HopperItemId '{"data":{"repository":{"issueOrPullRequest":{"__typename":"Issue","id":"ISS"}}}}'
+  answer HopperAdd '{"data":{"addProjectV2ItemById":{"item":{"id":"NEW"}}}}'
+}
+
+no_lane_locks() {
+  [ ! -e "$XDG_STATE_HOME/hopper/lane-locks/o/web.lock" ] && [ ! -e "$XDG_STATE_HOME/hopper/lanes/o/web.lock" ]
+}
+
+@test "add --repo --open --priority: an item whose priority can't be set still counts, and is named (#229)" {
+  bulk_add_setup '[{"number":1},{"number":2},{"number":5},{"number":6}]'
+  answer_exit HopperSetOption.4 1 # after 2's Status and priority, and 5's Status
+  run "$HOPPER" add --repo o/web --open --priority P1
+  assert_failure 1
+  assert_output --partial 'added: o/web#2 (priority P1)'
+  assert_output --partial "couldn't set Priority to P1."
+  assert_output --partial 'hopper: o/web#5 was added, but without its priority. Set it with: hopper set o/web#5 --priority P1'
+  refute_output --partial 'added: o/web#5'
+  assert_output --partial '2 added from o/web.'
+  assert_equal "$(count_op HopperAdd)" 2
+  assert_equal "$(map_events)" 'queued o/web null | 2 added from o/web'
+  no_lane_locks
+}
+
+@test "add --repo --open --priority: the only new item's priority fails, and it still has its event (#229)" {
+  bulk_add_setup '[{"number":1},{"number":2}]'
+  answer_exit HopperSetOption.2 1
+  run "$HOPPER" add --repo o/web --open --priority P1
+  assert_failure 1
+  assert_output --partial '1 added from o/web.'
+  assert_equal "$(map_events)" 'queued o/web null | 1 added from o/web'
+}
+
+@test "add --repo --open: an item whose Status can't be set still counts, and the error says where it stands (#229)" {
+  local was says
+  for was in "" Todo Backlog; do
+    rm -rf "$XDG_STATE_HOME" "$MOCK_GH_DIR"/.count.*
+    : >"$MOCK_GH_LOG"
+    bulk_add_setup '[{"number":1},{"number":2},{"number":5}]'
+    [ -z "$was" ] ||
+      answer HopperAdd '{"data":{"addProjectV2ItemById":{"item":{"id":"NEW","fieldValueByName":{"name":"'"$was"'"}}}}}'
+    answer_exit HopperSetOption.1 1
+    case "$was" in
+      "") says='o/web#2 was added, but without a Status, which counts as Todo.' ;;
+      Todo) says='o/web#2 was added, and its Status was Todo already.' ;;
+      *) says='o/web#2 was added, but its Status is still Backlog. If nobody has taken it, set it with: hopper status o/web#2 todo.' ;;
+    esac
+    run "$HOPPER" add --repo o/web --open --priority P1
+    assert_failure 1
+    assert_output --partial "hopper: $says Set its priority with: hopper set o/web#2 --priority P1"
+    assert_output --partial '1 added from o/web.'
+    assert_equal "$(count_op HopperAdd)" 1
+    assert_equal "$(count_op HopperSetOption)" 1
+    assert_equal "$(map_events)" 'queued o/web null | 1 added from o/web'
+    no_lane_locks
+  done
+}
+
+@test "add --repo --open --priority: an item someone else added and moved on isn't counted, but is named (#229)" {
+  bulk_add_setup '[{"number":1},{"number":2}]'
+  answer HopperAdd '{"data":{"addProjectV2ItemById":{"item":{"id":"NEW","fieldValueByName":{"name":"In Progress"}}}}}'
+  answer_exit HopperSetOption 1
+  run "$HOPPER" add --repo o/web --open --priority P1
+  assert_failure 1
+  assert_output --partial "hopper: o/web#2 was on the board already, but its priority wasn't set. Set it with: hopper set o/web#2 --priority P1"
+  assert_output --partial '0 added from o/web.'
+  assert_equal "$(map_events)" ""
+}
+
+@test "add REF --priority: an added item whose priority can't be set keeps its event; the next ref isn't tried (#229)" {
+  with_project "$THREE"
+  answer HopperItemId '{"data":{"repository":{"issueOrPullRequest":{"__typename":"Issue","id":"ISS"}}}}'
+  answer HopperAdd '{"data":{"addProjectV2ItemById":{"item":{"id":"NEW"}}}}'
+  answer_exit HopperSetOption.2 1
+  run "$HOPPER" add 12 13 --priority P0
+  assert_failure 1
+  assert_output --partial 'hopper: o/app#12 was added, but without its priority. Set it with: hopper set o/app#12 --priority P0'
+  assert_equal "$(count_op HopperAdd)" 1
+  assert_equal "$(map_events)" 'queued o/app o/app#12 | o/app#12 added'
+  # One that was there already got nothing, so it has no event.
+  rm -rf "$XDG_STATE_HOME" "$MOCK_GH_DIR"/.count.*
+  answer_exit HopperSetOption.1 1
+  run "$HOPPER" add 2 --priority P0
+  assert_failure 1
+  assert_output --partial "o/app#2 was on the board already, but its priority wasn't set."
+  assert_equal "$(map_events)" ""
+}
+
+@test "add --priority: a project without that priority is found out before anything is added (#229)" {
+  local fields
+  answer HopperItemId '{"data":{"repository":{"issueOrPullRequest":{"__typename":"Issue","id":"ISS"}}}}'
+  fields="$(jq 'map(select(.name != "Priority"))' <<<"$STD_FIELDS")"
+  with_project '[]' "$fields"
+  run "$HOPPER" add 12 --priority P0
+  assert_failure 1
+  assert_output --partial 'the project has no Priority field. Run: hopper init'
+  fields="$(jq 'map(if .name == "Priority" then .options |= map(select(.name != "P0")) else . end)' <<<"$STD_FIELDS")"
+  with_project '[]' "$fields"
+  run "$HOPPER" add 12 --priority P0
+  assert_failure 1
+  assert_output --partial 'the Priority field has no option "P0". Run: hopper init'
+  assert_equal "$(count_op HopperAdd)" 0
+}
+
+# `run` takes hopper's output itself, so the redirect has to be inside what it runs.
+add_to_full_disk() { # ADD-ARG...
+  [ -e /dev/full ] || skip 'this system has no /dev/full'
+  run bash -c '"$@" >/dev/full' _ "$HOPPER" add "$@"
+}
+
+@test "add REF...: a message that can't be written doesn't stop it (#231)" {
+  with_project '[]'
+  answer HopperItemId '{"data":{"repository":{"issueOrPullRequest":{"__typename":"Issue","id":"ISS"}}}}'
+  answer HopperAdd '{"data":{"addProjectV2ItemById":{"item":{"id":"NEW"}}}}'
+  add_to_full_disk 12 13
+  assert_success
+  assert_equal "$(count_op HopperAdd)" 2
+  assert_equal "$(map_events)" 'queued o/app o/app#12 | o/app#12 added
+queued o/app o/app#13 | o/app#13 added'
+}
+
+@test "add --repo --open: a message that can't be written doesn't stop it (#231)" {
+  bulk_add_setup '[{"number":1},{"number":2},{"number":5}]'
+  add_to_full_disk --repo o/web --open
+  assert_success
+  assert_equal "$(count_op HopperAdd)" 2
+  assert_equal "$(map_events)" 'queued o/web null | 2 added from o/web'
 }
 
 @test "queued events: set and move" {

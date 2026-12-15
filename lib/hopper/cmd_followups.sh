@@ -269,11 +269,10 @@ file_followup() { # owner/repo ID STATE KEY
 # On the board as Todo, and first in the queue. One that a lane has, or that is queued already
 # (by a run that was cut off here), stays where it is.
 queue_followups() { # owner/repo ID
-  local st ref item refs=() want=()
+  local CLI st ref item refs=() want=()
   st="$(state_read "$1" "$2")" || return 1
   while IFS= read -r ref; do refs+=("$ref"); done < <(jq -r '.findings[] | select(.queued != true) | .issue' <<<"$st")
-  load_project
-  for ref in "${refs[@]}"; do (add_one "$ref" "") >/dev/null || return 1; done
+  cli_ready && "$CLI" add-quiet "${refs[@]}" </dev/null || return 1
   reload_project
   load_project
   for ref in "${refs[@]}"; do
@@ -284,7 +283,7 @@ queue_followups() { # owner/repo ID
     [ "$(jq -r '(.status // "Todo" | ascii_downcase) == "todo" and .queue == null' <<<"$item")" != true ] || want+=("$ref")
   done
   if [ "${#want[@]}" -gt 0 ]; then
-    (queue_add --front "${want[@]}") >/dev/null || return 1
+    "$CLI" queue add --front "${want[@]}" </dev/null >/dev/null || return 1
   fi
   state_edit "$1" "$2" '.findings |= map(if .issue then .queued = true else . end)'
   if [ "${#want[@]}" -eq 0 ]; then

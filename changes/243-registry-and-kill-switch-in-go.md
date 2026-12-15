@@ -10,4 +10,5 @@
 ### Fixed
 
 - With a `..` after a link in `XDG_STATE_HOME`, the Go program kept the events log in another folder than
-  hopper's shell commands (#243).
+  hopper's shell commands, and the train guard looked for the enabled repos in another folder, so it refused
+  nothing (#243).

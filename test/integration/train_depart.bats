@@ -733,8 +733,8 @@ EOF
     # shellcheck disable=SC2016 # the code's own variables
     run env RC="$rc" bash -uc '
       . "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_depart.sh"
-      cmd_status() { :; }
-      queue_add() { exit "$RC"; }
+      train_status() { :; }
+      train_queue_front() { exit "$RC"; }
       events_append() { echo "recorded $1"; }
       bump_car o/app 20261214-1 "{\"item\": \"o/app#1\", \"pr\": \"o/app#301\"}" why true
       echo went on' _ "$REPO_ROOT"
@@ -757,12 +757,11 @@ went on"
       # shellcheck disable=SC2016 # the code's own variables
       run env RC="$rc" CALL="$call" bash -uc '
         . "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_depart.sh"
-        cmd_status() { exit "$RC"; }
-        queue_add() { :; }
+        train_status() { exit "$RC"; }
+        train_queue_front() { :; }
         events_append() { :; }
         repo_dir() { printf "%s" "$HOME"; }
         now() { echo 1; }
-        reload_project() { :; }
         car() {
           jq -nc --arg kind "$1" "{item: \"o/app#1\", pr: \"o/app#301\", kind: \$kind, reasons: [\"x\"], exclusions: [\"x\"]}"
         }
@@ -6446,7 +6445,11 @@ ci_waits() { # [JQ-EDIT]
 while [ $# -gt 0 ]; do case "$1" in --commit) sha="$2"; shift 2 ;; *) shift ;; esac; done
 [ -f "$HOME/first-poll" ] || cat "$HOME/slept" >"$HOME/first-poll"
 event="$(cat "$HOME/deploy-event" 2>/dev/null || echo push)"
-if [ -f "$HOME/deploy-fails" ]; then
+if [ -f "$HOME/cancelled-at" ] && [ "$sha" = "$(cat "$HOME/prs/900.merged")" ] && # see cancel_takes
+  read -r takes conclusion <"$HOME/cancel-takes" && [ $(($(cat "$HOME/slept") - $(cat "$HOME/cancelled-at"))) -ge "$takes" ]; then
+  [ "$conclusion" != success ] || echo "$sha" >"$HOME/site/version"
+  echo "[{\"databaseId\": 1, \"status\": \"completed\", \"conclusion\": \"$conclusion\", \"event\": \"$event\"}]"
+elif [ -f "$HOME/deploy-fails" ]; then
   echo "[{\"databaseId\": 1, \"status\": \"completed\", \"conclusion\": \"failure\", \"event\": \"$event\"}]"
 elif [ "$(jq -r '[.[].r] | unique | join(",")' "$HOME/checks/default")" = SUCCESS ]; then
   echo "$sha" >"$HOME/site/version"
@@ -6500,6 +6503,38 @@ UNRELIABLE="The same code passed CI on the release PR, so the check is probably 
   assert_equal "$(state | jq -r .status)" reverted
   [[ "$(state | jq -r .failure)" == "deploy failed: the deploy.yml run failure" ]] || fail "$(state | jq -r .failure)"
   assert_equal "$(report_reruns)" "$(first_failed) The failed jobs were re-run once and failed again: test. $UNRELIABLE"
+}
+
+@test "ci re-run: without perl a train doesn't depart, and stays open (#230)" {
+  ci_waits
+  ci_is SUCCESS
+  assemble
+  assert_success
+  without_perl "$HOPPER" train depart o/app
+  assert_failure 1
+  [[ "$stderr" == *"can't depart: perl is missing, and deploy.rerun_failed_ci needs it; install perl"*"It stays open."* ]] || fail "$stderr"
+  assert_equal "$(state | jq -c '[.status, .merge]')" '["open",null]'
+  [ ! -f "$HOME/prs/900.merged" ] || false
+  depart
+  assert_success
+  assert_equal "$(state | jq -r .status)" shipped
+}
+
+@test "ci re-run: a merged train that goes on without perl ships, and isn't reverted (#230)" {
+  ci_waits
+  # Cut off at the first poll, while the deploy still waits for CI.
+  echo 'kill -9 "$(cat "$HOME/depart-pid")"' >"$HOME/on-poll"
+  assemble
+  run bash -c 'echo $$ >"$HOME/depart-pid"; exec "$1" train depart o/app' _ "$HOPPER"
+  assert_failure
+  rm "$HOME/on-poll"
+  assert_equal "$(state | jq -c '[.status, .phase, .merge != null]')" '["open","deploy",true]'
+  [ ! -e "$HOME/site/version" ] || fail "the deploy is live already"
+  echo 'ci_is SUCCESS; ci_run 10 completed success 2' >"$HOME/on-rerun"
+  without_perl "$HOPPER" train depart o/app
+  assert_success
+  assert_equal "$(reruns)" 1
+  assert_equal "$(state | jq -r .status)" shipped
 }
 
 @test "ci re-run: a deploy that fails itself is never re-run (#110)" {
@@ -6685,10 +6720,36 @@ cancelled() { awk '/^--- call/ { if (c) print id; c = 0; n = 0; next } { n++ } n
   n == 2 { c = (r && $0 == "arg=cancel") } n == 3 { id = substr($0, 5) } n == 1 { r = 0 }
   END { if (c) print id }' "$MOCK_GH_LOG"; }
 
-@test "ci re-run: a deploy run that still waits for re-run CI when depart gives up is cancelled (#110)" {
-  ci_waits '.deploy.timeout_minutes = 10'
-  # The re-run is still going when depart gives up, so CI would turn green only after the rollback.
+# Cancelling the deploy run, run 1, ends it SECONDS later as CONCLUSION. Without this it goes on.
+cancel_takes() { # SECONDS [CONCLUSION]
+  echo "$1 ${2:-cancelled}" >"$HOME/cancel-takes"
+  cat >"$MOCK_GH_DIR/run-cancel.sh" <<'EOF'
+[ "$3" != 1 ] || [ -f "$HOME/cancelled-at" ] || cat "$HOME/slept" >"$HOME/cancelled-at"
+[ ! -f "$HOME/refuse-$3" ] || exit 1
+EOF
+}
+
+# Depart gives up after 10 minutes, with the re-run still going: CI would turn green only after the rollback.
+gives_up() {
+  ci_waits ".deploy.timeout_minutes = 10 | .deploy.rollback = [\"$HOME/bin/rollback\", \"{sha}\"]"
   echo 'ci_run 10 in_progress "" 2' >"$HOME/on-rerun"
+  cat >"$HOME/bin/rollback" <<'EOF'
+#!/bin/bash
+cat "$HOME/slept" >"$HOME/rolled-back-at"
+exec "$HOME/bin/deploy" "$1"
+EOF
+  chmod +x "$HOME/bin/rollback"
+}
+# Seconds from the cancel of run 1 to the rollback.
+rollback_after() { echo $(($(cat "$HOME/rolled-back-at") - $(cat "$HOME/cancelled-at"))); }
+deploy_cancel() { state | jq -r '.ci_reruns[0].deploy_cancel'; }
+HADNT_FINISHED="The failed jobs were re-run once, and hadn't finished when the deploy ended."
+GAVE_UP="The deploy gave up while its run still waited,"
+FINISHED="$GAVE_UP but that run ended by itself or before the cancel took effect."
+
+@test "ci re-run: a deploy run that still waits for re-run CI when depart gives up is cancelled (#110)" {
+  gives_up
+  cancel_takes 0
   assemble
   : >"$MOCK_GH_LOG"
   depart
@@ -6697,20 +6758,320 @@ cancelled() { awk '/^--- call/ { if (c) print id; c = 0; n = 0; next } { n++ } n
   [[ "$(state | jq -r .failure)" == *"didn't finish within 10 minutes" ]] || fail "$(state | jq -r .failure)"
   assert_equal "$(cancelled | sort -n | tr '\n' ' ')" "1 10 "
   assert_equal "$(state | jq -r .status)" reverted
-  [[ "$output" == *"cancelled it, so it can't deploy after the rollback"* ]] || fail "$output"
-  assert_equal "$(report_reruns)" "$(first_failed) The failed jobs were re-run once, and hadn't finished when the deploy ended. The deploy gave up while its run still waited, so depart cancelled that run: a re-run that passed later couldn't deploy the train after its rollback. $UNRELIABLE"
+  [[ "$output" == *"cancelled the deploy.yml run of "*", so it can't deploy after the rollback"* ]] || fail "$output"
+  assert_equal "$(deploy_cancel)" yes
+  assert_equal "$(report_reruns)" "$(first_failed) $HADNT_FINISHED $GAVE_UP so depart cancelled that run: a re-run that passed later couldn't deploy the train after its rollback. $UNRELIABLE"
+}
+
+@test "ci re-run: depart waits for a cancelled deploy run to stop before it rolls back (regression: #233)" {
+  gives_up
+  cancel_takes 120
+  assemble
+  depart
+  assert_failure 1
+  assert_equal "$(rollback_after)" 120
+  assert_equal "$(deploy_cancel)" yes
+  assert_equal "$(state | jq -r .status)" reverted
+}
+
+@test "ci re-run: a cancelled deploy run that isn't seen to stop is in the report (regression: #233)" {
+  gives_up
+  cancel_takes 100000
+  assemble
+  depart
+  assert_failure 1
+  assert_equal "$(rollback_after)" 360
+  assert_equal "$(deploy_cancel)" unconfirmed
+  assert_equal "$(state | jq -r .status)" reverted
+  [[ "$output" == *"didn't see it stop within 6 minutes; check that it doesn't deploy the train after the rollback"* ]] || fail "$output"
+  [[ "$output" != *"can't deploy after the rollback"* ]] || fail "$output"
+  assert_equal "$(report_reruns)" "$(first_failed) $HADNT_FINISHED $GAVE_UP and depart asked GitHub to cancel that run but didn't see it stop: check that it didn't deploy the train after its rollback. $UNRELIABLE"
+}
+
+@test "ci re-run: a deploy run that succeeds in spite of the cancel is rolled back after it (#233)" {
+  gives_up
+  cancel_takes 60 success
+  assemble
+  depart
+  assert_failure 1
+  assert_equal "$(rollback_after)" 60
+  assert_equal "$(deploy_cancel)" finished
+  assert_equal "$(state | jq -r .status)" reverted
+  [[ "$output" == *"ended as success, so it's over before the rollback"* ]] || fail "$output"
+  assert_equal "$(report_reruns)" "$(first_failed) $HADNT_FINISHED $FINISHED $UNRELIABLE"
+}
+
+@test "ci re-run: a run list that can't be read isn't taken for a cancelled run that stopped (#233)" {
+  gives_up
+  cancel_takes 0
+  # Not for the first 100 seconds after the cancel; then an empty list, once.
+  mv "$MOCK_GH_DIR/run-list.sh" "$HOME/run-list"
+  cat >"$MOCK_GH_DIR/run-list.sh" <<'EOF'
+if [ -f "$HOME/cancelled-at" ] && [ ! -f "$HOME/empty-once" ]; then
+  [ $(($(cat "$HOME/slept") - $(cat "$HOME/cancelled-at"))) -ge 100 ] || exit 1
+  touch "$HOME/empty-once"
+  echo '[]'
+  exit 0
+fi
+. "$HOME/run-list"
+EOF
+  assemble
+  depart
+  assert_failure 1
+  [ -f "$HOME/empty-once" ] || false
+  [ "$(rollback_after)" -gt 100 ] || fail "$(rollback_after)"
+  assert_equal "$(deploy_cancel)" yes
+}
+
+@test "ci re-run: a merged train that goes on without perl waits for the cancelled run too (#230, #233)" {
+  gives_up
+  cancel_takes 120
+  # Cut off at the first poll, so that it has merged: without perl it wouldn't depart.
+  echo 'kill -9 "$(cat "$HOME/depart-pid")"' >"$HOME/on-poll"
+  assemble
+  run bash -c 'echo $$ >"$HOME/depart-pid"; exec "$1" train depart o/app' _ "$HOPPER"
+  assert_failure
+  rm "$HOME/on-poll"
+  assert_equal "$(state | jq -c '[.status, .phase, .merge != null]')" '["open","deploy",true]'
+  without_perl "$HOPPER" train depart o/app
+  assert_failure 1
+  assert_equal "$(rollback_after)" 120
+  assert_equal "$(deploy_cancel)" yes
+  assert_equal "$(state | jq -r .status)" reverted
 }
 
 @test "ci re-run: a waiting deploy run that can't be cancelled is in the report (#110)" {
-  ci_waits '.deploy.timeout_minutes = 10'
-  echo 'ci_run 10 in_progress "" 2' >"$HOME/on-rerun"
+  gives_up
   answer_exit run-cancel 1
   assemble
   depart
   assert_failure 1
   assert_equal "$(state | jq -r .status)" reverted
+  assert_equal "$(deploy_cancel)" failed
   [[ "$output" == *"couldn't cancel the deploy.yml run of"* ]] || fail "$output"
   [[ "$(report_reruns)" == *"depart couldn't cancel that run: check that it didn't deploy the train after its rollback. $UNRELIABLE" ]] || fail "$(report_reruns)"
+}
+
+# The answer to a cancel may only have got lost, or the run may have finished just before.
+@test "ci re-run: depart waits for the deploy run also when its cancel failed (#233)" {
+  gives_up
+  cancel_takes 90 failure
+  touch "$HOME/refuse-1"
+  assemble
+  depart
+  assert_failure 1
+  assert_equal "$(rollback_after)" 90
+  assert_equal "$(deploy_cancel)" finished
+  [[ "$output" == *"ended as failure, so it's over before the rollback"* ]] || fail "$output"
+}
+
+@test "ci re-run: with two deploy runs, a refused cancel doesn't end the wait for the other (#233)" {
+  gives_up
+  cancel_takes 120
+  touch "$HOME/refuse-2"
+  # Run 2 is over as soon as its cancel was refused.
+  mv "$MOCK_GH_DIR/run-list.sh" "$HOME/run-list"
+  cat >"$MOCK_GH_DIR/run-list.sh" <<'EOF'
+over=false
+[ ! -f "$HOME/cancelled-at" ] || over=true
+. "$HOME/run-list" | jq -c --argjson over "$over" '
+  . + [.[0] | .databaseId = 2 | if $over then .status = "completed" | .conclusion = "failure" else . end]'
+EOF
+  assemble
+  : >"$MOCK_GH_LOG"
+  depart
+  assert_failure 1
+  assert_equal "$(cancelled | sort -n | tr '\n' ' ')" "1 2 10 "
+  assert_equal "$(rollback_after)" 120
+  assert_equal "$(deploy_cancel)" finished
+}
+
+@test "ci re-run: depart waits for the cancelled run also when the state can't be written (#233)" {
+  gives_up
+  cancel_takes 60
+  assemble
+  local d
+  d="$STATE/o/app/runs/$(train_id)"
+  # Holds the state's lock from the cancels until the next look at the runs, so the first write fails.
+  cat >"$HOME/holder" <<EOF
+. "$REPO_ROOT/lib/hopper/common.sh"
+lock_take "$d/state.json.lock" 50 || exit 1
+touch "\$HOME/held"
+for i in \$(seq 1200); do [ ! -f "\$HOME/let-go" ] || break; /bin/sleep 0.1; done
+lock_drop "$d/state.json.lock"
+touch "\$HOME/dropped"
+EOF
+  cat >>"$MOCK_GH_DIR/run-cancel.sh" <<'EOF'
+[ "$3" = 10 ] || exit 0
+# In a group of its own: gh's is ended with gh.
+perl -e 'setpgrp(0, 0); exec @ARGV' bash "$HOME/holder" >/dev/null 2>&1 3>&- &
+for i in $(seq 100); do [ -f "$HOME/held" ] || /bin/sleep 0.1; done
+EOF
+  cat >"$HOME/on-poll" <<'EOF'
+[ -f "$HOME/held" ] && [ ! -f "$HOME/dropped" ] || exit 0
+touch "$HOME/let-go"
+for i in $(seq 100); do [ -f "$HOME/dropped" ] || /bin/sleep 0.1; done
+EOF
+  depart
+  assert_failure 1
+  [ -f "$HOME/dropped" ] || false
+  [[ "$stderr" == *"has held "*"state.json.lock"* ]] || fail "$stderr"
+  assert_equal "$(rollback_after)" 60
+  [[ "$output" == *"so it can't deploy after the rollback"* ]] || fail "$output"
+  assert_equal "$(deploy_cancel)" yes
+  assert_equal "$(state | jq -r .status)" reverted
+}
+
+# GitHub refuses every cancel for SECONDS from the first one, to no effect. Call it after cancel_takes.
+cancel_refused_for() { # SECONDS
+  echo "$1" >"$HOME/refused-for"
+  mv "$MOCK_GH_DIR/run-cancel.sh" "$HOME/run-cancel"
+  cat >"$MOCK_GH_DIR/run-cancel.sh" <<'EOF'
+[ -f "$HOME/first-cancel" ] || cat "$HOME/slept" >"$HOME/first-cancel"
+[ $(($(cat "$HOME/slept") - $(cat "$HOME/first-cancel"))) -ge "$(cat "$HOME/refused-for")" ] || exit 1
+echo "$3" >>"$HOME/accepted"
+. "$HOME/run-cancel"
+EOF
+}
+# How often depart asked to cancel RUN.
+asked_for() { cancelled | grep -cx "$1" || true; }
+
+@test "ci re-run: a cancel that is refused at first is asked for again (regression: #269)" {
+  gives_up
+  cancel_takes 60
+  cancel_refused_for 100
+  assemble
+  : >"$MOCK_GH_LOG"
+  depart
+  assert_failure 1
+  assert_equal "$(sort -n "$HOME/accepted" | tr '\n' ' ')" "1 10 "
+  [ "$(asked_for 1)" -gt 1 ] || fail "$(cancelled)"
+  [ "$(asked_for 10)" -gt 1 ] || fail "$(cancelled)"
+  assert_equal "$(rollback_after)" 60
+  assert_equal "$(deploy_cancel)" yes
+  assert_equal "$(state | jq -r .status)" reverted
+}
+
+@test "ci re-run: the deploy run is cancelled once the run list can be read (regression: #269)" {
+  gives_up
+  cancel_takes 0
+  # It can be read when depart gives up, after 600 seconds, and then not for a minute.
+  mv "$MOCK_GH_DIR/run-list.sh" "$HOME/run-list"
+  cat >"$MOCK_GH_DIR/run-list.sh" <<'EOF'
+if [ -f "$HOME/first-poll" ] && [ ! -f "$HOME/rolled-back-at" ]; then
+  since=$(($(cat "$HOME/slept") - $(cat "$HOME/first-poll")))
+  [ "$since" -lt 600 ] || [ -f "$HOME/gave-up" ] || { touch "$HOME/gave-up"; . "$HOME/run-list"; exit 0; }
+  [ ! -f "$HOME/gave-up" ] || [ "$since" -ge 660 ] || exit 1
+fi
+. "$HOME/run-list"
+EOF
+  assemble
+  : >"$MOCK_GH_LOG"
+  depart
+  assert_failure 1
+  [ -f "$HOME/gave-up" ] || false
+  assert_equal "$(cancelled | tr '\n' ' ')" "10 1 "
+  assert_equal "$(deploy_cancel)" yes
+  assert_equal "$(state | jq -r .status)" reverted
+}
+
+@test "ci re-run: a refused cancel is asked for again also while the run list can't be read (#269)" {
+  gives_up
+  cancel_takes 60
+  cancel_refused_for 60
+  # From the first cancel until GitHub has accepted one for run 1.
+  mv "$MOCK_GH_DIR/run-list.sh" "$HOME/run-list"
+  cat >"$MOCK_GH_DIR/run-list.sh" <<'EOF'
+[ ! -f "$HOME/first-cancel" ] || [ -f "$HOME/cancelled-at" ] || exit 1
+. "$HOME/run-list"
+EOF
+  assemble
+  depart
+  assert_failure 1
+  [ -f "$HOME/cancelled-at" ] || false
+  assert_equal "$(deploy_cancel)" yes
+}
+
+@test "ci re-run: a cancel accepted on a later try, of a run that isn't seen to stop, is unconfirmed (#269)" {
+  gives_up
+  cancel_takes 100000
+  cancel_refused_for 100
+  assemble
+  cat >"$HOME/on-poll" <<EOF
+[ ! -f "\$HOME/first-cancel" ] || [ -f "\$HOME/rolled-back-at" ] ||
+  jq -r '.ci_reruns[0].deploy_cancel' "$STATE/o/app/runs/$(train_id)/state.json" >>"\$HOME/noted"
+EOF
+  depart
+  assert_failure 1
+  assert_equal "$(($(cat "$HOME/rolled-back-at") - $(cat "$HOME/first-cancel")))" 360
+  # Noted during the wait too, for a depart that is killed then.
+  assert_equal "$(uniq "$HOME/noted" | tr '\n' ' ')" "failed unconfirmed "
+  assert_equal "$(deploy_cancel)" unconfirmed
+  [[ "$output" == *"didn't see it stop within 6 minutes"* ]] || fail "$output"
+}
+
+@test "ci re-run: only a CI re-run that is still going is asked for again, not the deploy run (#269)" {
+  gives_up
+  cancel_takes 120
+  touch "$HOME/refuse-10"
+  assemble
+  : >"$MOCK_GH_LOG"
+  depart
+  assert_failure 1
+  assert_equal "$(asked_for 1)" 1
+  [ "$(asked_for 10)" -gt 1 ] || fail "$(cancelled)"
+  assert_equal "$(rollback_after)" 120
+  assert_equal "$(deploy_cancel)" yes
+}
+
+@test "ci re-run: a CI re-run that finished before its cancel isn't asked for again (#269)" {
+  gives_up
+  cancel_takes 120
+  cat >>"$MOCK_GH_DIR/run-cancel.sh" <<'EOF'
+[ "$3" = 10 ] || exit 0
+ci_run 10 completed failure 2
+exit 1
+EOF
+  assemble
+  : >"$MOCK_GH_LOG"
+  depart
+  assert_failure 1
+  assert_equal "$(cancelled | sort -n | tr '\n' ' ')" "1 10 "
+  assert_equal "$(rollback_after)" 120
+  assert_equal "$(deploy_cancel)" yes
+}
+
+# Depart is killed at the first look after the cancel; the run is over before the next depart.
+killed_while_it_waits() { # CONCLUSION
+  gives_up
+  cancel_takes 60 "$1"
+  cat >"$HOME/on-poll" <<'EOF'
+[ -f "$HOME/cancelled-at" ] && [ ! -f "$HOME/killed" ] || exit 0
+touch "$HOME/killed"
+kill -9 "$(cat "$HOME/depart-pid")"
+EOF
+  assemble
+  run bash -c 'echo $$ >"$HOME/depart-pid"; exec "$1" train depart o/app' _ "$HOPPER"
+  assert_failure
+  assert_equal "$(deploy_cancel)" unconfirmed
+  echo $(($(cat "$HOME/slept") + 60)) >"$HOME/slept"
+}
+
+@test "ci re-run: a depart killed while it waits for the cancel ships a run that succeeded (#233)" {
+  killed_while_it_waits success
+  depart
+  assert_success
+  assert_equal "$(deploy_cancel)" finished
+  [[ "$(report_reruns)" == *"$FINISHED"* ]] || fail "$(report_reruns)"
+  [[ "$(report_reruns)" != *rollback* ]] || fail "$(report_reruns)"
+}
+
+@test "ci re-run: a depart killed while it waits for the cancel reverts a run that was cancelled (#233)" {
+  killed_while_it_waits cancelled
+  depart
+  assert_failure 1
+  assert_equal "$(state | jq -r .status)" reverted
+  assert_equal "$(deploy_cancel)" yes
 }
 
 @test "ci re-run: a deploy run that times out without a re-run isn't cancelled (#110)" {
@@ -7199,6 +7560,18 @@ EOF
     "$GH" -c "echo as before"' _ "$REPO_ROOT"
   assert_success
   assert_output $'a  b\n7\n124\nas before'
+}
+
+@test "gh_until: without perl gh runs all the same, with no time limit (#230)" {
+  without_perl bash -c '
+    now() { echo 5; }
+    . "$1/lib/hopper/common.sh"; . "$1/lib/hopper/gh.sh"
+    GH=/bin/sh
+    call() { "$GH" "$@"; }
+    gh_within 10 call -c "echo \"\$1\"; exit 7" sh "a  b"; echo "$?"
+    gh_within 0 call -c "echo started"; echo "$?"' _ "$REPO_ROOT"
+  assert_success
+  assert_output $'a  b\n7\n124'
 }
 
 @test "gh_ask_rerun: a request that is cut off after the first line of a refusal is unknown (#110)" {

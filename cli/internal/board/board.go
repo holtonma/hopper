@@ -278,7 +278,7 @@ func (n node) item(position int) (Item, bool, error) {
 	}
 	if item.closed() {
 		item.Status = new("Done")
-	} else if (n.Status.Name == nil || strings.EqualFold(*n.Status.Name, "todo")) && len(item.openBlockers()) > 0 {
+	} else if (n.Status.Name == nil || strings.EqualFold(*n.Status.Name, "todo")) && len(item.OpenBlockers()) > 0 {
 		item.Status = new("Waiting")
 	}
 	return item, true, nil
@@ -290,11 +290,12 @@ func ref(repo repository, number int) string {
 
 func (i Item) closed() bool { return i.State == "CLOSED" || i.State == "MERGED" }
 
-func (i Item) openBlockers() []string {
-	var open []string
+// OpenBlockers returns the open issues that the item is blocked by, whatever its Status.
+func (i Item) OpenBlockers() []Blocker {
+	var open []Blocker
 	for _, b := range i.Blockers {
 		if b.State == "OPEN" {
-			open = append(open, b.Ref)
+			open = append(open, b)
 		}
 	}
 	return open
@@ -310,7 +311,11 @@ func (i Item) WaitingFor() []string {
 	if i.Status == nil || *i.Status != "Waiting" {
 		return nil
 	}
-	return i.openBlockers()
+	var refs []string
+	for _, b := range i.OpenBlockers() {
+		refs = append(refs, b.Ref)
+	}
+	return refs
 }
 
 // Find returns the item of a ref. GitHub ignores the case of a repo, and so does this. Archived

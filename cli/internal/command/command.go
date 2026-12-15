@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/holtonma/hopper/cli/internal/events"
+	"github.com/holtonma/hopper/cli/internal/guard"
 	"github.com/holtonma/hopper/cli/internal/queue"
 	"github.com/holtonma/hopper/cli/internal/run"
 	"github.com/holtonma/hopper/cli/internal/train"
@@ -18,16 +19,30 @@ type Env = run.Env
 // commands are the moved ones. bin/hopper hands over only those that go_command in
 // lib/hopper/go.sh names; the others are for hopper's own shell code.
 var commands = map[string]func(context.Context, []string, Env) int{
-	"events":                events.Run,
-	"events-append":         events.RunAppend,
-	"list":                  queue.RunList,
-	"next":                  queue.RunNext,
-	"queue":                 queue.RunQueue,
-	"brief":                 queue.RunBrief,
-	"name":                  queue.RunName,
-	"where":                 queue.RunWhere,
+	"events":        events.Run,
+	"events-append": events.RunAppend,
+	"list":          queue.RunList,
+	"next":          queue.RunNext,
+	"queue":         queue.RunQueue,
+	"brief":         queue.RunBrief,
+	"name":          queue.RunName,
+	"where":         queue.RunWhere,
+	"add":           queue.RunAdd,
+	"set":           queue.RunSet,
+	"move":          queue.RunMove,
+	"claim":         queue.RunClaim,
+	"status":        queue.RunStatus,
+	"done":          queue.RunDone,
+	"shipped":       queue.RunShipped,
+	"hold":          queue.RunHold,
+	// The same for the trains, which are still shell: see each.
+	"add-quiet":             queue.RunAddQuiet,
+	"queue-add-quiet":       queue.RunQueueAddQuiet,
+	"status-car":            queue.RunStatusCar,
+	"shipped-car":           queue.RunShippedCar,
 	"train":                 train.Run,
 	"train-block":           train.RunBlock,
+	"train-guard":           guard.Run,
 	"train-settings-errors": train.RunErrors,
 	"wake":                  wake.Run,
 }

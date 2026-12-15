@@ -37,6 +37,16 @@ enable_app() {
   grep -q '^name: desk$' "$REPO_ROOT/plugin/skills/desk/SKILL.md"
 }
 
+@test "plugin: the guard's hook has more time than a slow build and a slow check take together (#263)" {
+  local build check hook
+  build="$(sed -n 's/^GUARD_BUILD_SECONDS=\([0-9]*\) .*/\1/p' "$REPO_ROOT/lib/hopper/guard.sh")"
+  check="$(sed -n 's/^const limit = \([0-9]*\) \* time.Second$/\1/p' "$REPO_ROOT/cli/internal/guard/guard.go")"
+  hook="$(jq '.hooks.PreToolUse[0].hooks[0].timeout' "$REPO_ROOT/plugin/hooks/hooks.json")"
+  [ "$hook" -gt $((build + check + 10)) ] || false
+  # The hook to add by hand, in the docs.
+  grep -qF "/hopper train guard\", \"timeout\": $hook}" "$REPO_ROOT/docs/conductor.md"
+}
+
 @test "hopper-guard: no hopper anywhere blocks with exit 2" {
   PATH="$BASEPATH" run --separate-stderr "$GUARD" <<<"$(guard_in 'ls')"
   assert_failure 2

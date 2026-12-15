@@ -133,11 +133,6 @@ item_json() { # REF
   printf '%s\n' "$out"
 }
 
-# Like item_json, but dies with a helpful message. In $(), follow it with || exit.
-need_item() { # REF
-  item_json "$1" || die "$REF is not in the Hopper project. Add it: hopper add $REF"
-}
-
 field_id() { pj 'field($n).id // empty' -r --arg n "$1"; }
 option_id() { pj 'option($f; $o) // empty' -r --arg f "$1" --arg o "$2"; }
 
@@ -155,20 +150,6 @@ need_option() { # FIELD NAME
   printf '%s' "$id"
 }
 
-# Status slugs accepted on the command line -> the option names on the project, and Waiting,
-# which can be listed but not set.
-status_name() { # SLUG
-  case "$(lower "$1")" in
-    todo) printf 'Todo' ;;
-    in-progress | 'in progress') printf 'In progress' ;;
-    needs-you | 'needs you') printf 'Needs you' ;;
-    in-review | 'in review') printf 'In review' ;;
-    done) printf 'Done' ;;
-    waiting) printf 'Waiting' ;;
-    *) usage_error "unknown status: $1 (todo, in-progress, needs-you, in-review, done)" ;;
-  esac
-}
-
 project_id() { pj '.project_id' -r; }
 
 set_option() { # ITEM-ID FIELD OPTION-NAME
@@ -176,15 +157,4 @@ set_option() { # ITEM-ID FIELD OPTION-NAME
   pid="$(project_id)" && fid="$(need_field "$2")" && oid="$(need_option "$2" "$3")" || exit
   gh_set_option "$pid" "$1" "$fid" "$oid" || die "couldn't set $2 to $3."
 }
-set_status() { set_option "$1" Status "$2"; }     # ITEM-ID STATUS-NAME
-set_priority() { set_option "$1" Priority "$2"; } # ITEM-ID P0..P3
-
-set_queue() { # ITEM-ID NUMBER|""  ("" clears it)
-  local pid fid
-  pid="$(project_id)" && fid="$(need_field Queue)" || exit
-  if [ -n "$2" ]; then
-    gh_set_number "$pid" "$1" "$fid" "$2" || die "couldn't set Queue."
-  else
-    gh_clear "$pid" "$1" "$fid" || die "couldn't clear Queue."
-  fi
-}
+set_status() { set_option "$1" Status "$2"; } # ITEM-ID STATUS-NAME

@@ -328,7 +328,8 @@ wait_tick() { # [unread]
 }
 
 # Count the time since the last count for work that was cut off at MAX seconds (gh_within): all of
-# it, however slow, and at most MAX, since only a machine that slept can make it longer.
+# it, however slow, and at most MAX, since only a machine that slept can make it longer (or a gh call
+# that hangs where perl is missing, which then counts as MAX too).
 wait_count() { # MAX
   local t gap
   t="$(now)"
@@ -629,17 +630,57 @@ stop_if_interrupted() { # EXIT-CODE
   case "$1" in 130 | 143) exit "$1" ;; esac
 }
 
+# The train's own ways into the Go program's commands (cli/internal/queue). They are functions of
+# their own so that tests can replace them. Each takes the locks it needs: never call one while this
+# process holds the lane lock or the board lock.
+
+# hopper status, without its answer: it prints "true" once the Status is written, also when the command
+# fails after that. OPTIONS go first. With --keep-taken, an item that somebody has (In progress or
+# Needs you) stays as it is and only gets the comment, which counts as written; and "reopened " comes
+# before the Status is written, when the issue had to be reopened: a workflow of the project can make it
+# In progress for that. With --reopened, for the next try, In progress with no lane's record may be that
+# or somebody's own doing: it stays, and the comment says so.
+train_status() { # [OPTIONS] REF STATUS --comment TEXT
+  local CLI
+  cli_ready && "$CLI" status-car "$@" </dev/null
+}
+
+# hopper queue add --front, without its answer and its events: the train has its own.
+train_queue_front() { # REF...
+  local CLI
+  cli_ready && "$CLI" queue-add-quiet --front "$@" </dev/null
+}
+
+# hopper shipped. The loaded board goes with it, for when GitHub can't give a new one.
+train_shipped() { # REF [OPTIONS]
+  local CLI board rc=0
+  cli_ready || return 1
+  if [ -z "$PROJECT" ]; then
+    "$CLI" shipped-car "$@" </dev/null
+    return
+  fi
+  board="$(mktemp "${TMPDIR:-/tmp}/hopper-board.XXXXXX")" || board=""
+  if [ -z "$board" ] || ! printf '%s\n' "$PROJECT" >"$board"; then
+    printf "hopper: can't write a temporary file in %s; check its space and permissions.\n" "${TMPDIR:-/tmp}" >&2
+    [ -z "$board" ] || rm -f "$board"
+    return 1
+  fi
+  "$CLI" shipped-car --board "$board" "$@" </dev/null || rc=$?
+  rm -f "$board"
+  return "$rc"
+}
+
 # A car back to its lane: comment, Todo, front of the queue, event. Never fails the caller.
 bump_car() { # owner/repo TRAIN CAR-JSON REASON NOTIFY
   local repo="$1" train="$2" car="$3" reason="$4" item pr rc=0
   item="$(jq -r .item <<<"$car")"
   pr="$(jq -r .pr <<<"$car")"
-  (cmd_status "$item" todo --comment "Train bump: $train
+  (train_status "$item" todo --comment "Train bump: $train
 $reason") >/dev/null || rc=$?
   stop_if_interrupted "$rc"
   [ "$rc" -eq 0 ] || printf "hopper: couldn't send %s back to Todo; do it by hand.\n" "$item" >&2
   rc=0
-  (QUEUED_EVENT=false queue_add --front "$item") >/dev/null || rc=$?
+  (train_queue_front "$item") >/dev/null || rc=$?
   stop_if_interrupted "$rc"
   [ "$rc" -eq 0 ] || printf "hopper: couldn't put %s first in the queue.\n" "$item" >&2
   events_append bumped "$repo" "$item" "$pr bumped from train $train: $reason" "$train" "$5"
@@ -700,14 +741,9 @@ park_excluded() { # owner/repo
       + "This repo'"'"'s exclusions keep \(if $many then "them" else "it" end) off every train:\n"
       + ([.cars[] | .pr as $pr | .why[] | "- \(if $many then "\($pr): " else "" end)`\(gsub("`"; "?"))`"] | join("\n"))
       + "\n\nReview and merge \(if $many then "them yourself, or close them" else "it yourself, or close it" end)."' <<<"$group")"
-    # cmd_status can fail after it has set the status: fd 3 says whether it has.
+    # It can fail after it has set the status, and says whether it has.
     rc=0
-    set="$(
-      exec 3>&1
-      # shellcheck disable=SC2034 # read by cmd_status (cmd_edit.sh)
-      STATUS_TO_FD3=true
-      cmd_status "$(jq -r .item <<<"$group")" needs-you --comment "$text" >/dev/null
-    )" || rc=$?
+    set="$(train_status "$(jq -r .item <<<"$group")" needs-you --comment "$text")" || rc=$?
     stop_if_interrupted "$rc"
     if [ "$set" = true ]; then
       parked="$(jq -c --argjson g "$group" '. + $g.prs' <<<"$parked")"
@@ -737,10 +773,10 @@ park_failed_lately() { # owner/repo
 # 1: the car didn't go back, for example as another command held the lane lock for too long. What fails
 # after the Status is written doesn't count: to do it again could take the item from a lane.
 # CAR_REOPENED is true when a try has reopened the issue and got no further: set it from what is known,
-# and read it after a failure. See STATUS_KEEP_TAKEN in cmd_edit.sh.
+# and read it after a failure. See train_status.
 CAR_REOPENED=false
 revert_car() { # owner/repo TRAIN CAR-JSON NOTIFY [WHAT-HAPPENED]
-  local train="$2" car="$3" item kind text set rc=0 keep=false to="done" name=Done
+  local train="$2" car="$3" item kind text set rc=0 to="done" name=Done args=()
   item="$(jq -r .item <<<"$car")"
   kind="$(jq -r .kind <<<"$car")"
   text="Train revert: $train
@@ -751,18 +787,12 @@ Train $train $5 $(jq -r .pr <<<"$car") is merged, so it can't be reused"
   if [ "$kind" = issue ]; then
     text="$text: bring the change back on a new branch from the default branch and open a new PR."
     # A lane can have it again already, after a try that was cut off, or when someone did this by hand.
-    keep=true to=todo name=Todo
+    args=(--keep-taken) to=todo name=Todo
+    [ "$CAR_REOPENED" != true ] || args+=(--reopened)
   else
     text="$text. Dependabot or the owner makes a new PR."
   fi
-  # As in park_excluded, fd 3 says whether the Status is written.
-  set="$(
-    exec 3>&1
-    # shellcheck disable=SC2034 # read by cmd_status (cmd_edit.sh)
-    STATUS_TO_FD3=true STATUS_KEEP_TAKEN="$keep" STATUS_REOPENED="$CAR_REOPENED"
-    reload_project # so that cmd_status reads the board inside the lock
-    cmd_status "$item" "$to" --comment "$text" >/dev/null
-  )" || rc=$?
+  set="$(train_status ${args[@]+"${args[@]}"} "$item" "$to" --comment "$text")" || rc=$?
   stop_if_interrupted "$rc"
   case "$set" in
     *true) return 0 ;;
@@ -1382,36 +1412,138 @@ wait_workflow() { # owner/repo WORKFLOW SHA TIMEOUT-MINUTES [ID]
   return "$rc"
 }
 
+# How long depart waits for a cancelled deploy run to stop. GitHub ends a job that ignores the cancel
+# after 5 minutes.
+CANCEL_WAIT_SECONDS=360
+
+# jq: from the list of a workflow's runs of one commit, whether the cancelled runs $ids (all runs, when
+# there is none) are over: "running", "yes" (all cancelled) or "finished CONCLUSION". An empty list or a
+# missing run proves nothing, so that is "running" too.
+# shellcheck disable=SC2016 # jq's variables, not the shell's
+JQ_CANCELLED_RUNS='def cancelled_runs($ids):
+  if length == 0 or any(.[]; .status != "completed") or ($ids - map(.databaseId)) != [] then "running"
+  else [.[] | select($ids == [] or (.databaseId as $i | $ids | index($i) != null)) | .conclusion | select(. != "cancelled")]
+    | if . == [] then "yes" else "finished \(.[0])" end end;'
+
+# What depart asks GitHub to cancel, as {known, runs, left, accepted, ci}: whether the deploy runs are
+# known, those to wait for, those of them still to ask for, whether GitHub accepted a request for one,
+# and the CI re-runs still to ask for.
+CANCEL_ASKED=""
+
+# Ask GitHub to cancel the deploy runs still to ask for, and then the CI re-runs. When the deploy runs
+# aren't known yet, they are the unfinished ones in RUNS-JSON, the list of the runs of WORKFLOW for SHA;
+# without that argument it is read here. An empty or unreadable list says nothing. Prints ASKED-JSON as
+# it is then: without what GitHub accepted, and without what is over, which GitHub refuses to cancel.
+ask_deploy_cancel() { # owner/repo SHA WORKFLOW ASKED-JSON [RUNS-JSON]
+  local asked runs id
+  if [ $# -ge 5 ]; then runs="$5"; else runs="$(gh_workflow_runs "$1" "$3" "$2" 2>>"$DLOG")" || runs=""; fi
+  asked="$(jq -c --argjson all "${runs:-[]}" '
+    ($all | map(select(.status == "completed") | .databaseId)) as $over
+    | if $all == [] then .
+      elif .known then .left -= $over
+      else .known = true | .runs = ($all | map(.databaseId) - $over) | .left = .runs end' <<<"$4" 2>>"$DLOG")" &&
+    [ -n "$asked" ] || asked="$4"
+  while IFS= read -r id; do
+    ! gh_run_cancel "$1" "$id" >>"$DLOG" 2>&1 ||
+      asked="$(jq -c --argjson id "$id" '.left -= [$id] | .accepted = true' <<<"$asked")"
+  done < <(jq -r '.left[]' <<<"$asked")
+  while IFS= read -r id; do
+    gh_run_cancel "$1" "$id" >>"$DLOG" 2>&1 ||
+      [ "$(gh_run "$1" "$id" 2>>"$DLOG" | jq -r .status)" = completed ] || continue
+    asked="$(jq -c --argjson id "$id" '.ci -= [$id]' <<<"$asked")"
+  done < <(jq -r '.ci[]' <<<"$asked")
+  printf '%s\n' "$asked"
+}
+
+# One round of requests, within SECONDS. Sets CANCEL_ASKED, and CANCEL_OK to unconfirmed when nothing of
+# the deploy is left to ask for and GitHub accepted a request (or no run was unfinished), else to failed.
+# A round that is cut off changes nothing.
+CANCEL_OK=""
+cancel_round() { # SECONDS owner/repo SHA WORKFLOW [RUNS-JSON]
+  local limit="$1" asked
+  shift
+  asked="$(gh_within "$limit" ask_deploy_cancel "$1" "$2" "$3" "$CANCEL_ASKED" ${4+"$4"})" && [ -n "$asked" ] &&
+    CANCEL_ASKED="$asked"
+  CANCEL_OK=failed
+  ! jq -e '.known and .left == [] and (.accepted or .runs == [])' <<<"$CANCEL_ASKED" >/dev/null ||
+    CANCEL_OK=unconfirmed
+}
+
+# Wait until the cancelled runs are over, and set CANCEL_OVER to how, as cancelled_runs does. 1 when
+# depart didn't see that within CANCEL_WAIT_SECONDS. GitHub may have been down for the first requests, so
+# what it hasn't accepted is asked for again after each look, also when only the list can't be read.
+# That counts towards the same limit.
+CANCEL_OVER=""
+wait_cancelled_runs() { # owner/repo ID SHA WORKFLOW
+  local runs st left was
+  wait_start
+  while :; do
+    runs="$(gh_within 60 gh_workflow_runs "$1" "$4" "$3" 2>>"$DLOG")" || runs=""
+    wait_count 60
+    st="$(jq -r --argjson ids "$(jq -c .runs <<<"$CANCEL_ASKED")" "$JQ_CANCELLED_RUNS"' cancelled_runs($ids)' \
+      <<<"$runs" 2>>"$DLOG")" && [ -n "$st" ] || st=unread
+    case "$st" in yes | finished*)
+      CANCEL_OVER="$st"
+      return 0
+      ;;
+    esac
+    left=$((CANCEL_WAIT_SECONDS - WAITED))
+    [ "$left" -gt 0 ] || return 1
+    if jq -e '(.known | not) or .left != [] or .ci != []' <<<"$CANCEL_ASKED" >/dev/null; then
+      [ "$left" -le 60 ] || left=60
+      was="$CANCEL_OK"
+      cancel_round "$left" "$1" "$3" "$4" "$runs"
+      wait_count "$left"
+      [ "$CANCEL_OK" = "$was" ] || (note_deploy_cancel "$1" "$2" "$3" "$CANCEL_OK") || true
+    fi
+    if [ "$st" = unread ]; then wait_tick unread; else wait_tick; fi
+  done
+}
+
+# Keep in the train's state what became of the deploy run of SHA that depart cancelled.
+note_deploy_cancel() { # owner/repo ID SHA yes|finished|unconfirmed|failed
+  state_edit "$1" "$2" '.ci_reruns |= map(if .sha == $sha and (.started or .pending) then .deploy_cancel = $ok else . end)' \
+    --arg sha "$3" --arg ok "$4"
+}
+
 # Depart gives up on the on-merge run of SHA while it still waits, after it asked to re-run CI of SHA.
 # A re-run that passes later would let that run deploy the train after its rollback. So the run is
-# cancelled before that rollback, and so are the re-runs that haven't finished. The train's state keeps
-# whether the run was cancelled (deploy_cancel: yes or failed), for the report. Call it in a subshell.
+# cancelled before that rollback, and so are the re-runs that haven't finished. A cancel is only a
+# request: a running step can take minutes to stop, and may still deploy. So depart waits for the run to
+# be over, also when a request failed: its answer may only have got lost, and it is made again meanwhile.
+# The train's state keeps what depart saw (deploy_cancel), for the report: yes (cancelled), finished (over,
+# but not cancelled), unconfirmed (not seen to stop) or failed (nor was the cancel accepted). It is noted
+# before the wait as well, for a depart that is killed meanwhile; a write that fails there must not skip
+# the wait or the message, so each write has a subshell. The wait has none: it would outlive a depart that
+# is killed, and hold up a signal. It starts WAITED again, so the caller's own wait must be over.
 cancel_waiting_deploy() { # owner/repo ID SHA WORKFLOW
-  local st runs id ok=yes
+  local st ok
   st="$(state_read "$1" "$2")" || return 0
   jq -e --arg sha "$3" 'any((.ci_reruns // [])[]; .sha == $sha and (.started or .pending))' <<<"$st" >/dev/null ||
     return 0
-  if runs="$(gh_workflow_runs "$1" "$4" "$3" 2>>"$DLOG")" &&
-    runs="$(jq -r '.[] | select(.status != "completed") | .databaseId' <<<"$runs" 2>>"$DLOG")"; then
-    while IFS= read -r id; do
-      [ -n "$id" ] || continue
-      gh_run_cancel "$1" "$id" >>"$DLOG" 2>&1 || ok=failed
-    done <<<"$runs"
-  else
-    ok=failed
-  fi
-  while IFS= read -r id; do
-    [ -n "$id" ] || continue
-    gh_run_cancel "$1" "$id" >>"$DLOG" 2>&1 || true # it may have finished just now
-  done < <(jq -r --arg sha "$3" '[(.ci_reruns // [])[] | select(.sha == $sha and (.started or .pending)
-    and .result == null) | .run] | unique[]' <<<"$st")
-  if [ "$ok" = yes ]; then
-    say "gave up on the $4 run of ${3:0:7} while it waited for re-run CI; cancelled it, so it can't deploy after the rollback"
-  else
-    say "couldn't cancel the $4 run of ${3:0:7}; check that it doesn't deploy the train after the rollback"
-  fi
-  state_edit "$1" "$2" '.ci_reruns |= map(if .sha == $sha and (.started or .pending) then .deploy_cancel = $ok else . end)' \
-    --arg sha "$3" --arg ok "$ok"
+  say "gave up on the $4 run of ${3:0:7} while it waited for re-run CI; cancelling it and waiting for it to stop"
+  CANCEL_ASKED="$(jq -c --arg sha "$3" '{known: false, runs: [], left: [], accepted: false,
+    ci: ([(.ci_reruns // [])[] | select(.sha == $sha and (.started or .pending) and .result == null) | .run] | unique)}' <<<"$st")"
+  cancel_round 60 "$1" "$3" "$4"
+  (note_deploy_cancel "$1" "$2" "$3" "$CANCEL_OK") || true
+  if wait_cancelled_runs "$1" "$2" "$3" "$4"; then ok="${CANCEL_OVER%% *}"; else ok="$CANCEL_OK"; fi
+  case "$ok" in
+    yes) say "cancelled the $4 run of ${3:0:7}, so it can't deploy after the rollback" ;;
+    finished) say "the $4 run of ${3:0:7} ended as ${CANCEL_OVER#* }, so it's over before the rollback" ;;
+    unconfirmed) say "asked GitHub to cancel the $4 run of ${3:0:7}, but didn't see it stop within $((CANCEL_WAIT_SECONDS / 60)) minutes; check that it doesn't deploy the train after the rollback" ;;
+    *) say "couldn't cancel the $4 run of ${3:0:7}; check that it doesn't deploy the train after the rollback" ;;
+  esac
+  (note_deploy_cancel "$1" "$2" "$3" "$ok") || true
+}
+
+# A depart that was killed while it waited for a cancelled run left unconfirmed or failed in the state.
+# The next one finds the run over, before any rollback: note how it ended. Call it in a subshell.
+settle_deploy_cancel() { # owner/repo ID SHA RUNS-JSON
+  local over
+  state_read "$1" "$2" | jq -e --arg sha "$3" 'any((.ci_reruns // [])[];
+    .sha == $sha and (.deploy_cancel == "unconfirmed" or .deploy_cancel == "failed"))' >/dev/null || return 0
+  over="$(jq -r "$JQ_CANCELLED_RUNS"' cancelled_runs([])' <<<"$4")" || return 0
+  case "$over" in yes | finished*) note_deploy_cancel "$1" "$2" "$3" "${over%% *}" ;; esac
 }
 
 watch_workflow() { # as wait_workflow
@@ -1430,6 +1562,7 @@ watch_workflow() { # as wait_workflow
       elif any(.[]; .status != "completed") then "running"
       elif any(.[]; .conclusion == "success") then "success"
       else "failed: \(.[0].conclusion)" end' <<<"$runs" 2>/dev/null)" && [ -n "$st" ] || st=unread
+    case "$st" in success | failed:*) [ -z "${5:-}" ] || (settle_deploy_cancel "$1" "$5" "$3" "$runs") || true ;; esac
     case "$st" in
       success) return 0 ;;
       failed:*)
@@ -1463,7 +1596,7 @@ watch_workflow() { # as wait_workflow
     esac
     if [ "$WAITED" -ge $(($4 * 60)) ]; then
       WHY_FAILED="the $2 run didn't finish within $4 minutes"
-      [ -z "${5:-}" ] || gh_within 60 cancel_waiting_deploy "$1" "$5" "$3" "$2" || true
+      [ -z "${5:-}" ] || cancel_waiting_deploy "$1" "$5" "$3" "$2"
       return 1
     fi
     if [ "$st" = unread ]; then wait_tick unread; else wait_tick; fi
@@ -3584,7 +3717,7 @@ depart_finish() { # owner/repo ID
   out="$(jq -c '.reverted_cars // []' <<<"$st")"
   state_phase "$repo" "$id" finish
   if [ "$(jq -r '.items_shipped // false' <<<"$st")" != true ]; then
-    # The loaded board can be from before CI and the deploy: read it again, so cmd_shipped sees
+    # The loaded board can be from before CI and the deploy: read it again, so train_shipped has
     # the holds made since. The old one will do if that fails.
     refresh_project 2>>"$DLOG" || true
     while IFS= read -r car; do
@@ -3599,7 +3732,7 @@ depart_finish() { # owner/repo ID
       args=(--commit "$m")
       [ "$only" != true ] || args+=(--merged)
       rc=0
-      (cmd_shipped "$item" "${args[@]}") >>"$DLOG" 2>&1 || rc=$?
+      (train_shipped "$item" "${args[@]}") >>"$DLOG" 2>&1 || rc=$?
       stop_if_interrupted "$rc"
       [ "$rc" -eq 0 ] ||
         printf "hopper: couldn't mark %s shipped; run hopper shipped %s %s.\n" "$item" "$item" "${args[*]}" >&2
@@ -3755,6 +3888,8 @@ report_head() {
                + (if (.failed_again // []) != [] then ": \(.failed_again | join(", "))." else "." end)
              else "The failed jobs were re-run once, and that ended as \(.result)." end)
           + (if .deploy_cancel == "yes" then " The deploy gave up while its run still waited, so depart cancelled that run: a re-run that passed later couldn'"'"'t deploy the train after its rollback."
+             elif .deploy_cancel == "finished" then " The deploy gave up while its run still waited, but that run ended by itself or before the cancel took effect."
+             elif .deploy_cancel == "unconfirmed" then " The deploy gave up while its run still waited, and depart asked GitHub to cancel that run but didn'"'"'t see it stop: check that it didn'"'"'t deploy the train after its rollback."
              elif .deploy_cancel == "failed" then " The deploy gave up while its run still waited, and depart couldn'"'"'t cancel that run: check that it didn'"'"'t deploy the train after its rollback."
              else "" end)
           + (if .sha == $m then " The same code passed CI on the release PR, so the check is probably unreliable: fix it." else "" end))
