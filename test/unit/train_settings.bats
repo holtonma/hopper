@@ -22,6 +22,12 @@ variant() { # JQ-EDIT
   assert_equal "$(jq -c . <<<"$output")" '{"ok":true,"errors":[]}'
 }
 
+@test "validate: lanes.reviewers is one list, instead of reviewer and fallback (#218)" {
+  run "$HOPPER" train validate "$(variant '.lanes = {count: 5, reviewers: ["agy", "codex", "agy-claude", "claude"]}')"
+  assert_success
+  assert_output ok
+}
+
 @test "validate: the default file is .hopper/conductor.json at the repo root" {
   git init -q "$HOME/app"
   mkdir -p "$HOME/app/.hopper" "$HOME/app/sub"
@@ -50,6 +56,12 @@ del(.ci)|settings: missing "ci"
 .lanes.count = 2.5|lanes.count must be a whole number from 1 to 20
 .lanes.reviewer = "Codex!"|lanes.reviewer must be a reviewer name
 .lanes.fallback = "agy"|lanes.fallback must be a list of reviewer names
+.lanes.reviewers = ["agy"]|use lanes.reviewers alone
+.lanes = {count: 1}|lanes: missing "reviewers"
+.lanes = {count: 1, reviewers: []}|lanes.reviewers must be a non-empty list of reviewer names
+.lanes = {count: 1, reviewers: ["agy", "codex", "agy"]}|the reviewer agy is there more than once
+.lanes = {count: 1, reviewers: ["agy", "gemini"]}|gemini is not a reviewer that rex-pair has; use agy, agy-claude, claude, codex
+.lanes.fallback = ["codex"]|the reviewer codex is there more than once
 .trains.per_day = 51|trains.per_day must be a whole number from 1 to 50
 .trains.every_hours = 0|trains.every_hours must be a number above 0
 .windows.timezone = "Mars/Olympus"|not a time zone this machine knows: Mars/Olympus

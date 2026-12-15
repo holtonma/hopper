@@ -131,13 +131,23 @@ func TestWindow(t *testing.T) {
 
 func TestSettings(t *testing.T) {
 	b := newBox(t)
-	const line = "o/app (main): valid; lanes 5, reviewer codex, fallback agy\n"
+	const line = "o/app (main): valid; lanes 5, reviewers codex, agy\n"
 	b.want(0, line, "", "settings")
 	b.want(0, strings.Replace(line, "o/app", "O/App", 1), "", "settings", "O/App")
 	if code := Run(t.Context(), []string{"settings", "--json"}, b.env()); code != run.OK ||
 		!strings.HasPrefix(b.stdout.String(), "{\n  \"repo\": \"o/app\",\n  \"branch\": \"main\",\n  \"settings\": {\n    \"version\": 1,\n") {
 		t.Errorf("got %d, %s", code, &b.stdout)
 	}
+	const resolved = `"reviewers":["codex","agy"]`
+	if got := strings.Join(strings.Fields(b.stdout.String()), ""); !strings.Contains(got, resolved) {
+		t.Errorf("the order isn't resolved: %s", got)
+	}
+	example, err := os.ReadFile("settings")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.write("settings", strings.Replace(string(example), `"reviewer": "codex", "fallback": ["agy"]`, `"reviewers": ["claude", "agy"]`, 1))
+	b.want(0, strings.Replace(line, "codex, agy", "claude, agy", 1), "", "settings")
 	b.want(2, "", "hopper: unknown option for train settings: -x\n", "settings", "-x")
 	b.want(2, "", "hopper: train settings takes one owner/repo.\n", "settings", "a/b", "c/d")
 	b.want(2, "", "hopper: train settings takes owner/repo: o/app#1\n", "settings", "o/app#1")

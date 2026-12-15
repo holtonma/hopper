@@ -25,7 +25,7 @@ case_valid() {
   github '.lanes.fallback = [] | .why = {"a": [], "b": {}, "c": [[1, null], "é\u007f\"<"]}'
   hopper_run train settings o/app
   hopper_run train settings o/app --json
-  github '.lanes.fallback = ["a", "b"]'
+  github '.lanes.fallback = ["agy", "claude"]'
   hopper_run train settings o/app
 }
 

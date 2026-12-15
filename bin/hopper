@@ -118,7 +118,7 @@ Usage:
   hopper train validate [FILE] [--json]         check a .hopper/conductor.json, offline
   hopper train window FILE --at EPOCH           is the deploy window open at that time
   hopper train settings [OWNER/REPO] [--json]   the validated .hopper/conductor.json on the
-                                                default branch (lanes: count, reviewer, fallback)
+                                                default branch (lanes: count, reviewers)
   hopper train check [OWNER/REPO] [--json]      may a train depart, and which cars are ready
                                                 (exit 0 ready, 1 refused, 3 nothing ready)
   hopper train stop (OWNER/REPO | --all) [--reason TEXT]
