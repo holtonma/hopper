@@ -677,9 +677,12 @@ train_gate() { # owner/repo
   exclude="$BUILTIN_EXCLUSIONS"
   mig=""
   forbid=""
+  local rules="{}" conflict="conflicts with the default branch"
   if [ "$settings" != null ]; then
     # A list that can't be read isn't an empty one.
     local unread="couldn't read the exclusions in $repo's settings; run hopper train check $repo again."
+    rules="$(jq -c '.trains.merge_rules // {}' <<<"$settings")" ||
+      die "couldn't read the merge rules in $repo's settings; run hopper train check $repo again."
     exclude="$exclude
 $(jq -r '(.exclusions.paths // [])[]' <<<"$settings")" || die "$unread"
     mig="$(jq -r '(.exclusions.migrations.paths // [])[]' <<<"$settings")" || die "$unread"
@@ -771,6 +774,12 @@ $(jq -r '(.exclusions.paths // [])[]' <<<"$settings")" || die "$unread"
           ;;
         *) adde "review: $why" ;;
       esac
+    fi
+    # GitHub doesn't know the repo's merge rules: try them.
+    if [ "$rules" != "{}" ] && [ -n "$co" ] &&
+      jq -e --arg c "$conflict" '.reasons | index($c) != null' >/dev/null <<<"$car" &&
+      rules_solve "$co" "refs/remotes/origin/$def" "$head" "$rules"; then
+      car="$(jq -c --arg c "$conflict" '.reasons -= [$c]' <<<"$car")"
     fi
     # A train passes each of its cars to jq as one argument, which Linux keeps under 128 KB, so a
     # bigger car isn't ready.

@@ -772,16 +772,29 @@ Train $train $5 $(jq -r .pr <<<"$car") is merged, so it can't be reused"
   return 1
 }
 
+# Note in TRAIN's state that car NUMBER is back in its lane.
+mark_returned() { # owner/repo TRAIN NUMBER
+  state_edit "$1" "$2" '.returned = ((.returned // []) + [$n] | unique)
+    | .unreturned = [(.unreturned // [])[] | select(.number != $n)]' --argjson n "$3"
+}
+
+# Is LINE one of the lines of LIST?
+in_lines() { # LIST LINE
+  case $'\n'"$1"$'\n' in *$'\n'"$2"$'\n'*) return 0 ;; esac
+  return 1
+}
+
 # revert_car, and a note of it in the train's state: .returned has the numbers of the cars that went
 # back, .unreturned the ones still owed, as {number, told, reopened}: told is WHAT-HAPPENED, and
 # reopened is CAR_REOPENED.
+# A car's item also counts as reopened when it is in LEFT_REOPENED, which return_left_cars sets.
 return_car() { # owner/repo TRAIN CAR-JSON NOTIFY [WHAT-HAPPENED]
   local n
   n="$(jq .number <<<"$3")"
   CAR_REOPENED="$(state_read "$1" "$2" | jq --argjson n "$n" 'any((.unreturned // [])[]; .number == $n and .reopened == true)')"
+  ! in_lines "$LEFT_REOPENED" "$(lower "$(jq -r .item <<<"$3")")" || CAR_REOPENED=true
   if revert_car "$@"; then
-    state_edit "$1" "$2" '.returned = ((.returned // []) + [$n] | unique)
-      | .unreturned = [(.unreturned // [])[] | select(.number != $n)]' --argjson n "$n"
+    mark_returned "$1" "$2" "$n"
   else
     state_edit "$1" "$2" '.unreturned = [(.unreturned // [])[] | select(.number != $n)] + [{number: $n, told: $t, reopened: $r}]' \
       --argjson n "$n" --arg t "${5:-}" --argjson r "$CAR_REOPENED"
@@ -824,11 +837,22 @@ trains_with_left_cars() { # owner/repo
 # Send back the cars that earlier tries couldn't. Only items change: nothing is deployed, rolled back or
 # merged. Sets LEFT_DONE and LEFT_OWED to what went back and what didn't, as text; both are empty when
 # nothing was owed.
+# An item owed by more than one train goes back once (#224): when it went back for one train, the
+# others mark it returned, and when its try failed, the others don't try it again in this run. Its
+# reopened flag counts for every train: LEFT_REOPENED has the items, lowercased, that any owing train
+# reopened.
 LEFT_DONE=""
 LEFT_OWED=""
+LEFT_REOPENED=""
 return_left_cars() { # owner/repo
-  local repo="$1" id rest st notify car n told
-  LEFT_DONE="" LEFT_OWED=""
+  local repo="$1" id rest st notify car n told item back="" tried=""
+  LEFT_DONE="" LEFT_OWED="" LEFT_REOPENED=""
+  while read -r id rest; do
+    [ -n "$id" ] || continue
+    LEFT_REOPENED="$LEFT_REOPENED$(state_read "$repo" "$id" | jq -r '[.unreturned[] | select(.reopened == true) | .number] as $n
+      | .cars[] | select(.number | IN($n[])) | .item | ascii_downcase' 2>/dev/null)
+"
+  done < <(trains_with_left_cars "$repo")
   while read -r id rest; do
     [ -n "$id" ] || continue
     st="$(state_read "$repo" "$id")" || continue
@@ -836,17 +860,25 @@ return_left_cars() { # owner/repo
     while IFS= read -r n; do
       car="$(jq -c --argjson n "$n" 'first(.cars[] | select(.number == $n))' <<<"$st")"
       told="$(jq -r --argjson n "$n" '.unreturned[] | select(.number == $n) | .told' <<<"$st")"
-      return_car "$repo" "$id" "$car" "$notify" "$told"
+      item="$(lower "$(jq -r .item <<<"$car")")"
+      if in_lines "$back" "$item"; then
+        mark_returned "$repo" "$id" "$n"
+      elif ! in_lines "$tried" "$item"; then
+        return_car "$repo" "$id" "$car" "$notify" "$told"
+      fi
       if state_read "$repo" "$id" | jq -e --argjson n "$n" 'any(.unreturned[]; .number == $n)' >/dev/null; then
         LEFT_OWED="${LEFT_OWED:+$LEFT_OWED, }$(jq -r .item <<<"$car") (train $id)"
+        in_lines "$tried" "$item" || tried="$tried$item"$'\n'
       else
         LEFT_DONE="${LEFT_DONE:+$LEFT_DONE, }$(jq -r .item <<<"$car") (train $id)"
+        in_lines "$back" "$item" || back="$back$item"$'\n'
       fi
     done < <(jq '.unreturned[].number' <<<"$st")
     state_edit "$repo" "$id" 'if .unreturned == [] then del(.return_tries) | (if .cars_returned == false then .cars_returned = true else . end)
       else .return_tries = {n: ((.return_tries.n // 0) + 1), at: $now} end' --argjson now "$(now)"
     refresh_report "$repo" "$id"
   done < <(trains_with_left_cars "$repo")
+  LEFT_REOPENED=""
 }
 
 # ---- the release folder ---------------------------------------------------------------------
@@ -2225,29 +2257,41 @@ checks_unproven() { # owner/repo ID COMMIT
 # For messages, which go to gh and jq as arguments: 100 long paths don't fit.
 JQ_BRIEF='def brief: (.[:5] | map(if length > 200 then .[:200] + "..." else . end))
   + (if length > 5 then ["and \(length - 5) more"] else [] end);'
+# The files of a car that were merged by rule, as text. The names are JSON, as in the train's plan.
+JQ_BY_RULE='def by_rule: map("\(.path | tojson) (\(.rule))") | join(", ");'
 
-# Merge HEAD into DIR's current branch. On a conflict, undo it, set CONFLICT_LIST (the paths, a
-# JSON array) and CONFLICT_PATHS (the same for a message, cut short), fail.
+# Merge HEAD into DIR's current branch. On a conflict, finish it by the repo's merge RULES and say
+# so in MERGED_BY_RULE. Or else undo it, set CONFLICT_LIST (the paths, a JSON array) and
+# CONFLICT_PATHS (the same for a message, cut short), fail.
 CONFLICT_LIST="[]"
 CONFLICT_PATHS=""
-merge_car() { # DIR HEAD MESSAGE LOG
+merge_car() { # DIR HEAD MESSAGE LOG RULES
+  local opts=()
   CONFLICT_LIST="[]"
   CONFLICT_PATHS=""
-  train_git "$1" merge -q --no-ff --no-edit -m "$3" "$2" >>"$4" 2>&1 && return 0
+  MERGED_BY_RULE="[]"
+  [ "$5" = "{}" ] || opts=(-c rerere.enabled=false) # no remembered resolution beside the rules
+  train_git "$1" ${opts[@]+"${opts[@]}"} merge -q --no-ff --no-edit -m "$3" "$2" >>"$4" 2>&1 && return 0
+  # Before the rules resolve any of them.
   CONFLICT_LIST="$(train_git "$1" diff --name-only --diff-filter=U -z 2>/dev/null |
     jq -Rsc 'split("\u0000") | map(select(. != ""))')"
   CONFLICT_PATHS="$(jq -r "$JQ_BRIEF"'map(gsub("[[:cntrl:]]"; "?")) | brief | join(", ")' <<<"$CONFLICT_LIST")"
+  if finish_by_rule "$1" "$5" "$3" "$4"; then
+    CONFLICT_LIST="[]"
+    CONFLICT_PATHS=""
+    return 0
+  fi
   train_git "$1" merge --abort >/dev/null 2>&1 || train_git "$1" reset -q --hard >/dev/null 2>&1
   return 1
 }
 
 # 0 when HEAD conflicts with BASE, the default branch's commit, on its own (CONFLICT_PATHS says
 # where), tried away from BRANCH, which is checked out again afterwards.
-conflicts_alone() { # DIR BASE HEAD BRANCH LOG
+conflicts_alone() { # DIR BASE HEAD BRANCH LOG RULES
   local rc=1
   train_git "$1" switch -q --discard-changes --detach "$2" >>"$5" 2>&1 ||
     die "couldn't check out $2 in $1; see $5."
-  merge_car "$1" "$3" "Trial merge" "$5" || rc=0
+  merge_car "$1" "$3" "Trial merge" "$5" "$6" || rc=0
   train_git "$1" switch -q --discard-changes "$4" >>"$5" 2>&1 || die "couldn't go back to $4 in $1; see $5."
   return "$rc"
 }
@@ -2375,10 +2419,10 @@ renumber_train() {
   train_git "$wt" switch -q --discard-changes -C "$branch" "$start" >>"$log" 2>&1 ||
     die "couldn't start $branch from ${start:0:7} in $wt; see $log."
   while IFS= read -r car; do
-    merge_car "$wt" "$(jq -r .head <<<"$car")" "$(car_message "$id" "$car" "$mark")" "$log" ||
+    merge_car "$wt" "$(jq -r .head <<<"$car")" "$(car_message "$id" "$car" "$mark")" "$log" "$rules" ||
       die "couldn't merge $(jq -r .pr <<<"$car") again for train $id; see $log."
   done < <(jq -c '.[]' <<<"$merged")
-  [ "$caught_up" != true ] || merge_car "$wt" "$base" "Train $id: $def at ${base:0:7}" "$log" ||
+  [ "$caught_up" != true ] || merge_car "$wt" "$base" "Train $id: $def at ${base:0:7}" "$log" "{}" ||
     die "couldn't merge $def at ${base:0:7} again for train $id; see $log."
   [ "$(git -C "$wt" rev-parse "HEAD^{tree}")" = "$tested" ] ||
     die "train $id came out different from the files that were tested as $old; run hopper train assemble $repo again."
@@ -2437,9 +2481,11 @@ cmd_train_assemble() {
   ready="$(ready_set)"
   notify="$(jq -r '.notify.push != false' <<<"$s")"
   per="$(jq -r .trains.cars_per_train <<<"$s")"
-  local back reviewed
+  local back reviewed rules
   reviewed="$(jq -r '.trains.review != false' <<<"$s")" ||
     die "couldn't read whether $repo reviews its trains; run hopper train assemble $repo again."
+  rules="$(jq -c '.trains.merge_rules // {}' <<<"$s")" ||
+    die "couldn't read the merge rules of $repo; run hopper train assemble $repo again."
   back="$(bump_send_back "$repo" "$s")" || exit
   jq -r '(.ci_failed | select(length > 0) | "sent back to their lanes (CI failed): \(join(", "))"),
     (.conflicts | select(length > 0) | "sent back to their lanes (conflict with the default branch): \(join(", "))")' <<<"$back" >&2
@@ -2522,8 +2568,11 @@ cmd_train_assemble() {
         [ -n "$car" ] || continue
         [ "$(jq length <<<"$merged")" -lt "$limit" ] || break
         head="$(jq -r .head <<<"$car")"
-        if merge_car "$wt" "$head" "$(car_message "$id" "$car" "$mark")" "$log"; then
-          merged="$(jq -c --argjson c "$car" '. + [$c]' <<<"$merged")"
+        if merge_car "$wt" "$head" "$(car_message "$id" "$car" "$mark")" "$log" "$rules"; then
+          [ "$MERGED_BY_RULE" = "[]" ] ||
+            printf 'merged by rule in %s: %s\n' "$(jq -r .pr <<<"$car")" "$(jq -r "$JQ_BY_RULE"'by_rule' <<<"$MERGED_BY_RULE")" >>"$log"
+          merged="$(printf '%s\n' "$merged" "$car" "$MERGED_BY_RULE" | jq -cn 'input as $m | input as $c | input as $r
+            | $m + [$c + {merged_by_rule: $r}]')" || die "couldn't add $(jq -r .pr <<<"$car") to train $id; run hopper train assemble $repo again."
           continue
         fi
         if [ "$merged" != "[]" ]; then
@@ -2534,7 +2583,7 @@ cmd_train_assemble() {
             | [.[] | select(any(.files[]? | .path, (.previous // empty); . as $f | $ps | index($f))) | .pr]
             | join(", ")')" || die "couldn't work out which car $(jq -r .pr <<<"$car") conflicts with; run hopper train assemble $repo again."
           reason="conflicts with ${with:-the cars before it}${CONFLICT_PATHS:+ in $CONFLICT_PATHS}; it waits for a later train"
-          if ! conflicts_alone "$wt" "$base" "$head" "$branch" "$log"; then
+          if ! conflicts_alone "$wt" "$base" "$head" "$branch" "$log" "$rules"; then
             printf 'left out %s: %s\n' "$(jq -r .pr <<<"$car")" "$reason" >>"$log"
             left_out="$(jq -c --argjson c "$car" --arg r "$reason" '. + [$c | {pr, item, reason: $r}]' <<<"$left_out")"
             continue
@@ -2598,9 +2647,10 @@ cmd_train_assemble() {
       [ -z "$pr_gone" ] || continue
       # Merge the new commits in. When that conflicts, or the branch was force-pushed, build again
       # on them, which finds the car that conflicts. What the tests changed must not get in the way.
+      # No merge rules here: the new build uses them car by car, and so the train's review hears of it.
       if git -C "$wt" merge-base --is-ancestor "$old" "$base" 2>/dev/null &&
         train_git "$wt" reset -q --hard >>"$log" 2>&1 &&
-        merge_car "$wt" "$base" "Train $id: $def at ${base:0:7}" "$log"; then
+        merge_car "$wt" "$base" "Train $id: $def at ${base:0:7}" "$log" "{}"; then
         build=false
         caught_up=true
       fi
@@ -2628,7 +2678,7 @@ cmd_train_assemble() {
       base_ok=true
       rm -f "$(broken_base_file "$repo")"
     fi
-    car="$(jq -c '.[-1]' <<<"$merged")"
+    car="$(jq -c '.[-1] | del(.merged_by_rule)' <<<"$merged")"
     reason="The train's tests failed with $(jq -r .pr <<<"$car") added to $(jq -r '.[:-1] | if length == 0 then "the default branch" else map(.pr) | join(", ") end' <<<"$merged"). Bring the branch up to date with the default branch (merge it in), fix it, audit again, and mark it In review again. The tests' last lines:
 \`\`\`
 $tail
@@ -2639,6 +2689,8 @@ $tail
     limit=$((n_merged - 1))
     [ "$limit" -gt 0 ] || limit="$per"
   done
+  jq -r "$JQ_BY_RULE"'.[] | select(.merged_by_rule != [])
+    | "merged by rule: \(.pr) in \(.merged_by_rule | by_rule)"' <<<"$merged" >&2
   [ "$left_out" = "[]" ] || jq -r '.[] | "left out: \(.pr) \(.reason)"' <<<"$left_out" >&2
   [ "$FLAKY" = "[]" ] || jq -r '.[] | .with as $w | .tests[] | "flaky test: \(.) (failed once with \($w), then passed)"' <<<"$FLAKY" >&2
 
@@ -2686,7 +2738,7 @@ $tail
      default_branch: $def, base: $base, release: {branch: $branch, pr: $pr, url: $url, head: $head},
      worktree: $wt, review_id: (if $rid == "" then null else $rid end),
      plan: (if $plan == "" then null else $plan end),
-     cars: [$cars[] | {pr, number, url, title, head, head_branch, kind, item, files}],
+     cars: [$cars[] | {pr, number, url, title, head, head_branch, kind, item, files, merged_by_rule}],
      bumped: [$bumped[] | {pr, item, reason}], left_out: [$left[] | {pr, reason}], settings: $s}
      + (if $flaky == [] then {} else {flaky_tests: $flaky} end)')" || die "couldn't put together the state of train $id for $d/state.json."
   printf '%s\n' "$st" | publish "$d/state.json" || die "couldn't write $d/state.json."
@@ -2698,6 +2750,7 @@ $tail
     | {train: $id, release_pr: $pr, url: $url, worktree: $wt, base: $base,
      review_id: (if $rid == "" then null else $rid end), plan: (if $plan == "" then null else $plan end),
      cars: [$cars[].pr], bumped: [$bumped[] | {pr, reason}],
+     merged_by_rule: [$cars[] | select(.merged_by_rule != []) | {pr, files: .merged_by_rule}],
      left_out: [$left[] | {pr, reason}], ci_failed: $back.ci_failed, conflicts: $back.conflicts,
      parked: $parked, flaky_tests: $flaky}'
 }
@@ -2716,6 +2769,9 @@ train_manifest() { # owner/repo ID DEFAULT BASE CARS BUMPED LEFT-OUT WAS
     (if ($left | length) > 0 then "Left for a later train:", ($left[:20][] | "- \(.pr) \(.reason)"),
        (if ($left | length) > 20 then "- and \(($left | length) - 20) more" else empty end), "" else empty end),
     (if $was != "" then "Built as \($was), until another train took that number. Bump comments from then still name it.", "" else empty end),
+    ([$cars[] | select((.merged_by_rule // []) != [])]
+     | if length > 0 then "Conflicts merged by the repo'"'"'s rules (`trains.merge_rules`):",
+         (.[] | "- \(.pr): \(.merged_by_rule | map("\(.path | tojson) (\(.rule))") | join(", "))"), "" else empty end),
     "Built and departed by `hopper train depart`. Each car keeps its own PR; GitHub marks them merged when this merges."'
 }
 
@@ -2724,7 +2780,7 @@ train_manifest() { # owner/repo ID DEFAULT BASE CARS BUMPED LEFT-OUT WAS
 # comma in it can't be read as two.
 train_plan() { # owner/repo ID DEFAULT BASE CARS MANIFEST SETTINGS CAUGHT-UP
   local car rid f
-  jq -r --arg repo "$1" --arg id "$2" --arg def "$3" --arg base "$4" --argjson up "$8" '
+  jq -r --arg repo "$1" --arg id "$2" --arg def "$3" --arg base "$4" --argjson up "$8" "$JQ_BY_RULE"'
     . as $cars |
     def names: [.files[]? | .path, (.previous // empty)] | unique;
     "# Release train \($id) for \($repo)",
@@ -2746,6 +2802,12 @@ train_plan() { # owner/repo ID DEFAULT BASE CARS MANIFEST SETTINGS CAUGHT-UP
     "",
     ($cars[] | "- \(.pr): \([.files[]? | if .previous then {path, renamed_from: .previous} else .path end] | tojson)"),
     "",
+    ([$cars[] | select((.merged_by_rule // []) != [])]
+     | if length > 0 then "## Merged by rule", "",
+         "These files conflicted, and hopper merged them by the repo'"'"'s rules:",
+         "`rails-schema` takes the higher schema version. No car'"'"'s own audit saw the result, so read",
+         "these files as they are on the release branch: is anything lost, doubled or out of place?", "",
+         (.[] | "- \(.pr): \(.merged_by_rule | by_rule)"), "" else empty end),
     "## Overlaps",
     "",
     ([$cars[] as $a | $cars[] as $b | select($a.pr < $b.pr)

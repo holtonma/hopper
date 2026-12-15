@@ -109,6 +109,35 @@ nested at most 16 levels deep. Anything else is refused, because the tools that 
 | `trains.review` | optional (default true): review each train with rex-pair before it departs |
 | `trains.hold_on` | optional: what the review holds a train for, `"danger"` (default) or `"any"` finding (see [What holds a train](#what-holds-a-train)) |
 | `trains.bump_after_failed` | optional, 1 to 5 (default 2): failed trains (train CI) before a car is bumped |
+| `trains.merge_rules` | optional: files whose simple conflicts hopper merges itself, see [Merge rules](#merge-rules) |
+
+### Merge rules
+
+Some conflicts between good cars need no judgment, like two new migrations that both changed the version
+line of `db/schema.rb`. List such files, by their exact path, with a rule for each:
+
+```json
+"trains": {"merge_rules": {"db/schema.rb": "rails-schema"}}
+```
+
+| Rule | What it merges | What it leaves to the lane |
+|---|---|---|
+| `rails-schema` | both sides changed the version in `ActiveRecord::Schema[7.1].define(version: ...) do`: the higher one is kept | a conflict anywhere else in the file, and a version lower than before (a migration rolled back) |
+
+There is no rule for changelogs: keep one changelog file per change instead, as
+[`train assemble`](#hopper-train-assemble) says, and they never conflict.
+
+- A car is merged by rule only when the rules solve **every** conflict it has. Otherwise it goes back
+  to its lane or waits, as without rules. So does a car when either side added, deleted or
+  renamed the file, renamed another file onto its path, or changed its mode.
+- GitHub doesn't know the rules and says such a car conflicts. `train check` tries the merge in the
+  local checkout, without touching its files, and calls the car ready when the rules solve it.
+- The rules need git 2.38 or newer. With an older one they solve nothing, and the car is sent back or waits.
+- The `tests` run on the result. No car's own audit saw the merged lines, so the train's review must:
+  `merge_rules` with `trains.review: false` is an error. The release PR, the train's plan and the
+  merge commit name the files.
+- Update hopper on the machine that runs the trains before adding this key: an older hopper says it
+  is unknown, and nothing departs.
 
 ### Words of a command
 
@@ -773,8 +802,8 @@ First it sends back to their lanes the cars no train can take (In review, not dr
 
 - their CI failed: a failed, errored, cancelled or timed-out check. Bumped with `Train bump:
   ci-<date>`, naming the checks;
-- GitHub says they conflict with the default branch. Bumped with `Train bump:
-  conflict-<date>`.
+- GitHub says they conflict with the default branch, and the repo's [merge rules](#merge-rules)
+  don't solve it. Bumped with `Train bump: conflict-<date>`.
 
 `train next` says `assemble` when there is such a car, even with nothing ready. Pending
 checks, and cars GitHub is still checking for conflicts, are left alone.
@@ -798,7 +827,8 @@ Then it goes through the ready cars in `train check`'s order (`--skip N,N` left 
 [release folder](#the-release-folder) (`<checkout>-train`), until the train has
 `cars_per_train` cars or none are left:
 
-1. merges each car onto the default branch with its own merge commit. A car that conflicts
+1. merges each car onto the default branch with its own merge commit. Conflicts that the
+   [merge rules](#merge-rules) solve are merged (`merged_by_rule` in the output). A car that conflicts
    with the default branch is **bumped** (below). One that conflicts only with a car already
    in this train is **left out** (`left_out` in the output): it stays In review, since
    merging the default branch in couldn't help yet. Once this train has shipped, it rides
@@ -834,8 +864,9 @@ A train can merge only onto the commit it was tested on (its `base`).
 - **It moves during the tests.** assemble fetches it again before it opens the PR. New commits are
   merged into the release branch, the tests run again, and they become the `base`. When they
   conflict with a car, or the branch was force-pushed, the train is built again on them, and the car
-  that conflicts is bumped. A car that was merged by hand meanwhile is dropped, not bumped. This
-  happens at most twice; if the branch moves once more, no train is made (exit 3).
+  that conflicts is bumped, unless the [merge rules](#merge-rules) solve it. A car that was merged by
+  hand meanwhile is dropped, not bumped. This happens at most twice; if the branch moves once more, no
+  train is made (exit 3).
 - **Its settings changed.** When `.hopper/conductor.json` is another one at the new commit, no train
   is made (exit 3): run assemble again, with the new settings.
 - **It moves once the train is assembled.** `train next` says `assemble`, and assemble abandons the
