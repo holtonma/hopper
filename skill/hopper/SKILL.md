@@ -160,6 +160,10 @@ It shows as "Waiting for #N" (`"status": "Waiting"` and `waiting_for` in `--json
 it, and it goes back to Todo by itself when the last of them ships. Never use needs-you for that.
 `hopper hold REF --clear` stops the waiting. Only issues can wait or be waited for.
 
+A reviewer's usage limit is no reason for needs-you either: the owner has nothing to answer. Run the
+same round on the next reviewer in the repo's order (`lanes.reviewers` in `hopper train settings
+owner/repo --json`). Only when all that can run are at their limits, wait for the earliest reset.
+
 An item waiting only on an owner step (a setting, a key, a manual check) stays needs-you,
 not done: `status done` and `shipped` close the issue.
 

@@ -73,9 +73,12 @@ new events (below), then run `train next` again.
   in this train; they wait for a later one), `flaky_tests` (tests that failed once and passed when run
   again; no car was bumped for them, so name them to the owner once), `ci_failed` and `conflicts` (cars sent back
   because their CI failed or they conflict with the default branch), and `parked` (cars the repo's
-  exclusions keep off every train; they are the owner's to merge or close). Exit 3 means no train
-  was made, and there is no JSON: stderr says what was sent back or parked. Go on. When stderr says
-  an item couldn't be parked, tell the owner.
+  exclusions keep off every train; they are the owner's to merge or close). With an open train that
+  is out of date (the default branch moved), it abandons that one and builds a new one. Exit 3 means
+  no train was made, and there is no JSON: no car was ready or left, the default branch kept moving,
+  its settings changed, or it fails its own tests. stderr says why, and what was sent back or
+  parked. Go on; `train next` knows what to do. When stderr says an item couldn't be parked, tell
+  the owner.
 - **`review`**: review the train with rex-pair, using `review_id` and `plan` from the JSON,
   the same way as any plan review (the rex-pair rule's loop: `next`, `review --start` for
   round 1, `wait`, read the review).
@@ -124,8 +127,27 @@ new events (below), then run `train next` again.
     - **Only if a finding is no car's** and holds the train: then also `hopper train stop OWNER/REPO
       --reason "train <train> review HOLD: <one line>"`, push it to the owner, and stop.
   - Never revise the plan or edit code to answer a HOLD.
-  - A reviewer usage limit or a failed round: follow the rex-pair rule's fallback steps; if
-    the review can't finish, `hopper train abandon` the train, tell the owner, and stop.
+  - **Which reviewer**: one order for plan rounds and audits alike, `.settings.lanes.reviewers` of
+    `hopper train settings OWNER/REPO --json` (with an older hopper that has no `reviewers`:
+    `reviewer`, then `fallback`). Add `--reviewer NAME` to each `rex-pair review`, NAME being the
+    first in the order that can run now.
+  - **A reviewer at its usage limit** never ends the review, and the owner isn't asked about it. This
+    replaces what the rex-pair rule says about limits, also after `fallback: none left`.
+    - When `wait` says that the pane runs the round again by itself (`fallback: ... runs on NAME`, or
+      `limit: ... runs on NAME at TIME`), wait for that round. Don't start another.
+    - Otherwise run the same round or audit on the next in the order that can run, in the same
+      review ID, also when this review used that one before.
+    - A reviewer whose reset has passed is back in its place in the order. When no reset time was
+      given, try it again after an hour. Skip one that can't run at all (not installed, not signed in).
+    - **None can run now, and at least one only because of its limit**: wait for the earliest reset,
+      however long. The train stays open: don't abandon it, and don't stop. Wait in the background
+      with `hopper events --since <CURSOR> --wait <SECONDS> --repo OWNER/REPO --kind
+      stopped,abandoned,bumped --json`, with SECONDS at least 60 and at most 3600, again and again
+      until the reset. Each time it ends, tell the owner (below), which moves CURSOR, and run `hopper
+      train next`: go on with this review only when it still says `review` for the same train.
+  - **A round that failed for another reason**: run it once more. When that fails too, or when no
+    reviewer can run and none of them is only at its limit, `hopper train abandon` the train, tell
+    the owner, and stop.
 - **`depart`**: when `reason` says the train is assembled and reviewed, and `review_id` isn't null, first
   make sure that you have read its last plan round and its last audit in this session. `train next` sees only
   their verdicts, so after a restart nobody may have read them. `rex-pair next --run <review_id> --round -- '<plan>'`
@@ -174,7 +196,7 @@ new events (below), then run `train next` again.
 
 Count trains that departed (exit 0 from depart). Stop after N when `--trains N` was given.
 
-After a usage limit, run `hopper train followups OWNER/REPO`, then start again at `hopper train next`. Everything you need is in hopper's
+After a usage limit of this session, run `hopper train followups OWNER/REPO`, then start again at `hopper train next`. Everything you need is in hopper's
 state, and a depart that was interrupted resumes where it left off.
 
 ## Telling the owner
