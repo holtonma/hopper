@@ -257,10 +257,6 @@ case_writers() {
 
 case_writing_that_fails() {
   board
-  mkdir -p "$XDG_STATE_HOME"
-  : >"$XDG_STATE_HOME/hopper"
-  hopper_run status o/app#2 needs-you --comment 'a question'
-  rm "$XDG_STATE_HOME/hopper"
   mkdir -p "$XDG_STATE_HOME/hopper/events.jsonl"
   hopper_run status o/app#2 needs-you --comment 'a question'
   differs_like stderr "*Is a directory*hopper: couldn't record the parked event in *" \

@@ -279,17 +279,8 @@ main() {
   case "$cmd" in
     init) cmd_init "$@" ;;
     doctor) cmd_doctor "$@" ;;
-    queue) cmd_queue "$@" ;;
     checkout-state) cmd_checkout_state "$@" ;;
     worktree) cmd_worktree "$@" ;;
-    add) cmd_add "$@" ;;
-    set) cmd_set "$@" ;;
-    move) cmd_move "$@" ;;
-    claim) cmd_claim "$@" ;;
-    status) cmd_status "$@" ;;
-    done) cmd_done "$@" ;;
-    shipped) cmd_shipped "$@" ;;
-    hold) cmd_hold "$@" ;;
     lane) cmd_lane "$@" ;;
     map) cmd_map "$@" ;;
     *) usage_error "unknown command: $cmd (see hopper --help)" ;;
