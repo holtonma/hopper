@@ -585,6 +585,24 @@ more_items() { # COUNT LENGTH
   [[ "$(reasons o/app#300)" == *"CI and exclusions not checked"* ]]
 }
 
+@test "check: deploy.rerun_failed_ci without perl is refused, ready cars or not (#230)" {
+  local want='perl is missing, and deploy.rerun_failed_ci needs it; install perl (apt install perl), or turn the setting off'
+  ready_pair
+  check # for its answers
+  assert_success
+  without_perl "$HOPPER" train check o/app --json # the setting is off
+  assert_success
+  settings '.windows.open = [{"days": ["mon","tue","wed","thu","fri","sat","sun"], "from": "00:00", "to": "24:00"}]
+    | .deploy += {on_merge: "deploy.yml", rerun_failed_ci: true}'
+  check
+  assert_success
+  without_perl "$HOPPER" train check o/app --json
+  assert_failure 1
+  assert_equal "$(jq -c '[.ok, .problems, .ready]' <<<"$output")" "[false,[\"$want\"],2]"
+  without_perl "$HOPPER" train next o/app --json
+  assert_equal "$(jq -c '[.action, .reason]' <<<"$output")" "[\"stopped\",\"$want\"]"
+}
+
 @test "check: nothing ready exits 3" {
   with_project '[]'
   check

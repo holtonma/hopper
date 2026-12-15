@@ -6257,6 +6257,38 @@ UNRELIABLE="The same code passed CI on the release PR, so the check is probably 
   assert_equal "$(report_reruns)" "$(first_failed) The failed jobs were re-run once and failed again: test. $UNRELIABLE"
 }
 
+@test "ci re-run: without perl a train doesn't depart, and stays open (#230)" {
+  ci_waits
+  ci_is SUCCESS
+  assemble
+  assert_success
+  without_perl "$HOPPER" train depart o/app
+  assert_failure 1
+  [[ "$stderr" == *"can't depart: perl is missing, and deploy.rerun_failed_ci needs it; install perl"*"It stays open."* ]] || fail "$stderr"
+  assert_equal "$(state | jq -c '[.status, .merge]')" '["open",null]'
+  [ ! -f "$HOME/prs/900.merged" ] || false
+  depart
+  assert_success
+  assert_equal "$(state | jq -r .status)" shipped
+}
+
+@test "ci re-run: a merged train that goes on without perl ships, and isn't reverted (#230)" {
+  ci_waits
+  # Cut off at the first poll, while the deploy still waits for CI.
+  echo 'kill -9 "$(cat "$HOME/depart-pid")"' >"$HOME/on-poll"
+  assemble
+  run bash -c 'echo $$ >"$HOME/depart-pid"; exec "$1" train depart o/app' _ "$HOPPER"
+  assert_failure
+  rm "$HOME/on-poll"
+  assert_equal "$(state | jq -c '[.status, .phase, .merge != null]')" '["open","deploy",true]'
+  [ ! -e "$HOME/site/version" ] || fail "the deploy is live already"
+  echo 'ci_is SUCCESS; ci_run 10 completed success 2' >"$HOME/on-rerun"
+  without_perl "$HOPPER" train depart o/app
+  assert_success
+  assert_equal "$(reruns)" 1
+  assert_equal "$(state | jq -r .status)" shipped
+}
+
 @test "ci re-run: a deploy that fails itself is never re-run (#110)" {
   ci_waits
   ci_is SUCCESS
@@ -6954,6 +6986,18 @@ EOF
     "$GH" -c "echo as before"' _ "$REPO_ROOT"
   assert_success
   assert_output $'a  b\n7\n124\nas before'
+}
+
+@test "gh_until: without perl gh runs all the same, with no time limit (#230)" {
+  without_perl bash -c '
+    now() { echo 5; }
+    . "$1/lib/hopper/common.sh"; . "$1/lib/hopper/gh.sh"
+    GH=/bin/sh
+    call() { "$GH" "$@"; }
+    gh_within 10 call -c "echo \"\$1\"; exit 7" sh "a  b"; echo "$?"
+    gh_within 0 call -c "echo started"; echo "$?"' _ "$REPO_ROOT"
+  assert_success
+  assert_output $'a  b\n7\n124'
 }
 
 @test "gh_ask_rerun: a request that is cut off after the first line of a refusal is unknown (#110)" {
