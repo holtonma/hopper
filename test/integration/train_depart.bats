@@ -5456,6 +5456,54 @@ settings_at() { # AT
   done
 }
 
+@test "moved: settings the gate would refuse count as changed, though jq reads them as the same (#75)" {
+  cars_ab
+  tests_run 'main_gets new.txt "after $(git -C "$HOME/origin.git" rev-parse main)"' # it moves every time
+  local at served why="no train for o/app: .hopper/conductor.json changed on main meanwhile"
+  local odd='sed "s/\"cars_per_train\":5,/\"cars_per_train\":05,/" "$MOCK_GH_DIR/api-rest.out"'
+  served="$(sed 's/"cars_per_train":5,/"cars_per_train":05,/' "$MOCK_GH_DIR/api-rest.out")"
+  grep -q '"cars_per_train":05,' <<<"$served" || fail "the settings weren't changed: $served"
+  # Only the Go rules tell them apart: jq alone, as same_settings_at once compared them, can't.
+  assert_equal "$(jq -S . <<<"$served")" "$(jq -S . "$MOCK_GH_DIR/api-rest.out")"
+  # From the start, read after the gate; only once the tests ran.
+  for at in "$odd" "if [ -f \"\$HOME/tried\" ]; then $odd; else cat \"\$MOCK_GH_DIR/api-rest.out\"; fi"; do
+    rm -f "$HOME/tried"
+    settings_at "$at"
+    assemble
+    assert_failure 3
+    [[ "$stderr" == *"$why"* ]] || fail "$at: $stderr"
+    no_train_left
+    refute grep -q '"kind":"bumped"' "$XDG_STATE_HOME/hopper/events.jsonl"
+    mv "$HOME/rest.sh" "$MOCK_GH_DIR/api-rest.sh"
+  done
+}
+
+@test "moved: a train renumbered after it caught up is rebuilt with main merged in, and not tested again (#75, #113)" {
+  cars_ab
+  tests_run '[ "$N" -gt 1 ] || main_gets new.txt one'
+  # The other train's branch is at the moved main, which ours contains: a plain push would move it.
+  on_release_push '[ -f "$HOME/taken" ] || { echo "$b" >"$HOME/taken"; "$real" -C "$HOME/origin.git" branch "$b" main; }'
+  assemble
+  assert_success
+  local day id first main
+  id="$(jq -r .train <<<"$output")"
+  first="$(cat "$HOME/taken")"
+  day="${first#release/}"
+  day="${day%-1}"
+  main="$(origin_main)"
+  assert_equal "$id" "${day//-/}-2"
+  assert_equal "$(tried)" 'car-a+car-b,car-a+car-b one'
+  git -C "$HOME/origin.git" merge-base --is-ancestor "$main" "release/$day-2"
+  assert_equal "$(state | jq -r .base)" "$main"
+  assert_equal "$(git -C "$HOME/origin.git" log --first-parent --format=%s "$BASE..release/$day-2")" \
+    "Train $id: main at ${main:0:7}
+Train $id: o/app#302 PR 302
+Train $id: o/app#301 PR 301"
+  depart
+  assert_success
+  assert_equal "$(state | jq -r .status)" shipped
+}
+
 @test "out of date: next says assemble for an open train, reviewed or not; assemble replaces it (#75)" {
   cars_ab
   SETTINGS="$(jq -c '.trains.review = true' <<<"$SETTINGS")"

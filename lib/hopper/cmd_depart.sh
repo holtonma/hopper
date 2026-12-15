@@ -1926,10 +1926,13 @@ read_settings_at() { # owner/repo COMMIT
   [ "$SETTINGS_FETCH" != failed ]
 }
 
-# 0 when the settings at COMMIT are still SETTINGS, the ones the gate read.
+# 0 when the settings at COMMIT are still SETTINGS, the ones the gate read. fetch_settings checks them
+# with the gate's own rules (settings_errors), and settings that break one count as changed: jq alone
+# would read some of them, such as a number written 05, as the same.
 same_settings_at() { # owner/repo COMMIT SETTINGS
   retry read_settings_at "$1" "$2" || die "can't read $SETTINGS_PATH from $1 at ${2:0:7}. Check your network and gh auth status, then assemble again."
-  [ "$SETTINGS_FETCH" = ok ] && [ "$(jq -S . <<<"$SETTINGS_TEXT" 2>/dev/null)" = "$(jq -S . <<<"$3")" ]
+  [ "$SETTINGS_FETCH" = ok ] && [ -z "$SETTINGS_ERRORS" ] &&
+    [ "$(jq -S . <<<"$SETTINGS_TEXT" 2>/dev/null)" = "$(jq -S . <<<"$3")" ]
 }
 
 # 0 when CAR is in the default branch already: BASE contains its head, or GitHub says it's merged
