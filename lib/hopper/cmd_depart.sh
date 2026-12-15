@@ -25,6 +25,7 @@ state_read() { # owner/repo ID
 state_edit() { state_edit_if true "$@"; } # owner/repo ID JQ [jq args...]
 
 # state_edit, unless TEST fails once it has the lock, which may take a while: then nothing is written.
+# Don't give it a process substitution: bash 3.2 closes that before the jq runs. Use stdin.
 state_edit_if() { # TEST owner/repo ID JQ [jq args...]
   local f ok="$1" prog="$4" new locked=0 LOCK_PID
   # shellcheck disable=SC2034 # lock_take and lock_drop read it
