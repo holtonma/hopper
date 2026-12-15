@@ -169,5 +169,8 @@ footer { margin-top: 2rem; border-top: 1px solid var(--rule); padding-top: 0.75r
   body { --gap: 1rem; }
   #map svg { max-width: 480px; margin: 0 auto; }
   .hit { stroke-width: 56; }
+  td, th { padding-right: 0.35rem; }
+  td { font-size: 0.85rem; }
+  th, td:first-child { overflow-wrap: normal; white-space: nowrap; } /* a train's number stays whole */
 }
 @media (prefers-reduced-motion: reduce) { .bump, .flow, .pulse, #events .new { animation: none; } }
