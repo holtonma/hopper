@@ -29,6 +29,16 @@ setup() { use_temp_home; }
   [ -f "$REPO_ROOT/.github/workflows/$(jq -r .deploy.on_merge "$SETTINGS")" ]
 }
 
+@test "own trains: a busy queue for Mac runners doesn't end a good train (#247)" {
+  run jq -e '.ci.timeout_minutes >= 90' "$SETTINGS"
+  assert_success
+}
+
+@test "own trains: nothing needs the Mac checks on main, which CI leaves out there (#247)" {
+  run jq -e '(.deploy.none // false) == false and (.deploy.rerun_failed_ci // false) == false' "$SETTINGS"
+  assert_success
+}
+
 @test "build-site: writes the commit, health and an index page" {
   run "$REPO_ROOT/scripts/build-site" "$SHA" "$BATS_TEST_TMPDIR/site"
   assert_success
