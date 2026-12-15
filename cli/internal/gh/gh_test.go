@@ -45,7 +45,8 @@ func newFake(t *testing.T, script string) *fake {
 	return f
 }
 
-// calls returns the arguments of each call, with a query shortened to its first word and name.
+// calls returns the arguments of each call, with a query shortened to its name, and a mutation to that word and
+// its name.
 func (f *fake) calls() [][]string {
 	f.t.Helper()
 	text, err := os.ReadFile(f.log)
@@ -59,6 +60,8 @@ func (f *fake) calls() [][]string {
 			if query, ok := strings.CutPrefix(arg, "query=query "); ok {
 				name, _, _ := strings.Cut(query, "(")
 				args[i] = "query=" + name
+			} else if strings.HasPrefix(arg, "query=mutation ") {
+				args[i], _, _ = strings.Cut(arg, "(")
 			}
 		}
 		calls = append(calls, args)

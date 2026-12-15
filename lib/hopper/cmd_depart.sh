@@ -630,17 +630,57 @@ stop_if_interrupted() { # EXIT-CODE
   case "$1" in 130 | 143) exit "$1" ;; esac
 }
 
+# The train's own ways into the Go program's commands (cli/internal/queue). They are functions of
+# their own so that tests can replace them. Each takes the locks it needs: never call one while this
+# process holds the lane lock or the board lock.
+
+# hopper status, without its answer: it prints "true" once the Status is written, also when the command
+# fails after that. OPTIONS go first. With --keep-taken, an item that somebody has (In progress or
+# Needs you) stays as it is and only gets the comment, which counts as written; and "reopened " comes
+# before the Status is written, when the issue had to be reopened: a workflow of the project can make it
+# In progress for that. With --reopened, for the next try, In progress with no lane's record may be that
+# or somebody's own doing: it stays, and the comment says so.
+train_status() { # [OPTIONS] REF STATUS --comment TEXT
+  local CLI
+  cli_ready && "$CLI" status-car "$@" </dev/null
+}
+
+# hopper queue add --front, without its answer and its events: the train has its own.
+train_queue_front() { # REF...
+  local CLI
+  cli_ready && "$CLI" queue-add-quiet --front "$@" </dev/null
+}
+
+# hopper shipped. The loaded board goes with it, for when GitHub can't give a new one.
+train_shipped() { # REF [OPTIONS]
+  local CLI board rc=0
+  cli_ready || return 1
+  if [ -z "$PROJECT" ]; then
+    "$CLI" shipped-car "$@" </dev/null
+    return
+  fi
+  board="$(mktemp "${TMPDIR:-/tmp}/hopper-board.XXXXXX")" || board=""
+  if [ -z "$board" ] || ! printf '%s\n' "$PROJECT" >"$board"; then
+    printf "hopper: can't write a temporary file in %s; check its space and permissions.\n" "${TMPDIR:-/tmp}" >&2
+    [ -z "$board" ] || rm -f "$board"
+    return 1
+  fi
+  "$CLI" shipped-car --board "$board" "$@" </dev/null || rc=$?
+  rm -f "$board"
+  return "$rc"
+}
+
 # A car back to its lane: comment, Todo, front of the queue, event. Never fails the caller.
 bump_car() { # owner/repo TRAIN CAR-JSON REASON NOTIFY
   local repo="$1" train="$2" car="$3" reason="$4" item pr rc=0
   item="$(jq -r .item <<<"$car")"
   pr="$(jq -r .pr <<<"$car")"
-  (cmd_status "$item" todo --comment "Train bump: $train
+  (train_status "$item" todo --comment "Train bump: $train
 $reason") >/dev/null || rc=$?
   stop_if_interrupted "$rc"
   [ "$rc" -eq 0 ] || printf "hopper: couldn't send %s back to Todo; do it by hand.\n" "$item" >&2
   rc=0
-  (QUEUED_EVENT=false queue_add --front "$item") >/dev/null || rc=$?
+  (train_queue_front "$item") >/dev/null || rc=$?
   stop_if_interrupted "$rc"
   [ "$rc" -eq 0 ] || printf "hopper: couldn't put %s first in the queue.\n" "$item" >&2
   events_append bumped "$repo" "$item" "$pr bumped from train $train: $reason" "$train" "$5"
@@ -701,14 +741,9 @@ park_excluded() { # owner/repo
       + "This repo'"'"'s exclusions keep \(if $many then "them" else "it" end) off every train:\n"
       + ([.cars[] | .pr as $pr | .why[] | "- \(if $many then "\($pr): " else "" end)`\(gsub("`"; "?"))`"] | join("\n"))
       + "\n\nReview and merge \(if $many then "them yourself, or close them" else "it yourself, or close it" end)."' <<<"$group")"
-    # cmd_status can fail after it has set the status: fd 3 says whether it has.
+    # It can fail after it has set the status, and says whether it has.
     rc=0
-    set="$(
-      exec 3>&1
-      # shellcheck disable=SC2034 # read by cmd_status (cmd_edit.sh)
-      STATUS_TO_FD3=true
-      cmd_status "$(jq -r .item <<<"$group")" needs-you --comment "$text" >/dev/null
-    )" || rc=$?
+    set="$(train_status "$(jq -r .item <<<"$group")" needs-you --comment "$text")" || rc=$?
     stop_if_interrupted "$rc"
     if [ "$set" = true ]; then
       parked="$(jq -c --argjson g "$group" '. + $g.prs' <<<"$parked")"
@@ -738,10 +773,10 @@ park_failed_lately() { # owner/repo
 # 1: the car didn't go back, for example as another command held the lane lock for too long. What fails
 # after the Status is written doesn't count: to do it again could take the item from a lane.
 # CAR_REOPENED is true when a try has reopened the issue and got no further: set it from what is known,
-# and read it after a failure. See STATUS_KEEP_TAKEN in cmd_edit.sh.
+# and read it after a failure. See train_status.
 CAR_REOPENED=false
 revert_car() { # owner/repo TRAIN CAR-JSON NOTIFY [WHAT-HAPPENED]
-  local train="$2" car="$3" item kind text set rc=0 keep=false to="done" name=Done
+  local train="$2" car="$3" item kind text set rc=0 to="done" name=Done args=()
   item="$(jq -r .item <<<"$car")"
   kind="$(jq -r .kind <<<"$car")"
   text="Train revert: $train
@@ -752,18 +787,12 @@ Train $train $5 $(jq -r .pr <<<"$car") is merged, so it can't be reused"
   if [ "$kind" = issue ]; then
     text="$text: bring the change back on a new branch from the default branch and open a new PR."
     # A lane can have it again already, after a try that was cut off, or when someone did this by hand.
-    keep=true to=todo name=Todo
+    args=(--keep-taken) to=todo name=Todo
+    [ "$CAR_REOPENED" != true ] || args+=(--reopened)
   else
     text="$text. Dependabot or the owner makes a new PR."
   fi
-  # As in park_excluded, fd 3 says whether the Status is written.
-  set="$(
-    exec 3>&1
-    # shellcheck disable=SC2034 # read by cmd_status (cmd_edit.sh)
-    STATUS_TO_FD3=true STATUS_KEEP_TAKEN="$keep" STATUS_REOPENED="$CAR_REOPENED"
-    reload_project # so that cmd_status reads the board inside the lock
-    cmd_status "$item" "$to" --comment "$text" >/dev/null
-  )" || rc=$?
+  set="$(train_status ${args[@]+"${args[@]}"} "$item" "$to" --comment "$text")" || rc=$?
   stop_if_interrupted "$rc"
   case "$set" in
     *true) return 0 ;;
@@ -3655,7 +3684,7 @@ depart_finish() { # owner/repo ID
   out="$(jq -c '.reverted_cars // []' <<<"$st")"
   state_phase "$repo" "$id" finish
   if [ "$(jq -r '.items_shipped // false' <<<"$st")" != true ]; then
-    # The loaded board can be from before CI and the deploy: read it again, so cmd_shipped sees
+    # The loaded board can be from before CI and the deploy: read it again, so train_shipped has
     # the holds made since. The old one will do if that fails.
     refresh_project 2>>"$DLOG" || true
     while IFS= read -r car; do
@@ -3670,7 +3699,7 @@ depart_finish() { # owner/repo ID
       args=(--commit "$m")
       [ "$only" != true ] || args+=(--merged)
       rc=0
-      (cmd_shipped "$item" "${args[@]}") >>"$DLOG" 2>&1 || rc=$?
+      (train_shipped "$item" "${args[@]}") >>"$DLOG" 2>&1 || rc=$?
       stop_if_interrupted "$rc"
       [ "$rc" -eq 0 ] ||
         printf "hopper: couldn't mark %s shipped; run hopper shipped %s %s.\n" "$item" "$item" "${args[*]}" >&2
