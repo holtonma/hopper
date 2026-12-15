@@ -32,6 +32,7 @@ var ErrMissing = errors.New("GitHub has no such thing")
 type Client struct {
 	env     run.Env
 	program string
+	short   time.Duration // for a question that someone waits for
 }
 
 // New returns a Client that runs $HOPPER_GH, or else gh.
@@ -43,7 +44,7 @@ func New(env run.Env) *Client {
 	if env.Clock.Sleep == nil {
 		env.Clock.Sleep = clock.Real().Sleep
 	}
-	return &Client{env: env, program: program}
+	return &Client{env: env, program: program, short: 8 * time.Second}
 }
 
 // Installed says whether gh is on PATH.
@@ -52,11 +53,11 @@ func Installed() bool { return proc.Find("gh") }
 // GraphQL sends a query or a mutation. args are gh's: -f name=text, -F name=number, --jq filter.
 // What gh says about a failure goes to the user. Only a query is tried again.
 func (c *Client) GraphQL(ctx context.Context, query string, args ...string) (string, error) {
-	send := c.once
+	args = append([]string{"api", "graphql", "-f", "query=" + query}, args...)
 	if strings.HasPrefix(query, "query ") {
-		send = c.call
+		return c.call(ctx, oneCall, c.env.Stderr, args...)
 	}
-	return send(ctx, oneCall, c.env.Stderr, append([]string{"api", "graphql", "-f", "query=" + query}, args...)...)
+	return c.write(ctx, c.env.Stderr, args...)
 }
 
 // pages gets every page of a list from the REST API. What gh says about a failure goes to the user.

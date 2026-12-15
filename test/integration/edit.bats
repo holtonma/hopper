@@ -1068,9 +1068,9 @@ SH
 ship_with_old_board() {
   run bash -uc '
     HOPPER_HOME="$REPO_ROOT"
-    for f in common go gh items events cmd_edit cmd_lane; do . "$REPO_ROOT/lib/hopper/$f.sh"; done
+    for f in common go gh items cmd_depart; do . "$REPO_ROOT/lib/hopper/$f.sh"; done
     PROJECT="$(normalize_project <"$1")"
-    cmd_shipped o/app#1 --commit abcdef1' _ "$BATS_TEST_TMPDIR/old-board"
+    train_shipped o/app#1 --commit abcdef1' _ "$BATS_TEST_TMPDIR/old-board"
 }
 
 @test "shipped: a claim made since the train read the board is ended on the board too, not only its record (#179)" {

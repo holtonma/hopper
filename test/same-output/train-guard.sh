@@ -291,6 +291,32 @@ case_stricter_links() {
   rm "$HOME/plain/link" "$HOME/plain/gone" "$HOME/plain/rec" # same-output compares what is left
 }
 
+# The gaps that #263 closes.
+case_stricter_gaps() {
+  world
+  local fake="$HOME/gh"
+  mkdir -p "$STATE/o/web"
+  ln -s "$STATE/o/app/enabled" "$HOME/plain/link"
+  ln -s "$STATE/o/web" "$HOME/plain/project"
+  git -C "$HOME/solo" config url.https://github.com/o/app.git.pushInsteadOf https://github.com/o/solo.git
+  stricter solo 'url=https://github.com/o/app/pull/5 && gh pr merge "$url"' "$MERGE (o/app)." 'a pull request in a variable that the command sets'
+  stricter solo 'gh pr merge "$N"' "the release-train guard can't tell which repo this pull request is in; write its number out, or a variable with a # and quotes, such as \"#\$N\"." 'a pull request in an unknown variable'
+  check solo 'N=5 && gh pr merge "$N"'
+  check solo 'gh pr merge "#$N"'
+  stricter solo 'git status; git push https://github.com/o/solo.git main' "$PUSH (o/app)." "the folder's git settings after a ;"
+  stricter plain 'date; echo x > ./link' "$TRAINS" 'a link after a ;'
+  stricter plain 'echo x > project/../app/enabled' "$TRAINS" 'a .. after a link'
+  printf 'gh workflow run pages.yml -R o/app -f\n' >>"$STATE/o/app/block"
+  printf '#!/bin/bash\ncase "$2" in */5) echo .github/workflows/pages.yml ;; */7) echo .github/workflows/ci.yml ;; *) exit 1 ;; esac\n' >"$fake"
+  chmod +x "$fake"
+  export HOPPER_GH="$fake"
+  stricter app 'gh run rerun 5' 'deploys of release-train repos go only through hopper train depart (gh workflow run pages.yml -R o/app -f).' 'running a deploy again'
+  stricter app 'gh run rerun 6' "the release-train guard can't tell which workflow this run belongs to; give the run's number and -R OWNER/REPO, or ask the owner." 'a run that can not be told'
+  check app 'gh run rerun 7 --failed'
+  check solo 'gh run rerun 5'
+  rm "$HOME/plain/link" "$HOME/plain/project"
+}
+
 # What the parser proves safe.
 case_looser() {
   world

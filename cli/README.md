@@ -15,6 +15,7 @@ over to it.
 | `internal/run` | what every command shares: `Env` (where it reads and writes), exit codes, messages, the state folder |
 | `internal/clock` | the time and waiting, replaceable in tests |
 | `internal/lock` | the lock between processes, the same as `lock_take` in `lib/hopper/common.sh` |
+| `internal/lanes` | the lane lock and the board lock, letting go of them at Ctrl-C, and the records of which lane has what; `lib/hopper/cmd_lane.sh` has the same for `lane next` |
 | `internal/jsontext` | reading and printing JSON exactly as jq does |
 | `internal/files` | writing a file all at once, the same as `publish` in `lib/hopper/common.sh` |
 | `internal/proc` | starting other programs: the only package that may, with an argument list and a time limit |
@@ -26,7 +27,7 @@ over to it.
 | `internal/settings` | a repo's `.hopper/conductor.json`: the rules for it, and the deploy window |
 | `internal/guard` | `hopper train guard`: which commands an agent may run. The only one that uses a library from outside, `mvdan.cc/sh`, to parse shell commands |
 | `internal/events` | the events log: `hopper events`, `hopper lane collisions`, and `Append` for everything that writes to it |
-| `internal/queue` | `hopper list`, `next`, `queue` (showing it), `brief`, `name` and `where` |
+| `internal/queue` | `hopper list`, `next`, `queue`, `brief`, `name` and `where`, and what changes the board: `add`, `set`, `move`, `claim`, `status`, `done`, `shipped`, `hold` and `queue add`, `rm` and `clear` |
 | `internal/train` | `hopper train validate`, `window` and `settings` |
 | `internal/wake` | `hopper wake`, and what each pane is doing for `hopper desk brief` (`wake panes`) |
 
@@ -37,8 +38,7 @@ What the next steps are expected to add, each in its own package:
 
 | Step | Packages |
 |---|---|
-| #96 | the rest of `internal/queue`: the writing commands |
-| #97 | `internal/lane` |
+| #97 | `internal/lane`, which uses `internal/lanes` |
 | #99, #100 | the rest of `internal/train` |
 
 ## Reading GitHub
@@ -46,6 +46,7 @@ What the next steps are expected to add, each in its own package:
 - Add a call to `internal/gh` in a file for your step (`gh/lanes.go`), as a method of `Client`. Send the
   same arguments as `lib/hopper/gh.sh` did: the tests compare them.
 - Values are arguments of their own (`-f name=value`), never part of a query.
+- A write goes through `write`, or `GraphQL` with a mutation: it is sent once, and a signal lets it finish.
 - `board.Load` reads the whole project from GitHub each time and keeps nothing. Load it once per
   command, pass it on, and load it again after a write that the next step depends on.
 - A list that GitHub didn't give whole is an error, never a shorter list: check the count or the next
@@ -66,7 +67,8 @@ What the next steps are expected to add, each in its own package:
 A moved subcommand is named with its command, as `train validate` is.
 
 Shell code that still needs a moved part gets a command of its own in the table that `go_command`
-doesn't name, like `events-append` and `train-settings-errors`. Not for `train status`, the status line
+doesn't name, like `events-append`, `train-settings-errors`, and what trains use to change the board
+(`status-car`, `shipped-car`, `queue-add-quiet` and `add-quiet`). Not for `train status`, the status line
 and the map: they must never wait for a build, so the shell's `window_state` stays until #99 and #100
 have moved what uses it, and `test/unit/train_window.bats` compares it with the Go one.
 

@@ -76,6 +76,9 @@ func held(t *testing.T, l *Lock, err error) {
 func TestFresh(t *testing.T) {
 	c, slept := fake(nil)
 	l, err := Take(t.Context(), c, filepath.Join(t.TempDir(), "l"), time.Second)
+	if err == nil && l.How() != "fresh" {
+		t.Errorf("How = %q, want fresh", l.How())
+	}
 	held(t, l, err)
 	if *slept != 0 {
 		t.Errorf("a free lock took %s", *slept)
@@ -116,6 +119,9 @@ func TestTakesOverFromADeadHolder(t *testing.T) {
 		mark(t, dir, pid)
 		c, slept := fake(nil)
 		l, err := Take(t.Context(), c, dir, time.Second)
+		if err == nil && l.How() != "dead" {
+			t.Errorf("pid.%s: How = %q, want dead", pid, l.How())
+		}
 		held(t, l, err)
 		if *slept != 0 {
 			t.Errorf("pid.%s: took %s, want no wait", pid, *slept)
@@ -138,6 +144,9 @@ func TestAnAbandonedFolder(t *testing.T) {
 	}
 	c, slept := fake(nil)
 	l, err := Take(t.Context(), c, dir, 9*time.Second)
+	if err == nil && l.How() != "abandoned" {
+		t.Errorf("How = %q, want abandoned", l.How())
+	}
 	held(t, l, err)
 	if *slept < abandoned || *slept > abandoned+time.Second {
 		t.Errorf("took an empty folder after %s, want %s: its maker may still be writing its mark", *slept, abandoned)

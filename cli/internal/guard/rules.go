@@ -3,9 +3,12 @@ package guard
 import (
 	"context"
 	"maps"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/holtonma/hopper/cli/internal/gh"
 )
 
 // What the guard says when it blocks.
@@ -40,6 +43,9 @@ type checker struct {
 	changed changes
 	// failed is the first thing that went wrong while asking git. It refuses the command.
 	failed error
+	// github says which workflow a run belongs to; runs are its answers so far, "" for none.
+	github *gh.Client
+	runs   map[string]string
 }
 
 // scope is where a command line runs.
@@ -49,6 +55,11 @@ type scope struct {
 	captured bool   // inside $(...) or the like, so not on its own
 	depth    int
 	assigned map[string]bool
+	// values are what the command line gives its variables, and followed those that have one of these here.
+	values   values
+	followed map[string]bool
+	// guess says that the commands may not run in dir, and that they are also checked where they do.
+	guess bool
 	// What a shell here may read: stdin when that is certain. Otherwise a text can reach it through a
 	// block, a function, exec, another descriptor or another shell, so all texts in the command count,
 	// and fed says that another command's output may reach it too.
@@ -96,7 +107,7 @@ type step struct {
 }
 
 func (c *checker) checkScript(s *script, text string, trainsCommand bool, sc scope) string {
-	sc.assigned = merged(sc.assigned, s.assigned)
+	sc.assigned, sc.values = merged(sc.assigned, s.assigned), sc.values.and(s.values)
 	sc.texts, sc.fed = slices.Concat(sc.texts, s.texts), sc.fed || s.fed
 	steps := make([]step, len(s.commands))
 	for i, cmd := range s.commands {
@@ -108,7 +119,28 @@ func (c *checker) checkScript(s *script, text string, trainsCommand bool, sc sco
 			return why
 		}
 	}
-	sc.dir = c.folder(steps, s.compound, sc.dir)
+	if strings.Contains(low, "refs/remotes/") && slices.ContainsFunc(s.words, func(w word) bool {
+		return w.text == "update-ref" || w.text == "symbolic-ref"
+	}) {
+		return sayRefs
+	}
+	before, after := c.changed, c.changed
+	for _, where := range c.places(s, steps, sc.dir) {
+		there := sc
+		there.dir, there.guess = where.dir, sc.guess || where.guess
+		c.changed = before
+		if why := c.checkIn(s, steps, text, trainsCommand, there); why != "" {
+			return why
+		}
+		after = after.and(c.changed)
+	}
+	c.changed = after
+	return ""
+}
+
+// checkIn checks a script in the folder of sc.
+func (c *checker) checkIn(s *script, steps []step, text string, trainsCommand bool, sc scope) string {
+	low := strings.ToLower(text)
 	if !trainsCommand {
 		if why := c.checkTrains(s, low, sc.dir); why != "" {
 			return why
@@ -117,17 +149,13 @@ func (c *checker) checkScript(s *script, text string, trainsCommand bool, sc sco
 	if c.namesRecords(s, low, sc.dir) && slices.ContainsFunc(steps, func(st step) bool { return c.writesRecords(st, sc.dir) }) {
 		return sayRecords
 	}
-	if strings.Contains(low, "refs/remotes/") && slices.ContainsFunc(s.words, func(w word) bool {
-		return w.text == "update-ref" || w.text == "symbolic-ref"
-	}) {
-		return sayRefs
-	}
+	follow := startFollowing(s, steps, sc.followed)
 	// Each $(...) is checked just before its command, because it runs then.
 	subs := s.subs
 	checkSubs := func(all bool, end uint) string {
 		for len(subs) > 0 && (all || subs[0].at < end) {
 			inner := sc
-			inner.captured = true
+			inner.captured, inner.followed = true, follow.sure
 			if why := c.check(subs[0].text, inner); why != "" {
 				return why
 			}
@@ -140,18 +168,20 @@ func (c *checker) checkScript(s *script, text string, trainsCommand bool, sc sco
 			return why
 		}
 		there := sc
-		there.stdin = st.stdin
+		there.stdin, there.followed = st.stdin, follow.at(st)
 		for _, one := range st.calls {
 			if why := c.checkCall(one, text, there); why != "" {
 				return why
 			}
 		}
+		follow.note(st, s.either)
 	}
 	if why := checkSubs(true, 0); why != "" {
 		return why
 	}
 	if sc.sent { // an interactive zsh runs what follows a #
 		for _, comment := range s.comments {
+			sc.followed = nil
 			if why := c.check(comment, sc); why != "" {
 				return why
 			}
@@ -207,26 +237,81 @@ func (c *checker) folder(steps []step, compound bool, dir string) string {
 	}
 	first := 0
 	if len(steps) > 1 && !steps[0].negated && steps[1].before == "&&" && runs(steps[0], "cd") {
-		args := steps[0].calls[0].args
-		to := c.home
-		if len(args) > 1 || len(args) == 1 && !args[0].known() {
+		to, ok := c.cdTarget(steps[0], dir)
+		if !ok {
 			return ""
-		}
-		if len(args) == 1 {
-			if to = c.pathOf(args[0].text, dir); to == "" {
-				to = dir + "/" + args[0].text
-			}
 		}
 		dir = enter(to)
 		first = 1
 	}
 	for _, st := range steps[first:] {
-		if runs(st, "cd", "chdir", "pushd", "popd") || st.before == ";" || st.before == "&" && first == 1 ||
-			runs(st, "eval") && strings.Contains(join(st.words), "cd") {
+		if changesFolder(st) || st.before == ";" || st.before == "&" && first == 1 {
 			return ""
 		}
 	}
 	return dir
+}
+
+// place is a folder that commands may run in. guess says that they may not, and that another place is
+// where they do.
+type place struct {
+	dir   string
+	guess bool
+}
+
+// places are the folders to check a script in, one after another. The first is the only one that counted
+// before the others were added (#263), and they can only refuse more: "" refuses targets that can't be
+// told, and a known folder shows its git settings and its links. At least one is no guess.
+func (c *checker) places(s *script, steps []step, dir string) []place {
+	certain := c.folder(steps, s.compound, dir)
+	if dir == "" {
+		return []place{{}}
+	}
+	first, settled := 0, true
+	var entered []string
+	if len(steps) > 0 && steps[0].before == "" && !steps[0].nested && !steps[0].negated && runs(steps[0], "cd") {
+		first = 1
+		if to, ok := c.cdTarget(steps[0], dir); ok {
+			// The shell takes .. off the path's text; folder asks the system.
+			entered = []string{enter(filepath.Clean(to)), enter(to)}
+			entered = slices.Compact(slices.DeleteFunc(entered, func(dir string) bool { return dir == "" }))
+		}
+		settled = len(entered) > 0 && !s.background
+	}
+	settled = settled && !slices.ContainsFunc(steps[first:], changesFolder)
+	found := []place{{dir: certain, guess: certain == "" && settled}}
+	for _, to := range entered {
+		found = append(found, place{dir: to, guess: !settled})
+	}
+	if certain == "" {
+		found = append(found, place{dir: dir, guess: !settled || first == 1})
+	}
+	for i := len(found) - 1; i > 0; i-- {
+		if slices.ContainsFunc(found[:i], func(p place) bool { return p.dir == found[i].dir && (!p.guess || found[i].guess) }) {
+			found = slices.Delete(found, i, i+1)
+		}
+	}
+	return found
+}
+
+// changesFolder says that a command may leave the shell in another folder.
+func changesFolder(st step) bool {
+	return runs(st, "cd", "chdir", "pushd", "popd") || runs(st, "eval") && strings.Contains(join(st.words), "cd")
+}
+
+// cdTarget is the path that a cd goes to; false when it can't be told.
+func (c *checker) cdTarget(st step, dir string) (string, bool) {
+	args := st.calls[0].args
+	if len(args) > 1 || len(args) == 1 && !args[0].known() {
+		return "", false
+	}
+	if len(args) == 0 {
+		return c.home, true
+	}
+	if to := c.pathOf(args[0].text, dir); to != "" {
+		return to, true
+	}
+	return dir + "/" + args[0].text, true
 }
 
 func runs(st step, names ...string) bool {
@@ -372,6 +457,7 @@ func (c *checker) removesTrains(one call, dir string) bool {
 
 // checkInner checks the command text that a shell or eval runs.
 func (c *checker) checkInner(one call, sc scope) string {
+	sc.followed = nil // another shell has only what is exported
 	unsure := ""
 	if c.suspect && !one.guess {
 		unsure = sayText

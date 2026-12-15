@@ -18,16 +18,19 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/holtonma/hopper/cli/internal/gh"
 	"github.com/holtonma/hopper/cli/internal/run"
 )
 
 const sayFailed = "the release-train guard couldn't check this command; ask the owner."
 
-// limit is how long a check may take. Claude Code lets a command through when its hook takes too long.
+// limit is how long a check may take. Claude Code lets a command through when its hook takes too long:
+// the plugin gives it 120 seconds (plugin/hooks/hooks.json), for this and a build (lib/hopper/guard.sh).
 const limit = 20 * time.Second
 
 // Run checks the hook call on stdin.
@@ -144,7 +147,9 @@ func decide(ctx context.Context, env run.Env) string {
 	}
 	c := &checker{
 		ctx: ctx, registry: reg, folders: where,
-		suspect: suspect(string(raw)+"\n"+command, env.Getenv("XDG_STATE_HOME"), reg.blocks),
+		suspect: suspect(string(raw)+"\n"+command, env.Getenv("XDG_STATE_HOME"), reg.blocks) ||
+			len(reg.deploys) > 0 && rerunWords.MatchString(command),
+		github: gh.New(env), runs: map[string]string{},
 	}
 	why := c.check(command, scope{dir: hook.cwd})
 	if why == "" && c.failed != nil {
@@ -180,6 +185,9 @@ func checkFile(hook hookCall, where folders) string {
 var suspectWords = []string{"push", "merge", "deploy", "hopper train", "hopper_", "hopper/trains", "trains/",
 	"stop-all", "git/refs", "contents/", "updateref", "createcommitonbranch", "deleteref", "xdg_state_home",
 	".local", "rex-pair-reviews", "update-ref", "symbolic-ref"}
+
+// rerunWords are about running a workflow again, which counts only where one deploys.
+var rerunWords = regexp.MustCompile(`(?is)\brun\b.*[\s'"]rerun\b|/rerun`)
 
 // suspect says whether a text mentions something the rules are about.
 func suspect(text, state string, blocks []string) bool {

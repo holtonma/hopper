@@ -175,15 +175,10 @@ without_go() { # COMMAND...
   with_project '[{"id": "I1", "ref": "o/app#1", "status": "Todo"}]'
   answer HopperLaneItems '{"data":{"nodes":[]}}'
   touch "$LOG.broken"
-  local args
-  for args in 'claim o/app#1' 'lane next o/app --claim --json' 'queue add --front o/app#1'; do
-    : >"$LOG"
-    # shellcheck disable=SC2086 # one word per argument
-    run --separate-stderr "$COPY/bin/hopper" $args
-    assert_success
-    assert_equal "$args $(builds)" "$args 1"
-    [[ "$stderr" == *"couldn't record the "*" event."* ]] || false
-  done
+  run --separate-stderr "$COPY/bin/hopper" lane next o/app --claim --json
+  assert_success
+  assert_equal "$(builds)" 1
+  [[ "$stderr" == *"couldn't record the claimed event."* ]] || false
 }
 
 @test "cli/ changing after the lock is taken builds nothing under it, and the event is recorded (#179)" {
@@ -198,42 +193,39 @@ without_go() { # COMMAND...
   # shellcheck disable=SC2016 # for the mock to expand
   echo 'touch -t 203001010000 "$SOURCE"; cat "$PAGE"' >"$MOCK_GH_DIR/HopperProject.sh"
   events # the program is there
-  local args
-  for args in 'claim o/app#1' 'lane next o/app --claim --json' 'queue add --front o/app#1' \
-    'done o/app#1' 'status o/app#1 needs-you'; do
-    touch -t 202601010000 "$SOURCE"
-    : >"$LOG"
-    # shellcheck disable=SC2086 # one word per argument
-    run --separate-stderr "$COPY/bin/hopper" $args
-    assert_success
-    assert_equal "$args $(builds) $stderr" "$args 0 "
-    [ "$SOURCE" -nt "$BUILD/hopper-cli" ] || false
-  done
+  touch -t 202601010000 "$SOURCE"
+  : >"$LOG"
+  run --separate-stderr "$COPY/bin/hopper" lane next o/app --claim --json
+  assert_success
+  assert_equal "$(builds) $stderr" "0 "
+  [ "$SOURCE" -nt "$BUILD/hopper-cli" ] || false
 }
 
-@test "done and status needs-you build the program before the lock; a status without an event needs no Go (#179)" {
+@test "the commands that change the board are handed over, and change nothing without the program (#96)" {
   write_config owner=o project=1
   use_mock_gh
   with_project '[{"id": "I1", "ref": "o/app#1", "status": "In Progress"}, {"id": "I2", "ref": "o/app#2"}]'
-  answer issue-view '{"state": "OPEN", "comments": []}'
-  export LOCK="$XDG_STATE_HOME/hopper/lane-locks/o/app.lock"
-  local args
-  for args in 'done o/app#1' 'status o/app#1 needs-you'; do
-    rm -rf "$BUILD"
-    : >"$LOG"
+  local args all=('add 3' 'set 1 --priority P1' 'move 1 --top' 'claim o/app#1' 'status o/app#1 needs-you --comment x'
+    'done o/app#1' 'shipped o/app#1' 'hold o/app#1 --until o/app#2' 'queue add --front o/app#1' 'queue rm 1'
+    'queue clear' 'queue nope')
+  for args in "${all[@]}"; do
+    # shellcheck disable=SC2086 # one word per argument
+    without_go "$COPY/bin/hopper" $args
+    assert_failure 1
+    assert_equal "$args: $stderr" "$args: hopper: hopper needs Go for this: install it (brew install go, or https://go.dev/dl) and run the command again."
+  done
+  touch "$LOG.broken"
+  run --separate-stderr "$COPY/bin/hopper" claim o/app#1
+  assert_failure 1
+  [[ "$stderr" == *"couldn't build hopper's Go program"* ]] || false
+  assert_equal "$(calls)" ''
+  [ ! -e "$XDG_STATE_HOME/hopper" ]
+  rm "$LOG.broken"
+  for args in "${all[@]}"; do
     # shellcheck disable=SC2086 # one word per argument
     run --separate-stderr "$COPY/bin/hopper" $args
     assert_success
-    assert_equal "$args $(builds)" "$args 1"
-    run grep 'under the lock' "$LOG"
-    assert_failure 1
-  done
-  rm -rf "$BUILD"
-  for args in 'status o/app#1 todo' 'shipped o/app#1' 'hold o/app#1 --until o/app#2'; do
-    # shellcheck disable=SC2086 # one word per argument
-    without_go "$COPY/bin/hopper" $args
-    assert_success
-    assert_equal "$args: $stderr" "$args: "
+    assert_output "built: $args"
   done
 }
 
@@ -372,7 +364,7 @@ with_train_settings() {
   assert_equal "$(jq -c '[.problems[] | select(test("local checkout"))]' <<<"$output")" '[]'
 }
 
-@test "the reading commands are handed over, and of queue only showing it (#95)" {
+@test "the reading commands are handed over (#95)" {
   use_mock_gh
   write_config owner=o project=1
   with_project '[]'
@@ -384,12 +376,6 @@ with_train_settings() {
     assert_line "built: $args"
   done
   rm -r "$BUILD"
-  without_go "$COPY/bin/hopper" queue clear
-  assert_success
-  assert_output 'queue cleared'
-  without_go "$COPY/bin/hopper" queue nope
-  assert_failure 2
-  assert_equal "$stderr" 'hopper: unknown queue command: nope (show, add, rm, clear)'
   without_go "$COPY/bin/hopper" list --json --help
   assert_success
   assert_equal "$stderr" ''
@@ -504,7 +490,7 @@ with_train_settings() {
   assert_line 'ok       events and trains (built on first use)'
   without_go "$COPY/bin/hopper" doctor
   assert_success
-  assert_line 'note     hopper list, next, queue, brief, name, where, worktree, events, notifications and release trains need Go (brew install go, or https://go.dev/dl)'
+  assert_line 'note     hopper list, next, queue, brief, name, where, add, set, move, claim, status, done, shipped, hold, worktree, events, notifications and release trains need Go (brew install go, or https://go.dev/dl)'
   assert_line 'note     the train guard needs Go too: where its hook is installed, it blocks every command until then'
   events
   run "$COPY/bin/hopper" doctor
