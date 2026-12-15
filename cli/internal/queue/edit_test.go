@@ -318,7 +318,11 @@ func TestAddAll(t *testing.T) {
 		"event queued o/app -: 2 added from o/app (notify false)")
 	d.does(RunAdd, words("--repo o/app --open"), "issues", "no issues", "hopper: can't list the open issues of o/app.", "exit 1")
 	d.does(RunAdd, words("--repo o/app --dependabot"), "pulls", "no pulls", "hopper: can't list the open pull requests of o/app.", "exit 1")
-	d.does(RunAdd, words("--repo o/app --open"), "HopperAdd", "no HopperAdd", "hopper: couldn't add o/app#21 to the project.", "HopperAdd content=C_new", "exit 1")
+	d.does(RunAdd, words("--repo o/app --open"), "HopperAdd", "no HopperAdd", "hopper: couldn't add o/app#21 to the project.", "0 added from o/app.", "HopperAdd content=C_new", "exit 1")
+	// What was added before it stopped still has its event (#223).
+	d.does(RunAdd, words("--repo o/app --open --dependabot"), "HopperAdd.2", "no HopperAdd", "hopper: couldn't add o/app#31 to the project.",
+		"added: o/app#21", "1 added from o/app.", "HopperAdd content=C_new", "HopperSetOption item=I_new field=ST option=todo", "HopperAdd content=C_new",
+		"event queued o/app -: 1 added from o/app (notify false)", "exit 1")
 	d.write("a.issues", "1\n")
 	d.does(RunAdd, words("--repo o/app --open"), "", "0 added from o/app.")
 }

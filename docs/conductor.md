@@ -45,7 +45,7 @@ broken, so no train departs. `train status`, the status line and the map don't n
 {
   "version": 1,
   "why": "Optional: a note to whoever edits this file.",
-  "lanes":   {"count": 5, "reviewer": "codex", "fallback": ["agy"]},
+  "lanes":   {"count": 5, "reviewers": ["codex", "agy"]},
   "trains":  {"cars_per_train": 5, "every_hours": 3, "per_day": 10},
   "windows": {
     "timezone": "America/New_York",
@@ -81,7 +81,8 @@ nested at most 16 levels deep. Anything else is refused, because the tools that 
 |---|---|
 | `version` | must be 1 |
 | `lanes.count` | lanes working items at once, 1 to 20 |
-| `lanes.reviewer`, `lanes.fallback` | rex-pair reviewer names (`a-z`, `0-9`, `-`) |
+| `lanes.reviewers` | the [order of rex-pair's reviewers](#the-order-of-reviewers), for lanes and trains: one or more of `agy`, `agy-claude`, `claude` and `codex`, each once |
+| `lanes.reviewer`, `lanes.fallback` | the older way to write the same list: the first reviewer, and a list of those after it (may be left out). Not together with `lanes.reviewers` |
 | `trains.cars_per_train` | 1 to 20 |
 | `trains.every_hours` | a whole number above 0 |
 | `trains.per_day` | 1 to 50 |
@@ -100,6 +101,7 @@ nested at most 16 levels deep. Anything else is refused, because the tools that 
 | `guard.block` | more command texts only `train depart` may run, besides `deploy.command` |
 | `notify.push` | push notifications for this repo's events (default true); `email_fallback` is reserved |
 | `deploy.on_merge` | optional: a workflow file (`deploy.yml`) that deploys by itself when the merge lands; depart waits for its run of the merge commit instead of running `deploy.command` |
+| `deploy.rerun_failed_ci` | optional (default false), only with `deploy.on_merge`: when required CI fails on the merge commit while that workflow waits for it, re-run the failed jobs once. See [the deploy stop](#hopper-train-depart) |
 | `deploy.rollback` | optional: the command that deploys an earlier commit, with `{sha}` in its [words](#words-of-a-command). Without it, `deploy.command` is used when it has `{sha}` |
 | `deploy.timeout_minutes` | optional, 1 to 180 (default 30): how long a deploy may take, and the wait for `version_url` after a rollback or a deployed revert. Time the machine spends asleep doesn't count, here or in `ci.timeout_minutes` |
 | `deploy.verify.grace_minutes` | optional, 1 to 180 (default 3): how long `version_url` may lag once the deploy has finished (caches, the CDN) before the train fails. A `deploy.command` that only *starts* a deploy finishes at once: use `deploy.on_merge`, or a grace as long as the deploy |
@@ -195,7 +197,8 @@ time. It's for tests and for trying out a window; `train check` always uses the 
 
 `hopper train settings [OWNER/REPO] [--json]` reads the file from the default branch on
 GitHub and validates it: `--json` gives `{repo, branch, settings}`, so rex-pair can read
-`lanes`. Missing, unreadable or invalid settings exit 1. It doesn't need the repo enabled.
+`lanes`. There `lanes.reviewers` is always the whole order, whichever way the file has it, and
+`lanes.reviewer` and `lanes.fallback` say the same for a rex-pair that doesn't know it yet. Missing, unreadable or invalid settings exit 1. It doesn't need the repo enabled.
 
 ### Tests that run at the same time
 
@@ -350,6 +353,22 @@ that was started then, its holder leaves a mark there as well.
 and read the board inside it, so two of them at once (a train's bump and you, say) never give two
 items the same place. The queue is the whole board, so this lock is one for the machine. They wait
 as long as for the lane lock. A command that needs both takes the lane lock first.
+
+### The order of reviewers
+
+`lanes.reviewers` is one order for every review in the repo: the plan rounds and audits of lanes, and
+those of trains. Each runs on the first reviewer that can run now.
+
+- A usage limit of one reviewer never parks an item and never holds a train while another can run:
+  the same round runs on the next in the order, also when the review used that one before. A
+  reviewer whose reset has passed is back in its place.
+- Only when all that can run are at their limits does the lane or the conductor wait, for the earliest
+  reset. That is a wait, not a park: the item stays In progress, the train stays open, and nobody is
+  asked. `hopper status REF needs-you` is never for a limit.
+- A conductor gives up on a review only when a round fails twice for another reason, or when no
+  reviewer can run and none of them is only at its limit.
+
+rex-pair is to make this choice by itself (holtonma/rex-pair#53). Until then the sessions follow it.
 
 ## When a car is ready
 
@@ -546,6 +565,9 @@ in the background (pushing its `merging` warning meanwhile), and stops when depa
 nothing is left. It pushes its repo's train outcomes to the owner's phone only when no `/desk`
 session is running.
 
+It reviews on the first reviewer of [the repo's order](#the-order-of-reviewers) that can run, and waits
+only when all of them are at their limits.
+
 A review HOLD sends back only the cars with a finding that holds the train
 ([which ones do](#what-holds-a-train)), with `hopper train bump`. The train is abandoned and the next one
 goes without the bumped cars. A car whose findings all don't hold the train stays In review and may go on
@@ -600,6 +622,7 @@ While it runs, conductors leave the pushes to it.
 | `continued` | `hopper wake run`, when it typed `continue` after the reset (not pushed) |
 | `resumed` | `hopper wake run`, when a session it sent `continue` to is working again |
 | `ready` | any check of a repo (`train check`, `next`, `assemble`, `depart`) that finds another number of ready cars than the last one (not pushed) |
+| `prunable` | `hopper worktree prune --report`, at most about once a day, when some worktrees can be removed |
 
 An event that can't be written never fails the command; it is a note on stderr.
 `notify.push: false` in a repo's settings keeps its train events off the phone (the desk still
@@ -655,7 +678,8 @@ machine ([#72](https://github.com/holtonma/hopper/issues/72)).
 
 Lanes, conductors and the desk share one plan's usage limits. When a session stops at a
 limit, `hopper wake` resumes it after the reset, so a night of trains doesn't stop at the
-first limit. It needs Rex: each session runs in a Rex pane.
+first limit. It needs Rex: each session runs in a Rex pane. This is about the sessions themselves; for
+a reviewer at its limit, see [The order of reviewers](#the-order-of-reviewers).
 
 - `hopper wake register --role lane|conductor|desk` (the conductor and desk skills run it)
   records the pane (`REX_BLOCK`, or `--block`). It refuses a block Rex can't find or read.
@@ -698,6 +722,9 @@ first limit. It needs Rex: each session runs in a Rex pane.
 - The session then carries on from hopper's state: the conductor starts again at
   `hopper train next`, and an interrupted depart resumes where it stopped.
 
+`hopper worktree prune` counts a registered pane's folder as in use, and never removes a lane's folder
+(`<checkout>-lane<N>`) or a release folder; see the README.
+
 `hopper wake list` shows the registered panes, and `hopper wake log [-n N]` the last lines of the
 log (20 by default), so a session never has to read it by its path.
 
@@ -712,9 +739,13 @@ One action, decided in this order:
    until 2 minutes after the last try ([below](#handing-cars-back-to-lanes)). After 3 such tries they
    hold nothing up any more;
 3. **stopped** when the repo is stopped, disabled or its settings are invalid;
-4. for an open train that hasn't merged: **review** until rex-pair has reviewed it, then
+4. for an open train that hasn't merged: **wait** while a `train depart` is still working on it.
+   When the default branch has moved since it was assembled, the train could never merge, so
+   **assemble** (which replaces it), or **wait** while the window is closed or the budget is spent.
+   Else **review** until rex-pair has reviewed it, then
    **depart** when the window is open and today's budget isn't spent, else **wait**;
-5. with no open train: **wait** while the window is closed or the budget is spent;
+5. with no open train: **wait** while the window is closed or the budget is spent, and while the
+   default branch [fails its own tests](#when-the-default-branch-moves-or-is-broken);
    **assemble** when `cars_per_train` cars are ready, or at least one is and `every_hours`
    has passed since the last train (or none left today), or a car must go back to its lane
    or be parked for the owner (below; a car that is ready then leaves with that train, before the
@@ -773,9 +804,11 @@ Then it goes through the ready cars in `train check`'s order (`--skip N,N` left 
    merging the default branch in couldn't help yet. Once this train has shipped, it rides
    the next one or, if it now conflicts with the default branch, is bumped;
 2. runs `tests`. If they fail, [the failed tests run once more](#failed-tests-run-once-more) when the
-   repo's test script supports it. If they still fail, the last car merged is bumped. The rest must pass on their own
-   before the train is filled again, so a new car isn't blamed for an older one's fault;
-3. pushes `release/<date>-<n>` and opens its PR, `Train <id>`. The number is the first above every
+   repo's test script supports it. If they still fail, and they pass on the default branch without any
+   car, the last car merged is bumped. The rest must pass on their own before the train is filled
+   again, so a new car isn't blamed for an older one's fault;
+3. looks whether the default branch [moved](#when-the-default-branch-moves-or-is-broken) meanwhile;
+4. pushes `release/<date>-<n>` and opens its PR, `Train <id>`. The number is the first above every
    train of that day in this machine's records and on GitHub (release branches, and release PRs in
    any state), so assemble needs GitHub's answer before it starts. The push only ever creates the
    branch. When another train has taken the name by then, this one gets the next number, without
@@ -783,7 +816,7 @@ Then it goes through the ready cars in `train check`'s order (`--skip N,N` left 
    release PRs once more. If another train used the number and its branch is already gone, or GitHub
    doesn't answer, assemble stops without opening a PR. The branch it pushed stays and can be deleted;
    run assemble again. Numbers go up to 999999;
-4. with `trains.review`, writes the train's plan for rex-pair:
+5. with `trains.review`, writes the train's plan for rex-pair:
    `~/.claude/plans/train-<owner>-<repo>-<id>.md`, with review ID
    `train-<owner>-<repo>-<id>`. The plan round reviews the cars together (overlaps,
    behavior); then a diff audit of the release branch (`--base` the default branch commit
@@ -793,6 +826,26 @@ Then it goes through the ready cars in `train check`'s order (`--skip N,N` left 
 spot of one `CHANGELOG.md`, every car conflicts with every other, and trains leave with one car each. Let
 each PR add its own small file, and gather the files into the changelog at a release. hopper does so
 with [`changes/`](../changes/README.md) and `scripts/changelog`.
+
+#### When the default branch moves, or is broken
+
+A train can merge only onto the commit it was tested on (its `base`).
+
+- **It moves during the tests.** assemble fetches it again before it opens the PR. New commits are
+  merged into the release branch, the tests run again, and they become the `base`. When they
+  conflict with a car, or the branch was force-pushed, the train is built again on them, and the car
+  that conflicts is bumped. A car that was merged by hand meanwhile is dropped, not bumped. This
+  happens at most twice; if the branch moves once more, no train is made (exit 3).
+- **Its settings changed.** When `.hopper/conductor.json` is another one at the new commit, no train
+  is made (exit 3): run assemble again, with the new settings.
+- **It moves once the train is assembled.** `train next` says `assemble`, and assemble abandons the
+  train (its PR is closed, its cars return to the pool) and builds a new one. An open train that is
+  up to date, or that a `train depart` is working on, is never replaced.
+- **It fails the tests without any car.** Then no car is to blame: none is bumped, and no train is made
+  (exit 3). `train next` says `wait` until the branch moves or the ready cars change, since a new
+  one may hold the fix. Cars that must go back to their lanes, or be parked for the owner, still
+  are. If the failure was a fluke, run `hopper train assemble` by hand. Do that with `--skip`, too,
+  when the car with the fix doesn't fit within `cars_per_train`.
 
 ### The train lock
 
@@ -917,10 +970,35 @@ its findings that didn't hold it aren't kept, and the next train's review lists 
 3. **ci**: the release PR's required checks green. A failure abandons the train and counts
    against each car; a car in `bump_after_failed` failed trains is bumped;
 4. **gate again**, right before merging, then **merge** with a merge commit, only if the
-   default branch hasn't moved and the release head is unchanged. GitHub marks each car's
+   default branch hasn't moved since assembly and the release head is unchanged. If it moved during
+   the review or CI, the train is abandoned; assemble a new one. GitHub marks each car's
    PR merged. A `merging` event goes out first: don't merge by hand until the train ships;
 5. **deploy** (`deploy.command` with `{sha}`, or wait for the `deploy.on_merge` run), with one more
    try when it fails and production hasn't changed;
+
+   With `deploy.rerun_failed_ci`, depart also watches the `ci.required` checks of the commit while
+   the on-merge run waits. When one ran and failed, depart re-runs the failed jobs of its workflow
+   run **once** for each workflow and commit, as soon as that run has finished. The report's `CI
+   re-runs` section names the failed checks and says what became of them, so an unreliable test gets
+   fixed instead of hidden. Nothing else changes: the deploy run and its timeout still decide, and a
+   second failure reverts the train as usual. This never re-runs a workflow that deploys, nor CI once
+   the deploy has failed or is being verified; a failed deploy has its own single retry (below).
+
+   - **Once** also holds when GitHub's answer to the request gets lost: depart doesn't ask again
+     unless GitHub clearly refused (3 times at most), and the report says when it isn't known.
+   - It does nothing for a deploy workflow that `workflow_run` (CI that finishes) can start: a re-run
+     could then deploy the train again after its rollback. Depart reads the `deploy.on_merge` file on
+     the default branch and at the commit before the train, and re-runs nothing if either has the
+     word `workflow_run`, even in a comment, or can't be read. The train's log says so. Only that
+     file is read: don't turn this on when another workflow that deploys starts when CI finishes.
+   - It helps only a deploy that keeps waiting while CI is red. Keep `deploy.timeout_minutes` longer
+     than the deploy workflow's own wait for CI, so that depart doesn't give up first. The time spent
+     watching CI counts towards it, also when GitHub is slow.
+   - When depart gives up while the deploy run still waits and CI of the commit was re-run, it
+     cancels that run (and the re-run, if it hasn't finished) before the rollback: a re-run that
+     passed later would let it deploy the train after the rollback. The report says whether that
+     worked; when it didn't, check the run by hand.
+   - `gh` needs permission to re-run workflows (write access to Actions);
 6. **verify**: `version_url` shows the merge commit, or a newer commit of the default branch
    that contains it, within `grace_minutes`; `health_url` and every page answer 2xx;
    A [merge-only train](#merge-only-trains) has one stop, **checks**, instead of these two;

@@ -160,8 +160,25 @@ It shows as "Waiting for #N" (`"status": "Waiting"` and `waiting_for` in `--json
 it, and it goes back to Todo by itself when the last of them ships. Never use needs-you for that.
 `hopper hold REF --clear` stops the waiting. Only issues can wait or be waited for.
 
+A reviewer's usage limit is no reason for needs-you either: the owner has nothing to answer. Run the
+same round on the next reviewer in the repo's order (`lanes.reviewers` in `hopper train settings
+owner/repo --json`). Only when all that can run are at their limits, wait for the earliest reset.
+
 An item waiting only on an owner step (a setting, a key, a manual check) stays needs-you,
 not done: `status done` and `shipped` close the issue.
+
+## Clean up worktrees
+
+"Clean up worktrees", "remove the old worktrees": list first, remove only on the user's yes.
+
+1. `hopper worktree prune [owner/repo | --all] --json`. Without a repo or `--all` it is this checkout's
+   repo. Exit 3 means there are no worktrees.
+2. Show the removable ones (path, `why`, size). Say in a line why the others stay (`reasons`).
+3. For each one the user says yes to: `hopper worktree prune --remove PATH`. It checks the worktree again, and
+   exits 3 when it stays after all. Report what went and what stayed.
+
+Never remove a worktree another way (no `rm`, no `--force`, no `git branch -D`) because prune keeps it, and never
+delete its ignored files to make it removable.
 
 ## Release trains
 

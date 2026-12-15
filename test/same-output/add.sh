@@ -22,6 +22,7 @@ case_bulk() {
   answer api-rest '[{"number": 1}, {"number": 21}, {"number": 22, "pull_request": {}}, {"number": 23}]'
   hopper_run add --repo o/app --open
   hopper_run add --priority P2 --repo O/App --open
+  failing 'HopperAdd HopperAdd.2 HopperItemId.2 HopperSetOption.2' add --repo o/app --open
   answer api-rest '[{"number": 5, "user": {"login": "dependabot[bot]"}}, {"number": 31, "user": {"login": "dependabot[bot]"}}, {"number": 32, "user": {"login": "x"}}]'
   hopper_run add --repo o/app --dependabot
   answer api-rest '[]'

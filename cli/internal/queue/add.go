@@ -1,12 +1,14 @@
 package queue
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strconv"
 	"strings"
 
 	"github.com/holtonma/hopper/cli/internal/jsontext"
+	"github.com/holtonma/hopper/cli/internal/lanes"
 	"github.com/holtonma/hopper/cli/internal/refs"
 	"github.com/holtonma/hopper/cli/internal/run"
 )
@@ -109,6 +111,7 @@ func (e *editor) addAll(ctx context.Context, repo, p string, open, dependabot bo
 		numbers = append(numbers, pulls...)
 	}
 	added := 0
+	var stopped error
 	for _, number := range numbers {
 		ref, err := e.ref(ctx, repo+"#"+number)
 		if err != nil {
@@ -119,7 +122,9 @@ func (e *editor) addAll(ctx context.Context, repo, p string, open, dependabot bo
 		}
 		_, isNew, err := e.addOne(ctx, ref, p)
 		if err != nil {
-			return err
+			// It stops here, but what was added before it still gets its event (#223).
+			stopped = &lanes.Failure{Code: lanes.Exit(ctx, e.env, err)}
+			break
 		}
 		if isNew {
 			added++
@@ -127,9 +132,9 @@ func (e *editor) addAll(ctx context.Context, repo, p string, open, dependabot bo
 	}
 	done := fmt.Sprintf("%d added from %s", added, repo)
 	if added > 0 {
-		e.queued(ctx, repo, "", done)
+		e.queued(context.WithoutCancel(ctx), repo, "", done) // also after a signal
 	}
-	return e.say("%s.", done)
+	return cmp.Or(e.say("%s.", done), stopped)
 }
 
 // addOne puts an item on the board. what is what it changed, for the event: "" when nothing.

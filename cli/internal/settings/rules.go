@@ -154,10 +154,56 @@ func check(doc *jsontext.Object) []string {
 }
 
 func (c *checker) lanes(v any) {
-	o := c.object("lanes", v, keys("count", "reviewer", "fallback"), keys("count", "reviewer"))
+	// One list, or the older way to write the same: the first reviewer, and those after it.
+	given := object(v)
+	older := given.Has("reviewer") || given.Has("fallback")
+	order := "reviewers"
+	if older && !given.Has("reviewers") {
+		order = "reviewer"
+	}
+	o := c.object("lanes", v, keys("count", "reviewers", "reviewer", "fallback"), keys("count", order))
 	c.whole(o, "lanes", "count", 1, 20)
+	before := len(c.problems)
+	if older && o.Has("reviewers") {
+		c.add("lanes.reviewers can't be combined with lanes.reviewer or lanes.fallback; use lanes.reviewers alone")
+	}
+	c.has(o, "reviewers", func(v any) bool { return some(v, isSlug) },
+		"lanes.reviewers must be a non-empty list of reviewer names, first choice first")
 	c.has(o, "reviewer", isSlug, "lanes.reviewer must be a reviewer name (a-z, 0-9, -)")
 	c.has(o, "fallback", func(v any) bool { return all(v, isSlug) }, "lanes.fallback must be a list of reviewer names")
+	if len(c.problems) > before {
+		return
+	}
+	names := reviewers(o)
+	for i, name := range names {
+		if first := slices.Index(names, name); first < i {
+			if !slices.Contains(names[first+1:i], name) { // said once, however often it is there
+				c.add("lanes: the reviewer %s is there more than once; name each reviewer once", name)
+			}
+		} else if !slices.Contains(knownReviewers, name) {
+			c.add("lanes: %s is not a reviewer that rex-pair has; use %s", name, strings.Join(knownReviewers, ", "))
+		}
+	}
+}
+
+// knownReviewers are the reviewers that rex-pair has.
+var knownReviewers = []string{"agy", "agy-claude", "claude", "codex"}
+
+// reviewers returns the one order of reviewers that lanes has, whichever way it was written. As
+// isSlug lets a name end with a line end, that is dropped here.
+func reviewers(lanes *jsontext.Object) []string {
+	written := list(lanes.Get("reviewers"))
+	if !lanes.Has("reviewers") {
+		if lanes.Has("reviewer") {
+			written = append(written, lanes.Get("reviewer"))
+		}
+		written = append(written, list(lanes.Get("fallback"))...)
+	}
+	var names []string
+	for _, name := range written {
+		names = append(names, strings.TrimSuffix(jsontext.Text(name), "\n"))
+	}
+	return names
 }
 
 func (c *checker) trains(v any) {
@@ -237,7 +283,7 @@ func (c *checker) ci(v any) {
 }
 
 func (c *checker) deploy(v any) {
-	real := keys("command", "verify", "on_merge", "rollback", "timeout_minutes")
+	real := keys("command", "verify", "on_merge", "rerun_failed_ci", "rollback", "timeout_minutes")
 	given := object(v)
 	none := given.Get("none") == true
 	required := keys("command", "verify")
@@ -257,6 +303,10 @@ func (c *checker) deploy(v any) {
 	c.command(o, "command", `deploy.command must be a list of words like ["bin/deploy"]`)
 	c.command(o, "rollback", "deploy.rollback must be a list of words, with {sha} for the commit to go back to")
 	c.has(o, "on_merge", isWorkflow, "deploy.on_merge must be a workflow file name like deploy.yml")
+	c.has(o, "rerun_failed_ci", isBool, "deploy.rerun_failed_ci must be true or false")
+	if o.Get("rerun_failed_ci") == true && !none && !o.Has("on_merge") {
+		c.add("deploy.rerun_failed_ci needs deploy.on_merge: CI is re-run only while that workflow waits for it")
+	}
 	c.whole(o, "deploy", "timeout_minutes", 1, 180)
 	if !o.Has("verify") {
 		return

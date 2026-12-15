@@ -52,7 +52,7 @@ restart it at any time: `/clear`, then `/desk`, is a full refresh.
 
    ```sh
    hopper events --since <CURSOR> --as desk --json --kind \
-     parked,merging,shipped,bumped,abandoned,reverted,revert-failed,push-refused,stopped,post-deploy-failed,paused,resumed
+     parked,merging,shipped,bumped,abandoned,reverted,revert-failed,push-refused,stopped,post-deploy-failed,paused,resumed,prunable
    ```
 
    Skip an event whose `notify` is false, as in the loop: it isn't pushed, nor part of a summary. Sum up
@@ -72,7 +72,7 @@ Run, in the background (the Bash tool's `run_in_background`):
 
 ```sh
 hopper events --since <CURSOR> --wait 3600 --as desk --json --kind \
-  parked,merging,shipped,bumped,abandoned,reverted,revert-failed,push-refused,stopped,post-deploy-failed,paused,resumed
+  parked,merging,shipped,bumped,abandoned,reverted,revert-failed,push-refused,stopped,post-deploy-failed,paused,resumed,prunable
 ```
 
 `--kind` names the kinds you push, so lanes claiming items and queue changes don't wake you.
@@ -107,6 +107,7 @@ repo, the ref, the event's text, and what to do.
 | `stopped` | yes | look, then `hopper train start OWNER/REPO`. When its text says a train is merged, not reverted, first do what it says to fix |
 | `post-deploy-failed` | yes | a `post_deploy` command failed after a train shipped; the train stays shipped |
 | `paused`, `resumed` | yes | nothing; a session hit a usage limit, or is working again after one |
+| `prunable` | yes | worktrees can be cleaned up; list them, and remove them only on the owner's yes (below) |
 | `in-review`, `assembled`, `stop`, `ready`, `claimed`, `queued`, `started`, `busy`, `idle`, `continued` | no | (lanes, trains, the queue and `hopper wake` doing their job; `--kind` leaves them out) |
 
 Several events at once: one push per `revert-failed`, `reverted`, `push-refused`, `stopped`, `parked` and
@@ -191,3 +192,16 @@ it would be parked again once it is In review.
 If a parked item needs nothing from the owner, only another issue to ship first (or the owner
 answers "after #N"), run `hopper hold REF --until REF2 [REF3...]` instead. It stops counting as
 "needs you" and goes back to Todo by itself when the last of them ships: don't track it yourself.
+
+## Cleaning up worktrees
+
+The daily agent (`hopper worktree prune --install`) only lists. On a `prunable` event:
+
+1. List them: `hopper worktree prune --all --json`.
+2. Show the removable ones here: path, why and size. Say in a line why the others stay (`reasons`). The push
+   says how many can go and how big they are.
+3. Only for the ones the owner then says yes to, run `hopper worktree prune --remove PATH`, once for each. It
+   checks the worktree again, and exits 3 when it stays after all. Say what went and what stayed.
+
+In a new session, list again, show it, and ask again. A worktree that stays for its ignored files is the owner's to
+clean up: never delete those files to make it removable.

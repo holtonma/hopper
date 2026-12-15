@@ -22,6 +22,12 @@ variant() { # JQ-EDIT
   assert_equal "$(jq -c . <<<"$output")" '{"ok":true,"errors":[]}'
 }
 
+@test "validate: lanes.reviewers is one list, instead of reviewer and fallback (#218)" {
+  run "$HOPPER" train validate "$(variant '.lanes = {count: 5, reviewers: ["agy", "codex", "agy-claude", "claude"]}')"
+  assert_success
+  assert_output ok
+}
+
 @test "validate: the default file is .hopper/conductor.json at the repo root" {
   git init -q "$HOME/app"
   mkdir -p "$HOME/app/.hopper" "$HOME/app/sub"
@@ -50,6 +56,12 @@ del(.ci)|settings: missing "ci"
 .lanes.count = 2.5|lanes.count must be a whole number from 1 to 20
 .lanes.reviewer = "Codex!"|lanes.reviewer must be a reviewer name
 .lanes.fallback = "agy"|lanes.fallback must be a list of reviewer names
+.lanes.reviewers = ["agy"]|use lanes.reviewers alone
+.lanes = {count: 1}|lanes: missing "reviewers"
+.lanes = {count: 1, reviewers: []}|lanes.reviewers must be a non-empty list of reviewer names
+.lanes = {count: 1, reviewers: ["agy", "codex", "agy"]}|the reviewer agy is there more than once
+.lanes = {count: 1, reviewers: ["agy", "gemini"]}|gemini is not a reviewer that rex-pair has; use agy, agy-claude, claude, codex
+.lanes.fallback = ["codex"]|the reviewer codex is there more than once
 .trains.per_day = 51|trains.per_day must be a whole number from 1 to 50
 .trains.every_hours = 0|trains.every_hours must be a number above 0
 .windows.timezone = "Mars/Olympus"|not a time zone this machine knows: Mars/Olympus
@@ -235,13 +247,26 @@ kamal deploy'
   [[ "$output" == train-o-r*r-20261210-12 ]]
 }
 
+@test "validate: deploy.rerun_failed_ci needs deploy.on_merge (#110)" {
+  run "$HOPPER" train validate "$(variant '.deploy += {on_merge: "deploy.yml", rerun_failed_ci: true}')"
+  assert_success
+  run "$HOPPER" train validate "$(variant 'del(.deploy.on_merge) | .deploy.rerun_failed_ci = false')"
+  assert_success
+  run "$HOPPER" train validate "$(variant 'del(.deploy.on_merge) | .deploy.rerun_failed_ci = true')"
+  assert_failure 1
+  assert_output 'deploy.rerun_failed_ci needs deploy.on_merge: CI is re-run only while that workflow waits for it'
+  run "$HOPPER" train validate "$(variant '.deploy += {on_merge: "deploy.yml", rerun_failed_ci: "yes"}')"
+  assert_failure 1
+  assert_output 'deploy.rerun_failed_ci must be true or false'
+}
+
 @test "validate: deploy.none stands alone, and is never assumed (#86)" {
   local key edit
   run "$HOPPER" train validate "$(variant '.deploy = {none: true}')"
   assert_success
-  for key in command verify on_merge rollback timeout_minutes; do
+  for key in command verify on_merge rerun_failed_ci rollback timeout_minutes; do
     # shellcheck disable=SC2016 # $d is jq's
-    edit='(.deploy + {on_merge: "d.yml", rollback: ["x"], timeout_minutes: 5}) as $d | .deploy = {none: true, KEY: $d.KEY}'
+    edit='(.deploy + {on_merge: "d.yml", rerun_failed_ci: true, rollback: ["x"], timeout_minutes: 5}) as $d | .deploy = {none: true, KEY: $d.KEY}'
     run "$HOPPER" train validate "$(variant "${edit//KEY/$key}")"
     assert_failure 1
     assert_output "deploy.none can't be combined with deploy.$key; remove deploy.$key (or deploy.none, when the repo has somewhere to deploy)"

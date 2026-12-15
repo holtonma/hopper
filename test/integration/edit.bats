@@ -1143,6 +1143,57 @@ queued o/app o/app#13 | o/app#13 added'
   assert_equal "$(map_events)" 'queued o/web null | 2 added from o/web'
 }
 
+@test "add --repo --open: stopped by a lane lock partway, it still records and prints what it added (#223)" {
+  local lock="$XDG_STATE_HOME/hopper/lane-locks/o/web.lock"
+  with_project '[{"id": "I1", "ref": "o/web#1"}]'
+  answer api-rest '[{"number":1},{"number":2},{"number":5},{"number":6}]'
+  answer HopperItemId '{"data":{"repository":{"issueOrPullRequest":{"__typename":"Issue","id":"ISS"}}}}'
+  answer HopperAdd '{"data":{"addProjectV2ItemById":{"item":{"id":"NEW"}}}}'
+  # While o/web#2 is added, another lane comes for the lock, and holds it from then on.
+  cat >"$MOCK_GH_DIR/HopperAdd.1.sh" <<EOF
+#!/bin/bash
+mkdir -p '$lock' && : >'$lock/pid.$$'
+echo '{"data":{"addProjectV2ItemById":{"item":{"id":"N2"}}}}'
+EOF
+  chmod +x "$MOCK_GH_DIR/HopperAdd.1.sh"
+  HOPPER_LANE_LOCK_WAIT=0 run "$HOPPER" add --repo o/web --open
+  assert_failure 1
+  assert_output --partial 'added: o/web#2'
+  assert_output --partial 'another hopper command is holding the lock for o/web'
+  assert_output --partial '1 added from o/web.'
+  assert_equal "$(count_op HopperAdd)" 1
+  assert_equal "$(map_events)" 'queued o/web null | 1 added from o/web'
+  # Only the other lane's mark is left.
+  assert_equal "$(ls "$lock")" "pid.$$"
+  # Once it lets go, a rerun adds the rest.
+  dead_pid
+  mv "$lock/pid.$$" "$lock/pid.$DEAD_PID"
+  with_project '[{"id": "I1", "ref": "o/web#1"}, {"id": "N2", "ref": "o/web#2"}]'
+  run "$HOPPER" add --repo o/web --open
+  assert_success
+  assert_output --partial '2 added from o/web.'
+  assert_equal "$(count_op HopperAdd)" 3
+  [ ! -e "$lock" ]
+}
+
+@test "add --repo --open: a failed add partway still records what was added (#223)" {
+  with_project '[{"id": "I1", "ref": "o/web#1"}]'
+  answer api-rest '[{"number":1},{"number":2},{"number":5},{"number":6}]'
+  answer HopperItemId '{"data":{"repository":{"issueOrPullRequest":{"__typename":"Issue","id":"ISS"}}}}'
+  answer HopperAdd '{"data":{"addProjectV2ItemById":{"item":{"id":"NEW"}}}}'
+  answer_exit HopperAdd.2 1
+  run "$HOPPER" add --repo o/web --open
+  assert_failure 1
+  assert_output --partial 'added: o/web#2'
+  assert_output --partial "couldn't add o/web#5"
+  assert_output --partial '1 added from o/web.'
+  assert_equal "$(count_op HopperAdd)" 2
+  assert_equal "$(map_events)" 'queued o/web null | 1 added from o/web'
+  # The failed item left no lock behind.
+  [ ! -e "$XDG_STATE_HOME/hopper/lane-locks/o/web.lock" ]
+  [ ! -e "$XDG_STATE_HOME/hopper/lanes/o/web.lock" ]
+}
+
 @test "queued events: set and move" {
   with_project "$THREE"
   run "$HOPPER" set 99 --priority P0
