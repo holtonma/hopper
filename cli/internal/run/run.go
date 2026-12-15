@@ -53,6 +53,8 @@ func PaneName(block string) string {
 
 // RefreshFile is where hopper wake keeps a pane's request for a fresh context. hopper events looks
 // whether it is there, so that the waits of the old context end. Without a state folder it is "".
+// It is joined as panes in internal/wake joins that folder, or the two could differ after a link; only
+// this program reads requests.
 func (e Env) RefreshFile(block string) string {
 	state, err := e.StateDir()
 	if err != nil {
@@ -69,7 +71,9 @@ func (e Env) StateDir() (string, error) {
 		if home == "" {
 			return "", errors.New("neither XDG_STATE_HOME nor HOME is set, so there is no place for hopper's state; set HOME")
 		}
-		base = filepath.Join(home, ".local", "state")
+		base = home + "/.local/state"
 	}
-	return filepath.Join(base, "hopper"), nil
+	// Not filepath.Join, which takes a .. after a link for the wrong folder: the shell commands must
+	// find what is written there.
+	return base + "/hopper", nil
 }

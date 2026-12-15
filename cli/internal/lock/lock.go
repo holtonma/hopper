@@ -61,7 +61,8 @@ func (l *Lock) How() string { return l.how }
 // Take takes the lock at dir, waiting up to limit for it.
 func Take(ctx context.Context, c clock.Clock, dir string, limit time.Duration) (*Lock, error) {
 	goroutines(dir).Lock()
-	l := &Lock{dir: dir, mark: filepath.Join(dir, "pid."+strconv.Itoa(os.Getpid()))}
+	// As text: filepath.Join takes a .. after a link for another folder than the one made at dir.
+	l := &Lock{dir: dir, mark: dir + "/pid." + strconv.Itoa(os.Getpid())}
 	if err := l.take(ctx, c, limit); err != nil {
 		goroutines(dir).Unlock()
 		return nil, err
@@ -174,7 +175,7 @@ func (l *Lock) others() (holder, error) {
 	who := nobody
 	for _, entry := range entries {
 		pid, ok := strings.CutPrefix(entry.Name(), "pid.")
-		mark := filepath.Join(l.dir, entry.Name())
+		mark := l.dir + "/" + entry.Name()
 		if !ok || mark == l.mark {
 			continue
 		}

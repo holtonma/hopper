@@ -14,7 +14,6 @@ import (
 	"io/fs"
 	"math"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -35,8 +34,11 @@ func deskFile(env run.Env) (string, error) { return stateFile(env, "desk.alive")
 
 func stateFile(env run.Env, name string) (string, error) {
 	dir, err := env.StateDir()
-	return filepath.Join(dir, name), err
+	return dir + "/" + name, err // as text, like StateDir
 }
+
+// folder returns the folder of a path from stateFile, as it is written there.
+func folder(path string) string { return path[:strings.LastIndexByte(path, '/')] }
 
 type mode int
 
@@ -233,7 +235,7 @@ func markDesk(env run.Env) error {
 	if err := os.Chtimes(path, now, now); !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
+	if err := os.MkdirAll(folder(path), 0o777); err != nil {
 		return err
 	}
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o666)

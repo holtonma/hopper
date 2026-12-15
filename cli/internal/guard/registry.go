@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -50,7 +49,7 @@ func deployOf(repo, block string) (deploy, bool) {
 }
 
 // loadRegistry reads the trains folder. Anything there that can't be read is an error: a repo that
-// is enabled must never look as if it weren't.
+// is enabled must never look as if it weren't. Paths are joined as text, like the registry's.
 func loadRegistry(trains string) (registry, error) {
 	reg := registry{branches: map[string]string{}}
 	owners, err := os.ReadDir(trains)
@@ -61,18 +60,18 @@ func loadRegistry(trains string) (registry, error) {
 		return reg, err
 	}
 	for _, owner := range owners {
-		if ok, err := holdsMore(filepath.Join(trains, owner.Name())); err != nil {
+		if ok, err := holdsMore(trains + "/" + owner.Name()); err != nil {
 			return reg, err
 		} else if !ok {
 			continue
 		}
-		repos, err := os.ReadDir(filepath.Join(trains, owner.Name()))
+		repos, err := os.ReadDir(trains + "/" + owner.Name())
 		if err != nil {
 			return reg, err
 		}
 		for _, repo := range repos {
 			name := owner.Name() + "/" + repo.Name()
-			if ok, err := holdsMore(filepath.Join(trains, name)); err != nil {
+			if ok, err := holdsMore(trains + "/" + name); err != nil {
 				return reg, err
 			} else if !ok {
 				continue
@@ -86,7 +85,7 @@ func loadRegistry(trains string) (registry, error) {
 }
 
 func (r *registry) add(trains, name string) error {
-	text, err := os.ReadFile(filepath.Join(trains, name, "enabled"))
+	text, err := os.ReadFile(trains + "/" + name + "/enabled")
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -98,7 +97,7 @@ func (r *registry) add(trains, name string) error {
 		return fmt.Errorf("%s is enabled without a default branch", name)
 	}
 	r.branches[strings.ToLower(name)] = branch
-	text, err = os.ReadFile(filepath.Join(trains, name, "block"))
+	text, err = os.ReadFile(trains + "/" + name + "/block")
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}

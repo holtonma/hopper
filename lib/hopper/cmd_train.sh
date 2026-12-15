@@ -1,31 +1,19 @@
 # shellcheck shell=bash disable=SC2016 # jq programs are single-quoted on purpose
-# Sourced by bin/hopper. Release trains, the safety floor: the registry of enabled repos and the
-# kill switch (enable, disable, stop, start), and the gate (check). The guard is in
-# cli/internal/guard, and train validate, window and settings are in cli/internal/train. Nothing
-# here merges or deploys. See docs/conductor.md.
+# Sourced by bin/hopper. Release trains, the safety floor: the gate (check), and the kill switch for
+# when the Go program can't run. The guard is in cli/internal/guard, and train validate, window,
+# settings, enable, disable, stop and start are in cli/internal/train. Nothing here merges or
+# deploys. See docs/conductor.md.
 
 # shellcheck source=go.sh
 . "${BASH_SOURCE[0]%/*}/go.sh"
 
 SETTINGS_PATH=.hopper/conductor.json
 
-# jq: the block text of a command (a list of words): the words before the first one with a
-# placeholder, without trailing flags (so -f sha={sha} leaves no dangling -f), joined.
-JQ_CUT='
-  def cut_words:
-    . as $w
-    | ([range(0; length) | select($w[.] | contains("{"))] | first) as $i
-    | (if $i == null then $w else $w[:$i] end)
-    | until(length == 0 or (.[length - 1] | startswith("-") | not); .[:length - 1])
-    | join(" ");
-'
-
-# The texts the guard reserves for train depart, one per line: the deploy and rollback
-# commands (cut at {sha}), then every guard.block.
+# The texts the guard reserves for train depart, one per line: the deploy and rollback commands (cut at
+# {sha}), then every guard.block. The Go program has the rules, for train enable and for this.
 block_strings() { # SETTINGS-JSON
-  jq -r "$JQ_CUT"'
-    [((.deploy.command // empty) | cut_words), ((.deploy.rollback // empty) | cut_words), (.guard.block // [])[]]
-    | map(select(. != "")) | .[]' <<<"$1"
+  local CLI=""
+  cli_ready && "$CLI" train-block <<<"$1"
 }
 
 # 0 when the repo has nowhere to deploy ("deploy": {"none": true}): its trains end once the merge's
@@ -51,10 +39,7 @@ cmd_train() {
   local sub="${1:-}"
   [ $# -eq 0 ] || shift
   case "$sub" in
-    enable | disable | stop | start)
-      need_basics
-      cmd_train_switch "$sub" "$@"
-      ;;
+    stop) cmd_train_stop "$@" ;; # only when the Go program couldn't do it; needs neither gh nor jq
     check)
       need_basics
       cmd_train_check "$@"
@@ -77,9 +62,9 @@ cmd_train() {
 # Every problem with the settings in FILE, one per line; nothing when valid. A file, because a shell
 # variable drops NUL bytes, and the settings would pass without them. The rules are in
 # cli/internal/settings, once, so this gate and `hopper train validate` can't disagree. Nothing
-# means valid, so when the program can't run, that is a problem too. block_strings, the window and the
-# gate still read the settings with jq. The rules refuse all that jq or bash would read in another way
-# (test/fixtures/train/odd-settings.json has the cases), and jq has a last look here all the same.
+# means valid, so when the program can't run, that is a problem too. The window and the gate still read the settings with jq.
+# The rules refuse all that jq or bash would read in another way (test/fixtures/train/odd-settings.json has the
+# cases), and jq has a last look here all the same.
 settings_errors() { # FILE
   local CLI="" errs
   if cli_ready && errs="$("$CLI" train-settings-errors <"$1")"; then
@@ -143,7 +128,7 @@ fetch_settings() { # owner/repo BRANCH
   rm -f "$raw"
 }
 
-# Write REPO's block strings: deploy.command joined by spaces, then every guard.block.
+# Write REPO's block strings, for the gate.
 write_block() { # owner/repo SETTINGS-JSON
   local d strings
   d="$(repo_dir "$1")"
@@ -153,9 +138,26 @@ write_block() { # owner/repo SETTINGS-JSON
   printf '%s' "${strings:+$strings$'\n'}" | publish "$d/block" || die "can't write $d/block"
 }
 
-cmd_train_switch() { # enable|disable|stop|start ARGS...
-  local what="$1" repo="" all=false reason="" d f
-  shift
+# Stop departures of REPO, or of all when it is empty. For depart, which records the event itself.
+write_stop() { # owner/repo REASON
+  local d f
+  if [ -n "$1" ]; then d="$(repo_dir "$1")" f=stop; else d="$(trains_dir)" f=stop-all; fi
+  mkdir -p "$d" 2>/dev/null || die "can't create $d"
+  { printf '%s\n%s\n' "${2:-stopped}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | publish "$d/$f"; } 2>/dev/null ||
+    die "can't write $d/$f"
+}
+
+# write_stop, and its event.
+stop_departures() { # owner/repo REASON
+  write_stop "$1" "$2"
+  events_append stopped "$(lower "$1")" "" "departures stopped for ${1:-all repos}: ${2:-stopped}"
+}
+
+# hopper train stop when the Go program isn't built or breaks off (cli_stop in go.sh): the kill switch
+# always works, and writes its file before the event can start a build. Otherwise
+# cli/internal/train/registry.go does it, in the same words; test/unit/cli_build.bats compares the two.
+cmd_train_stop() { # ARGS...
+  local repo="" all=false reason=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --all)
@@ -167,81 +169,19 @@ cmd_train_switch() { # enable|disable|stop|start ARGS...
         reason="$2"
         shift 2
         ;;
-      -*) usage_error "unknown option for train $what: $1" ;;
+      -*) usage_error "unknown option for train stop: $1" ;;
       *)
-        [ -z "$repo" ] || usage_error "train $what takes one owner/repo."
-        valid_repo "$1" || usage_error "train $what takes owner/repo: $1"
+        [ -z "$repo" ] || usage_error "train stop takes one owner/repo."
+        valid_repo "$1" || usage_error "train stop takes owner/repo: $1"
         repo="$1"
         shift
         ;;
     esac
   done
-  case "$what" in
-    enable | disable)
-      [ "$all" = false ] && [ -z "$reason" ] && [ -n "$repo" ] || usage_error "usage: hopper train $what OWNER/REPO"
-      ;;
-    stop) [ -n "$repo" ] || [ "$all" = true ] || usage_error "usage: hopper train stop (OWNER/REPO | --all) [--reason TEXT]" ;;
-    start)
-      if [ -n "$reason" ] || { [ -z "$repo" ] && [ "$all" = false ]; }; then
-        usage_error "usage: hopper train start (OWNER/REPO | --all)"
-      fi
-      ;;
-  esac
+  [ -n "$repo" ] || [ "$all" = true ] || usage_error "usage: hopper train stop (OWNER/REPO | --all) [--reason TEXT]"
   { [ -n "$repo" ] && [ "$all" = true ]; } && usage_error "use either OWNER/REPO or --all."
-  if [ "$all" = true ]; then f="$(trains_dir)/stop-all"; else f="$(repo_dir "$repo")/stop"; fi
-  case "$what" in
-    enable)
-      local def errs
-      def="$(gh_default_branch "$repo")" && [ -n "$def" ] ||
-        die "can't read $repo's default branch. Check the repo and gh auth status."
-      fetch_settings "$repo" "$def"
-      case "$SETTINGS_FETCH" in
-        missing) die "$repo has no $SETTINGS_PATH on $def. Commit one first; see docs/conductor.md." ;;
-        failed) die "couldn't read $SETTINGS_PATH from $repo. Check your network and gh auth status." ;;
-      esac
-      errs="$SETTINGS_ERRORS"
-      [ -z "$errs" ] || die "$repo's $SETTINGS_PATH on $def isn't valid: $(printf '%s' "$errs" | paste -sd ';' -)"
-      # block first: the guard must never see an enabled repo without its block list.
-      write_block "$repo" "$SETTINGS_TEXT"
-      d="$(repo_dir "$repo")"
-      printf '%s\n' "$def" | publish "$d/enabled" || die "can't write $d/enabled"
-      say "enabled $repo (default branch $def)"
-      # Where its trains will be built, so a wrong checkout is noticed now.
-      local why
-      look_for_checkout "$repo"
-      case $? in
-        0)
-          say "checkout: $CHECKOUT"
-          say "release folder: $CHECKOUT-train"
-          why="$(release_folder_problem "$(lower "$repo")" "$CHECKOUT")"
-          [ -z "$why" ] || printf 'hopper: %s\n' "$why" >&2
-          ;;
-        1) say "no local checkout found: clone $repo, or set checkout.$repo=<dir> in $(config_file), before its first train." ;;
-        *) say "couldn't look for the local checkout: fix what hopper where $repo says, before its first train." ;;
-      esac
-      ;;
-    disable)
-      d="$(repo_dir "$repo")"
-      [ -f "$d/enabled" ] || nothing "$repo isn't enabled."
-      rm -f "$d/enabled" "$d/block" || die "can't remove $d/enabled"
-      say "disabled $repo"
-      ;;
-    stop)
-      mkdir -p "$(dirname "$f")" || die "can't create $(dirname "$f")"
-      printf '%s\n%s\n' "${reason:-stopped}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | publish "$f" ||
-        die "can't write $f"
-      # depart records its own stop, with the train; everyone else's is recorded here.
-      [ "${STOP_EVENT:-true}" = false ] ||
-        events_append stopped "$(lower "$repo")" "" "departures stopped for ${repo:-all repos}: ${reason:-stopped}"
-      say "stopped ${repo:-all repos}${reason:+: $reason}"
-      ;;
-    start)
-      [ -f "$f" ] || nothing "${repo:-all repos} wasn't stopped."
-      rm -f "$f" || die "can't remove $f"
-      events_append started "$(lower "$repo")" "" "departures may resume for ${repo:-all repos}" "" false
-      say "started ${repo:-all repos} (departures may resume)"
-      ;;
-  esac
+  stop_departures "$repo" "$reason"
+  say "stopped ${repo:-all repos}${reason:+: $reason}"
 }
 
 # '{"reason": ..., "since": ..., "scope": "repo"|"all"}' or null.

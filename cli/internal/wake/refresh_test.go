@@ -481,3 +481,18 @@ func TestReadBox(t *testing.T) {
 		})
 	}
 }
+
+// A request is in the folder of the panes, also with a .. after a link in XDG_STATE_HOME. The whole path is
+// compared as it is: a filepath call on it would hide a difference.
+func TestRequestIsBesideThePane(t *testing.T) {
+	env := run.Env{Getenv: func(name string) string {
+		return map[string]string{"XDG_STATE_HOME": "/h/link/.."}[name]
+	}}
+	dir, err := panes(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := env.RefreshFile("block:a"), dir+"/block_a.refresh"; got != want {
+		t.Errorf("the request is %q, want %q", got, want)
+	}
+}
