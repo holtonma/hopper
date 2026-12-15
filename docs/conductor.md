@@ -38,8 +38,9 @@ Each conductor repo commits `.hopper/conductor.json`. hopper reads it from GitHu
 default branch, never from a working tree, so a car can't change the rules it is judged by.
 `hopper train validate [FILE] [--json]` checks a file offline; unknown keys are errors. The rules are in
 hopper's Go program, for every command that checks settings: `train validate`, `window`, `settings`,
-`enable`, `check`, `next`, `assemble` and `depart` need Go, and so does `worktree`, which looks for the checkout. When it can't be built, the settings count as
-broken, so no train departs. `train status`, the status line and the map don't need it.
+`enable`, `check`, `next`, `assemble` and `depart` need Go, and so do `disable`, `start` and `worktree`. When it can't be
+built, the settings count as broken, so no train departs. `train stop` always works: without Go, or when the program
+breaks off, hopper's shell does it. `train status`, the status line and the map don't need Go.
 
 ```json
 {
@@ -470,6 +471,9 @@ hopper keeps its state in `${XDG_STATE_HOME:-~/.local/state}/hopper/trains/`:
 The owner runs the owner-only commands in a terminal, or in Claude Code with `!`. The guard
 blocks them in sessions. `train check` refreshes `block` from valid settings; it never
 empties it.
+
+`train stop` needs no network, `gh`, `jq` or Go, and writes its file before it does anything else, so it never
+waits for hopper's Go program to be built.
 
 ## The guard
 

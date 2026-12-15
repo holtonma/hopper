@@ -2243,7 +2243,7 @@ checks_unproven() { # owner/repo ID COMMIT
     fix="fix $def"
   fi
   state_edit "$repo" "$id" '.unchecked = $w | .unchecked_fix = $f' --arg w "$why" --arg f "$fix"
-  (STOP_EVENT=false cmd_train_switch stop "$repo" --reason "train $id is merged, but its checks on $def prove nothing: $why") >/dev/null 2>&1 ||
+  (write_stop "$repo" "train $id is merged, but its checks on $def prove nothing: $why") >/dev/null 2>&1 ||
     printf "hopper: couldn't stop %s; run hopper train stop %s.\n" "$repo" "$repo" >&2
   events_append stopped "$repo" "$repo#$(state_read "$repo" "$id" | jq -r .release.pr)" \
     "train $id is merged, not reverted: its checks on $def prove nothing. To go on, $fix, then hopper train start $repo. Checks: $why" "$id" "$notify"
@@ -3255,7 +3255,7 @@ depart_revert() { # owner/repo ID WHY
   ! merge_only "$s" || only=true
   state_edit "$repo" "$id" '.reverting = true | .failure = $w | del(.unchecked)' --arg w "$why"
   state_phase "$repo" "$id" revert
-  (STOP_EVENT=false cmd_train_switch stop "$repo" --reason "train $id failed: $why") >/dev/null 2>&1 ||
+  (write_stop "$repo" "train $id failed: $why") >/dev/null 2>&1 ||
     printf "hopper: couldn't stop %s; run hopper train stop %s.\n" "$repo" "$repo" >&2
   events_append stopped "$repo" "" "departures stopped: train $id failed: $why" "$id" "$notify"
 
@@ -3426,7 +3426,7 @@ ways_on_merged() { # owner/repo ID
 # and the default branch still holds the train, so stop them again: the next train would deploy it.
 refuse_redeploy() { # owner/repo ID WHY WHAT-TO-DO
   local stopped="Departures are stopped again."
-  (cmd_train_switch stop "$1" --reason "train $2 can't be redeployed: $3") >/dev/null 2>&1 ||
+  (stop_departures "$1" "train $2 can't be redeployed: $3") >/dev/null 2>&1 ||
     stopped="Departures couldn't be stopped; run hopper train stop $1 now."
   die "train $2 can't be redeployed: $3. Nothing was deployed. $stopped $4."
 }

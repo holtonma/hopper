@@ -27,6 +27,7 @@ var commands = map[string]func(context.Context, []string, Env) int{
 	"name":                  queue.RunName,
 	"where":                 queue.RunWhere,
 	"train":                 train.Run,
+	"train-block":           train.RunBlock,
 	"train-settings-errors": train.RunErrors,
 	"wake":                  wake.Run,
 }

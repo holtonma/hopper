@@ -9,6 +9,7 @@ go_command() { # NAME [SUBCOMMAND]
     'events '* | 'list '* | 'next '* | 'brief '* | 'name '* | 'where '* | 'queue ' | 'queue --json') return 0 ;;
     'wake register' | 'wake unregister' | 'wake list' | 'wake run' | 'wake log' | 'wake install' | 'wake uninstall') return 0 ;;
     'train validate' | 'train window' | 'train settings') return 0 ;;
+    'train enable' | 'train disable' | 'train stop' | 'train start') return 0 ;;
   esac
   return 1
 }
@@ -63,6 +64,28 @@ cli_ready() {
   rm -f "$new.start"
   # Only a help for later; without it, a short PATH finds no go.
   { printf '%s\n' "$go" >"$new.path" && mv -f "$new.path" "$home/.build/go-path"; } 2>/dev/null || true
+}
+
+# hopper train stop, by the Go program. It is the kill switch, so it never waits for a build, and the
+# program's word counts only when it exits 0 and says that it stopped: one that breaks off, or an empty
+# file, which bash runs as a script with nothing in it, must not pass for a stop. Otherwise this
+# returns, without what the program said: cmd_train_stop reads the same arguments and does it.
+cli_stop() { # train stop ARGS...
+  local home cli out
+  home="$(cli_home)"
+  cli="$home/.build/hopper-cli"
+  ! cli_outdated "$home" || return 0
+  # An if and no case in there: bash 3.2 takes the ) of a pattern for the end of $(.
+  out="$(
+    { err="$(HOPPER_HOME="$home" "$cli" "$@" 2>&1 >&3 </dev/null)"; } 3>&1
+    status=$?
+    if [ "$status" -eq 0 ] && [ -n "$err" ]; then printf '%s\n' "$err" >&2; fi
+    printf x # keeps the line ends before it
+    exit "$status"
+  )" || return 0
+  case "$out" in 'stopped '*) ;; *) return 0 ;; esac
+  printf '%s' "${out%x}"
+  exit 0
 }
 
 # Become the Go program, for a moved command. It is told where this checkout is.

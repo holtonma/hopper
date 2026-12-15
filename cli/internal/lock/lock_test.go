@@ -310,3 +310,22 @@ func TestAnotherLockWhileOneIsHeld(t *testing.T) {
 	held(t, second, err)
 	held(t, first, nil)
 }
+
+// A .. after a link is the parent of where the link leads: the mark goes into the folder that was made.
+func TestAParentAfterALink(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(dir+"/far/away", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dir+"/far/away", dir+"/link"); err != nil {
+		t.Fatal(err)
+	}
+	l, err := Take(t.Context(), clock.Real(), dir+"/link/../x.lock", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := marks(t, dir+"/far/x.lock"); len(got) != 1 {
+		t.Errorf("marks %q, want ours", got)
+	}
+	held(t, l, nil)
+}

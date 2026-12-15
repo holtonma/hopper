@@ -155,6 +155,36 @@ func (s *Settings) Lanes() Lanes {
 	return Lanes{Count: jsontext.Text(lanes.Get("count")), Reviewers: reviewers(lanes)}
 }
 
+// Block returns the command texts that the guard reserves for train depart, one on each line, without
+// a line end after the last: the deploy and rollback commands up to their {sha}, then guard.block. The
+// guard reads them by the line, in bash, which has no NULs.
+func (s *Settings) Block() string {
+	deploy := object(s.doc.Get("deploy"))
+	texts := []string{fixedWords(deploy.Get("command")), fixedWords(deploy.Get("rollback"))}
+	for _, text := range list(object(s.doc.Get("guard")).Get("block")) {
+		texts = append(texts, jsontext.Text(text))
+	}
+	texts = slices.DeleteFunc(texts, func(text string) bool { return text == "" })
+	return strings.TrimRight(strings.ReplaceAll(strings.Join(texts, "\n"), "\x00", ""), "\n")
+}
+
+// fixedWords are the words of a command before the first one with a placeholder, without the flags at
+// their end, so that -f sha={sha} leaves no -f behind.
+func fixedWords(command any) string {
+	var words []string
+	for _, v := range list(command) {
+		word := jsontext.Text(v)
+		if strings.Contains(word, "{") {
+			break
+		}
+		words = append(words, word)
+	}
+	for len(words) > 0 && strings.HasPrefix(words[len(words)-1], "-") {
+		words = words[:len(words)-1]
+	}
+	return strings.Join(words, " ")
+}
+
 // Window says whether trains may depart.
 type Window struct {
 	Open   bool

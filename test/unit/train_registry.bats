@@ -154,12 +154,52 @@ release folder: $git/app-train"
   TMPDIR="$BATS_TEST_TMPDIR/tmp" run "$HOPPER" train enable o/app
   assert_success
   assert_equal "$(find "$BATS_TEST_TMPDIR/tmp" -name 'hopper-settings.*')" ''
-  # Without a place for the files, nothing is read and nothing is enabled.
-  TMPDIR="$BATS_TEST_TMPDIR/none" run "$HOPPER" train enable o/web
+  # Without a place for the files, the shell's gate reads nothing. Enable needs none (#243).
+  write_config owner=o project=1
+  TMPDIR="$BATS_TEST_TMPDIR/none" run "$HOPPER" train check o/app
   assert_failure 1
-  assert_output "hopper: can't make a temporary folder in $BATS_TEST_TMPDIR/none; check its space and permissions.
-hopper: can't read o/web's default branch. Check the repo and gh auth status."
-  [ ! -e "$STATE/o/web/enabled" ]
+  assert_output --partial "hopper: can't make a temporary folder in $BATS_TEST_TMPDIR/none; check its space and permissions."
+  TMPDIR="$BATS_TEST_TMPDIR/none" run "$HOPPER" train enable o/web
+  assert_success
+}
+
+# depart and train worktree have their own, in shell, until #100.
+@test "enable and the shell's release_folder_problem agree on where the last train was built (#243)" {
+  answer api-rest "$(cat "$EXAMPLE")"
+  git init -q "$HOME/git/app"
+  git -C "$HOME/git/app" remote add origin git@github.com:o/app.git
+  local git shell runs="$STATE/o/app/runs" said=0 ids id
+  git="$(cd -P "$HOME/git" && pwd -P)"
+  mkdir "$git/a-train" "$git/b-train" "$git/c"
+  ln -s "$git/b-train" "$git/link"
+  # ID=WORKTREE...; "link" is a symlink, "gone" isn't there.
+  while read -r ids; do
+    rm -rf "$runs"
+    mkdir -p "$runs"
+    for id in $ids; do
+      mkdir "$runs/${id%%=*}"
+      jq -n --arg w "$git/${id#*=}" '{status: "shipped", worktree: $w}' >"$runs/${id%%=*}/state.json"
+    done
+    [ ! -d "$runs/20261210-3" ] || echo '{"worktree": nope' >"$runs/20261210-3/state.json"
+    [ ! -d "$runs/20261210-4" ] || echo '{"status": "open"}' >"$runs/20261210-4/state.json"
+    # shellcheck disable=SC2016 # for the inner shell to expand
+    shell="$(bash -c 'for f in common cmd_train cmd_depart; do . "$1/lib/hopper/$f.sh"; done
+      release_folder_problem o/app "$2"' _ "$REPO_ROOT" "$git/app")"
+    run --separate-stderr "$HOPPER" train enable o/app
+    assert_success
+    assert_equal "$ids: $stderr" "$ids: ${shell:+hopper: $shell}"
+    [ -z "$shell" ] || said=$((said + 1))
+  done <<'RUNS'
+20261210-1=a-train
+20261210-2=a-train 20261210-10=b-train
+20261210-10=a-train 20261211-1=c
+20261210-1=link
+20261210-1=a-train 20261210-2=gone
+20261210-1=app-train
+20261210-1=a-train 20261210-3=x 20261210-4=x
+20261210-9=a-train 20261210-x=b-train
+RUNS
+  assert_equal "$said" 6
 }
 
 @test "enable and train settings: the branch name is encoded in the request (#93)" {
