@@ -27,9 +27,8 @@ state_edit() { state_edit_if true "$@"; } # owner/repo ID JQ [jq args...]
 # state_edit, unless TEST fails once it has the lock, which may take a while: then nothing is written.
 # Don't give it a process substitution: bash 3.2 closes that before the jq runs. Use stdin.
 state_edit_if() { # TEST owner/repo ID JQ [jq args...]
+  # shellcheck disable=SC2034 # lock_take sets it to this shell's pid; lock_drop reads it
   local f ok="$1" prog="$4" new locked=0 LOCK_PID
-  # shellcheck disable=SC2034 # lock_take and lock_drop read it
-  LOCK_PID="$(shell_pid)" # this may be a subshell that goes on when hopper is killed
   f="$(state_file "$2" "$3")"
   shift 4
   lock_take "$f.lock" 150 || locked=$?
@@ -624,14 +623,25 @@ run_tests() { # DIR LOG COMMANDS-JSON SET RUN-FOLDER
 
 # ---- items: bump and revert -----------------------------------------------------------------
 
+# For the exit code of a command run in a subshell that takes a lock. The lock's trap turns Ctrl-C into
+# an exit code, so bash wouldn't stop this process by itself.
+stop_if_interrupted() { # EXIT-CODE
+  case "$1" in 130 | 143) exit "$1" ;; esac
+}
+
 # A car back to its lane: comment, Todo, front of the queue, event. Never fails the caller.
 bump_car() { # owner/repo TRAIN CAR-JSON REASON NOTIFY
-  local repo="$1" train="$2" car="$3" reason="$4" item pr
+  local repo="$1" train="$2" car="$3" reason="$4" item pr rc=0
   item="$(jq -r .item <<<"$car")"
   pr="$(jq -r .pr <<<"$car")"
   (cmd_status "$item" todo --comment "Train bump: $train
-$reason") >/dev/null || printf "hopper: couldn't send %s back to Todo; do it by hand.\n" "$item" >&2
-  (QUEUED_EVENT=false queue_add --front "$item") >/dev/null || printf "hopper: couldn't put %s first in the queue.\n" "$item" >&2
+$reason") >/dev/null || rc=$?
+  stop_if_interrupted "$rc"
+  [ "$rc" -eq 0 ] || printf "hopper: couldn't send %s back to Todo; do it by hand.\n" "$item" >&2
+  rc=0
+  (QUEUED_EVENT=false queue_add --front "$item") >/dev/null || rc=$?
+  stop_if_interrupted "$rc"
+  [ "$rc" -eq 0 ] || printf "hopper: couldn't put %s first in the queue.\n" "$item" >&2
   events_append bumped "$repo" "$item" "$pr bumped from train $train: $reason" "$train" "$5"
 }
 
@@ -680,7 +690,7 @@ JQ_EXCLUDED='[[.[] | select(.item != null)] | group_by(.item)[]
 # waits PARK_RETRY seconds before it asks for another try.
 PARK_RETRY=1800
 park_excluded() { # owner/repo
-  local group text set parked="[]" failed=false f
+  local group text set parked="[]" failed=false f rc
   f="$(repo_dir "$1")/park-failed"
   while IFS= read -r group; do
     [ -n "$group" ] || continue
@@ -690,14 +700,15 @@ park_excluded() { # owner/repo
       + "This repo'"'"'s exclusions keep \(if $many then "them" else "it" end) off every train:\n"
       + ([.cars[] | .pr as $pr | .why[] | "- \(if $many then "\($pr): " else "" end)`\(gsub("`"; "?"))`"] | join("\n"))
       + "\n\nReview and merge \(if $many then "them yourself, or close them" else "it yourself, or close it" end)."' <<<"$group")"
-    # cmd_status exits on an error. The trap says whether the status was set by then, on the
-    # real stdout: in the trap, cmd_status's own redirect may still hold.
+    # cmd_status can fail after it has set the status: fd 3 says whether it has.
+    rc=0
     set="$(
-      STATUS_SET=false
       exec 3>&1
-      trap 'printf "%s" "$STATUS_SET" >&3' EXIT
+      # shellcheck disable=SC2034 # read by cmd_status (cmd_edit.sh)
+      STATUS_TO_FD3=true
       cmd_status "$(jq -r .item <<<"$group")" needs-you --comment "$text" >/dev/null
-    )"
+    )" || rc=$?
+    stop_if_interrupted "$rc"
     if [ "$set" = true ]; then
       parked="$(jq -c --argjson g "$group" '. + $g.prs' <<<"$parked")"
     else
@@ -723,8 +734,13 @@ park_failed_lately() { # owner/repo
 # After a revert: issue cars go back to Todo for a new PR; PR cars (their PR is merged and
 # reverted) are Done, and Dependabot or the owner makes a new one.
 # WHAT-HAPPENED is for a merge-only train: one or more sentences that start after "Train ID".
+# 1: the car didn't go back, for example as another command held the lane lock for too long. What fails
+# after the Status is written doesn't count: to do it again could take the item from a lane.
+# CAR_REOPENED is true when a try has reopened the issue and got no further: set it from what is known,
+# and read it after a failure. See STATUS_KEEP_TAKEN in cmd_edit.sh.
+CAR_REOPENED=false
 revert_car() { # owner/repo TRAIN CAR-JSON NOTIFY [WHAT-HAPPENED]
-  local train="$2" car="$3" item kind text
+  local train="$2" car="$3" item kind text set rc=0 keep=false to="done" name=Done
   item="$(jq -r .item <<<"$car")"
   kind="$(jq -r .kind <<<"$car")"
   text="Train revert: $train
@@ -733,12 +749,104 @@ not be this car's fault. $(jq -r .pr <<<"$car") is merged and reverted, so it ca
   [ -z "${5:-}" ] || text="Train revert: $train
 Train $train $5 $(jq -r .pr <<<"$car") is merged, so it can't be reused"
   if [ "$kind" = issue ]; then
-    (cmd_status "$item" todo --comment "$text: bring the change back on a new branch from the default branch and open a new PR.") >/dev/null ||
-      printf "hopper: couldn't send %s back to Todo; do it by hand.\n" "$item" >&2
+    text="$text: bring the change back on a new branch from the default branch and open a new PR."
+    # A lane can have it again already, after a try that was cut off, or when someone did this by hand.
+    keep=true to=todo name=Todo
   else
-    (cmd_status "$item" "done" --comment "$text. Dependabot or the owner makes a new PR.") >/dev/null ||
-      printf "hopper: couldn't set %s to Done; do it by hand.\n" "$item" >&2
+    text="$text. Dependabot or the owner makes a new PR."
   fi
+  # As in park_excluded, fd 3 says whether the Status is written.
+  set="$(
+    exec 3>&1
+    # shellcheck disable=SC2034 # read by cmd_status (cmd_edit.sh)
+    STATUS_TO_FD3=true STATUS_KEEP_TAKEN="$keep" STATUS_REOPENED="$CAR_REOPENED"
+    reload_project # so that cmd_status reads the board inside the lock
+    cmd_status "$item" "$to" --comment "$text" >/dev/null
+  )" || rc=$?
+  stop_if_interrupted "$rc"
+  case "$set" in
+    *true) return 0 ;;
+    reopened*) CAR_REOPENED=true ;;
+  esac
+  printf "hopper: couldn't set %s to %s; hopper train depart %s tries again.\n" "$item" "$name" "$1" >&2
+  return 1
+}
+
+# revert_car, and a note of it in the train's state: .returned has the numbers of the cars that went
+# back, .unreturned the ones still owed, as {number, told, reopened}: told is WHAT-HAPPENED, and
+# reopened is CAR_REOPENED.
+return_car() { # owner/repo TRAIN CAR-JSON NOTIFY [WHAT-HAPPENED]
+  local n
+  n="$(jq .number <<<"$3")"
+  CAR_REOPENED="$(state_read "$1" "$2" | jq --argjson n "$n" 'any((.unreturned // [])[]; .number == $n and .reopened == true)')"
+  if revert_car "$@"; then
+    state_edit "$1" "$2" '.returned = ((.returned // []) + [$n] | unique)
+      | .unreturned = [(.unreturned // [])[] | select(.number != $n)]' --argjson n "$n"
+  else
+    state_edit "$1" "$2" '.unreturned = [(.unreturned // [])[] | select(.number != $n)] + [{number: $n, told: $t, reopened: $r}]' \
+      --argjson n "$n" --arg t "${5:-}" --argjson r "$CAR_REOPENED"
+  fi
+}
+
+# After a revert or a finish that left cars owed: .return_tries is {n, at}, the tries of
+# return_left_cars that failed, and when the last try of any kind did.
+RETURN_TRIES=3
+RETURN_RETRY=120
+note_left_cars() { # owner/repo TRAIN
+  state_edit "$1" "$2" 'if (.unreturned // []) == [] then . else .return_tries = {n: (.return_tries.n // 0), at: $now} end' \
+    --argjson now "$(now)"
+}
+
+# A train that ships an item ends what older trains owe for it: a later try would reopen it. CARS-JSON is
+# what TRAIN ships.
+drop_shipped_left_cars() { # owner/repo TRAIN CARS-JSON
+  local id rest
+  while read -r id rest; do
+    [ -n "$id" ] && [ "$id" != "$2" ] || continue
+    state_edit "$1" "$id" '([$shipped[].item | ascii_downcase]) as $items
+      | [.cars[] | select(.item | ascii_downcase | IN($items[])) | .number] as $n
+      | .unreturned |= map(select(.number | IN($n[]) | not))
+      | if .unreturned == [] then del(.return_tries) | (if .cars_returned == false then .cars_returned = true else . end)
+        else . end' --argjson shipped "$3"
+    refresh_report "$1" "$id"
+  done < <(trains_with_left_cars "$1")
+}
+
+# The trains of REPO that still owe cars to their lanes, oldest first: "ID TRIES AT" lines.
+trains_with_left_cars() { # owner/repo
+  local id
+  for id in $(train_ids "$1"); do
+    state_read "$1" "$id" 2>/dev/null | jq -r --arg id "$id" 'select((.unreturned // []) != [])
+      | "\($id) \(.return_tries.n // 0) \(.return_tries.at // 0)"' 2>/dev/null
+  done
+}
+
+# Send back the cars that earlier tries couldn't. Only items change: nothing is deployed, rolled back or
+# merged. Sets LEFT_DONE and LEFT_OWED to what went back and what didn't, as text; both are empty when
+# nothing was owed.
+LEFT_DONE=""
+LEFT_OWED=""
+return_left_cars() { # owner/repo
+  local repo="$1" id rest st notify car n told
+  LEFT_DONE="" LEFT_OWED=""
+  while read -r id rest; do
+    [ -n "$id" ] || continue
+    st="$(state_read "$repo" "$id")" || continue
+    notify="$(jq -r '.settings.notify.push != false' <<<"$st")"
+    while IFS= read -r n; do
+      car="$(jq -c --argjson n "$n" 'first(.cars[] | select(.number == $n))' <<<"$st")"
+      told="$(jq -r --argjson n "$n" '.unreturned[] | select(.number == $n) | .told' <<<"$st")"
+      return_car "$repo" "$id" "$car" "$notify" "$told"
+      if state_read "$repo" "$id" | jq -e --argjson n "$n" 'any(.unreturned[]; .number == $n)' >/dev/null; then
+        LEFT_OWED="${LEFT_OWED:+$LEFT_OWED, }$(jq -r .item <<<"$car") (train $id)"
+      else
+        LEFT_DONE="${LEFT_DONE:+$LEFT_DONE, }$(jq -r .item <<<"$car") (train $id)"
+      fi
+    done < <(jq '.unreturned[].number' <<<"$st")
+    state_edit "$repo" "$id" 'if .unreturned == [] then del(.return_tries) | (if .cars_returned == false then .cars_returned = true else . end)
+      else .return_tries = {n: ((.return_tries.n // 0) + 1), at: $now} end' --argjson now "$(now)"
+    refresh_report "$repo" "$id"
+  done < <(trains_with_left_cars "$repo")
 }
 
 # ---- the release folder ---------------------------------------------------------------------
@@ -1968,7 +2076,8 @@ wait_checks() { # owner/repo SHA REQUIRED-JSON TIMEOUT-MINUTES
 # through again, also those already marked: a car that is out now goes back to its lane, and one that
 # is in again ships.
 JQ_CARS_OUT='(if (.reverted_cars // []) != $r then .items_shipped = false else . end)
-  | .reverted_cars = $r | .returned = [(.returned // [])[] | select(. as $n | any($r[]; .number == $n))]'
+  | .reverted_cars = $r | .returned = [(.returned // [])[] | select(. as $n | any($r[]; .number == $n))]
+  | .unreturned = [(.unreturned // [])[] | select(.number as $n | any($r[]; .number == $n))]'
 
 # After the merge of a merge-only train: the required checks on the default branch decide. Returns
 # when they are green; else the train is reverted, or stays open when nothing is proven.
@@ -2212,11 +2321,11 @@ cmd_train_assemble() {
   local back reviewed
   reviewed="$(jq -r '.trains.review != false' <<<"$s")" ||
     die "couldn't read whether $repo reviews its trains; run hopper train assemble $repo again."
-  back="$(bump_send_back "$repo" "$s")"
+  back="$(bump_send_back "$repo" "$s")" || exit
   jq -r '(.ci_failed | select(length > 0) | "sent back to their lanes (CI failed): \(join(", "))"),
     (.conflicts | select(length > 0) | "sent back to their lanes (conflict with the default branch): \(join(", "))")' <<<"$back" >&2
   local parked
-  parked="$(park_excluded "$repo")"
+  parked="$(park_excluded "$repo")" || exit
   [ "$parked" = "[]" ] || jq -r '"parked for the owner (excluded from trains): \(join(", "))"' <<<"$parked" >&2
   # Every ready car, in check order: the first cars_per_train that fit together make the train.
   cars="$(jq -c --arg skip "$skip" '
@@ -2503,8 +2612,23 @@ cmd_train_depart() {
   repo="$REPO_ARG"
   [ -z "$recover" ] || [ -n "$id" ] || usage_error "--$recover needs the train: --train ID."
   train_lock "$repo" depart
+  [ -z "$id" ] || state_read "$repo" "$id" >/dev/null || die "no train $id for $repo."
+  # An open train goes first: its deploy or rollback doesn't wait for a lane. Cars of a train that is
+  # put back ship with it.
+  [ "$recover" = redeploy ] || [ -n "$(open_train "$repo")" ] || return_left_cars "$repo"
   [ -n "$id" ] || id="$(open_train "$repo")"
   [ -n "$id" ] || id="$(last_departed "$repo" | jq -r 'select(.status == "revert-failed") | .id')"
+  if [ -n "$LEFT_DONE$LEFT_OWED" ]; then
+    [ -z "$LEFT_DONE" ] || LEFT_DONE="back from a reverted train: $LEFT_DONE"
+    [ -z "$LEFT_OWED" ] || LEFT_OWED="couldn't send back from a reverted train: $LEFT_OWED. Run hopper train depart $repo again in a few minutes"
+    if [ -z "$recover" ] && { [ -z "$id" ] || [ "$(state_read "$repo" "$id" | jq -r .status)" != revert-failed ]; }; then
+      [ -z "$LEFT_DONE" ] || say "$LEFT_DONE"
+      [ -z "$LEFT_OWED" ] || die "$LEFT_OWED."
+      return 0
+    fi
+    [ -z "$LEFT_DONE" ] || printf 'hopper: %s.\n' "$LEFT_DONE" >&2
+    [ -z "$LEFT_OWED" ] || printf 'hopper: %s.\n' "$LEFT_OWED" >&2
+  fi
   [ -n "$id" ] || nothing "$repo has no open train; run hopper train assemble $repo first."
   local st
   st="$(state_read "$repo" "$id")" || die "no train $id for $repo."
@@ -2989,14 +3113,15 @@ depart_revert() { # owner/repo ID WHY
   [ -z "$rpr" ] || how="revert PR #$rpr merged"
   if [ "$only" = true ]; then
     told="was merged, but $why. It is reverted in ${rm:0:7}. The failure may not be this car's fault."
-    [ -n "$rm" ] || told="was merged, but $why. Its revert${rpr:+ (PR #$rpr)} isn't merged yet and needs the owner, so $def still holds it. The failure may not be this car's fault."
+    [ -n "$rm" ] || told="was merged, but $why. When it failed, its revert${rpr:+ (PR #$rpr)} wasn't merged yet and needed the owner, so $def still held it. The failure may not be this car's fault."
   fi
   if [ "$(jq -r '.cars_returned // false' <<<"$st")" != true ]; then
-    while IFS= read -r car; do revert_car "$repo" "$id" "$car" "$notify" "$told"; done < <(
-      # Not those that went back on their own before.
+    while IFS= read -r car; do return_car "$repo" "$id" "$car" "$notify" "$told"; done < <(
+      # Not those that went back before.
       jq -c '(.returned // []) as $r | .cars[] | select(.number as $n | $r | index($n) | not)' <<<"$st"
     )
-    state_edit "$repo" "$id" '.cars_returned = true'
+    state_edit "$repo" "$id" '.cars_returned = ((.unreturned // []) == [])'
+    note_left_cars "$repo" "$id"
   fi
   # An event keeps only its first 200 characters, so what to do comes before why.
   local text event
@@ -3157,7 +3282,8 @@ depart_recover() { # owner/repo ID check|revert|redeploy
     # An earlier rollback says nothing about this deploy, so every result starts over.
     state_edit "$repo" "$id" '.status = "open" | .redeploy = true | .redeploy_off = $off | .rolled_back = false
       | .reverting = false | .deployed = false | .verified = false | del(.deploying, .live, .failure)
-      | del(.stops.deploy, .stops.verify, .stops.revert, .stops.finish, .failed_at)' --argjson off "$off"
+      | del(.stops.deploy, .stops.verify, .stops.revert, .stops.finish, .failed_at)
+      | del(.unreturned, .return_tries)' --argjson off "$off" # they ship, or another revert returns them
     say "putting train $id back: deploying ${m:0:7} again"
     return 0
   fi
@@ -3198,7 +3324,7 @@ depart_recover() { # owner/repo ID check|revert|redeploy
 }
 
 depart_finish() { # owner/repo ID
-  local repo="$1" id="$2" st s m def wt notify car item live rpr fresh only=false out by went how args
+  local repo="$1" id="$2" st s m def wt notify car item live rpr only=false out by went how args rc
   st="$(state_read "$repo" "$id")"
   s="$(jq -c .settings <<<"$st")"
   m="$(jq -r .merge <<<"$st")"
@@ -3212,29 +3338,28 @@ depart_finish() { # owner/repo ID
   if [ "$(jq -r '.items_shipped // false' <<<"$st")" != true ]; then
     # The loaded board can be from before CI and the deploy: read it again, so cmd_shipped sees
     # the holds made since. The old one will do if that fails.
-    if fresh="$(
-      exec 2>>"$DLOG"
-      reload_project
-      load_project >&2
-      printf '%s' "$PROJECT"
-    )" && [ -n "$fresh" ]; then PROJECT="$fresh"; fi
+    refresh_project 2>>"$DLOG" || true
     while IFS= read -r car; do
       item="$(jq -r .item <<<"$car")"
       by="$(jq -r --argjson c "$car" '.[] | select(.number == $c.number) | .by' <<<"$out")"
       if [ -n "$by" ]; then
         # Once: a lane may have it again by now.
         ! jq -e --argjson c "$car" '(.returned // []) | index($c.number)' >/dev/null <<<"$st" || continue
-        revert_car "$repo" "$id" "$car" "$notify" "was merged, and this car was reverted by hand in ${by:0:7}; the rest of the train stays."
-        state_edit "$repo" "$id" '.returned = (.returned // []) + [$n]' --argjson n "$(jq .number <<<"$car")"
+        return_car "$repo" "$id" "$car" "$notify" "was merged, and this car was reverted by hand in ${by:0:7}; the rest of the train stays."
         continue
       fi
       args=(--commit "$m")
       [ "$only" != true ] || args+=(--merged)
-      (cmd_shipped "$item" "${args[@]}") >>"$DLOG" 2>&1 ||
+      rc=0
+      (cmd_shipped "$item" "${args[@]}") >>"$DLOG" 2>&1 || rc=$?
+      stop_if_interrupted "$rc"
+      [ "$rc" -eq 0 ] ||
         printf "hopper: couldn't mark %s shipped; run hopper shipped %s %s.\n" "$item" "$item" "${args[*]}" >&2
     done < <(jq -c '.cars[]' <<<"$st")
     state_edit "$repo" "$id" '.items_shipped = true'
+    note_left_cars "$repo" "$id"
   fi
+  drop_shipped_left_cars "$repo" "$id" "$(jq -c --argjson out "$out" '[.cars[] | select(.number as $n | any($out[]; .number == $n) | not) | {item}]' <<<"$st")"
   if [ "$(jq 'has("post_deploy")' <<<"$s")" = true ] && [ "$(jq -r '.post_deployed // false' <<<"$st")" != true ]; then
     # From a checkout of the live (or checked) commit, which may be newer than the merge.
     live="$(jq -r '.live // .checked // .merge' <<<"$st")"
@@ -3293,7 +3418,35 @@ write_report() { # owner/repo ID
   st="$(state_read "$repo" "$id")"
   f="$(runs_dir "$repo")/$id/report.md"
   {
-    jq -r '
+    report_head <<<"$st"
+    printf '\n## Your verification steps\n'
+    while IFS= read -r car; do
+      body="$(gh_pull_state "$repo" "$(jq -r .number <<<"$car")" 2>/dev/null | jq -r '.body // ""' 2>/dev/null)" || body=""
+      printf '\n### %s\n\n' "$(jq -r .pr <<<"$car")"
+      printf '%s\n' "$body" | awk '
+        /^#+ / { if (on) exit; if (tolower($0) ~ /verif/) { on = 1; next } }
+        on { print }' | sed '/./,$!d'
+    done < <(jq -c '.cars[]' <<<"$st")
+    followups_section "$st"
+  } | publish "$f" 2>/dev/null || printf "hopper: couldn't write the report %s.\n" "$f" >&2
+}
+
+# The report again after the train's state changed, without asking GitHub: the verification steps and
+# what follows them stay as they are. Nothing when there is no report.
+refresh_report() { # owner/repo ID
+  local f
+  f="$(runs_dir "$1")/$2/report.md"
+  grep -qx '## Your verification steps' "$f" 2>/dev/null || return 0
+  {
+    state_read "$1" "$2" | report_head
+    printf '\n'
+    sed -n '/^## Your verification steps$/,$p' "$f"
+  } | publish "$f" 2>/dev/null || printf "hopper: couldn't write the report %s.\n" "$f" >&2
+}
+
+# The report up to the verification steps, from the train's state on stdin.
+report_head() {
+  jq -r '
       def took: if . < 60 then "\(.)s" elif . < 3600 then "\(. / 60 | floor)m \(. % 60)s"
         else "\(. / 3600 | floor)h \(. % 3600 / 60 | floor)m" end;
       # Stops are in the order the train came to them. Each lasts until the next one, the last
@@ -3305,7 +3458,7 @@ write_report() { # owner/repo ID
         | "- \($stop.key): " + (if $end then
             "\([($end | fromdateiso8601) - ($stop.value | fromdateiso8601), 0] | max | took) (from \($stop.value))"
           else "from \($stop.value)" end);
-      (.settings.deploy.none == true) as $only
+      (.settings.deploy.none == true) as $only | (.unreturned // []) as $owed | .repo as $repo | . as $st
       | "# Train \(.id) of \(.repo): \(.status)", "",
       (if $only then "- Merge-only: nothing is deployed. Shipped means merged, with green checks on \(.default_branch)" else empty end),
       "- Release PR: \(.release.url)",
@@ -3320,7 +3473,12 @@ write_report() { # owner/repo ID
        elif .revert_merge then "- Reverted in: \(.revert_merge)" else empty end),
       ((.reverted_cars // [])[] as $r | .cars[] | select(.number == $r.number)
         | "- Reverted by hand: \(.pr), in \($r.by[:7]); "
-          + (if .kind == "issue" then "it is back in its lane" else "a new PR has to bring it back" end)),
+          + (if .kind != "issue" then "a new PR has to bring it back"
+             elif any($owed[]; .number == $r.number) then "it goes back to its lane"
+             elif any(($st.returned // [])[]; . == $r.number) then "it is back in its lane"
+             else "a later train shipped its item" end)),
+      ($owed[] as $o | .cars[] | select(.number == $o.number)
+        | "- Not back in its lane yet: \(.item) (\(.pr)). `hopper train depart \($repo)` tries again"),
       (if .unchecked then "- Checks: \(.unchecked)", "", "## What next", "",
         "The train is merged, and its checks on \(.default_branch) prove nothing. Either:", "",
         "- \(.unchecked_fix), then `hopper train start \(.repo)` and `hopper train depart \(.repo)`, or",
@@ -3365,17 +3523,7 @@ write_report() { # owner/repo ID
         (.flaky_tests[] | .with as $w | .tests[] | "- \(.) (with \($w))") else empty end),
       "", "## Cars", "",
       (.cars[] | "- \(.pr) (item \(.item)): \(.title)"),
-      (if (.bumped | length) > 0 then "", "## Bumped", "", (.bumped[] | "- \(.pr): \(.reason | split("\n")[0])") else empty end)' <<<"$st"
-    printf '\n## Your verification steps\n'
-    while IFS= read -r car; do
-      body="$(gh_pull_state "$repo" "$(jq -r .number <<<"$car")" 2>/dev/null | jq -r '.body // ""' 2>/dev/null)" || body=""
-      printf '\n### %s\n\n' "$(jq -r .pr <<<"$car")"
-      printf '%s\n' "$body" | awk '
-        /^#+ / { if (on) exit; if (tolower($0) ~ /verif/) { on = 1; next } }
-        on { print }' | sed '/./,$!d'
-    done < <(jq -c '.cars[]' <<<"$st")
-    followups_section "$st"
-  } | publish "$f" 2>/dev/null || printf "hopper: couldn't write the report %s.\n" "$f" >&2
+      (if (.bumped | length) > 0 then "", "## Bumped", "", (.bumped[] | "- \(.pr): \(.reason | split("\n")[0])") else empty end)'
 }
 
 # ---- next ---------------------------------------------------------------------------------
@@ -3434,6 +3582,21 @@ train_next_json() { # owner/repo
         decision stopped "train $id is merged, but its checks prove nothing: $(jq -r .unchecked <<<"$st"). To go on, $(jq -r .unchecked_fix <<<"$st"), then hopper train start $repo; or revert it: hopper train depart $repo --train $id --revert" "" "$id" ""
       else
         decision depart "train $id merged; finish its checks on $(jq -r .default_branch <<<"$st"), or its revert" "" "$id" "$st"
+      fi
+      return
+    fi
+  else
+    # Cars that a revert couldn't send back to their lanes, also when departures are stopped. Not for
+    # ever: an item that is gone from the board would block every train.
+    local left
+    left="$(trains_with_left_cars "$repo" | awk -v max="$RETURN_TRIES" '$2 < max' | sort -k3,3n | head -n 1)"
+    if [ -n "$left" ]; then
+      st="$(state_read "$repo" "${left%% *}")"
+      t=$((${left##* } + RETURN_RETRY))
+      if [ "$t" -le "$now_s" ]; then
+        decision depart "cars of train ${left%% *} aren't back in their lanes yet; depart sends them" "" "${left%% *}" "$st"
+      else
+        decision wait "cars of train ${left%% *} aren't back in their lanes yet; depart tries again then" "$t" "${left%% *}" "$st"
       fi
       return
     fi

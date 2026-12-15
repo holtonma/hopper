@@ -155,7 +155,7 @@ without_go() { # COMMAND...
   use_mock_gh
   with_project '[{"id": "I1", "ref": "o/app#1", "status": "Todo"}]'
   answer HopperLaneItems '{"data":{"nodes":[]}}'
-  export LOCK="$XDG_STATE_HOME/hopper/lanes/o/app.lock"
+  export LOCK="$XDG_STATE_HOME/hopper/lane-locks/o/app.lock"
   run --separate-stderr "$COPY/bin/hopper" lane next o/app --claim --json
   assert_success
   assert_equal "$(builds)" 1
@@ -167,6 +167,74 @@ without_go() { # COMMAND...
   assert_equal "$(jq -c '[.ref, .claimed]' <<<"$output")" '["o/app#1",true]'
   [[ "$stderr" == *"couldn't record the claimed event"* ]] || false
   [ ! -e "$LOCK" ]
+}
+
+@test "a build that failed before a lock isn't tried again under it (#179)" {
+  write_config owner=o project=1
+  use_mock_gh
+  with_project '[{"id": "I1", "ref": "o/app#1", "status": "Todo"}]'
+  answer HopperLaneItems '{"data":{"nodes":[]}}'
+  touch "$LOG.broken"
+  local args
+  for args in 'claim o/app#1' 'lane next o/app --claim --json' 'queue add --front o/app#1'; do
+    : >"$LOG"
+    # shellcheck disable=SC2086 # one word per argument
+    run --separate-stderr "$COPY/bin/hopper" $args
+    assert_success
+    assert_equal "$args $(builds)" "$args 1"
+    [[ "$stderr" == *"couldn't record the "*" event."* ]] || false
+  done
+}
+
+@test "cli/ changing after the lock is taken builds nothing under it, and the event is recorded (#179)" {
+  write_config owner=o project=1
+  use_mock_gh
+  with_project '[{"id": "I1", "ref": "o/app#1", "status": "Todo"}]'
+  answer HopperLaneItems '{"data":{"nodes":[]}}'
+  # The board is read under the lock: that is when the source changes.
+  export SOURCE="$COPY/cli/main.go"
+  cp "$MOCK_GH_DIR/HopperProject.out" "$BATS_TEST_TMPDIR/page"
+  export PAGE="$BATS_TEST_TMPDIR/page"
+  # shellcheck disable=SC2016 # for the mock to expand
+  echo 'touch -t 203001010000 "$SOURCE"; cat "$PAGE"' >"$MOCK_GH_DIR/HopperProject.sh"
+  events # the program is there
+  local args
+  for args in 'claim o/app#1' 'lane next o/app --claim --json' 'queue add --front o/app#1' \
+    'done o/app#1' 'status o/app#1 needs-you'; do
+    touch -t 202601010000 "$SOURCE"
+    : >"$LOG"
+    # shellcheck disable=SC2086 # one word per argument
+    run --separate-stderr "$COPY/bin/hopper" $args
+    assert_success
+    assert_equal "$args $(builds) $stderr" "$args 0 "
+    [ "$SOURCE" -nt "$BUILD/hopper-cli" ] || false
+  done
+}
+
+@test "done and status needs-you build the program before the lock; a status without an event needs no Go (#179)" {
+  write_config owner=o project=1
+  use_mock_gh
+  with_project '[{"id": "I1", "ref": "o/app#1", "status": "In Progress"}, {"id": "I2", "ref": "o/app#2"}]'
+  answer issue-view '{"state": "OPEN", "comments": []}'
+  export LOCK="$XDG_STATE_HOME/hopper/lane-locks/o/app.lock"
+  local args
+  for args in 'done o/app#1' 'status o/app#1 needs-you'; do
+    rm -rf "$BUILD"
+    : >"$LOG"
+    # shellcheck disable=SC2086 # one word per argument
+    run --separate-stderr "$COPY/bin/hopper" $args
+    assert_success
+    assert_equal "$args $(builds)" "$args 1"
+    run grep 'under the lock' "$LOG"
+    assert_failure 1
+  done
+  rm -rf "$BUILD"
+  for args in 'status o/app#1 todo' 'shipped o/app#1' 'hold o/app#1 --until o/app#2'; do
+    # shellcheck disable=SC2086 # one word per argument
+    without_go "$COPY/bin/hopper" $args
+    assert_success
+    assert_equal "$args: $stderr" "$args: "
+  done
 }
 
 @test "shell commands hand their events to the Go program (#92)" {
@@ -319,6 +387,29 @@ with_train_settings() {
     assert_output ''
     assert_equal "$stderr" 'hopper: hopper needs Go for this: install it (brew install go, or https://go.dev/dl) and run the command again.'
   done
+}
+
+@test "desk brief needs the Go program for this machine's part, and the board still shows (#98)" {
+  write_config owner=o project=1
+  use_mock_gh
+  with_project '[{"id": "I1", "ref": "o/app#1", "title": "One", "status": "Needs you"}]'
+  local why='hopper: hopper needs Go for this: install it (brew install go, or https://go.dev/dl) and run the command again.'
+  without_go "$COPY/bin/hopper" desk brief --json
+  assert_success
+  assert_equal "$stderr" "$why"
+  assert_equal "$(jq -c '[.machines[0].error, .board, .repos[0].needs_you[0].ref]' <<<"$output")" \
+    '["hopper'"'"'s Go program can'"'"'t be built (see above).",null,"o/app#1"]'
+  # The last line is what another machine's brief shows.
+  without_go "$COPY/bin/hopper" desk machine --json
+  assert_failure 1
+  assert_output ''
+  assert_equal "$stderr" "$why"
+}
+
+@test "wake panes is for hopper desk only, not a command (#98)" {
+  without_go "$COPY/bin/hopper" wake panes 10
+  assert_failure 2
+  assert_equal "$stderr" 'hopper: unknown wake command: panes (see hopper wake --help)'
 }
 
 # It is newer than cli/, so nothing builds it again.
