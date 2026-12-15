@@ -622,6 +622,7 @@ While it runs, conductors leave the pushes to it.
 | `continued` | `hopper wake run`, when it typed `continue` after the reset (not pushed) |
 | `resumed` | `hopper wake run`, when a session it sent `continue` to is working again |
 | `ready` | any check of a repo (`train check`, `next`, `assemble`, `depart`) that finds another number of ready cars than the last one (not pushed) |
+| `prunable` | `hopper worktree prune --report`, at most about once a day, when some worktrees can be removed |
 
 An event that can't be written never fails the command; it is a note on stderr.
 `notify.push: false` in a repo's settings keeps its train events off the phone (the desk still
@@ -720,6 +721,9 @@ a reviewer at its limit, see [The order of reviewers](#the-order-of-reviewers).
 - A pane Rex says doesn't exist is unregistered. After any other Rex error it stays registered.
 - The session then carries on from hopper's state: the conductor starts again at
   `hopper train next`, and an interrupted depart resumes where it stopped.
+
+`hopper worktree prune` counts a registered pane's folder as in use, and never removes a lane's folder
+(`<checkout>-lane<N>`) or a release folder; see the README.
 
 `hopper wake list` shows the registered panes, and `hopper wake log [-n N]` the last lines of the
 log (20 by default), so a session never has to read it by its path.

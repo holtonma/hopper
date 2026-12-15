@@ -455,6 +455,26 @@ Q_ISSUE_PRS='query HopperIssuePrs($owner: String!, $name: String!, $number: Int!
 gh_lane_items() { gql_json "$Q_LANE_ITEMS" "$(jq -nc --argjson ids "$1" '{ids: $ids}')"; }  # IDS-JSON
 gh_issue_prs() { gql "$Q_ISSUE_PRS" -f owner="${1%%/*}" -f name="${1#*/}" -F number="$2"; } # owner/repo NUMBER
 
+# ---- worktree prune ----------------------------------------------------------------------
+
+Q_BRANCH_PRS='query HopperBranchPrs($owner: String!, $name: String!, $branch: String!) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(headRefName: $branch, first: 50, orderBy: {field: CREATED_AT, direction: DESC}) {
+      totalCount
+      nodes { number state headRefOid isCrossRepository }
+    }
+  }
+}'
+
+# The PRs, in any state, from this repo's branch BRANCH, newest first, as a JSON list of {number,
+# state, headRefOid}. A failure when GitHub didn't give them all: one left out could be open.
+gh_branch_prs() { # owner/repo BRANCH
+  local out # not a pipe: gh also fails with part of an answer
+  out="$(gql "$Q_BRANCH_PRS" -f owner="${1%%/*}" -f name="${1#*/}" -f branch="$2")" || return 1
+  jq -ce '.data.repository.pullRequests | select((.nodes | type) == "array" and (.nodes | length) >= .totalCount)
+    | [.nodes[] | select(.isCrossRepository | not) | {number, state, headRefOid}]' <<<"$out"
+}
+
 # ---- departures (train assemble and depart) ----------------------------------------------
 
 Q_PULL_STATE='query HopperPullState($owner: String!, $name: String!, $number: Int!) {
