@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -68,12 +67,42 @@ func TestGoVersionIsTheMaps(t *testing.T) {
 	}
 }
 
-func TestStandardLibraryOnly(t *testing.T) {
-	if directives, _ := goMod(t, "go.mod"); !slices.Equal(directives, []string{"module", "go"}) {
-		t.Errorf("go.mod has %q; cli/ uses the standard library only, so ask the owner before adding anything", directives)
+// The one library from outside, which the owner allowed for the guard alone (#94): it reads shell
+// commands. Nothing else may come in, and nothing else may use it.
+func TestOneLibraryForTheGuard(t *testing.T) {
+	const library, version, user = "mvdan.cc/sh/v3", "v3.15.0", "internal/guard/"
+	text, err := os.ReadFile("go.mod")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Stat("go.sum"); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("go.sum should not exist (stat: %v)", err)
+	if directives, _ := goMod(t, "go.mod"); !slices.Equal(directives, []string{"module", "go", "require"}) ||
+		!strings.Contains(string(text), "\nrequire "+library+" "+version+"\n") {
+		t.Errorf("go.mod has %q; cli/ uses the standard library and %s %s only, so ask the owner before adding anything", text, library, version)
+	}
+	sums, err := os.ReadFile("go.sum")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range strings.Lines(string(sums)) {
+		if !strings.HasPrefix(line, library+" "+version) {
+			t.Errorf("go.sum has %q; keep only the lines of %s (go mod tidy adds what its own tests need)", line, library)
+		}
+	}
+	used := false
+	sources(t, func(name string, file *ast.File) {
+		for _, spec := range file.Imports {
+			path, _ := strconv.Unquote(spec.Path.Value)
+			if first, _, _ := strings.Cut(path, "/"); !strings.Contains(first, ".") || strings.HasPrefix(path, module) {
+				continue
+			}
+			if !strings.HasPrefix(path, library+"/") || !strings.HasPrefix(name, user) {
+				t.Errorf("%s imports %s; only %s may use a library from outside, and only %s", name, path, user, library)
+			}
+			used = true
+		}
+	})
+	if !used {
+		t.Errorf("no file imports %s, so this test checks nothing; update it", library)
 	}
 }
 

@@ -8,11 +8,13 @@
 # The old version is the commit where this branch left origin/main, unless --old names another;
 # the new one is this checkout. CASES are files such as test/same-output/events.sh (default: all).
 #
-# A case file says COMMAND=<the command it is about, such as events or "train window">, and has functions called case_*. Each runs
+# A case file says COMMAND=<the command it is about, such as events or "train window">, and has
+# functions called case_*. Each runs
 # once with the old version and once with the new one, in the same empty folders, with the boards
 # and the mock gh of test/helpers.bash. In a case:
 #
-#   hopper_run ARGS...                      run hopper; its output and exit code are compared
+#   hopper_run ARGS...                      run hopper; its output and exit code are compared. It reads
+#                                           the file that STDIN names, or nothing
 #   differs CHANNEL OLD NEW REASON          the last hopper_run is meant to differ: CHANNEL is
 #                                           stdout, stderr or code, and OLD and NEW are its whole
 #                                           text; a last line end is added to a text without one
@@ -39,7 +41,7 @@ if [ "${1:-}" = --run-case ]; then
   hopper_run() {
     CALL=$((CALL + 1))
     printf 'hopper %s\n' "$*" >"$SAME_OUT/$CALL.call"
-    "$HOPPER" "$@" </dev/null >"$SAME_OUT/$CALL.stdout" 2>"$SAME_OUT/$CALL.stderr"
+    "$HOPPER" "$@" <"${STDIN:-/dev/null}" >"$SAME_OUT/$CALL.stdout" 2>"$SAME_OUT/$CALL.stderr"
     printf '%s\n' "$?" >"$SAME_OUT/$CALL.code"
   }
   expected() { # KIND CHANNEL OLD NEW REASON
@@ -132,7 +134,7 @@ run_case() { # KEEP IMPL TREE FILE CASE
   fi
   chmod -R u+rwX "$run"
   # Only the time differs between two good runs, and the version's own folder, which wake install prints.
-  find "$run" -type f | while IFS= read -r f; do
+  find "$run" -name .git -prune -o -type f -print | while IFS= read -r f; do
     LC_ALL=C sed -E -e 's/20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z/TIME/g' \
       -e "s|$tree/bin/hopper|HOPPER|g" -e "s|$tree/bin:|HOPPER-BIN:|g" "$f" >"$work/plain" &&
       cat "$work/plain" >"$f"

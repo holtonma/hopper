@@ -655,69 +655,8 @@ prune_report() {
 
 # ---- the launchd agent -----------------------------------------------------------------------
 
-xml_escape() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
-
-# PATH for an agent: the folders of these programs (hopper, jq, ...), then /usr/bin:/bin. The PATH
-# that launchd, systemd or cron gives a job may have none of them. All absolute: a relative entry
-# in the shell's PATH means another folder there.
-agent_path() { # PROGRAM...
-  local p="" f d
-  for f in "$@" /usr/bin/. /bin/.; do
-    d="$(CDPATH='' cd -- "$(dirname "$f")" && pwd)" || die "can't open the folder of $f."
-    case ":$p:" in *":$d:"*) ;; *) p="$p${p:+:}$d" ;; esac
-  done
-  printf '%s' "$p"
-}
-
-# SCHEDULE is the plist's XML that says when it runs.
-agent_plist() { # LABEL PATH LOG SCHEDULE WORD...
-  local label="$1" p l when="$4" w args=""
-  p="$(xml_escape "$2")"
-  l="$(xml_escape "$3")"
-  shift 4
-  for w in "$@"; do args="$args<string>$(xml_escape "$w")</string>"; done
-  cat <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>$label</string>
-  <key>ProgramArguments</key>
-  <array>$args</array>
-  $when
-  <key>EnvironmentVariables</key>
-  <dict><key>PATH</key><string>$p</string></dict>
-  <key>StandardOutPath</key><string>$l</string>
-  <key>StandardErrorPath</key><string>$l</string>
-</dict>
-</plist>
-EOF
-}
-
-agent_file() { printf '%s/Library/LaunchAgents/%s.plist' "$HOME" "$1"; } # LABEL
-
-# Write the agent's plist (stdin) and load it. Prints its path.
-agent_install() { # LABEL LOG
-  local f
-  f="$(agent_file "$1")"
-  mkdir -p "$(dirname "$f")" "$(dirname "$2")" || die "can't create $(dirname "$f")"
-  publish "$f" || die "can't write $f"
-  launchctl bootout "gui/$(id -u)/$1" >/dev/null 2>&1 || true
-  launchctl bootstrap "gui/$(id -u)" "$f" >&2 || die "launchctl couldn't load $f; see its message above."
-  printf '%s' "$f"
-}
-
-agent_uninstall() { # LABEL WHAT
-  local f
-  f="$(agent_file "$1")"
-  [ -f "$f" ] || nothing "the $2 agent isn't installed."
-  launchctl bootout "gui/$(id -u)/$1" >/dev/null 2>&1 || true
-  rm -f "$f" || die "can't remove $f"
-  say "removed $f"
-}
-
 prune_plist() { # HOPPER PATH LOG
-  agent_plist "$PRUNE_LABEL" "$2" "$3" '<key>StartCalendarInterval</key>
+  agent_plist "$PRUNE_LABEL" "$2" "$3" '' '<key>StartCalendarInterval</key>
   <dict><key>Hour</key><integer>9</integer><key>Minute</key><integer>0</integer></dict>' "$1" worktree prune --report
 }
 
