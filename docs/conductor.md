@@ -1033,7 +1033,8 @@ its findings that didn't hold it aren't kept, and the next train's review lists 
      passed later would let it deploy the train after the rollback. The report says whether that
      worked; when it didn't, check the run by hand.
    - It needs `perl`, which limits how long each `gh` call may take. Without it the gate refuses, so
-     nothing is merged. A train that has already merged goes on without those limits.
+     nothing is merged, and `--redeploy` is refused too. A train that has already merged goes on
+     without those limits, so a `gh` call that hangs can make `deploy.timeout_minutes` run late.
    - `gh` needs permission to re-run workflows (write access to Actions);
 6. **verify**: `version_url` shows the merge commit, or a newer commit of the default branch
    that contains it, within `grace_minutes`; `health_url` and every page answer 2xx;
