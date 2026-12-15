@@ -247,13 +247,26 @@ kamal deploy'
   [[ "$output" == train-o-r*r-20261210-12 ]]
 }
 
+@test "validate: deploy.rerun_failed_ci needs deploy.on_merge (#110)" {
+  run "$HOPPER" train validate "$(variant '.deploy += {on_merge: "deploy.yml", rerun_failed_ci: true}')"
+  assert_success
+  run "$HOPPER" train validate "$(variant 'del(.deploy.on_merge) | .deploy.rerun_failed_ci = false')"
+  assert_success
+  run "$HOPPER" train validate "$(variant 'del(.deploy.on_merge) | .deploy.rerun_failed_ci = true')"
+  assert_failure 1
+  assert_output 'deploy.rerun_failed_ci needs deploy.on_merge: CI is re-run only while that workflow waits for it'
+  run "$HOPPER" train validate "$(variant '.deploy += {on_merge: "deploy.yml", rerun_failed_ci: "yes"}')"
+  assert_failure 1
+  assert_output 'deploy.rerun_failed_ci must be true or false'
+}
+
 @test "validate: deploy.none stands alone, and is never assumed (#86)" {
   local key edit
   run "$HOPPER" train validate "$(variant '.deploy = {none: true}')"
   assert_success
-  for key in command verify on_merge rollback timeout_minutes; do
+  for key in command verify on_merge rerun_failed_ci rollback timeout_minutes; do
     # shellcheck disable=SC2016 # $d is jq's
-    edit='(.deploy + {on_merge: "d.yml", rollback: ["x"], timeout_minutes: 5}) as $d | .deploy = {none: true, KEY: $d.KEY}'
+    edit='(.deploy + {on_merge: "d.yml", rerun_failed_ci: true, rollback: ["x"], timeout_minutes: 5}) as $d | .deploy = {none: true, KEY: $d.KEY}'
     run "$HOPPER" train validate "$(variant "${edit//KEY/$key}")"
     assert_failure 1
     assert_output "deploy.none can't be combined with deploy.$key; remove deploy.$key (or deploy.none, when the repo has somewhere to deploy)"

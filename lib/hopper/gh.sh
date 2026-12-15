@@ -43,7 +43,9 @@ gh_read_input() { # STDIN-TEXT ARGS...
     fi
     if [ "$rc" -eq 0 ] || ! gh_unreachable "$dir/err"; then break; fi
     rc="$GH_UNREACHABLE"
-    [ "$try" -eq "$GH_TRIES" ] || sleep $((pause * try))
+    [ "$try" -lt "$GH_TRIES" ] || break
+    [ -z "$GH_UNTIL" ] || [ "$(gh_left)" -gt $((pause * try)) ] || break # no time for another (gh_within)
+    sleep $((pause * try))
   done
   cat "$dir/err" >&2
   # What hopper says next starts on a line of its own.
@@ -585,9 +587,9 @@ gh_pr_close() { # owner/repo NUMBER COMMENT
   "$GH" pr close "$2" -R "$1" --comment "$3" >/dev/null
 }
 
-# The runs of WORKFLOW for commit SHA, as JSON [{databaseId, status, conclusion}].
+# The runs of WORKFLOW for commit SHA, as JSON [{databaseId, status, conclusion, event}].
 gh_workflow_runs() { # owner/repo WORKFLOW SHA
-  gh_read run list -R "$1" --workflow "$2" --commit "$3" --json databaseId,status,conclusion
+  gh_read run list -R "$1" --workflow "$2" --commit "$3" --json databaseId,status,conclusion,event
 }
 
 # One workflow run, as {id, status, conclusion, run_attempt, path, html_url}.
@@ -595,8 +597,83 @@ gh_run() { # owner/repo RUN-ID
   "$GH" api "repos/$1/actions/runs/$2" | jq -ce 'select(.id) | {id, status, conclusion, run_attempt, path, html_url}'
 }
 
-# Re-run a finished run's failed jobs, and the jobs that need them.
+# Ask GitHub to re-run a finished run's failed jobs, and the jobs that need them. Prints what is known
+# of the request from the HTTP status: accepted, refused (nothing was started), or unknown when the
+# answer doesn't say. GitHub's answer itself goes to stderr.
+gh_ask_rerun() { # owner/repo RUN-ID
+  local out code="" rc=0
+  out="$("$GH" api -i -X POST "repos/$1/actions/runs/$2/rerun-failed-jobs")" || rc=$?
+  printf '%s\n' "$out" >&2
+  # Cut off (gh_until) or killed: what it printed until then may not be the whole answer.
+  if [ "$rc" -ge 124 ]; then
+    echo unknown
+    return 0
+  fi
+  [[ "${out%%$'\n'*}" =~ ^HTTP/[0-9.]+[[:space:]]+([0-9]{3}) ]] && code="${BASH_REMATCH[1]}"
+  case "$code" in
+    2??) echo accepted ;;
+    408) echo unknown ;;
+    4??) echo refused ;;
+    *) echo unknown ;;
+  esac
+}
+
+# A workflow file at REF ("" for the default branch), raw.
+gh_workflow_file() { # owner/repo FILE REF
+  "$GH" api -H 'Accept: application/vnd.github.raw' "repos/$1/contents/.github/workflows/$2${3:+?ref=$3}"
+}
+
+# Runs CMD in a subshell whose gh calls all end within SECONDS: each gets what is left, is killed
+# when that is over, and isn't started when nothing is left. GH_UNTIL is when that is.
+GH_UNTIL=""
+gh_within() { # SECONDS CMD...
+  local GH_REAL="$GH" GH_UNTIL
+  GH_UNTIL=$(($(now) + $1))
+  local GH=gh_until
+  shift
+  ("$@")
+}
+
+# Seconds left for gh calls; plenty outside gh_within.
+gh_left() { if [ -n "$GH_UNTIL" ]; then printf '%s' $((GH_UNTIL - $(now))); else printf 3600; fi; }
+
+# gh with the time that is left; 124 when it ran out. macOS has no timeout command. The command gets
+# a process group of its own, so that whatever it started ends with it.
+gh_until() { # gh's arguments
+  local left
+  left="$(gh_left)"
+  [ "$left" -gt 0 ] || return 124
+  perl -e '
+    use strict;
+    my ($limit, $pid, $cut) = (shift, 0, 0);
+    my $end = sub { kill "KILL", -$pid, $pid if $pid };
+    for my $s (qw(INT TERM HUP)) {
+      $SIG{$s} = sub { $end->(); $SIG{$s} = "DEFAULT"; kill $s, $$ };
+    }
+    $SIG{ALRM} = sub { $cut = 1; $end->() };
+    $pid = fork;
+    defined $pid or exit 125;
+    if (!$pid) {
+      $SIG{$_} = "DEFAULT" for qw(INT TERM HUP ALRM);
+      setpgrp(0, 0);
+      exec { $ARGV[0] } @ARGV or exit 127;
+    }
+    setpgrp($pid, $pid); # both sides do it, so the group is there whoever comes first
+    alarm $limit;
+    my $got;
+    do { $got = waitpid($pid, 0) } while ($got < 0 && $!{EINTR});
+    my $status = $?;
+    kill "KILL", -$pid; # what it left running could hold the output open past the limit
+    exit 124 if $cut;
+    exit($status & 127 ? 128 + ($status & 127) : $status >> 8);
+  ' "$left" "$GH_REAL" "$@"
+}
+
+# The same for a caller that looks at the run afterwards, whatever the answer was.
 gh_run_rerun() { "$GH" run rerun "$2" --failed -R "$1"; } # owner/repo RUN-ID
+
+# Cancel a workflow run that hasn't finished.
+gh_run_cancel() { "$GH" run cancel "$2" -R "$1"; } # owner/repo RUN-ID
 
 # The names of the jobs that failed in a run's last attempt, as a JSON list.
 gh_run_failed_jobs() { # owner/repo RUN-ID

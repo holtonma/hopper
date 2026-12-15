@@ -45,11 +45,14 @@ publish() {
 
 LOCK_HOW=""
 
+# The pid of this very shell, also in a subshell: bash 3.2 has no BASHPID.
+shell_pid() { exec /bin/sh -c 'echo "$PPID"'; } # only as $(shell_pid)
+
 # The pid in this process's marks. In a subshell $$ is still the pid of the hopper that started it,
 # and a subshell can outlive that one: the lock is held until the process that took it ends.
 LOCK_PID=$$
 lock_pid() {
-  LOCK_PID="$(exec /bin/sh -c 'echo "$PPID"')" # bash 3.2 has no BASHPID
+  LOCK_PID="$(shell_pid)"
   [ -n "$LOCK_PID" ] || LOCK_PID=$$
 }
 

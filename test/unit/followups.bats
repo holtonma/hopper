@@ -177,3 +177,12 @@ EOF2
 10033
 [cut here: the review says more]'
 }
+
+@test "no train state edit is given a process substitution: bash 3.2 closes it before the jq runs (#110)" {
+  run awk '/^[[:space:]]*#/ { next }
+    { line = line $0 }
+    /\\$/ { sub(/\\$/, "", line); next }
+    { if (line ~ /state_edit/ && index(line, "<(")) print FILENAME ": " line; line = "" }' "$REPO_ROOT"/lib/hopper/*.sh
+  assert_success
+  assert_output ''
+}

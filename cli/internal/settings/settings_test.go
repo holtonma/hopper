@@ -47,9 +47,10 @@ func TestValid(t *testing.T) {
 		{"trains.every_hours", "999999999", "trains.review", "false", "trains.bump_after_failed", "5", "trains.hold_on", `"any"`},
 		{"trains.hold_on", `"danger"`},
 		{"deploy", `{"none": true}`},
+		{"deploy.rerun_failed_ci", "false"},
 		{
 			"deploy.command", `["gh", "-f", "sha={sha}"]`, "deploy.rollback", `["x", "{sha}{sha}"]`,
-			"deploy.on_merge", `"a.yaml"`, "deploy.timeout_minutes", "180", "deploy.verify.grace_minutes", "1",
+			"deploy.on_merge", `"a.yaml"`, "deploy.rerun_failed_ci", "true", "deploy.timeout_minutes", "180", "deploy.verify.grace_minutes", "1",
 		},
 		{"env", `{"path_prepend": ["~/bin", "/opt/x y"], "set": {"ANDROID_HOME": "~/sdk", "_A1": "", "KEY_FILE": "a=b"}}`},
 		{"exclusions", "{}", "guard", "{}", "notify", "{}", "post_deploy", "[]", "env", "{}", "windows.blackouts", "[]"},
@@ -141,6 +142,13 @@ func TestProblems(t *testing.T) {
 		{"deploy.command", `["x\n", ""]`, []string{command}},
 		{"deploy.rollback", `[""]`, []string{"deploy.rollback must be a list of words, with {sha} for the commit to go back to"}},
 		{"deploy.on_merge", `"../x.sh"`, []string{"deploy.on_merge must be a workflow file name like deploy.yml"}},
+		{"deploy.rerun_failed_ci", "true", []string{
+			"deploy.rerun_failed_ci needs deploy.on_merge: CI is re-run only while that workflow waits for it",
+		}},
+		{"deploy.rerun_failed_ci", `"yes"`, []string{"deploy.rerun_failed_ci must be true or false"}},
+		{"deploy", `{"none": true, "rerun_failed_ci": true}`, []string{
+			"deploy.none can't be combined with deploy.rerun_failed_ci; remove deploy.rerun_failed_ci (or deploy.none, when the repo has somewhere to deploy)",
+		}},
 		{"deploy.verify", `{"version_url": "http://x", "health_url": "https://a\u00a0b", "pages": [1], "grace_minutes": 0}`, []string{
 			"deploy.verify.version_url must be an https:// URL", "deploy.verify.health_url must be an https:// URL",
 			"deploy.verify.pages must be a list of https:// URLs", "deploy.verify.grace_minutes must be a whole number from 1 to 180",

@@ -8,7 +8,8 @@
 # `hopper train depart [flags]`, so everything it does happens inside this one process.
 # Train state lives in the trains folder: <owner>/<repo>/runs/<id>/state.json.
 
-POLL_SECONDS="${HOPPER_POLL_SECONDS:-30}" # tests set it to 0
+POLL_SECONDS="${HOPPER_POLL_SECONDS:-30}"        # tests set it to 0
+CI_LOOK_SECONDS="${HOPPER_CI_LOOK_SECONDS:-120}" # the most one look at a commit's CI may take; tests lower it
 
 # ---- state -------------------------------------------------------------------------------
 
@@ -19,13 +20,35 @@ state_read() { # owner/repo ID
   cat "$(state_file "$1" "$2")" 2>/dev/null
 }
 
-# Apply a jq edit to a train's state, with jq args after it.
-state_edit() { # owner/repo ID JQ [jq args...]
-  local f prog="$3" new
-  f="$(state_file "$1" "$2")"
-  shift 3
-  new="$(jq -c "$@" "$prog" "$f")" || die "couldn't update the train's state in $f."
-  printf '%s\n' "$new" | publish "$f" || die "couldn't write $f."
+# Apply a jq edit to a train's state, with jq args after it. From the read to the write it has the
+# state's lock: another depart of the train can't write back what it read before this edit.
+state_edit() { state_edit_if true "$@"; } # owner/repo ID JQ [jq args...]
+
+# state_edit, unless TEST fails once it has the lock, which may take a while: then nothing is written.
+# Don't give it a process substitution: bash 3.2 closes that before the jq runs. Use stdin.
+state_edit_if() { # TEST owner/repo ID JQ [jq args...]
+  # shellcheck disable=SC2034 # lock_take sets it to this shell's pid; lock_drop reads it
+  local f ok="$1" prog="$4" new locked=0 LOCK_PID
+  f="$(state_file "$2" "$3")"
+  shift 4
+  lock_take "$f.lock" 150 || locked=$?
+  case "$locked" in
+    1) die "another hopper command has held $f.lock for 30 seconds; wait until it is done, then try again." ;;
+    2) die "couldn't write $f." ;;
+  esac
+  if ! "$ok"; then
+    lock_drop "$f.lock"
+    return 1
+  fi
+  if ! new="$(jq -c "$@" "$prog" "$f")"; then
+    lock_drop "$f.lock"
+    die "couldn't update the train's state in $f."
+  fi
+  if ! printf '%s\n' "$new" | publish "$f"; then
+    lock_drop "$f.lock"
+    die "couldn't write $f."
+  fi
+  lock_drop "$f.lock"
 }
 
 # Move a train to a stop. The first time there, `stops` keeps when, and a quiet event says so;
@@ -178,7 +201,7 @@ train_lock_note() { # [ID [PID]]
 train_lock_child() {
   local pid
   [ -n "$TRAIN_LOCK_DIR" ] || return 0
-  pid="$(exec /bin/sh -c 'echo "$PPID"')" # $$ is hopper's here, and bash 3.2 has no BASHPID
+  pid="$(shell_pid)" # $$ is hopper's here
   { : >"$TRAIN_LOCK_DIR/pid.$pid"; } 2>/dev/null || true
   if ! kill -0 "$$" 2>/dev/null; then
     rm -f "$TRAIN_LOCK_DIR/pid.$pid" 2>/dev/null
@@ -302,6 +325,18 @@ wait_tick() { # [unread]
   if [ "${1:-}" = unread ] && [ "$WAIT_DELAY" -lt $((POLL_SECONDS * 4)) ]; then
     WAIT_DELAY=$((WAIT_DELAY * 2))
   fi
+}
+
+# Count the time since the last count for work that was cut off at MAX seconds (gh_within): all of
+# it, however slow, and at most MAX, since only a machine that slept can make it longer.
+wait_count() { # MAX
+  local t gap
+  t="$(now)"
+  gap=$((t - WAIT_AT))
+  WAIT_AT="$t"
+  [ "$gap" -le "$1" ] || gap="$1"
+  [ "$gap" -ge 0 ] || gap=0
+  WAITED=$((WAITED + gap))
 }
 
 # ANSWERED: the seconds waited up to now, so with what this poll has taken so far, which WAITED
@@ -1170,13 +1205,194 @@ DEPLOY_OVER=false
 FAILED_RUN=""
 SETTLE_LAST=0
 
-# Wait for the on-merge deploy workflow's run of SHA to succeed.
-wait_workflow() { # owner/repo WORKFLOW SHA TIMEOUT-MINUTES
-  local none_since="" runs st
+# jq: the red checks of run $run, by name.
+JQ_RED_OF_RUN='[branch_checks[] | select(.state == "red" and .run == $run) | .name] | unique'
+
+# What became of the re-runs that the train's state has for SHA and no result yet. More than one
+# attempt means the failed jobs were re-run, also when the answer to that got lost (pending). A
+# refused one isn't looked at: someone else may have re-run it. When the names of the checks that failed
+# again can't be read, the result waits for the next look, except in MODE look, which is the last.
+settle_reruns() { # owner/repo ID SHA rerun|look
+  local run r cx again
+  while IFS= read -r run; do
+    r="$(gh_run "$1" "$run" 2>>"$DLOG")" || continue
+    [ "$(jq -r '.run_attempt // 1' <<<"$r")" -gt 1 ] || continue
+    again='[]'
+    if [ "$(jq -r '.status == "completed" and .conclusion != "success"' <<<"$r")" = true ]; then
+      if ! cx="$(gh_commit_checks "$1" "$3" 2>>"$DLOG")" ||
+        ! again="$(jq -c --argjson run "$run" "$JQ_BRANCH_CHECKS$JQ_RED_OF_RUN" <<<"$cx" 2>>"$DLOG")" || [ -z "$again" ]; then
+        [ "$4" = look ] || continue
+        again='[]'
+      fi
+    fi
+    state_edit "$1" "$2" '.ci_reruns |= map(if .sha == $sha and .run == $r.id and (.started or .pending) then .started = true | .pending = false
+        | (if $r.status == "completed" then .result = $r.conclusion | .failed_again = $again else . end) else . end)' \
+      --arg sha "$3" --argjson r "$r" --argjson again "$again"
+  done < <(state_read "$1" "$2" | jq -r --arg sha "$3" '(.ci_reruns // [])[] | select(.sha == $sha and (.started or .pending) and .result == null) | .run')
+}
+
+# YAML's double-quoted text may go on after a backslash at the end of a line.
+join_escaped_lines() {
+  awk '{ sub(/\r$/, "") } on { sub(/^[ \t]+/, "") } { on = sub(/\\$/, ""); printf "%s%s", $0, (on ? "" : "\n") }'
+}
+
+# Could CI that finishes start the on-merge deploy (workflow_run)? A re-run could then deploy the train
+# again after its rollback. GitHub goes by the workflow's file on the default branch, and a revert
+# puts the file from before the train back, so both must be free of the word, even in a comment.
+# 0 as well when a file can't be read or may spell the word with an escape. A word that an escaped
+# line break splits is put together first, as YAML does.
+ci_starts_deploy() { # owner/repo ID
+  local st wf ref text
+  st="$(state_read "$1" "$2")" || return 0
+  wf="$(jq -r '.settings.deploy.on_merge // empty' <<<"$st")"
+  for ref in "" "$(jq -r '.base // "unknown"' <<<"$st")"; do
+    if ! text="$(gh_workflow_file "$1" "$wf" "$ref" 2>>"$DLOG")" || [ -z "$text" ] || grep -q '\\[xuU]' <<<"$text"; then
+      printf "hopper: couldn't tell from %s (%s) whether workflow_run starts it, so no CI is re-run now\n" "$wf" "${ref:-default branch}" >>"$DLOG"
+      return 0
+    fi
+    if join_escaped_lines <<<"$text" | grep -c workflow_run >/dev/null; then
+      printf 'hopper: %s (%s) mentions workflow_run, so no CI is re-run\n' "$wf" "${ref:-default branch}" >>"$DLOG"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# May CI be asked to re-run for this workflow and commit? One request, whichever run it was for. One
+# whose answer is still unknown (pending) counts; only those that GitHub refused, up to 3 in all, may
+# be followed by another.
+may_rerun() { # owner/repo ID SHA WORKFLOW
+  state_read "$1" "$2" | jq -e --arg sha "$3" --arg wf "$4" '[(.ci_reruns // [])[] | select(.sha == $sha and .workflow == $wf)]
+    | all(.[]; (.started or .pending) | not) and (map(.refused) | add // 0) < 3' >/dev/null
+}
+
+# Is there time for a request to re-run CI? One that is cut off stays pending for good.
+time_to_ask() { [ "$(gh_left)" -ge 15 ]; }
+
+# Does the train's state have a request for this workflow and commit that GitHub didn't refuse?
+rerun_noted() { # owner/repo ID SHA WORKFLOW
+  state_read "$1" "$2" | jq -e --arg sha "$3" --arg wf "$4" 'any((.ci_reruns // [])[];
+    .sha == $sha and .workflow == $wf and (.started or .pending))' >/dev/null
+}
+
+# While a deploy waits for SHA's CI: re-run the failed jobs of a required run that failed, once for
+# each workflow and commit, and keep it in the train's state for the report. Never a run of a
+# workflow that deploys. MODE look only notes what became of earlier re-runs. Call it in a subshell
+# (gh_within): a state that can't be written ends it, before anything is re-run.
+rerun_failed_ci() { # owner/repo ID SHA rerun|look
+  local repo="$1" id="$2" sha="$3" st cx run r wf checks answer claim
+  # jq: edit the entry of this run, and no other run of the same workflow.
+  local this='.ci_reruns |= map(if .sha == $sha and .workflow == $wf and .run == $run then '
+  settle_reruns "$repo" "$id" "$sha" "$4"
+  [ "$4" = rerun ] || return 0
+  cx="$(gh_commit_checks "$repo" "$sha" 2>>"$DLOG")" || return 0
+  st="$(state_read "$repo" "$id")"
+  while IFS= read -r run; do
+    r="$(gh_run "$repo" "$run" 2>>"$DLOG")" || continue
+    # GitHub re-runs only a finished run; one with more attempts was re-run already.
+    [ "$(jq -r '"\(.status) \(.run_attempt // 1)"' <<<"$r")" = "completed 1" ] || continue
+    wf="$(jq -r '(.path // "") | split("@")[0] | split("/") | last // empty' <<<"$r")"
+    [ -n "$wf" ] || continue
+    ! jq -e --arg wf "$wf" '.settings.deploy | [.on_merge, (.command // [])[], (.rollback // [])[]]
+      | any(.[]; . != null and (split("/") | last) == $wf)' <<<"$st" >/dev/null || continue
+    may_rerun "$repo" "$id" "$sha" "$wf" || continue
+    checks="$(jq -c --argjson run "$run" "$JQ_BRANCH_CHECKS$JQ_RED_OF_RUN" <<<"$cx")" || continue
+    ! ci_starts_deploy "$repo" "$id" || return 0
+    time_to_ask || return 0
+    # The train lock keeps out another depart, but not what a killed one left running, which may have
+    # come this far too: only the one that makes this file asks. It stays, unless GitHub refused.
+    claim="$(runs_dir "$repo")/$id/rerun.$sha.$wf"
+    if ! (set -C && : >"$claim") 2>>"$DLOG"; then
+      [ ! -e "$claim" ] || rerun_noted "$repo" "$id" "$sha" "$wf" ||
+        printf "hopper: CI of %s (%s) isn't re-run: another depart is asking for it now, or was cut off before it noted that, so it isn't known whether it asked (%s)\n" \
+          "$sha" "$wf" "$claim" >>"$DLOG"
+      continue
+    fi
+    if ! may_rerun "$repo" "$id" "$sha" "$wf"; then # the other one was refused meanwhile
+      rm -f "$claim"
+      continue
+    fi
+    # Noted first: without a record, no re-run. Nor when the wait for the state's lock took the time.
+    (state_edit_if time_to_ask "$repo" "$id" '(.ci_reruns // []) as $all
+      | ([$all[] | select(.sha == $e.sha and .workflow == $e.workflow and .run == $e.run) | .refused] | add // 0) as $refused
+      | .ci_reruns = [$all[] | select((.sha == $e.sha and .workflow == $e.workflow and .run == $e.run) | not)]
+          + [$e + {refused: $refused}]' \
+      --argjson e "$(jq -c --arg sha "$sha" --arg wf "$wf" --argjson c "$checks" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        '{sha: $sha, workflow: $wf, run: .id, url: .html_url, checks: $c, at: $t, started: false, pending: true}' <<<"$r")") || {
+        rm -f "$claim"
+        return 1
+      }
+    answer="$(gh_ask_rerun "$repo" "$run" 2>>"$DLOG")"
+    printf 'hopper: asked to re-run the failed jobs of run %s (%s) on %s: %s\n' "$run" "$wf" "$sha" "$answer" >>"$DLOG"
+    case "$answer" in
+      accepted)
+        state_edit "$repo" "$id" "$this"'.started = true | .pending = false else . end)' \
+          --arg sha "$sha" --arg wf "$wf" --argjson run "$run"
+        say "CI failed on ${sha:0:7} ($(jq -r 'join(", ")' <<<"$checks")) while its deploy waits; re-running the failed jobs of $wf once"
+        ;;
+      refused)
+        state_edit "$repo" "$id" "$this"'.refused += 1 | .pending = false else . end)' \
+          --arg sha "$sha" --arg wf "$wf" --argjson run "$run"
+        rm -f "$claim"
+        ;;
+    esac
+  done < <(jq -r --argjson req "$(train_ci "$st" | jq -c .required)" "$JQ_BRANCH_CHECKS"'
+    [branch_checks[] | select(.state == "red" and .actions and .run > 0 and (.name as $n | $req | index($n) != null)) | .run]
+    | unique[]' <<<"$cx" 2>>"$DLOG")
+}
+
+# Wait for the on-merge deploy workflow's run of SHA to succeed. With a train ID, failed CI on SHA is
+# re-run once meanwhile (deploy.rerun_failed_ci).
+wait_workflow() { # owner/repo WORKFLOW SHA TIMEOUT-MINUTES [ID]
+  local rc=0
+  watch_workflow "$@" || rc=$?
+  [ -z "${5:-}" ] || gh_within 60 rerun_failed_ci "$1" "$5" "$3" look || true
+  return "$rc"
+}
+
+# Depart gives up on the on-merge run of SHA while it still waits, after it asked to re-run CI of SHA.
+# A re-run that passes later would let that run deploy the train after its rollback. So the run is
+# cancelled before that rollback, and so are the re-runs that haven't finished. The train's state keeps
+# whether the run was cancelled (deploy_cancel: yes or failed), for the report. Call it in a subshell.
+cancel_waiting_deploy() { # owner/repo ID SHA WORKFLOW
+  local st runs id ok=yes
+  st="$(state_read "$1" "$2")" || return 0
+  jq -e --arg sha "$3" 'any((.ci_reruns // [])[]; .sha == $sha and (.started or .pending))' <<<"$st" >/dev/null ||
+    return 0
+  if runs="$(gh_workflow_runs "$1" "$4" "$3" 2>>"$DLOG")" &&
+    runs="$(jq -r '.[] | select(.status != "completed") | .databaseId' <<<"$runs" 2>>"$DLOG")"; then
+    while IFS= read -r id; do
+      [ -n "$id" ] || continue
+      gh_run_cancel "$1" "$id" >>"$DLOG" 2>&1 || ok=failed
+    done <<<"$runs"
+  else
+    ok=failed
+  fi
+  while IFS= read -r id; do
+    [ -n "$id" ] || continue
+    gh_run_cancel "$1" "$id" >>"$DLOG" 2>&1 || true # it may have finished just now
+  done < <(jq -r --arg sha "$3" '[(.ci_reruns // [])[] | select(.sha == $sha and (.started or .pending)
+    and .result == null) | .run] | unique[]' <<<"$st")
+  if [ "$ok" = yes ]; then
+    say "gave up on the $4 run of ${3:0:7} while it waited for re-run CI; cancelled it, so it can't deploy after the rollback"
+  else
+    say "couldn't cancel the $4 run of ${3:0:7}; check that it doesn't deploy the train after the rollback"
+  fi
+  state_edit "$1" "$2" '.ci_reruns |= map(if .sha == $sha and (.started or .pending) then .deploy_cancel = $ok else . end)' \
+    --arg sha "$3" --arg ok "$ok"
+}
+
+watch_workflow() { # as wait_workflow
+  local none_since="" runs st left
   WHY_FAILED=""
   wait_start
   while :; do
-    runs="$(gh_workflow_runs "$1" "$2" "$3" 2>/dev/null)" || runs=""
+    if [ -n "${5:-}" ]; then
+      runs="$(gh_within 60 gh_workflow_runs "$1" "$2" "$3" 2>/dev/null)" || runs=""
+      wait_count 60
+    else
+      runs="$(gh_workflow_runs "$1" "$2" "$3" 2>/dev/null)" || runs=""
+    fi
     wait_answered
     st="$(jq -r 'if length == 0 then "none"
       elif any(.[]; .status != "completed") then "running"
@@ -1200,9 +1416,22 @@ wait_workflow() { # owner/repo WORKFLOW SHA TIMEOUT-MINUTES
           return 1
         fi
         ;;
+      running)
+        # Not when CI that finishes can start the deploy (workflow_run): a re-run could then deploy
+        # the train again after its rollback. Nor on the last look, right before that rollback.
+        left=$(($4 * 60 - WAITED))
+        if [ -n "${5:-}" ] && [ "$left" -gt 0 ] && jq -e 'all(.[]; .event != "workflow_run")' <<<"$runs" >/dev/null; then
+          [ "$left" -le "$CI_LOOK_SECONDS" ] || left="$CI_LOOK_SECONDS"
+          gh_within "$left" rerun_failed_ci "$1" "$5" "$3" rerun || true
+          wait_count "$left"
+          # That took the time that was left: the deploy may have finished meanwhile.
+          [ "$WAITED" -lt $(($4 * 60)) ] || continue
+        fi
+        ;;
     esac
     if [ "$WAITED" -ge $(($4 * 60)) ]; then
       WHY_FAILED="the $2 run didn't finish within $4 minutes"
+      [ -z "${5:-}" ] || gh_within 60 cancel_waiting_deploy "$1" "$5" "$3" "$2" || true
       return 1
     fi
     if [ "$st" = unread ]; then wait_tick unread; else wait_tick; fi
@@ -1366,17 +1595,18 @@ checkout_sha() { # DIR SHA LOG
 # REDEPLOY (train depart --redeploy) always runs the command: the on-merge run of SHA is an old
 # one.
 REDEPLOY=false
-deploy_sha() { # owner/repo SETTINGS SHA DIR LOG
-  local s="$2" wf tmo
+deploy_sha() { # owner/repo ID SETTINGS SHA DIR LOG
+  local s="$3" wf tmo watch=""
   wf="$(jq -r '.deploy.on_merge // empty' <<<"$s")"
   tmo="$(jq -r '.deploy.timeout_minutes // 30' <<<"$s")"
   if [ -n "$wf" ] && [ "$REDEPLOY" != true ]; then
-    wait_workflow "$1" "$wf" "$3" "$tmo"
+    [ "$(jq -r '.deploy.rerun_failed_ci // false' <<<"$s")" != true ] || watch="$2"
+    wait_workflow "$1" "$wf" "$4" "$tmo" "$watch"
   else
-    WHY_FAILED="couldn't check out ${3:0:7} to deploy it (see the train log)"
-    checkout_sha "$4" "$3" "$5" || return 1
+    WHY_FAILED="couldn't check out ${4:0:7} to deploy it (see the train log)"
+    checkout_sha "$5" "$4" "$6" || return 1
     WHY_FAILED="the deploy command failed (see the train log)"
-    run_commands "$4" "$5" "$(jq -c '[.deploy.command]' <<<"$s")" "$3"
+    run_commands "$5" "$6" "$(jq -c '[.deploy.command]' <<<"$s")" "$4"
   fi
 }
 
@@ -1484,6 +1714,9 @@ finish_rerun() { # owner/repo ID SETTINGS
     3) retry_ended "$1" "$2" unknown ;;
     *) retry_ended "$1" "$2" failure ;;
   esac
+  # CI that was re-run during the first try may have finished only now.
+  [ "$(jq -r '.deploy.rerun_failed_ci // false' <<<"$3")" != true ] ||
+    gh_within 60 rerun_failed_ci "$1" "$2" "$(state_read "$1" "$2" | jq -r .deploy_retry.sha)" look || true
   [ "$rc" -eq 0 ]
 }
 
@@ -1554,7 +1787,7 @@ deploy_retry() { # owner/repo ID SETTINGS SHA DIR DEFAULT SINCE
   fi
   SETTLE_AFTER="$SETTLE_LAST" # the first try's run proves nothing about this one
   since="$(now)"
-  if deploy_sha "$1" "$3" "$4" "$5" "$DLOG" ||
+  if deploy_sha "$1" "$2" "$3" "$4" "$5" "$DLOG" ||
     settle_deploy "$1" "$3" "$4" "$4" "$since" "$6" deploy "$(jq -c .deploy.command <<<"$3")" "$5"; then
     retry_ended "$1" "$2" success
   else
@@ -1642,7 +1875,7 @@ deploy_current() { # owner/repo ID SETTINGS SHA DIR DEFAULT
       ! finish_rerun "$1" "$2" "$s" || ok=true
     elif [ "$resumed" -ne 2 ]; then
       [ "$resumed" -ne 0 ] || ok=true
-    elif deploy_sha "$1" "$s" "$target" "$5" "$DLOG"; then
+    elif deploy_sha "$1" "$2" "$s" "$target" "$5" "$DLOG"; then
       ok=true
       # A redeploy has no on-merge run to wait for, and its command may only start one.
       if [ "$REDEPLOY" = true ]; then
@@ -3449,6 +3682,21 @@ report_head() {
         "- put it back: `hopper train start \(.repo)`, then `hopper train depart \(.repo) --train \(.id) --redeploy`"
        else empty end),
       (if (.stops // {} | length) > 0 then "", "## Stops", "", stop_lines else empty end),
+      (if (.ci_reruns // [] | length) > 0 then "", "## CI re-runs", "", (.merge as $m | .ci_reruns[]
+        | "- \(.checks | join(", ")) failed on \(.sha[:7]) (\(.url)/attempts/1). "
+          + (if .started | not then
+               if .refused > 0 and (.pending | not) then "GitHub refused to re-run the failed jobs."
+               else "It isn'"'"'t known whether the failed jobs were re-run." end
+             elif .result == null then "The failed jobs were re-run once, and hadn'"'"'t finished when the deploy ended."
+             elif .result == "success" then "The failed jobs were re-run once and passed."
+             elif .result == "failure" then "The failed jobs were re-run once and failed again"
+               + (if (.failed_again // []) != [] then ": \(.failed_again | join(", "))." else "." end)
+             else "The failed jobs were re-run once, and that ended as \(.result)." end)
+          + (if .deploy_cancel == "yes" then " The deploy gave up while its run still waited, so depart cancelled that run: a re-run that passed later couldn'"'"'t deploy the train after its rollback."
+             elif .deploy_cancel == "failed" then " The deploy gave up while its run still waited, and depart couldn'"'"'t cancel that run: check that it didn'"'"'t deploy the train after its rollback."
+             else "" end)
+          + (if .sha == $m then " The same code passed CI on the release PR, so the check is probably unreliable: fix it." else "" end))
+       else empty end),
       (.before as $before | .deploy_retry // empty | "", "## Deploy retry", "",
         "- Deploying \(.sha[:7]) failed (\(.why)), and production still showed \($before[:7]), from before the train.",
         (if .run then "- Failed jobs: \(if (.jobs // []) == [] then "not known" else .jobs | join(", ") end) (\(.url)/attempts/1)" else empty end),
