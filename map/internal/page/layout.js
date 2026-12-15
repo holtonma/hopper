@@ -9,6 +9,12 @@ const DESK = { w: 200, h: 72 };
 const BEND = 40;
 const FIRST = 140; // from the centre to the Hopper station; the Terminus is at LAST
 const LAST = 575;
+// On a phone each line has a strip of its own, one below the other, and runs down it. Its track is as
+// long as on the wide map, so a train is equally far along it when the phone is turned.
+const STRIP = { w: 360, h: 585, x: 120, top: 70 }; // x and top: where the Hopper station is in it
+const BESIDE = 30; // from an upright track to the words on its right
+const BESIDE_CHARS = 30; // that fit there, and under the Terminus
+const UNDER_CHARS = 51;
 const COLOURS = 6; // .line0 to .line5 in map.css
 // A snapshot older than this turns the light amber: a minute between polls, then an answer that can
 // take FETCH_LIMIT_MS (map.js) at most.
@@ -35,8 +41,10 @@ function stationOf(phase) {
 }
 
 // One line per repo, dealt over the four corners. In a corner, the line nearest the desk leaves
-// it furthest from the centre, so the lines never cross.
-function layout(count, machine) {
+// it furthest from the centre, so the lines never cross. On a phone they are upright. `along` points
+// away from the desk and `aside` to where ready cars wait; `siding` is how far aside parked cars are.
+function layout(count, machine, upright = false) {
+  if (upright) return uprightLayout(count, machine);
   const rows = Math.max(1, Math.ceil(count / 4));
   const height = 2 * (ROW * rows + 125);
   const cx = WIDTH / 2;
@@ -51,19 +59,44 @@ function layout(count, machine) {
     const points = [[out, DESK.h / 2], [out, level - BEND], [out + BEND, level], [LAST, level]]
       .map(([x, y]) => [cx + right * x, cy + down * y]);
     const run = lengthOf(points.slice(0, 3)) - (out + BEND);
-    const stations = STATIONS.map(({ name, at }) => ({ name, x: cx + right * offset(at), distance: run + offset(at) }));
-    lines.push({ points, stations, right, y: cy + down * level });
+    const stations = STATIONS.map(({ name, at }) => ({ name, x: cx + right * offset(at), y: cy + down * level, distance: run + offset(at) }));
+    lines.push({ points, stations, right, y: cy + down * level, along: [right, 0], aside: [0, -1], siding: -36 });
   }
   // A zone ends halfway between two stations, at the same x for every line.
   const zone = (kind, name, a, b, inset) => {
     const half = (offset(STATIONS[a].at) + offset(STATIONS[b].at)) / 2;
-    return { kind, name, x: cx - half, y: inset, w: 2 * half, h: height - 2 * inset };
+    const labels = [{ x: cx - half + 60, y: inset + 19, end: false }, { x: cx + half - 60, y: inset + 19, end: true }];
+    return { kind, name, x: cx - half, y: inset, w: 2 * half, h: height - 2 * inset, rx: 90, labels };
   };
   return {
-    width: WIDTH, height, lines, desk: { x: cx - DESK.w / 2, y: cy - DESK.h / 2, ...DESK },
+    upright: false, width: WIDTH, height, lines, notes: [{ x: 10, y: 24, end: false }, { x: WIDTH - 10, y: 24, end: true }], desk: { x: cx - DESK.w / 2, y: cy - DESK.h / 2, ...DESK },
     zones: [zone('github', 'GitHub', 4, 5, 8), zone('here', machineName(machine), 2, 3, 36)],
   };
 }
+
+function uprightLayout(count, machine) {
+  const long = LAST - FIRST;
+  const lines = [];
+  const zones = [];
+  const notes = [];
+  for (let i = 0; i < count; i++) {
+    const top = i * STRIP.h;
+    const y = top + STRIP.top;
+    const stations = STATIONS.map(({ name, at }) => ({ name, x: STRIP.x, y: y + at * long, distance: at * long }));
+    lines.push({ points: [[STRIP.x, y], [STRIP.x, y + long]], stations, right: 1, y, top, along: [0, 1], aside: [-1, 0], siding: 36 });
+    const zone = (kind, name, a, b, inset, from) => {
+      const end = (stations[a].y + stations[b].y) / 2;
+      return { kind, name, x: inset, y: top + from, w: STRIP.w - 2 * inset, h: end - top - from, rx: 18, labels: [{ x: STRIP.w - 20, y: top + from + 14, end: true }] };
+    };
+    const github = zone('github', 'GitHub', 4, 5, 4, 4);
+    zones.push(github, zone('here', machineName(machine), 2, 3, 12, 23));
+    notes.push({ x: STRIP.w - 20, y: github.y + github.h + 14, end: true });
+  }
+  return { upright: true, width: STRIP.w, height: Math.max(1, count * STRIP.h), lines, zones, notes, desk: null };
+}
+
+// The place `a` along a line and `b` aside from this one.
+const spotOn = ({ along, aside }, p, a, b) => ({ x: p.x + a * along[0] + b * aside[0], y: p.y + a * along[1] + b * aside[1] });
 
 // The machine the map runs on, without its domain. The browser may be on another one.
 const machineName = (name) => cut(String(name || '').split('.')[0].trim(), 24) || 'This machine';
@@ -98,8 +131,8 @@ function stretch(line, phase) {
 
 // Where ready cars stand, by PR: beside the line, the first at the platform. Those that aren't
 // drawn one by one share the last place.
-function berths({ stations: [, platform], right, y }, cars) {
-  return new Map(cars.map((car, i) => [car.pr, { x: platform.x - right * 13 * Math.min(i, READY_DRAWN - 1), y: y - 17 }]));
+function berths(line, cars) {
+  return new Map(cars.map((car, i) => [car.pr, spotOn(line, line.stations[1], -13 * Math.min(i, READY_DRAWN - 1), 17)]));
 }
 
 // The tooltip's corner: centred above its car and touching it, or below when there is no room,

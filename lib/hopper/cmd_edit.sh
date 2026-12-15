@@ -71,13 +71,10 @@ cmd_add() {
     for n in $nums; do
       item_json "$repo#$n" >/dev/null && continue
       # In a subshell, so that a lock it can't get, or any failure, stops the loop but not the event
-      # for what was added before it (#223). 10: added. 11: added, but a write after that failed (#231).
+      # for what was added before it (#223). 10: added. 11: added, but a later write failed (#229).
       rc=0
       (
-        add_one "$repo#$n" "$priority" || {
-          [ "$ADDED_NEW" = false ] || exit 11
-          exit 1
-        }
+        add_one "$repo#$n" "$priority" || exit 11
         [ "$ADDED_NEW" = false ] || exit 10
       ) || rc=$?
       case "$rc" in
@@ -109,13 +106,12 @@ cmd_add() {
 }
 
 # Sets ADDED_WHAT to what it changed, for the event; empty when nothing. ADDED_NEW: was it added?
-# Returns 1 when the item is on the board but its Status or priority couldn't be written. Both are
-# right then too, so the caller still counts an item it added. Those writes run in a subshell, so
-# that their die ends only that.
+# Returns 1 when it added the item and a later write failed: both are set then, and the error says what
+# is left to do. Any other failure exits, with nothing added.
 ADDED_WHAT=""
 ADDED_NEW=false
 add_one() { # CANONICAL-REF PRIORITY|""
-  local ref="$1" item iid cid pid added
+  local ref="$1" item iid cid pid added was fix="hopper set $1 --priority $2"
   ADDED_WHAT=""
   ADDED_NEW=false
   item="$(item_json "$ref")" || item=""
@@ -127,37 +123,38 @@ add_one() { # CANONICAL-REF PRIORITY|""
       die "can't find issue or PR $ref. Check the ref and that gh can see the repo."
     cid="${cid#* }"
     need_option Status Todo >/dev/null || exit
+    [ -z "$2" ] || { need_field Priority && need_option Priority "$2"; } >/dev/null || exit
     # An item with no Status counts as Todo, so a lane could claim it before its first Status is
     # written, and lose it to that Todo. Hence the lane lock around both, for this item only.
     lane_lock "${ref%#*}"
     added="$(gh_add_item "$pid" "$cid")" && [ -n "$added" ] || die "couldn't add $ref to the project."
     iid="${added%% *}"
     # Added by someone else since the board was read, and moved on: that Status stays.
-    case "$(lower "${added#* }")" in
+    was="${added#* }"
+    case "$(lower "$was")" in
       "in progress" | "needs you" | "in review" | "done") ;;
       *)
         ADDED_NEW=true
-        if ! (set_status "$iid" Todo); then
+        ADDED_WHAT="$ref added"
+        # In a subshell, as is the priority below: it is on the board now, whatever fails (#229).
+        (set_status "$iid" Todo) || {
           lane_unlock
-          ADDED_WHAT="$ref added"
-          # A lane can claim it from here on, and this command would undo that: hence "unless".
-          if [ -n "$2" ]; then
-            printf "hopper: %s was added, but its Status and priority aren't set. Run: hopper set %s --priority %s and, unless a lane has taken it since: hopper status %s todo\n" "$ref" "$ref" "$2" "$ref" >&2
-          else
-            printf "hopper: %s was added, but its Status isn't set. Unless a lane has taken it since, run: hopper status %s todo\n" "$ref" "$ref" >&2
-          fi
+          case "$(lower "$was")" in
+            "") was="but without a Status, which counts as Todo." ;;
+            todo) was="and its Status was Todo already." ;;
+            *) was="but its Status is still $was. If nobody has taken it, set it with: hopper status $ref todo." ;;
+          esac
+          printf 'hopper: %s was added, %s%s\n' "$ref" "$was" "${2:+ Set its priority with: $fix}" >&2
           return 1
-        fi
+        }
         ;;
     esac
     lane_unlock
   fi
   if [ "$ADDED_NEW" = false ]; then
     if [ -n "$2" ]; then
-      (set_priority "$iid" "$2") || {
-        printf "hopper: the priority of %s isn't set. Run: hopper set %s --priority %s\n" "$ref" "$ref" "$2" >&2
-        return 1
-      }
+      (set_priority "$iid" "$2") ||
+        die "$ref was on the board already, but its priority wasn't set. Set it with: $fix"
       ADDED_WHAT="$ref: priority $2"
     fi
     if [ "$(jget .archived "$item")" = true ]; then
@@ -167,16 +164,12 @@ add_one() { # CANONICAL-REF PRIORITY|""
     fi
     return 0
   fi
-  ADDED_WHAT="$ref added"
-  if [ -n "$2" ]; then
-    (set_priority "$iid" "$2") || {
-      printf "hopper: %s was added, but its priority isn't set. Run: hopper set %s --priority %s\n" "$ref" "$ref" "$2" >&2
-      return 1
-    }
-    ADDED_WHAT="$ref added (priority $2)"
-  fi
+  [ -z "$2" ] || (set_priority "$iid" "$2") || {
+    printf 'hopper: %s was added, but without its priority. Set it with: %s\n' "$ref" "$fix" >&2
+    return 1
+  }
+  ADDED_WHAT="$ref added${2:+ (priority $2)}"
   say "added: $ref${2:+ (priority $2)}"
-  return 0 # not what say returned: a message that can't be written is no failed add
 }
 
 # ---- set -------------------------------------------------------------------------------

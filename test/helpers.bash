@@ -38,6 +38,14 @@ use_mock_gh() {
   - Token scopes: 'gist', 'project', 'read:org', 'repo'"
 }
 
+# Runs COMMAND with no perl, as on a minimal Linux: hopper doesn't find it, and it can't be run.
+without_perl() { # COMMAND...
+  # shellcheck disable=SC2016 # for the inner shell to expand
+  run --separate-stderr bash -c 'command() { if [ "${2:-}" = perl ]; then return 1; fi; builtin command "$@"; }
+    perl() { echo "perl: command not found" >&2; return 127; }
+    export -f command perl; exec "$@"' _ "$@"
+}
+
 # A mkdir on PATH that also exits 0 when the folder is already there, as Ubuntu 26.04's
 # (uutils) does for the loser of a race (#51).
 use_lying_mkdir() {
@@ -244,3 +252,8 @@ calls() { cat "$MOCK_GH_LOG"; }
 
 # Count of logged calls to a GraphQL operation.
 count_op() { grep -c "^arg=query=$1\$" "$MOCK_GH_LOG" || true; }
+
+# Skip a test that merges by rule (trains.merge_rules) where git is older than 2.38: it can't.
+needs_merge_tree() {
+  git merge-tree -h 2>&1 | grep -q -e --write-tree || skip "git before 2.38"
+}

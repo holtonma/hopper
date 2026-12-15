@@ -54,6 +54,13 @@ func isFolder(v any) bool {
 	return isPlain(v) && (strings.HasPrefix(s, "/") || strings.HasPrefix(s, "~/")) && !strings.Contains(s, ":")
 }
 
+// isRepoPath says whether a text is the path of one file in a repo, as git writes it.
+func isRepoPath(path string) bool {
+	return isPlain(path) && !slices.ContainsFunc(strings.Split(path, "/"), func(part string) bool {
+		return part == "" || part == "." || part == ".."
+	})
+}
+
 // all says whether a value is a list whose items all pass.
 func all(v any, pass func(any) bool) bool {
 	items, ok := v.([]any)
@@ -207,7 +214,7 @@ func reviewers(lanes *jsontext.Object) []string {
 }
 
 func (c *checker) trains(v any) {
-	o := c.object("trains", v, keys("cars_per_train", "every_hours", "per_day", "review", "hold_on", "bump_after_failed"),
+	o := c.object("trains", v, keys("cars_per_train", "every_hours", "per_day", "review", "hold_on", "bump_after_failed", "merge_rules"),
 		keys("cars_per_train", "every_hours", "per_day"))
 	c.whole(o, "trains", "cars_per_train", 1, 20)
 	c.has(o, "review", isBool, "trains.review must be true or false")
@@ -215,6 +222,29 @@ func (c *checker) trains(v any) {
 	c.whole(o, "trains", "bump_after_failed", 1, 5)
 	c.whole(o, "trains", "per_day", 1, 50)
 	c.has(o, "every_hours", func(v any) bool { return number(v) > 0 }, "trains.every_hours must be a number above 0")
+	if o.Has("merge_rules") {
+		c.mergeRules(o.Get("merge_rules"), o.Get("review") == false)
+	}
+}
+
+// mergeRules checks the files that trains merge by rule, and the rule of each.
+func (c *checker) mergeRules(v any, unreviewed bool) {
+	rules, ok := v.(*jsontext.Object)
+	if !ok {
+		c.add(`trains.merge_rules must be an object of paths and rules, like {"db/schema.rb": "rails-schema"}`)
+		return
+	}
+	for _, path := range rules.Keys() {
+		if !isRepoPath(path) {
+			c.add("trains.merge_rules: %s must be the path of one file in the repo, like db/schema.rb", jsontext.Compact(path))
+		}
+		if rules.Get(path) != "rails-schema" {
+			c.add("trains.merge_rules: the rule of %s must be rails-schema", jsontext.Compact(path))
+		}
+	}
+	if unreviewed && len(rules.Keys()) > 0 {
+		c.add("trains.merge_rules needs trains.review: only the train's review reads what the rules merged")
+	}
 }
 
 func (c *checker) windows(v any) {
