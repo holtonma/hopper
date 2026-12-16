@@ -37,7 +37,7 @@ var commands = map[string]func(context.Context, []string, Env) int{
 	"done":           queue.RunDone,
 	"shipped":        queue.RunShipped,
 	"hold":           queue.RunHold,
-	"lane":           queue.RunLane,
+	"lane":           lane,
 	"checkout-state": worktree.RunState,
 	"worktree":       worktree.Run,
 	// The same for the trains, which are still shell: see each.
@@ -50,6 +50,14 @@ var commands = map[string]func(context.Context, []string, Env) int{
 	"train-guard":           guard.Run,
 	"train-settings-errors": train.RunErrors,
 	"wake":                  wake.Run,
+}
+
+// lane is hopper lane: the report on collisions reads the events log, and next the board.
+func lane(ctx context.Context, args []string, env Env) int {
+	if len(args) > 0 && args[0] == "collisions" {
+		return events.RunCollisions(ctx, args, env)
+	}
+	return queue.RunLane(ctx, args, env)
 }
 
 // Run runs the command that args name and returns its exit code.

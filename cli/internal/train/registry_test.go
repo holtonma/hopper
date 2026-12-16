@@ -92,8 +92,8 @@ func TestStopAndStart(t *testing.T) {
 	b.does(env(), run.Nothing, "", "hopper: all repos wasn't stopped.\n", "start", "--all")
 	const line = `{"time":"2027-01-06T10:00:00Z","kind":`
 	b.holds("state/hopper/events.jsonl",
-		line+`"stopped","repo":"o/app","ref":null,"text":"departures stopped for O/App: db\nwork","train":null}`+"\n"+
-			line+`"stopped","repo":null,"ref":null,"text":"departures stopped for all repos: stopped","train":null}`+"\n"+
+		line+`"stopped","repo":"o/app","ref":null,"text":"departures stopped for O/App: db\nwork","train":null,"reason":"manual"}`+"\n"+
+			line+`"stopped","repo":null,"ref":null,"text":"departures stopped for all repos: stopped","train":null,"reason":"manual"}`+"\n"+
 			line+`"started","repo":"o/app","ref":null,"text":"departures may resume for O/App","train":null,"notify":false}`+"\n"+
 			line+`"started","repo":null,"ref":null,"text":"departures may resume for all repos","train":null,"notify":false}`+"\n")
 }

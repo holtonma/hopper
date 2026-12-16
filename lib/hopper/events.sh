@@ -18,11 +18,16 @@ event_text() { # TEXT
   printf '%s' "$t"
 }
 
-# Append one event. NOTIFY is true, false or "" (left out). Never fails the caller: a problem
-# is a note on stderr.
-events_append() { # KIND REPO REF TEXT [TRAIN] [NOTIFY]
+# {"reason": CODE} for the MORE of an event, or nothing without a code. docs/conductor.md lists them.
+event_reason() { # CODE
+  [ -z "$1" ] || printf '{"reason":"%s"}' "$1"
+}
+
+# Append one event. NOTIFY is true, false or "" (left out). MORE is a JSON object with the fields
+# that only some events have, such as reason. Never fails the caller: a problem is a note on stderr.
+events_append() { # KIND REPO REF TEXT [TRAIN] [NOTIFY] [MORE]
   local CLI=""
-  cli_ready && "$CLI" events-append "$1" "$2" "$3" "$4" "${5:-}" "${6:-}" </dev/null ||
+  cli_ready && "$CLI" events-append "$1" "$2" "$3" "$4" "${5:-}" "${6:-}" ${7:+"$7"} </dev/null ||
     printf "hopper: couldn't record the %s event.\n" "$1" >&2
   return 0
 }

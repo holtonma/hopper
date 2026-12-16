@@ -252,11 +252,17 @@ without_go() { # COMMAND...
   # shellcheck disable=SC2016 # for the script to expand
   printf '#!/bin/bash\nprintf "[%%s]" "$@" >>"$LOG.asked"\n' >"$BUILD/hopper-cli"
   # shellcheck disable=SC2016 # for the inner shell to expand
-  run bash -c '. "$1/lib/hopper/events.sh"; events_append stopped o/app "" "$2"' _ "$COPY" \
+  run bash -c '. "$1/lib/hopper/events.sh"; events_append stopped o/app "" "$2" "" "" "$(event_reason manual)"' _ "$COPY" \
     'departures stopped for o/app: a "b" $c'
   assert_success
   # shellcheck disable=SC2016
-  assert_equal "$(cat "$LOG.asked")" '[events-append][stopped][o/app][][departures stopped for o/app: a "b" $c][][]'
+  assert_equal "$(cat "$LOG.asked")" '[events-append][stopped][o/app][][departures stopped for o/app: a "b" $c][][][{"reason":"manual"}]'
+  # An event with no further fields has no seventh argument.
+  rm "$LOG.asked"
+  # shellcheck disable=SC2016 # for the inner shell to expand
+  run bash -c '. "$1/lib/hopper/events.sh"; events_append started o/app "" "departures may resume for o/app" "" false' _ "$COPY"
+  assert_success
+  assert_equal "$(cat "$LOG.asked")" '[events-append][started][o/app][][departures may resume for o/app][][false]'
 }
 
 @test "help and other commands need no Go program (#92)" {
@@ -300,6 +306,17 @@ without_go() { # COMMAND...
   assert_failure 2
   assert_output 'hopper: unknown train command: nope (see hopper train --help)'
   assert_equal "$(builds)" 1
+}
+
+@test "lane collisions is handed over, and an unknown lane command isn't (#256)" {
+  run --separate-stderr "$COPY/bin/hopper" lane collisions o/app --json
+  assert_success
+  assert_output 'built: lane collisions o/app --json'
+  run "$COPY/bin/hopper" lane collisions --help
+  assert_output --partial 'hopper lane collisions [OWNER/REPO] [--days N] [--json]'
+  run "$COPY/bin/hopper" lane nope
+  assert_failure 2
+  assert_output 'hopper: unknown lane command: nope (see hopper lane --help)'
 }
 
 # o/app is enabled, and GitHub has its valid settings, with a window that is always open.

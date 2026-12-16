@@ -172,7 +172,7 @@ func programName(cmd *ast.CompositeLit) string {
 // it, and what other packages can use of that package is the command and the writer.
 func TestOnlyEventsReadsTheLog(t *testing.T) {
 	const home = "internal/events/"
-	allowed := []string{"events.Run", "events.RunAppend", "events.RunReport", "events.Append", "events.Event"}
+	allowed := []string{"events.Run", "events.RunAppend", "events.RunReport", "events.RunCollisions", "events.Append", "events.Event"}
 	named := false
 	sources(t, func(name string, file *ast.File) {
 		if strings.HasPrefix(name, home) {
