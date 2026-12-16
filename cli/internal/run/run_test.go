@@ -38,3 +38,14 @@ func TestStateDir(t *testing.T) {
 		})
 	}
 }
+
+func TestRefreshFile(t *testing.T) {
+	e, _ := env(map[string]string{"XDG_STATE_HOME": "/s"})
+	if got := e.RefreshFile("block:a/../b-1.x_Z"); got != "/s/hopper/wake/block_a_.._b-1.x_Z.refresh" {
+		t.Errorf("RefreshFile = %q", got)
+	}
+	e, _ = env(nil)
+	if got := e.RefreshFile("block:a"); got != "" {
+		t.Errorf("RefreshFile = %q without a state folder", got)
+	}
+}

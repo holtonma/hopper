@@ -4,9 +4,10 @@
 # machine, and changes nothing. `desk note` and `desk cursor` keep what only the desk knows: its
 # notes, and how far in the events log it got. See "The owner's desk" in docs/conductor.md.
 
+# shellcheck source=notes.sh
+. "${BASH_SOURCE[0]%/*}/notes.sh"
+
 DESK_RECENT=3            # trains listed under recent
-DESK_NOTE_MAX=500        # characters in a note
-DESK_NOTE_LAST=999999999 # the highest number of a note, as --done takes 9 digits
 DESK_REVIEWS=50          # rex-pair's newest reviews that are searched; more take too long to ask for
 DESK_WAIT_DEFAULT=30     # seconds for another machine's answer
 DESK_REX_WAIT_DEFAULT=10 # seconds for each question to rex or rex-pair
@@ -37,87 +38,13 @@ cmd_desk() {
 }
 
 # ---- notes -----------------------------------------------------------------------------
-# notes.json: {next, notes: [{n, at, text}]}. A number is never used again, so dropping one late
-# can't drop another note.
+# The notes themselves are in notes.sh, shared with train note.
 
 desk_notes_file() { printf '%s/notes.json' "$(desk_dir)"; }
 
-# The notes file as JSON, an empty one when there is none yet, or 1 when it is damaged: also when two
-# notes have the same number, or the next number is already in use.
-desk_notes_read() {
-  local f
-  f="$(desk_notes_file)"
-  if [ ! -e "$f" ]; then
-    printf '{"next":1,"notes":[]}\n'
-    return 0
-  fi
-  jq -cse --argjson last "$DESK_NOTE_LAST" '
-    def whole($max): type == "number" and . == floor and . >= 1 and . <= $max;
-    select(length == 1) | .[0]
-    | select(type == "object" and (.next | whole($last + 1)) and (.notes | type) == "array")
-    | select(all(.notes[]; type == "object" and (.n | whole($last)) and (.at | type) == "string"
-                           and (.text | type) == "string"))
-    | select(([.notes[].n] | length == (unique | length)) and (.next as $next | all(.notes[]; .n < $next)))' "$f" 2>/dev/null
-}
+desk_notes_read() { notes_read "$(desk_notes_file)"; }
 
-cmd_desk_note() {
-  local done_n="" text="" have=false
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --done)
-        [ $# -ge 2 ] || usage_error "--done needs the number of a note."
-        [[ "$2" =~ ^[1-9][0-9]{0,8}$ ]] || usage_error "--done takes the number of a note: $2"
-        done_n="$2"
-        shift 2
-        ;;
-      --)
-        shift
-        [ $# -eq 1 ] && [ "$have" = false ] || usage_error "desk note takes one text; put it in quotes."
-        text="$1"
-        have=true
-        shift
-        ;;
-      -*) usage_error "unknown option for desk note: $1 (put -- before a text that starts with -)" ;;
-      *)
-        [ "$have" = false ] || usage_error "desk note takes one text; put it in quotes."
-        text="$1"
-        have=true
-        shift
-        ;;
-    esac
-  done
-  if [ -n "$done_n" ]; then
-    [ "$have" = false ] || usage_error "--done goes without a text."
-  else
-    [ "$have" = true ] || usage_error 'usage: hopper desk note "TEXT" | --done N'
-    text="$(jq -rn --arg t "$text" '$t | gsub("\\p{Cc}+"; " ") | sub("^ +"; "") | sub(" +$"; "")')"
-    [ -n "$text" ] || usage_error "the note is empty."
-    jq -en --arg t "$text" --argjson max "$DESK_NOTE_MAX" '$t | length <= $max' >/dev/null ||
-      usage_error "a note has at most $DESK_NOTE_MAX characters; make it shorter."
-  fi
-
-  local f notes new n
-  f="$(desk_notes_file)"
-  mkdir -p "$(desk_dir)" || die "can't create $(desk_dir)"
-  DESK_LOCK="$(desk_dir)/.lock"
-  trap 'lock_drop "$DESK_LOCK"' EXIT
-  trap 'lock_drop "$DESK_LOCK"; exit 130' INT
-  trap 'lock_drop "$DESK_LOCK"; exit 143' TERM
-  lock_take "$DESK_LOCK" 50 || die "couldn't lock the notes in $(desk_dir); try again."
-  notes="$(desk_notes_read)" || die "the notes in $f are damaged; fix the file or move it away."
-  if [ -n "$done_n" ]; then
-    jq -e --argjson n "$done_n" 'any(.notes[]; .n == $n)' >/dev/null <<<"$notes" ||
-      nothing "there is no open note $done_n; hopper desk brief lists them."
-    new="$(jq -c --argjson n "$done_n" '.notes |= map(select(.n != $n))' <<<"$notes")"
-  else
-    n="$(jq -r '.next | floor' <<<"$notes")"
-    [ "$n" -le "$DESK_NOTE_LAST" ] || die "the notes in $f have used every number; move the file away to start again."
-    new="$(jq -c --arg t "$text" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
-      .notes += [{n: .next, at: $at, text: $t}] | .next += 1' <<<"$notes")"
-  fi
-  { [ -n "$new" ] && publish "$f" <<<"$new"; } || die "can't write $f"
-  if [ -n "$done_n" ]; then say "dropped note $done_n"; else say "note $n: $text"; fi
-}
+cmd_desk_note() { notes_edit "$(desk_dir)" "desk note" "hopper desk note" "hopper desk brief lists them" "$@"; }
 
 # ---- the cursor ------------------------------------------------------------------------
 
@@ -334,7 +261,8 @@ desk_machine_json() {
   reg="$("$CLI" wake list --json </dev/null)" || return 1
   reg="$(jq -c 'map(select(type == "object" and (.block | type) == "string"))
     | map({block, role, repo: ((.repo | strings) // null), registered: ((.registered | strings) // ""),
-           paused_until: (if .paused.sent? == true then null else ((.paused.reset_local? | strings) // null) end)})' <<<"$reg")" || return 1
+           paused_until: (if .paused.sent? == true then null else ((.paused.reset_local? | strings) // null) end)}
+      + (if .refresh == true then {refresh: true} else {} end))' <<<"$reg")" || return 1
   records="$(desk_lane_records)" || return 1
   # Lists go to jq on stdin: the notes or the records can be longer than an argument may be.
   blocks="$(printf '%s\n' "$reg" "$records" | jq -rs '.[0] as $reg | .[1] as $rec |
@@ -369,7 +297,8 @@ desk_machine_json() {
     . as [$cursor, $notes, $trains, $reg, $rec, $panes] |
     def pane($b): if $panes == null then {}
       else {pane: (if $b == null then null
-                   else {block: $b, state: $panes[$b], paused_until: ([$reg[] | select(.block == $b)][0].paused_until)} end)} end;
+                   else {block: $b, state: $panes[$b], paused_until: ([$reg[] | select(.block == $b)][0].paused_until)}
+                     + ([$reg[] | select(.block == $b)][0] | if .refresh then {refresh} else {} end) end)} end;
     def review: if $pair then {review} + (if .review_limit then {review_limit} else {} end) else {} end;
     ($reg | map(select(.role == "lane"))) as $lanes
     | {v: 1, cursor: $cursor} + $notes + {
@@ -610,7 +539,8 @@ desk_text() {
     def or_none: if length == 0 then ["    none"] else . end;
     def pane: if has("pane") | not then ""
       elif .pane == null then ", no pane known"
-      else ", pane \(.pane.state)" + (if .pane.paused_until then " (usage limit until \(.pane.paused_until))" else "" end) end;
+      else ", pane \(.pane.state)" + (if .pane.paused_until then " (usage limit until \(.pane.paused_until))" else "" end)
+        + (if .pane.refresh then " (refresh waiting)" else "" end) end;
     def review: if .review == null then (if .review_limit then ", no review among the newest \(.review_limit)" else "" end)
       else .review | ", \(if .kind == "audit" then "audit" else "review round" end) \(.n // "?") "
         + (.verdict // .outcome // "?") + (if .reviewer then " (\(.reviewer))" else "" end) end;

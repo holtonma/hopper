@@ -31,7 +31,7 @@ over to it.
 | `internal/queue` | `hopper list`, `next`, `queue`, `brief`, `name` and `where`, and what changes the board: `add`, `set`, `move`, `claim`, `status`, `done`, `shipped`, `hold`, `queue add`, `rm` and `clear`, and `lane next`, whose claim is that of `claim` |
 | `internal/worktree` | `hopper checkout-state` and `hopper worktree`; `worktree prune` is still in shell |
 | `internal/train` | `hopper train validate`, `window`, `settings`, `enable`, `disable`, `stop` and `start` |
-| `internal/wake` | `hopper wake`, and what each pane is doing for `hopper desk brief` (`wake panes`) |
+| `internal/wake` | `hopper wake` (usage limits, and a conductor's fresh context), and what each pane is doing for `hopper desk brief` (`wake panes`) |
 
 There are three layers, and a package imports only from the ones below its own: `command`, then one
 package per command group (such as `events`), then the shared ones. Command groups don't import each other, except

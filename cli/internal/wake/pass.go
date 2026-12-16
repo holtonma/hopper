@@ -9,7 +9,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -56,11 +55,9 @@ func runPass(ctx context.Context, args []string, env run.Env) int {
 	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 		return run.OK // no pane was ever registered
 	}
-	p := &pass{env: env, now: env.Clock.Now().Unix(), zone: localZone(env)}
-	if set := env.Getenv("HOPPER_NOW"); set != "" { // for tests
-		if p.now, err = strconv.ParseInt(set, 10, 64); err != nil {
-			return env.Fail(run.Error, "HOPPER_NOW must be a time in seconds, not: "+set)
-		}
+	p := &pass{env: env, zone: localZone(env)}
+	if p.now, err = timeNow(env); err != nil {
+		return env.Fail(run.Error, err.Error())
 	}
 	ctx, stop := untilSignal(ctx)
 	defer stop()
@@ -81,6 +78,10 @@ func runPass(ctx context.Context, args []string, env run.Env) int {
 			env.Note(fmt.Sprintf("couldn't let go of the lock in %s (%v); the next run clears it.", dir, err))
 		}
 	}()
+	// Shows wake refresh that someone is there to carry it out.
+	if err := files.Publish(passedFile(dir), fmt.Sprintln(p.now)); err != nil {
+		env.Note(fmt.Sprintf("couldn't note this run (%v), so no conductor gets a fresh context.", err))
+	}
 	p.banners = configured(env)
 	registered, err := paneFiles(dir)
 	if err != nil {
@@ -169,6 +170,9 @@ func (p *pass) pane(ctx context.Context, file string) {
 		} else if err := os.Remove(file); err != nil {
 			p.env.Note(fmt.Sprintf("%s is gone, but %s can't be removed (%v); delete it.", block, file, err))
 		} else {
+			if err := drop(p.env.RefreshFile(block)); err != nil {
+				p.env.Note(fmt.Sprintf("can't remove the refresh of %s (%v); delete it.", block, err))
+			}
 			p.say(block + " is gone; unregistered it")
 		}
 		return
@@ -177,6 +181,9 @@ func (p *pass) pane(ctx context.Context, file string) {
 	paused, _ := st.Get("paused").(*jsontext.Object)
 	sent := paused != nil && paused.Get("sent") == true
 	banner := p.banners.match(scr.line)
+	if p.refresh(ctx, block, who, text(st.Get("repo")), banner || paused != nil) || ctx.Err() != nil {
+		return
+	}
 	limit := scr.prompt && banner
 	status := ""
 	if limit && !scr.auto || sent {

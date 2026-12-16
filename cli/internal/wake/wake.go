@@ -35,6 +35,8 @@ func Run(ctx context.Context, args []string, env run.Env) int {
 			return list(rest, env)
 		case "run":
 			return runPass(ctx, rest, env)
+		case "refresh":
+			return refresh(ctx, rest, env)
 		case "log":
 			return showLog(rest, env)
 		case "install":
@@ -77,17 +79,8 @@ func panes(env run.Env) (string, error) {
 	return filepath.Join(state, "wake"), err
 }
 
-// paneFile is the file of a block: each byte that could mean something in a path is a _.
-func paneFile(dir, block string) string {
-	name := []byte(block)
-	for i, c := range name {
-		plain := c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-'
-		if !plain {
-			name[i] = '_'
-		}
-	}
-	return filepath.Join(dir, string(name)+".json")
-}
+// paneFile is the file of a block.
+func paneFile(dir, block string) string { return filepath.Join(dir, run.PaneName(block)+".json") }
 
 // paneFiles are the files of all registered panes.
 func paneFiles(dir string) ([]string, error) {
@@ -202,6 +195,10 @@ func register(ctx context.Context, args []string, env run.Env) int {
 	if err := files.Publish(file, jsontext.Indent(&pane)+"\n"); err != nil {
 		return env.Fail(run.Error, "can't write "+file)
 	}
+	// The context that asked for it is gone, or has started again.
+	if err := drop(env.RefreshFile(block)); err != nil {
+		env.Note(fmt.Sprintf("can't remove the old refresh of %s (%v); delete it.", block, err))
+	}
 	return say(env, fmt.Sprintf("registered %s as a %s%s; hopper wake run resumes it after a usage limit", block, role, of))
 }
 
@@ -239,6 +236,9 @@ func unregister(args []string, env run.Env) int {
 	if err := os.Remove(file); err != nil {
 		return env.Fail(run.Error, "can't remove "+file)
 	}
+	if err := drop(env.RefreshFile(block)); err != nil {
+		return env.Fail(run.Error, fmt.Sprintf("unregistered %s, but can't remove its refresh: %v.", block, err))
+	}
 	return say(env, "unregistered "+block)
 }
 
@@ -264,7 +264,12 @@ func list(args []string, env run.Env) int {
 		}
 		all = append(all, v)
 		if pane, ok := v.(*jsontext.Object); ok {
-			lines.WriteString(paneLine(pane) + "\n")
+			line := paneLine(pane)
+			if isFile(env.RefreshFile(jsontext.Text(pane.Get("block")))) {
+				pane.Set("refresh", true)
+				line += "  refresh waiting"
+			}
+			lines.WriteString(line + "\n")
 		}
 	}
 	if asJSON {

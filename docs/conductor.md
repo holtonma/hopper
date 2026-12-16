@@ -674,6 +674,28 @@ default branch itself, or when it names no car and no car touched a file it name
 file), and only when that finding holds the train. Any other finding that names a car belongs to a car,
 even when it names no file.
 
+**A fresh context after each train.** A conductor that stays open for days reads more and more at each wake-up.
+So after a train shipped, was abandoned or was reverted, the conductor runs `hopper wake refresh --repo OWNER/REPO` and
+ends its turn. The next `hopper wake run` (at most 5 minutes later) types `/clear` in its pane and then
+`/hopper:conductor OWNER/REPO`, with the event to go on from and the trains that are left of `--trains N`.
+
+- It needs `hopper wake install`, and a conductor registered with `hopper wake`. Without them, or while a train is open or a
+  command works on one, `wake refresh` exits 3 and the conductor goes on in its old context.
+- Nothing is typed unless the pane is idle with an empty input box, on two reads, and no train is open. When a train is
+  open after all, or three runs couldn't clear the pane, hopper types one line that tells the old context to go on. Time
+  at a usage limit doesn't count.
+- After `/clear` it tries until the prompt is in. If that takes over 15 minutes, or three runs in a row couldn't clear the pane, it
+  records `refresh-failed`, which the desk pushes; without a desk, look at `hopper wake log` and `hopper wake list` (`refresh waiting`).
+- `hopper events --wait` in that pane ends when the refresh is asked for, so it doesn't wake the new context.
+- In quiet stretches without a train the conductor asks with `--if-large`: only when its last request had 120,000 tokens or
+  more. `refresh_tokens=N` in hopper's config changes that (at least 60000). Hopper reads the size from Claude Code's transcript
+  of the session; when it can't, a context counts as large after 6 hours. In its first 30 minutes it never does.
+- When you write to the conductor while a refresh waits, it cancels it (`hopper wake refresh --cancel`) and answers first.
+
+**Standing notes.** What you tell a conductor for later trains ("keep #12 with #14") survives the clear as a note, which each new
+context reads: `hopper train note OWNER/REPO "TEXT"` adds one, `hopper train note OWNER/REPO` lists them, and `--done N` drops
+one. You can also do that yourself, in any terminal.
+
 For the status line, add to `~/.claude/settings.json`:
 
 ```json
@@ -705,6 +727,7 @@ While it runs, conductors leave the pushes to it.
 | `assembled`, `shipped`, `bumped`, `abandoned`, `reverted`, `revert-failed`, `post-deploy-failed` | `train assemble`, `train depart`, `train bump` |
 | `stop` | `train depart`, the first time a train comes to each stop (not pushed) |
 | `busy`, `idle` | `train assemble` and `train depart`: what they start to work on, and that they stopped, however they ended, for the live map (not pushed) |
+| `refresh-failed` | `hopper wake run`, when a conductor that asked for a fresh context can't be cleared, or not started again |
 | `paused` | `hopper wake run`, when it notes a usage limit |
 | `continued` | `hopper wake run`, when it typed `continue` after the reset (not pushed) |
 | `resumed` | `hopper wake run`, when a session it sent `continue` to is working again |
@@ -827,6 +850,7 @@ a reviewer at its limit, see [The order of reviewers](#the-order-of-reviewers).
 - `resumed` is recorded by a later run, about 5 minutes after, once the session shows that it is
   working again: Rex reports it as working, or `esc to interrupt` is on screen, and the banner is no
   longer the last message. Without that there is only `continued`: look at the pane.
+- It also gives conductors [a fresh context](#the-conductor-session) after a train.
 - A pane Rex says doesn't exist is unregistered. After any other Rex error it stays registered.
 - The session then carries on from hopper's state: the conductor starts again at
   `hopper train next`, and an interrupted depart resumes where it stopped.

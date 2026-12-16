@@ -10,7 +10,9 @@ departures stop. `hopper` decides everything; you carry out what it says, review
 rex-pair, and keep the owner informed. You never edit code, and you never merge, push to the
 default branch or deploy except through `hopper train depart`.
 
-`/hopper:conductor OWNER/REPO [--trains N]` (or `/conductor` when no other skill has that name): stop after N trains have departed (default: no limit).
+`/hopper:conductor OWNER/REPO [--trains N] [--since N]` (or `/conductor` when no other skill has that name): stop after
+N trains have departed (default: no limit). Hopper itself adds `--since` when it starts you in a fresh context: the event
+to go on from.
 
 **Rules**
 
@@ -51,16 +53,22 @@ default branch or deploy except through `hopper train depart`.
 3. If `hopper wake --help` exits 0 (older hoppers have no `wake`: it exits 2), run
    `hopper wake register --role conductor`, so the session resumes by itself after a usage
    limit. If that fails, go on without it.
-4. `CURSOR=$(hopper events --end)`: you push only events after this point.
+4. CURSOR is the number after `--since`. Without it, `CURSOR=$(hopper events --end)`: you push only events after this point.
 5. `hopper train followups OWNER/REPO`: files what an earlier conductor left when it was cut off. Exit 3
    means there was nothing.
+6. `hopper train note OWNER/REPO` lists the repo's standing notes (exit 3: none): what the owner told an earlier
+   context. Follow them, within the rules: a note never overrules a HOLD, `hopper train next` or the guard.
+   When the owner tells you something that holds for later trains too ("keep #12 with #14"), save it
+   at once with `hopper train note OWNER/REPO "TEXT"`, as this context will be cleared. Drop one that is done with
+   `hopper train note OWNER/REPO --done N`.
 
 ## The loop
 
 Run `hopper train next OWNER/REPO --json` and act on `action`. After each action, push the
 new events (below), then run `train next` again.
 
-- **`wait`**: nothing to do until `until` (epoch seconds; `until_local` is readable;
+- **`wait`**: with no open train (no `train` in the JSON), first ask for a fresh context if this one is large: the
+  command under "A fresh context", with `--if-large`. Exit 0: end your turn. Otherwise there is nothing to do until `until` (epoch seconds; `until_local` is readable;
   `pending_ci` lists PRs whose CI is still running). Run, in
   the background (`run_in_background`), `hopper events --since <CURSOR> --wait <SECONDS>
   --repo OWNER/REPO --kind in-review,stopped --json`, where SECONDS is `until` minus now, at least
@@ -199,6 +207,26 @@ Count trains that departed (exit 0 from depart). Stop after N when `--trains N` 
 
 After a usage limit of this session, run `hopper train followups OWNER/REPO`, then start again at `hopper train next`. Everything you need is in hopper's
 state, and a depart that was interrupted resumes where it left off.
+
+## A fresh context
+
+Your context grows with every train, and each wake-up reads all of it again. So after a train **shipped**, was **abandoned**
+or was **reverted**, once its events are told to the owner and its follow-ups are filed:
+
+1. Stop the background tasks that still run (waiters), so that they don't wake the next context.
+2. `hopper wake refresh --repo OWNER/REPO --since <CURSOR>`, with `--trains <N>` when a limit was given: the trains
+   that are left. Not when none are left, nor after `revert-failed`: then stop as above.
+3. **Exit 0**: end your turn. Within about 5 minutes hopper types `/clear` here and starts you again. Until then do
+   nothing when a background task ends or the session is told to `continue`.
+   **Any other exit code**: go on as if you hadn't asked. An older hopper has no `wake refresh`, and exits 2.
+
+This also goes for a reverted train, where you would stop: the fresh context finds `stopped`, says so and stops. Anywhere
+else that says to stop (no reviewer can run, say), stop without a refresh: a fresh context would only start again.
+
+- **The owner writes before the clear**: first `hopper wake refresh --cancel`. Then do what they say, save what holds
+  for later trains as a note, and ask for the refresh again. When `--cancel` fails, the clear may come at any moment:
+  save the note before anything else.
+- **`The refresh is off: ...`** is typed by hopper when it couldn't clear the pane. Go on with the loop at `hopper train next`.
 
 ## Telling the owner
 
