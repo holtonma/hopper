@@ -148,7 +148,7 @@ func (e *editor) mark(c *car, text string) error {
 }
 
 func (e *editor) status(ctx context.Context, args []string, c *car) error {
-	const how = "usage: hopper status REF STATUS [--comment TEXT] [--no-close]"
+	const how = "usage: hopper status REF STATUS [--comment TEXT] [--no-close] [--reason CODE | --duplicate-of REF2]"
 	var text, slug, comment, reason, duplicate string
 	if c != nil {
 		reason = c.reason
