@@ -6,7 +6,6 @@
 # The moved commands. scripts/same-output asks this too.
 go_command() { # NAME [SUBCOMMAND]
   case "$1 ${2:-}" in
-    'worktree prune') return 1 ;;
     'lane next' | 'checkout-state '* | 'worktree '*) return 0 ;;
     'events '* | 'list '* | 'next '* | 'brief '* | 'name '* | 'where '* | 'queue '*) return 0 ;;
     'add '* | 'set '* | 'move '* | 'claim '* | 'status '* | 'done '* | 'shipped '* | 'hold '*) return 0 ;;
@@ -15,6 +14,7 @@ go_command() { # NAME [SUBCOMMAND]
     'report slow') return 0 ;;
     'train guard' | 'train validate' | 'train window' | 'train settings') return 0 ;;
     'train enable' | 'train disable' | 'train stop' | 'train start') return 0 ;;
+    'train status' | 'train report' | 'train budget' | 'train statusline') return 0 ;;
   esac
   return 1
 }
@@ -94,14 +94,33 @@ cli_stop() { # train stop ARGS...
   exit 0
 }
 
+# Run the program that is there, even an outdated one, without a build: for what Claude Code waits for
+# and shows. Nothing without a program. The guard, or any other command, builds it.
+cli_as_is() { # COMMAND ARGS...
+  local home
+  home="$(cli_home)"
+  [ ! -x "$home/.build/hopper-cli" ] || HOPPER_HOME="$home" "$home/.build/hopper-cli" "$@" 2>/dev/null
+}
+
 # Become the Go program, for a moved command. It is told where this checkout is. Not for the guard, which
-# must see how it ends.
+# must see how it ends, nor for the status line, which never fails. HOPPER_NO_BUILD=1 is for train status in
+# the plugin's session-start hook, which has only 5 seconds; no other command looks at it.
 cli_exec() { # COMMAND ARGS...
   if [ "$1 ${2:-}" = 'train guard' ]; then
     shift 2
     cli_guard "$@" || exit 2 # also when guard.sh is missing
     exit 0
   fi
+  case "$1 ${2:-} ${HOPPER_NO_BUILD:-}" in
+    'train statusline '*)
+      cli_as_is "$@"
+      exit 0
+      ;;
+    'train status 1')
+      cli_as_is "$@"
+      exit
+      ;;
+  esac
   cli_ready || exit 1
   HOPPER_HOME="$(cli_home)" exec "$CLI" "$@"
 }

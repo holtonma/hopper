@@ -172,16 +172,25 @@ func programName(cmd *ast.CompositeLit) string {
 // it, and what other packages can use of that package is the command and the writer.
 func TestOnlyEventsReadsTheLog(t *testing.T) {
 	const home = "internal/events/"
-	allowed := []string{"events.Run", "events.RunAppend", "events.RunReport", "events.RunCollisions", "events.Append", "events.Event"}
+	allowed := []string{"events.Run", "events.RunAppend", "events.RunReport", "events.RunCollisions", "events.Append", "events.Event", "events.InReview"}
+	// What is only to be shown may be read by what shows it, and by nothing else.
+	const shown, shows = "events.InReview", "internal/train/statusline.go"
+	used := false
 	named := false
 	sources(t, func(name string, file *ast.File) {
 		if strings.HasPrefix(name, home) {
 			for _, decl := range file.Decls {
 				for _, exported := range exportedNames(decl) {
 					if !slices.Contains(allowed, "events."+exported) {
-						t.Errorf("%s exports %s; other packages may only append to the log and run the command", name, exported)
+						t.Errorf("%s exports %s; other packages may only append to the log, run the command and count for the status line", name, exported)
 					}
 				}
+			}
+		}
+		if slices.Contains(selectors(file), shown) {
+			used = true
+			if name != shows {
+				t.Errorf("%s uses %s; only %s may, to show it", name, shown, shows)
 			}
 		}
 		ast.Inspect(file, func(n ast.Node) bool {
@@ -199,6 +208,9 @@ func TestOnlyEventsReadsTheLog(t *testing.T) {
 			}
 		}
 	})
+	if !used {
+		t.Errorf("nothing uses %s; delete it, and its exception here", shown)
+	}
 	if !named {
 		t.Errorf("no file names events.jsonl, so this test checks nothing; update it")
 	}

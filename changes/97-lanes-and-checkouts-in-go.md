@@ -1,7 +1,7 @@
 ### Changed
 
 - `hopper lane next`, `checkout-state` and `worktree` are now in hopper's Go program, so they need Go: without it a lane
-  claims nothing. What they do and print is the same, and `worktree prune` hasn't moved (#97).
+  claims nothing. What they do and print is the same (#97).
 - `hopper worktree` stops a git that hangs: after 10 minutes for a fetch, and 30 for making the worktree (#97).
 
 ### Fixed

@@ -101,19 +101,6 @@ func drop(file string) error {
 
 var digits = regexp.MustCompile(`^[0-9]{1,15}$`)
 
-// timeNow is the clock, or HOPPER_NOW, for tests.
-func timeNow(env run.Env) (int64, error) {
-	set := env.Getenv("HOPPER_NOW")
-	if set == "" {
-		return env.Clock.Now().Unix(), nil
-	}
-	now, err := strconv.ParseInt(set, 10, 64)
-	if err != nil {
-		return 0, errors.New("HOPPER_NOW must be a time in seconds, not: " + set)
-	}
-	return now, nil
-}
-
 func passedFile(dir string) string { return filepath.Join(dir, ".passed") }
 
 // refresh is hopper wake refresh.
@@ -183,7 +170,7 @@ func refresh(ctx context.Context, args []string, env run.Env) int {
 	if cancel {
 		return cancelled(ctx, env, file, block)
 	}
-	if r.Asked, err = timeNow(env); err != nil {
+	if r.Asked, err = env.Unix(); err != nil {
 		return env.Fail(run.Error, err.Error()+".")
 	}
 	if err := r.save(file); err != nil {
@@ -216,7 +203,7 @@ func cancelled(ctx context.Context, env run.Env, file, block string) int {
 // allowed says whether a refresh can be had now: OK, or the exit code and why not.
 func (r *request) allowed(ctx context.Context, env run.Env, dir, block string, ifLarge bool) (int, string) {
 	const goOn = "; go on without a refresh."
-	now, err := timeNow(env)
+	now, err := env.Unix()
 	if err != nil {
 		return run.Error, err.Error() + "."
 	}

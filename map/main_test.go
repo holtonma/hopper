@@ -21,7 +21,14 @@ import (
 
 // The test binary stands in for hopper when STANDIN_PID names a file: it writes its process
 // id there and hangs. When STANDIN_SNAPSHOT is set, it prints that instead. Otherwise it runs the tests.
+// It must never run them for a hopper command: they would start it again, and again.
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "events" {
+		if _, err := fmt.Println(0); err != nil {
+			os.Exit(99)
+		}
+		os.Exit(0)
+	}
 	if text := os.Getenv("STANDIN_SNAPSHOT"); text != "" && len(os.Args) > 1 && os.Args[1] == "map" {
 		if _, err := fmt.Println(text); err != nil {
 			os.Exit(99)

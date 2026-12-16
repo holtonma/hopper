@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # The deploy window is worked out twice until #99 and #100 have moved what uses the shell's
-# window_state: the gate, train next, train status and the map. hopper train window is the Go one.
+# window_state: the gate, train next and depart. hopper train window and train status use the Go one.
 # This keeps the two the same (#93).
 
 load '../helpers'

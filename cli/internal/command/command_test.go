@@ -20,6 +20,7 @@ func TestRun(t *testing.T) {
 		{"nothing", nil, run.Usage, "", "no such command"},
 		{"unknown", []string{"nope"}, run.Usage, "", `no such command: ["nope"]`},
 		{"block", []string{"train-block", "x"}, run.Usage, "", "takes no arguments"},
+		{"status", []string{"train-status"}, run.Usage, "", "takes one owner/repo"},
 		{"append", []string{"events-append", "k", "", "", "text", "", ""}, run.OK, "", ""},
 		{"lane next", []string{"lane", "next"}, run.Usage, "", "usage: hopper lane next"},
 		{"lane collisions", []string{"lane", "collisions", "--x"}, run.Usage, "", "unknown option for lane collisions"},

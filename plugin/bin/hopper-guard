@@ -29,7 +29,8 @@ find_hopper() {
 case "${1:-}" in
   --session-start)
     h="$(find_hopper)" && [ -x "$h" ] || exit 0
-    "$h" train status --all 2>/dev/null
+    # Only with the program that is there: a build can take longer than this hook may.
+    HOPPER_NO_BUILD=1 "$h" train status --all 2>/dev/null
     exit 0
     ;;
   '')

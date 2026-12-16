@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strconv"
 
 	"github.com/holtonma/hopper/cli/internal/clock"
 )
@@ -38,6 +39,19 @@ func (e Env) Note(message string) {
 func (e Env) Fail(code int, message string) int {
 	e.Note(message)
 	return code
+}
+
+// Unix is the time in seconds: the clock's, or HOPPER_NOW, for tests.
+func (e Env) Unix() (int64, error) {
+	set := e.Getenv("HOPPER_NOW")
+	if set == "" {
+		return e.Clock.Now().Unix(), nil
+	}
+	now, err := strconv.ParseInt(set, 10, 64)
+	if err != nil {
+		return 0, errors.New("HOPPER_NOW must be a time in seconds, not: " + set)
+	}
+	return now, nil
 }
 
 // PaneName is the name of a Rex block's files: each byte that could mean something in a path is a _.
