@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"path/filepath"
 
 	"github.com/holtonma/hopper/cli/internal/clock"
 )
@@ -48,7 +47,9 @@ func (e Env) StateDir() (string, error) {
 		if home == "" {
 			return "", errors.New("neither XDG_STATE_HOME nor HOME is set, so there is no place for hopper's state; set HOME")
 		}
-		base = filepath.Join(home, ".local", "state")
+		base = home + "/.local/state"
 	}
-	return filepath.Join(base, "hopper"), nil
+	// Not filepath.Join, which takes a .. after a link for the wrong folder: the shell commands must
+	// find what is written there.
+	return base + "/hopper", nil
 }

@@ -1425,10 +1425,15 @@ JQ_CANCELLED_RUNS='def cancelled_runs($ids):
   else [.[] | select($ids == [] or (.databaseId as $i | $ids | index($i) != null)) | .conclusion | select(. != "cancelled")]
     | if . == [] then "yes" else "finished \(.[0])" end end;'
 
-# What depart asks GitHub to cancel, as {known, runs, left, accepted, ci}: whether the deploy runs are
-# known, those to wait for, those of them still to ask for, whether GitHub accepted a request for one,
-# and the CI re-runs still to ask for.
+# What depart asks GitHub to cancel, as {known, before, runs, left, accepted, ci}: whether the deploy
+# runs are known, those that an earlier depart asked for before it was killed, those to wait for, those of
+# them still to ask for, whether GitHub accepted a request for one, and the CI re-runs still to ask for.
 CANCEL_ASKED=""
+
+# The IDs of the deploy runs that were cancelled, by this depart or an earlier one, as JSON.
+cancel_run_ids() {
+  jq -c '.before + .runs | unique' <<<"$CANCEL_ASKED"
+}
 
 # Ask GitHub to cancel the deploy runs still to ask for, and then the CI re-runs. When the deploy runs
 # aren't known yet, they are the unfinished ones in RUNS-JSON, the list of the runs of WORKFLOW for SHA;
@@ -1475,12 +1480,12 @@ cancel_round() { # SECONDS owner/repo SHA WORKFLOW [RUNS-JSON]
 # That counts towards the same limit.
 CANCEL_OVER=""
 wait_cancelled_runs() { # owner/repo ID SHA WORKFLOW
-  local runs st left was
+  local runs st left was ids
   wait_start
   while :; do
     runs="$(gh_within 60 gh_workflow_runs "$1" "$4" "$3" 2>>"$DLOG")" || runs=""
     wait_count 60
-    st="$(jq -r --argjson ids "$(jq -c .runs <<<"$CANCEL_ASKED")" "$JQ_CANCELLED_RUNS"' cancelled_runs($ids)' \
+    st="$(jq -r --argjson ids "$(cancel_run_ids)" "$JQ_CANCELLED_RUNS"' cancelled_runs($ids)' \
       <<<"$runs" 2>>"$DLOG")" && [ -n "$st" ] || st=unread
     case "$st" in yes | finished*)
       CANCEL_OVER="$st"
@@ -1491,20 +1496,27 @@ wait_cancelled_runs() { # owner/repo ID SHA WORKFLOW
     [ "$left" -gt 0 ] || return 1
     if jq -e '(.known | not) or .left != [] or .ci != []' <<<"$CANCEL_ASKED" >/dev/null; then
       [ "$left" -le 60 ] || left=60
-      was="$CANCEL_OK"
+      was="$CANCEL_OK $(cancel_run_ids)"
       cancel_round "$left" "$1" "$3" "$4" "$runs"
       wait_count "$left"
-      [ "$CANCEL_OK" = "$was" ] || (note_deploy_cancel "$1" "$2" "$3" "$CANCEL_OK") || true
+      ids="$(cancel_run_ids)"
+      [ "$CANCEL_OK $ids" = "$was" ] || (note_deploy_cancel "$1" "$2" "$3" "$CANCEL_OK" "$ids") || true
     fi
     if [ "$st" = unread ]; then wait_tick unread; else wait_tick; fi
   done
 }
 
-# Keep in the train's state what became of the deploy run of SHA that depart cancelled.
-note_deploy_cancel() { # owner/repo ID SHA yes|finished|unconfirmed|failed
-  state_edit "$1" "$2" '.ci_reruns |= map(if .sha == $sha and (.started or .pending) then .deploy_cancel = $ok else . end)' \
-    --arg sha "$3" --arg ok "$4"
+# Keep in the train's state what became of the deploy run of SHA that depart cancelled and, when they are
+# given, the IDs of the runs it asked to cancel.
+note_deploy_cancel() { # owner/repo ID SHA yes|finished|unconfirmed|failed [IDS-JSON]
+  state_edit "$1" "$2" '.ci_reruns |= map(if .sha == $sha and (.started or .pending) then .deploy_cancel = $ok
+      | if $ids == null then . else .deploy_cancel_runs = $ids end else . end)' \
+    --arg sha "$3" --arg ok "$4" --argjson ids "${5:-null}"
 }
+
+# jq: from the train's state, the IDs of the deploy runs of $sha that depart asked to cancel.
+# shellcheck disable=SC2016 # jq's variables, not the shell's
+JQ_CANCEL_IDS='def cancel_ids: [(.ci_reruns // [])[] | select(.sha == $sha) | (.deploy_cancel_runs // [])[]] | unique;'
 
 # Depart gives up on the on-merge run of SHA while it still waits, after it asked to re-run CI of SHA.
 # A re-run that passes later would let that run deploy the train after its rollback. So the run is
@@ -1512,20 +1524,22 @@ note_deploy_cancel() { # owner/repo ID SHA yes|finished|unconfirmed|failed
 # request: a running step can take minutes to stop, and may still deploy. So depart waits for the run to
 # be over, also when a request failed: its answer may only have got lost, and it is made again meanwhile.
 # The train's state keeps what depart saw (deploy_cancel), for the report: yes (cancelled), finished (over,
-# but not cancelled), unconfirmed (not seen to stop) or failed (nor was the cancel accepted). It is noted
-# before the wait as well, for a depart that is killed meanwhile; a write that fails there must not skip
-# the wait or the message, so each write has a subshell. The wait has none: it would outlive a depart that
-# is killed, and hold up a signal. It starts WAITED again, so the caller's own wait must be over.
+# but not cancelled), unconfirmed (not seen to stop) or failed (nor was the cancel accepted). It also keeps
+# which runs were cancelled (deploy_cancel_runs), added to those of an earlier depart that was killed, so
+# that the next depart doesn't judge by another run of the commit. Both are noted before the wait as well,
+# for a depart that is killed meanwhile; a write that fails there must not skip the wait or the message, so
+# each write has a subshell. The wait has none: it would outlive a depart that is killed, and hold up a
+# signal. It starts WAITED again, so the caller's own wait must be over.
 cancel_waiting_deploy() { # owner/repo ID SHA WORKFLOW
   local st ok
   st="$(state_read "$1" "$2")" || return 0
   jq -e --arg sha "$3" 'any((.ci_reruns // [])[]; .sha == $sha and (.started or .pending))' <<<"$st" >/dev/null ||
     return 0
   say "gave up on the $4 run of ${3:0:7} while it waited for re-run CI; cancelling it and waiting for it to stop"
-  CANCEL_ASKED="$(jq -c --arg sha "$3" '{known: false, runs: [], left: [], accepted: false,
+  CANCEL_ASKED="$(jq -c --arg sha "$3" "$JQ_CANCEL_IDS"'{known: false, before: cancel_ids, runs: [], left: [], accepted: false,
     ci: ([(.ci_reruns // [])[] | select(.sha == $sha and (.started or .pending) and .result == null) | .run] | unique)}' <<<"$st")"
   cancel_round 60 "$1" "$3" "$4"
-  (note_deploy_cancel "$1" "$2" "$3" "$CANCEL_OK") || true
+  (note_deploy_cancel "$1" "$2" "$3" "$CANCEL_OK" "$(cancel_run_ids)") || true
   if wait_cancelled_runs "$1" "$2" "$3" "$4"; then ok="${CANCEL_OVER%% *}"; else ok="$CANCEL_OK"; fi
   case "$ok" in
     yes) say "cancelled the $4 run of ${3:0:7}, so it can't deploy after the rollback" ;;
@@ -1533,16 +1547,20 @@ cancel_waiting_deploy() { # owner/repo ID SHA WORKFLOW
     unconfirmed) say "asked GitHub to cancel the $4 run of ${3:0:7}, but didn't see it stop within $((CANCEL_WAIT_SECONDS / 60)) minutes; check that it doesn't deploy the train after the rollback" ;;
     *) say "couldn't cancel the $4 run of ${3:0:7}; check that it doesn't deploy the train after the rollback" ;;
   esac
-  (note_deploy_cancel "$1" "$2" "$3" "$ok") || true
+  (note_deploy_cancel "$1" "$2" "$3" "$ok" "$(cancel_run_ids)") || true
 }
 
 # A depart that was killed while it waited for a cancelled run left unconfirmed or failed in the state.
-# The next one finds the run over, before any rollback: note how it ended. Call it in a subshell.
+# The next one finds the run over, before any rollback: note how it ended, judged by the runs that were
+# cancelled. Without their IDs (they weren't known, or an older hopper didn't keep them), all runs count.
+# Call it in a subshell.
 settle_deploy_cancel() { # owner/repo ID SHA RUNS-JSON
-  local over
-  state_read "$1" "$2" | jq -e --arg sha "$3" 'any((.ci_reruns // [])[];
-    .sha == $sha and (.deploy_cancel == "unconfirmed" or .deploy_cancel == "failed"))' >/dev/null || return 0
-  over="$(jq -r "$JQ_CANCELLED_RUNS"' cancelled_runs([])' <<<"$4")" || return 0
+  local st ids over
+  st="$(state_read "$1" "$2")" || return 0
+  jq -e --arg sha "$3" 'any((.ci_reruns // [])[];
+    .sha == $sha and (.deploy_cancel == "unconfirmed" or .deploy_cancel == "failed"))' <<<"$st" >/dev/null || return 0
+  ids="$(jq -c --arg sha "$3" "$JQ_CANCEL_IDS"' cancel_ids' <<<"$st")" || return 0
+  over="$(jq -r --argjson ids "$ids" "$JQ_CANCELLED_RUNS"' cancelled_runs($ids)' <<<"$4")" || return 0
   case "$over" in yes | finished*) note_deploy_cancel "$1" "$2" "$3" "${over%% *}" ;; esac
 }
 
@@ -2376,7 +2394,7 @@ checks_unproven() { # owner/repo ID COMMIT
     fix="fix $def"
   fi
   state_edit "$repo" "$id" '.unchecked = $w | .unchecked_fix = $f' --arg w "$why" --arg f "$fix"
-  (STOP_EVENT=false cmd_train_switch stop "$repo" --reason "train $id is merged, but its checks on $def prove nothing: $why") >/dev/null 2>&1 ||
+  (write_stop "$repo" "train $id is merged, but its checks on $def prove nothing: $why") >/dev/null 2>&1 ||
     printf "hopper: couldn't stop %s; run hopper train stop %s.\n" "$repo" "$repo" >&2
   events_append stopped "$repo" "$repo#$(state_read "$repo" "$id" | jq -r .release.pr)" \
     "train $id is merged, not reverted: its checks on $def prove nothing. To go on, $fix, then hopper train start $repo. Checks: $why" "$id" "$notify"
@@ -3388,7 +3406,7 @@ depart_revert() { # owner/repo ID WHY
   ! merge_only "$s" || only=true
   state_edit "$repo" "$id" '.reverting = true | .failure = $w | del(.unchecked)' --arg w "$why"
   state_phase "$repo" "$id" revert
-  (STOP_EVENT=false cmd_train_switch stop "$repo" --reason "train $id failed: $why") >/dev/null 2>&1 ||
+  (write_stop "$repo" "train $id failed: $why") >/dev/null 2>&1 ||
     printf "hopper: couldn't stop %s; run hopper train stop %s.\n" "$repo" "$repo" >&2
   events_append stopped "$repo" "" "departures stopped: train $id failed: $why" "$id" "$notify"
 
@@ -3559,7 +3577,7 @@ ways_on_merged() { # owner/repo ID
 # and the default branch still holds the train, so stop them again: the next train would deploy it.
 refuse_redeploy() { # owner/repo ID WHY WHAT-TO-DO
   local stopped="Departures are stopped again."
-  (cmd_train_switch stop "$1" --reason "train $2 can't be redeployed: $3") >/dev/null 2>&1 ||
+  (stop_departures "$1" "train $2 can't be redeployed: $3") >/dev/null 2>&1 ||
     stopped="Departures couldn't be stopped; run hopper train stop $1 now."
   die "train $2 can't be redeployed: $3. Nothing was deployed. $stopped $4."
 }

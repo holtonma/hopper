@@ -429,6 +429,33 @@ func TestTrainsFolder(t *testing.T) {
 	})
 }
 
+// A .. after a link in XDG_STATE_HOME leads to the folder above the link's target. The registry is
+// there, not in the folder that the shortened path names.
+func TestStateAfterALink(t *testing.T) {
+	w := newWorld(t)
+	w.file("far/away/x", "")
+	if err := os.Symlink(w.home+"/far/away", w.home+"/link"); err != nil {
+		t.Fatal(err)
+	}
+	w.env["XDG_STATE_HOME"] = w.home + "/link/.."
+	w.file("far/hopper/trains/o/far/enabled", "main\n")
+	w.file("far/hopper/trains/o/far/block", "bin/launch\n")
+	w.file("far/hopper/trains/stop-all", "")
+	w.refuses([]verdict{
+		{"plain", "gh pr merge 1 -R o/far", merging},
+		{"plain", "bin/launch now", "bin/launch"},
+		{"plain", "rm " + w.home + "/far/hopper/trains/stop-all", sayTrains},
+		{"plain", "rm -r " + w.home + "/far/hopper", sayTrains},
+		{"plain", "rm ~/link/../hopper/trains/stop-all", sayTrains},
+		{"plain", "rm $XDG_STATE_HOME/hopper/trains/stop-all", sayTrains},
+		{"far", "rm hopper/trains/stop-all", sayTrains},
+	})
+	code, stderr := w.tool("Write", "plain", map[string]any{"file_path": w.home + "/far/hopper/trains/x"})
+	if code != run.Usage || !strings.Contains(stderr, sayTrains) {
+		t.Errorf("Write: got %d and %q", code, stderr)
+	}
+}
+
 // Links to protected files, whether the file exists or not, and names without a /.
 func TestLinks(t *testing.T) {
 	w := newWorld(t)

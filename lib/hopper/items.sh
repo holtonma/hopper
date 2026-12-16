@@ -88,8 +88,6 @@ refresh_project() {
 WAITING_JQ='
   def open_blockers: [(.blockers // [])[] | select(.state == "OPEN")];
   def waiting_for: if .status == "Waiting" then [open_blockers[].ref] else [] end;
-  def short_refs($repo): map(split("#") as [$r, $n]
-      | if ($r | ascii_downcase) == ($repo | ascii_downcase) then "#\($n)" else . end) | join(", ");
 '
 
 # jq over PROJECT with the shared definitions.
@@ -100,7 +98,6 @@ pj() { # JQ-PROGRAM [jq args...]
     def prank: {"P0": 0, "P1": 1, "P2": 2, "P3": 3}[.priority // "" | ascii_upcase] // 4;
     def isdone: ((.status // "") | ascii_downcase) == "done" or .state == "CLOSED" or .state == "MERGED";
     def statusname: (.status // "Todo") | ascii_downcase;
-    def queue_order: map(select(.queue != null)) | sort_by(.queue);
     def find($ref): .items | map(select((.ref | ascii_downcase) == ($ref | ascii_downcase))) | .[0];
     def field($name): .fields | map(select(.name == $name)) | .[0];
     '"$prog" <<<"$PROJECT"
