@@ -202,14 +202,6 @@ gh_update_options() { # FIELD OPTIONS-JSON
 
 # ---- release trains ----------------------------------------------------------------------
 
-Q_DEFAULT_BRANCH='query HopperDefaultBranch($owner: String!, $name: String!) {
-  repository(owner: $owner, name: $name) { defaultBranchRef { name } }
-}'
-
-gh_default_branch() { # owner/repo
-  gql "$Q_DEFAULT_BRANCH" -f owner="${1%%/*}" -f name="${1#*/}" --jq '.data.repository.defaultBranchRef.name // empty'
-}
-
 # The committed settings file at BRANCH, raw. gh's error (with "HTTP 404" when it is
 # missing) goes to stderr.
 gh_settings_file() { # owner/repo BRANCH

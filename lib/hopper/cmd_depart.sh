@@ -370,7 +370,7 @@ retry() { # CMD...
 
 # Why this Mac could sleep during a departure whatever hopper does, or nothing. caffeinate -s
 # works only on AC power, and nothing keeps a closed lid awake unless a display is connected.
-# An answer that can't be read doesn't count.
+# An answer that can't be read doesn't count. awakeProblem in cli/internal/train is the same, for train next, until #100.
 awake_problem() {
   local lid
   [ "$(uname -s)" = Darwin ] || return 0
@@ -395,7 +395,7 @@ keep_awake() {
 # YYYY-MM-DD for EPOCH in TZ.
 local_day() { date_at "$1" "$2" '%Y-%m-%d'; } # EPOCH TZ
 
-# Trains that merged today (local day in the settings' zone).
+# Trains that merged today (local day in the settings' zone). trainsToday in cli/internal/train is the same, until #100.
 trains_today() { # owner/repo SETTINGS
   local tz today id n=0
   tz="$(jq -r .windows.timezone <<<"$2")"
@@ -2509,6 +2509,7 @@ ready_set() { jq -cS '[.[] | select(.ready) | {pr, head}] | sort_by(.pr)' <<<"$G
 # 0 when open train ID was built on a commit that is no longer the default branch's head. GitHub is
 # read before the state: depart sets phase merge before it merges, so a head that the train's own
 # merge moved never counts. A head that can't be read counts as not moved; depart_merge looks again.
+# cli/internal/train/next.go has the same rule, until #100.
 train_outdated() { # owner/repo ID
   local head
   head="$(gh_branch_head "$1" "$(state_read "$1" "$2" | jq -r .default_branch)" 2>/dev/null)" && [ -n "$head" ] || return 1
@@ -2516,7 +2517,7 @@ train_outdated() { # owner/repo ID
     '.status == "open" and .merge == null and .phase != "merge" and .base != $h' >/dev/null 2>&1
 }
 
-# 0 when a depart that still runs is working on train ID.
+# 0 when a depart that still runs is working on train ID. cli/internal/train/next.go has the same rule, until #100.
 depart_busy() { # owner/repo ID
   train_busy_json "$1" | jq -e --arg id "$2" 'any(.[]; .doing == "depart" and .train == $id)' >/dev/null
 }

@@ -39,8 +39,9 @@ func awakeProblem(ctx context.Context) string {
 }
 
 // notSession are the variables that differ between two commands of one session. HOPPER_HOME is set only for this
-// program (cli_exec in lib/hopper/go.sh).
-var notSession = []string{"PWD=", "OLDPWD=", "SHLVL=", "_=", "HOPPER_HOME="}
+// program (cli_exec in lib/hopper/go.sh), and depart, in shell until #100, puts the board in PROJECT, which goes to
+// this program when the session had exported a PROJECT of its own.
+var notSession = []string{"PWD=", "OLDPWD=", "SHLVL=", "_=", "HOPPER_HOME=", "PROJECT="}
 
 // sessionMark is a mark of a session's environment: the same for each command of one session. It is written down, so
 // it says nothing about the values.

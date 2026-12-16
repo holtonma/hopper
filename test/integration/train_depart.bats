@@ -4747,6 +4747,17 @@ reference-transaction train'
   assert_equal "$(runs_of_hook)" 3
 }
 
+# Depart, in shell, keeps the board in PROJECT, and bash passes that on when the session had exported one (#99).
+@test "push check: next knows depart's session when PROJECT is exported (#99)" {
+  hooked
+  cars_ab
+  PATH="$HOME/tools:$PATH" "$HOPPER" train assemble o/app >/dev/null
+  export PROJECT=mine
+  depart
+  assert_not_merged
+  assert_equal "$(says_next)" stopped
+}
+
 # An empty mark could be the one of a check that another empty mark kept (#99).
 @test "push check: without a mark of this session the train waits, and no old check counts (#99)" {
   cars_ab

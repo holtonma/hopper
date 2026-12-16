@@ -37,8 +37,8 @@ func TestAwakeProblem(t *testing.T) {
 }
 
 func TestSessionMark(t *testing.T) {
-	one := sessionMark([]string{"PWD=/a", "B=2", "A=1", "SHLVL=3", "_=/bin/x", "OLDPWD=/z", "HOPPER_HOME=/h"})
-	if two := sessionMark([]string{"A=1", "B=2", "SHLVL=1"}); one != two {
+	one := sessionMark([]string{"PWD=/a", "B=2", "A=1", "SHLVL=3", "_=/bin/x", "OLDPWD=/z", "HOPPER_HOME=/h", "PROJECT={}"})
+	if two := sessionMark([]string{"A=1", "B=2", "SHLVL=1", "PROJECT=mine"}); one != two {
 		t.Errorf("one session has the marks %s and %s", one, two)
 	}
 	if other := sessionMark([]string{"A=1", "B=3"}); one == other {
