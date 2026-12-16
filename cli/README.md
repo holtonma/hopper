@@ -2,9 +2,9 @@
 
 hopper moves from shell to Go one command at a time ([#56](https://github.com/holtonma/hopper/issues/56)).
 This folder holds the commands that have moved: its own Go module and one
-binary. `bin/hopper` is still the command everyone runs. `lib/hopper/go.sh` names the moved commands,
-builds this program into the checkout's `.build/` when something here is newer than it, and hands
-over to it.
+binary, besides `cmd/shell-growth`, a check that `make lint` runs. `bin/hopper` is still the command
+everyone runs. `lib/hopper/go.sh` names the moved commands, builds this program into the checkout's
+`.build/` when something here is newer than it, and hands over to it.
 
 ## Packages
 
@@ -30,6 +30,7 @@ over to it.
 | `internal/slow` | what `hopper report slow` calculates and prints, from events it is given |
 | `internal/queue` | `hopper list`, `next`, `queue`, `brief`, `name` and `where`, and what changes the board: `add`, `set`, `move`, `claim`, `status`, `done`, `shipped`, `hold`, `queue add`, `rm` and `clear`, and `lane next`, whose claim is that of `claim` |
 | `internal/worktree` | `hopper checkout-state` and `hopper worktree`; `worktree prune` is still in shell |
+| `internal/growth` | no command of hopper's: the check that its shell code doesn't grow, run by `cmd/shell-growth` |
 | `internal/train` | `hopper train validate`, `window`, `settings`, `enable`, `disable`, `stop` and `start` |
 | `internal/wake` | `hopper wake` (usage limits, and a conductor's fresh context), and what each pane is doing for `hopper desk brief` (`wake panes`) |
 
