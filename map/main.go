@@ -21,6 +21,7 @@ import (
 	"github.com/holtonma/hopper/map/internal/follow"
 	"github.com/holtonma/hopper/map/internal/hopper"
 	"github.com/holtonma/hopper/map/internal/page"
+	"github.com/holtonma/hopper/map/internal/reports"
 	"github.com/holtonma/hopper/map/internal/server"
 	"github.com/holtonma/hopper/map/internal/snapshot"
 	"github.com/holtonma/hopper/map/internal/version"
@@ -108,11 +109,12 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	client := hopper.New(*command)
 	cache := snapshot.New(ctx, wallClock, client.Snapshot, version.New(wallClock).Commits, machine)
+	slow := reports.New(ctx, wallClock, client.Report)
 	log := follow.New(*events, cache.Changed)
 	go log.Run(ctx)
-	handler := server.New(address.Port, page.Files, cache, client, log)
+	handler := server.New(address.Port, page.Files, cache, slow, client, log)
 	if *lan {
-		handler = server.NewLAN(address.Port, invited, page.Files, cache, client, log)
+		handler = server.NewLAN(address.Port, invited, page.Files, cache, slow, client, log)
 	}
 	srv := &http.Server{
 		Handler:           handler,
@@ -139,7 +141,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 
 	// ctx has ended, so running hopper commands are being killed: wait for that, also for a
-	// refresh whose request has gone.
+	// refresh or a report whose request has gone.
 	limit, cancel := context.WithTimeout(context.Background(), stopLimit)
 	defer cancel()
 	if err := srv.Shutdown(limit); errors.Is(err, context.DeadlineExceeded) {
@@ -149,7 +151,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	} else if err != nil {
 		return err
 	}
-	if err := cache.Wait(limit); err != nil {
+	if err := errors.Join(cache.Wait(limit), slow.Wait(limit)); err != nil {
 		return errors.New("a hopper command didn't stop in time; look for a leftover gh process")
 	}
 	return nil

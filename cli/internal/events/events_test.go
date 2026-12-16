@@ -282,6 +282,52 @@ func TestWaitEndsByTheClock(t *testing.T) {
 	}
 }
 
+// The waits of a context that is about to be cleared end, or they would wake the next one (#281).
+func TestWaitEndsWhenItsPaneIsRefreshed(t *testing.T) {
+	for name, tt := range map[string]struct {
+		pane   string
+		before bool
+		want   time.Duration
+	}{
+		"its own pane":       {"block:a", false, 2 * every},
+		"another pane":       {"block:b", false, time.Minute},
+		"no pane":            {"", false, time.Minute},
+		"asked for long ago": {"block:a", true, time.Minute},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBox(t, three...)
+			t.Setenv("REX_BLOCK", tt.pane)
+			t.Setenv("XDG_STATE_HOME", b.dir)
+			e := b.env()
+			e.Getenv = os.Getenv
+			e.Stdout, e.Stderr = &b.stdout, &b.stderr
+			state, err := e.StateDir()
+			if err != nil {
+				t.Fatal(err)
+			}
+			ask := func() {
+				if err := os.MkdirAll(filepath.Join(state, "wake"), 0o777); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(state, "wake", "block_a.refresh"), nil, 0o666); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tt.before {
+				ask()
+			}
+			b.onSleep = func() {
+				if b.slept == 2*every {
+					ask()
+				}
+			}
+			if code := Run(t.Context(), []string{"--since", "3", "--wait", "60"}, e); code != 3 || b.slept != tt.want {
+				t.Errorf("Run = %d after %s, want 3 after %s", code, b.slept, tt.want)
+			}
+		})
+	}
+}
+
 func TestWaitStopsWithItsContext(t *testing.T) {
 	b := newBox(t)
 	ctx, cancel := context.WithCancel(t.Context())

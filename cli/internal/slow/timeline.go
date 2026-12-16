@@ -28,6 +28,7 @@ type span struct {
 	why      reason
 	item     string
 	repo     string
+	train    string // the key of the train it was on, or that sent it back or stopped it; "" without one
 	from, to time.Time
 	wait     int // the same for the parts of one wait that stops interrupted
 }
@@ -47,6 +48,8 @@ type rework struct {
 }
 
 type train struct {
+	repo, id   string
+	pr         string // its release PR
 	cars       []string
 	atCI       bool
 	reviewBump bool
@@ -134,7 +137,16 @@ func (t *timeline) end(it *item, at time.Time) {
 // begin makes the item wait for something else from now on.
 func (t *timeline) begin(it *item, c cause, why reason, ev Event) {
 	t.end(it, ev.Time)
-	it.now = span{cause: c, why: why, item: it.name, repo: ev.Repo, from: ev.Time}
+	it.now = span{cause: c, why: why, item: it.name, repo: ev.Repo, train: t.known(trainKey(ev)), from: ev.Time}
+}
+
+// known is the key of a train that was assembled, or "": a car sent back before any train names one that
+// never was, like conflict-20261215.
+func (t *timeline) known(name string) string {
+	if t.trains[name] == nil {
+		return ""
+	}
+	return name
 }
 
 func (t *timeline) sendBack(it *item, why reason, ev Event) {
@@ -184,6 +196,7 @@ func (t *timeline) answered(it *item, ev Event) {
 		return
 	}
 	t.begin(it, forRework, held.why, ev)
+	it.now.train = t.known(held.train)
 	it.train, it.held = held.train, nil
 }
 
@@ -214,7 +227,7 @@ func (t *timeline) assembled(ev Event) {
 	if found == nil || ev.Train == "" {
 		return
 	}
-	tr := &train{}
+	tr := &train{repo: ev.Repo, id: show(ev.Train, 100), pr: show(ev.Ref, 100)}
 	t.trains[trainKey(ev)] = tr
 	for _, pr := range strings.Split(found[1], ", ") {
 		it := t.item(pr)
@@ -315,7 +328,7 @@ func (t *timeline) shipped(ev Event) {
 // stopped keeps the first reason when departures are stopped again.
 func (t *timeline) stopped(ev Event) {
 	if t.stops[ev.Repo] == nil {
-		t.stops[ev.Repo] = &span{cause: forStart, why: stopReason(ev), repo: ev.Repo, from: ev.Time}
+		t.stops[ev.Repo] = &span{cause: forStart, why: stopReason(ev), repo: ev.Repo, train: t.known(trainKey(ev)), from: ev.Time}
 	}
 }
 
@@ -406,7 +419,7 @@ func (t *timeline) splitAtStops() {
 				split = append(split, before)
 			}
 			during := s
-			during.cause, during.why, during.from, during.to = forStart, halt.why, from, to
+			during.cause, during.why, during.train, during.from, during.to = forStart, halt.why, halt.train, from, to
 			split = append(split, during)
 			s.from = to
 		}

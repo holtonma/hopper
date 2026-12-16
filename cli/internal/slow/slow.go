@@ -4,6 +4,7 @@ package slow
 
 import (
 	"cmp"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -26,8 +27,11 @@ const Version = 1
 // still says how the waits of the period ended.
 type Period struct {
 	From, To, Now time.Time
-	// Before is where the period to compare with starts. It is as long as From to To.
+	// Before is where the period to compare with starts. From Before to From is as long as the period is
+	// when it is over.
 	Before time.Time
+	// Trend is how many periods of that length to add up in short, up to this one.
+	Trend int
 }
 
 // Report is what hopper report slow says. Hours have one decimal, and times are in UTC.
@@ -44,6 +48,33 @@ type Report struct {
 	ReasonsFromText int       `json:"reasons_from_text"`
 	Skipped         int       `json:"skipped"`
 	Events          int       `json:"events"`
+	Repos           []string  `json:"repos"`   // all that the log names, whatever the report is for
+	Periods         []Short   `json:"periods"` // up to this one, the oldest first; empty unless asked for
+	Issues          *Issues   `json:"issues"`  // null unless asked for; Make never fills it
+}
+
+// Short is one period of a trend.
+type Short struct {
+	From       time.Time          `json:"from"`
+	To         time.Time          `json:"to"`
+	Partial    bool               `json:"partial"` // it isn't over yet
+	Covered    bool               `json:"covered"` // false when the log began later than this period
+	Events     int                `json:"events"`
+	ItemHours  map[string]float64 `json:"item_hours"`
+	Collisions Collisions         `json:"collisions"`
+}
+
+// Issues are the open issues that were made from a report before. Error says why GitHub didn't tell.
+type Issues struct {
+	Error *string `json:"error"`
+	Open  []Issue `json:"open"`
+}
+
+// Issue is an open issue about a cause.
+type Issue struct {
+	Cause  string `json:"cause"`
+	Number int    `json:"number"`
+	URL    string `json:"url"`
 }
 
 // Totals are the counts that both periods have.
@@ -80,6 +111,23 @@ type Cause struct {
 	Open       int      `json:"open"` // items whose wait has no end in the log; its hours aren't counted
 	Reasons    []Reason `json:"reasons"`
 	Items      []Item   `json:"items"` // all of them, the most hours first
+	// Repos and Trains are where those hours were, the most first.
+	Repos  []RepoHours `json:"repos"`
+	Trains []Train     `json:"trains"`
+}
+
+// RepoHours is a repo's part of a cause.
+type RepoHours struct {
+	Repo      string  `json:"repo"`
+	ItemHours float64 `json:"item_hours"`
+}
+
+// Train is one that items were on while they waited, or that sent them back or stopped departures.
+type Train struct {
+	Repo      string  `json:"repo"`
+	Train     string  `json:"train"`
+	PR        string  `json:"pr"` // its release PR, like o/app#12, or empty
+	ItemHours float64 `json:"item_hours"`
 }
 
 // Reason is a part of a cause.
@@ -136,6 +184,9 @@ type Collisions struct {
 
 var causes = []cause{forTrain, forStart, forReview, forCI, forDeploy, forRework, forOwner, forLimit}
 
+// IsCause says whether a report has a cause of that name.
+func IsCause(name string) bool { return slices.Contains(causes, cause(name)) }
+
 // maker collects a report while the events pass.
 type maker struct {
 	Report
@@ -151,8 +202,12 @@ type maker struct {
 func Make(events []Event, repo string, p Period, skipped int) Report {
 	repo = strings.ToLower(repo)
 	var chosen []Event
+	repos := map[string]bool{}
 	for _, ev := range events {
 		ev.Repo = strings.ToLower(ev.Repo)
+		if ev.Repo != "" {
+			repos[ev.Repo] = true
+		}
 		forAll := ev.Repo == "" && (ev.Kind == "stopped" || ev.Kind == "started")
 		if repo != "" && ev.Repo != repo && !forAll {
 			continue
@@ -178,7 +233,35 @@ func Make(events []Event, repo string, p Period, skipped int) Report {
 	for _, c := range before.Causes {
 		r.Previous.Causes = append(r.Previous.Causes, PreviousCause{c.Cause, c.ItemHours, c.ClockHours, c.Times})
 	}
+	r.Repos = append([]string{}, slices.Sorted(maps.Keys(repos))...)
+	r.Periods = trend(chosen, p)
 	return r
+}
+
+// trend adds up the periods before this one, and this one, in short.
+func trend(events []Event, p Period) []Short {
+	list := []Short{}
+	length := p.From.Sub(p.Before)
+	for back := p.Trend - 1; back >= 0; back-- {
+		from := p.From.Add(-time.Duration(back) * length)
+		end := from.Add(length)
+		r := makeOne(events, from, earlier(end, p.Now), p.Now)
+		one := Short{
+			From: r.From, To: r.To, Events: r.Events, Collisions: r.Collisions,
+			Partial: end.After(p.Now), Covered: len(events) > 0 && !events[0].Time.After(from),
+			ItemHours: map[string]float64{},
+		}
+		for _, c := range r.Causes {
+			one.ItemHours[c.Cause] = c.ItemHours
+		}
+		list = append(list, one)
+	}
+	return list
+}
+
+// Waited says whether anything waited in the period.
+func (r Report) Waited() bool {
+	return slices.ContainsFunc(r.Causes, func(c Cause) bool { return c.ItemHours > 0 })
 }
 
 // makeOne reports on one period, without the one before.
@@ -401,6 +484,18 @@ func (m *maker) oneCause(t *timeline, c cause) (Cause, time.Duration) {
 	var total time.Duration
 	var clock []span
 	why, waited, seen := map[string]*Reason{}, waits{}, map[int]bool{}
+	where := map[string]float64{}
+	trains := map[string]*Train{}
+	on := func(name string, spent time.Duration) {
+		tr := t.trains[name]
+		if tr == nil {
+			return
+		}
+		if trains[name] == nil {
+			trains[name] = &Train{Repo: tr.repo, Train: tr.id, PR: tr.pr}
+		}
+		trains[name].ItemHours += spent.Hours()
+	}
 	out := Cause{Cause: string(c)}
 	for _, s := range t.spans {
 		s, ok := s.cut(m.from, m.to)
@@ -413,6 +508,10 @@ func (m *maker) oneCause(t *timeline, c cause) (Cause, time.Duration) {
 		again := seen[s.wait] && c != forStart
 		seen[s.wait] = true
 		waited.add(s, spent, again)
+		on(s.train, spent)
+		if s.repo != "" {
+			where[s.repo] += spent.Hours()
+		}
 		if c != forStart { // a stop is counted once, not per item
 			clock = append(clock, s)
 			if !again {
@@ -432,6 +531,7 @@ func (m *maker) oneCause(t *timeline, c cause) (Cause, time.Duration) {
 				clock = append(clock, s)
 				out.Times++
 				tally(why, s.why, 0, 1)
+				on(s.train, 0)
 			}
 		}
 	}
@@ -445,12 +545,38 @@ func (m *maker) oneCause(t *timeline, c cause) (Cause, time.Duration) {
 	}
 	out.ItemHours, out.ClockHours = tenth(total.Hours()), tenth(together(clock).Hours())
 	out.Reasons, out.Items = reasons(why), waited.list()
+	out.Repos, out.Trains = repoHours(where), trainHours(trains)
 	for _, it := range out.Items {
 		if it.Open {
 			out.Open++
 		}
 	}
 	return out, total
+}
+
+// repoHours has the most hours first.
+func repoHours(all map[string]float64) []RepoHours {
+	list := []RepoHours{}
+	for repo, hours := range all {
+		list = append(list, RepoHours{repo, tenth(hours)})
+	}
+	slices.SortFunc(list, func(a, b RepoHours) int {
+		return cmp.Or(cmp.Compare(b.ItemHours, a.ItemHours), cmp.Compare(a.Repo, b.Repo))
+	})
+	return list
+}
+
+// trainHours has the most hours first.
+func trainHours(all map[string]*Train) []Train {
+	list := []Train{}
+	for _, tr := range all {
+		tr.ItemHours = tenth(tr.ItemHours)
+		list = append(list, *tr)
+	}
+	slices.SortFunc(list, func(a, b Train) int {
+		return cmp.Or(cmp.Compare(b.ItemHours, a.ItemHours), cmp.Compare(a.Repo, b.Repo), cmp.Compare(a.Train, b.Train))
+	})
+	return list
 }
 
 func (m *maker) addToWeeks(s span) {

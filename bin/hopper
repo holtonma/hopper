@@ -183,6 +183,9 @@ Usage:
   hopper train budget OWNER/REPO (N | --clear)  fewer trains today than the settings allow
   hopper train worktree [OWNER/REPO]            the release folder (<checkout>-train, a clone),
                                                 made if needed: open the /conductor session there
+  hopper train note OWNER/REPO ["TEXT" | --done N]
+                                                standing notes for the repo's conductor, which
+                                                outlive its context: list, add or drop one
   hopper train statusline                       one line for Claude Code's status line, from
                                                 local state (reads its JSON on stdin)
   Resuming after usage limits (needs Rex):
@@ -191,16 +194,23 @@ Usage:
   hopper wake unregister [--block ID] | list [--json]
                                                 stop resuming a pane; the registered panes
   hopper wake run                               one pass: note limits, send continue after resets
+  hopper wake refresh --repo OWNER/REPO [--since N] [--trains N] [--if-large] | --cancel
+                                                a conductor asks for a fresh context: wake run
+                                                types /clear and starts it again; exit 3: go on
+                                                without (a train is open, or it isn't possible)
   hopper wake log [-n N]                        the last N (20) lines of the agent's log
   hopper wake install [--dry-run] | uninstall   run wake run every 5 minutes: a launchd agent,
                                                 or a systemd user timer on Linux
   hopper events [--since N] [--wait SECS] [--repo O/R] [--kind K,K] [--as desk] [--json]
                                                 the events log, for the conductor and the desk;
                                                 --end prints the cursor, --desk-alive checks
-  hopper report slow [OWNER/REPO] [--days N | --from DATE] [--to DATE] [--json]
+  hopper report slow [OWNER/REPO] [--days N | --from DATE] [--to DATE] [--periods N] [--json [--issues]]
                                                 what slowed the lanes and trains down, by time
                                                 lost, beside the period before (default: the last
-                                                28 days). Dates are in UTC, and --to is included
+                                                28 days). Dates are in UTC, and --to is included.
+                                                With --json, --periods adds the N periods up to
+                                                this one in short, and --issues asks GitHub for the
+                                                repo's open issues that were made from a report
   hopper desk brief [--json]                    where everything stands, on every configured
                                                 machine: trains, lanes, conductors, what waits
                                                 on you, the desk's notes and its cursor
@@ -264,6 +274,8 @@ main() {
   case "$cmd ${1:-} ${2:-}" in
     'desk note --help' | 'desk note -h') cmd_help desk ;;
     'desk note '*) ;;
+    'train note --help' | 'train note -h') cmd_help train ;;
+    'train note '*) ;;
     *) case " $* " in *' --help '* | *' -h '*) [ -n "$cmd" ] && cmd_help "$cmd" ;; esac ;;
   esac
   case "$cmd" in
@@ -284,7 +296,7 @@ main() {
       [ -n "${1:-}" ] || cmd_help wake
       usage_error "unknown wake command: $1 (see hopper wake --help)"
       ;;
-    report) usage_error "usage: hopper report slow [OWNER/REPO] [--days N | --from DATE] [--to DATE] [--json]" ;;
+    report) usage_error "usage: hopper report slow [OWNER/REPO] [--days N | --from DATE] [--to DATE] [--periods N] [--json [--issues]]" ;;
   esac
   case "$cmd" in
     review-id | install-skill | train | desk) return 0 ;;

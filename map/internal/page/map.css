@@ -9,6 +9,7 @@
   --go: light-dark(#1a7f37, #4ac26b);
   --wait: light-dark(#8a5a00, #e0a83a);
   --stop: light-dark(#c1272d, #ff7b72);
+  --bar: light-dark(#2b6cdb, #6b9bee);
 }
 
 /* The lines' colours, the same in light and dark: white text and both grounds work with them. */
@@ -44,6 +45,12 @@ a { color: inherit; }
 .go { color: var(--go); }
 .wait { color: var(--wait); }
 .stop { color: var(--stop); }
+
+/* The two pages, and the steps of a report. */
+#pages, #steps div { display: flex; flex-wrap: wrap; gap: 0.5rem 1.25rem; }
+#pages { margin-bottom: 1rem; border-bottom: 1px solid var(--rule); }
+#pages a { padding: 0.3rem 0; text-decoration: none; color: var(--muted); }
+#pages a[aria-current] { margin-bottom: -1px; border-bottom: 3px solid var(--ink); color: var(--ink); font-weight: 700; }
 
 header { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 1rem 2rem; }
 .dot { display: inline-block; width: 0.65em; height: 0.65em; border-radius: 50%; background: currentColor; }
@@ -146,6 +153,37 @@ td .dot { margin-right: 0.35rem; }
 #events li { padding: 0.4rem 0; overflow-wrap: anywhere; }
 #events .new { animation: arrive 1.5s; }
 @keyframes arrive { from { opacity: 0; } }
+/* The reports page. Browsers don't hide an SVG for its hidden attribute. */
+svg[hidden] { display: none; }
+#period { font-size: 1.1rem; }
+#steps { display: flex; flex-wrap: wrap; gap: 0.5rem 2.5rem; margin: 1rem 0; }
+#steps a[aria-current] { font-weight: 700; text-decoration: none; }
+#report { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2rem; overflow-wrap: anywhere; }
+#biggest { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.5rem; margin-top: 0.5rem; }
+#biggest li { border-top: 3px solid var(--ink); padding-top: 0.5rem; }
+#causes { margin-top: 0.5rem; border-bottom: 1px solid var(--rule); }
+#causes > details { border-top: 1px solid var(--rule); }
+#causes summary { padding: 0.5rem 0; cursor: pointer; }
+#causes > details > :not(summary) { margin: 0 0 0.75rem 1rem; }
+.issues { display: grid; gap: 0.5rem; justify-items: start; }
+.button, #report button {
+  display: inline-block;
+  border: 2px solid var(--ink);
+  border-radius: 8px;
+  padding: 0.4rem 0.9rem;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+#trend { margin: 0.5rem 0; max-width: 60rem; }
+#trend th, #trend td { width: 33%; }
+#trend td p { font-size: 0.8rem; }
+#trend a[aria-current] { font-weight: 700; }
+.bar { display: block; width: 100%; height: 8px; }
+.bar rect { fill: var(--bar); }
+
 footer { margin-top: 2rem; border-top: 1px solid var(--rule); padding-top: 0.75rem; font-size: 0.85rem; color: var(--muted); }
 
 @media (max-width: 1000px) {
@@ -165,11 +203,14 @@ footer { margin-top: 2rem; border-top: 1px solid var(--rule); padding-top: 0.75r
   .hit { stroke-width: 84; } /* 44px on the wide map in a window of 700px */
   #tabs button { min-width: 44px; min-height: 44px; }
   #card summary { padding-block: 0.65rem; }
-  #card a, #departures a, footer a { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; }
+  #causes summary { padding-block: 0.65rem; }
+  .button, #report button { min-height: 44px; }
+  #pages a, #steps a, #biggest a, #causes li a, .issues a, #trend a, #card a, #departures a, footer a { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; }
 }
 /* The map is upright; map.js has the same width. */
 @media (max-width: 699.98px) {
   body { --gap: 1rem; }
+  #biggest { grid-template-columns: minmax(0, 1fr); }
   #map svg { max-width: 480px; margin: 0 auto; }
   .hit { stroke-width: 56; }
   td, th { padding-right: 0.35rem; }

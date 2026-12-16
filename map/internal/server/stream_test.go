@@ -89,7 +89,7 @@ func streaming(t *testing.T, content, query, last string, test func(t *testing.T
 		ended := make(chan struct{})
 		go func() {
 			defer close(ended)
-			New(7811, page.Files, nil, nil, log).ServeHTTP(w, req)
+			New(7811, page.Files, nil, fakeReports{}, nil, log).ServeHTTP(w, req)
 		}()
 		test(t, w, path, func() bool {
 			cancel()
@@ -233,7 +233,7 @@ func TestNoStream(t *testing.T) {
 				req.Header.Set("Last-Event-ID", tt.last)
 			}
 			res := httptest.NewRecorder()
-			New(7811, page.Files, nil, nil, tt.log).ServeHTTP(res, req)
+			New(7811, page.Files, nil, fakeReports{}, nil, tt.log).ServeHTTP(res, req)
 			if res.Code != tt.status || !strings.Contains(res.Body.String(), tt.body) {
 				t.Errorf("%d %s, want %d %q", res.Code, res.Body, tt.status, tt.body)
 			}

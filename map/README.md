@@ -17,7 +17,9 @@ Only GET and HEAD, and only on 127.0.0.1 unless `--lan` is given (see "On the lo
 
 | Route | What |
 |---|---|
-| `/`, `/map.css`, `/layout.js`, `/live.js`, `/map.js` | the page. `layout.js` holds the geometry, the wording and what an event does to the map, and `live.js` when to read what; `test/unit/map_page.bats` runs both in Node. `map.js` draws |
+| `/`, `/map.css`, `/dom.js`, `/layout.js`, `/live.js`, `/map.js` | the map's page. `layout.js` holds the geometry, the wording and what an event does to the map, and `live.js` when to read what; `test/unit/map_page.bats` runs both in Node. `map.js` draws, and `dom.js` is what it shares with the reports page |
+| `/reports`, `/report.js`, `/reports.js` | the [reports page](../docs/map.md#reports), with `map.css` and `dom.js`. `report.js` holds the periods, the words and the issue's text, and `reports.js` draws; `test/unit/reports_page.bats` runs both |
+| `/report.json?from=2026-12-07&to=2026-12-13` | `hopper report slow --json` for one day, or one week from a Monday, with the 8 periods up to it. `&repo=o/app` is for one repo, and then `&issues=1` adds its issues made from a report. 400 for anything else, and 502 when hopper fails. `internal/reports` runs one at a time and keeps each answer for a minute |
 | `/manifest.webmanifest`, `/icon.svg`, `/icon-180.png`, `/icon-192.png`, `/icon-512.png` | what a phone needs for its home screen. `internal/install` makes them; the PNGs are drawn when first asked for |
 | `/snapshot.json` | `hopper map --json` with the live commits, refreshed when it is asked for and 5 seconds have passed, or an event came since the last refresh began (then at least 2 seconds after that one ended). 502 and `{"error": ...}` when there has been none yet |
 | `/events.json` | `{"end": 153, "events": [...], "reset": false}`: the newest 50 events, oldest first |
@@ -89,8 +91,8 @@ nothing. Its output goes to the journal: `journalctl --user -u hopper-map`.
 ## Rules it keeps
 
 - It changes nothing. `internal/hopper` is the only package that starts a process, and it can run
-  only `hopper map --json --board-max-age 55`, `hopper events --json --since N` and `hopper events
-  --end`. Tests (`readonly_test.go` and the package's own) fail on anything else, and on any function that writes a file;
+  only `hopper map --json --board-max-age 55`, `hopper events --json --since N`, `hopper events
+  --end` and `hopper report slow [OWNER/REPO] --from DATE --to DATE --periods 8 --json [--issues]`. Tests (`readonly_test.go` and the package's own) fail on anything else, and on any function that writes a file;
   `internal/door` may use `os.OpenFile`, but only with the flags that read without waiting. A new command
   must be read-only, and goes into both the package and its test.
 - When the map stops, or a command takes too long, the command's whole process group is killed, so
@@ -101,8 +103,10 @@ nothing. Its output goes to the journal: `journalctl --user -u hopper-map`.
   `internal/server`; `internal/door` checks the token and the cookie.
 - Anyone can append to the events log. So each line is decoded and encoded again before it is sent:
   a raw line break in it could otherwise add fields to the stream.
-- Text from the board and the events log is data: the page sets it with `textContent`. Its only
+- Text from the board and the events log is data: the pages set it with `textContent`. Their only
   outside addresses are links to GitHub and the footer's two links.
+- "Create issue" is such a link, to GitHub's new-issue page: the person submits the issue there, not the map. The repo may be public, so
+  the text names nothing of another repo (`issueAddress` in `report.js`).
 
 ## Go version
 

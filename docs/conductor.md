@@ -674,6 +674,28 @@ default branch itself, or when it names no car and no car touched a file it name
 file), and only when that finding holds the train. Any other finding that names a car belongs to a car,
 even when it names no file.
 
+**A fresh context after each train.** A conductor that stays open for days reads more and more at each wake-up.
+So after a train shipped, was abandoned or was reverted, the conductor runs `hopper wake refresh --repo OWNER/REPO` and
+ends its turn. The next `hopper wake run` (at most 5 minutes later) types `/clear` in its pane and then
+`/hopper:conductor OWNER/REPO`, with the event to go on from and the trains that are left of `--trains N`.
+
+- It needs `hopper wake install`, and a conductor registered with `hopper wake`. Without them, or while a train is open or a
+  command works on one, `wake refresh` exits 3 and the conductor goes on in its old context.
+- Nothing is typed unless the pane is idle with an empty input box, on two reads, and no train is open. When a train is
+  open after all, or three runs couldn't clear the pane, hopper types one line that tells the old context to go on. Time
+  at a usage limit doesn't count.
+- After `/clear` it tries until the prompt is in. If that takes over 15 minutes, or three runs in a row couldn't clear the pane, it
+  records `refresh-failed`, which the desk pushes; without a desk, look at `hopper wake log` and `hopper wake list` (`refresh waiting`).
+- `hopper events --wait` in that pane ends when the refresh is asked for, so it doesn't wake the new context.
+- In quiet stretches without a train the conductor asks with `--if-large`: only when its last request had 120,000 tokens or
+  more. `refresh_tokens=N` in hopper's config changes that (at least 60000). Hopper reads the size from Claude Code's transcript
+  of the session; when it can't, a context counts as large after 6 hours. In its first 30 minutes it never does.
+- When you write to the conductor while a refresh waits, it cancels it (`hopper wake refresh --cancel`) and answers first.
+
+**Standing notes.** What you tell a conductor for later trains ("keep #12 with #14") survives the clear as a note, which each new
+context reads: `hopper train note OWNER/REPO "TEXT"` adds one, `hopper train note OWNER/REPO` lists them, and `--done N` drops
+one. You can also do that yourself, in any terminal.
+
 For the status line, add to `~/.claude/settings.json`:
 
 ```json
@@ -705,6 +727,7 @@ While it runs, conductors leave the pushes to it.
 | `assembled`, `shipped`, `bumped`, `abandoned`, `reverted`, `revert-failed`, `post-deploy-failed` | `train assemble`, `train depart`, `train bump` |
 | `stop` | `train depart`, the first time a train comes to each stop (not pushed) |
 | `busy`, `idle` | `train assemble` and `train depart`: what they start to work on, and that they stopped, however they ended, for the live map (not pushed) |
+| `refresh-failed` | `hopper wake run`, when a conductor that asked for a fresh context can't be cleared, or not started again |
 | `paused` | `hopper wake run`, when it notes a usage limit |
 | `continued` | `hopper wake run`, when it typed `continue` after the reset (not pushed) |
 | `resumed` | `hopper wake run`, when a session it sent `continue` to is working again |
@@ -827,6 +850,7 @@ a reviewer at its limit, see [The order of reviewers](#the-order-of-reviewers).
 - `resumed` is recorded by a later run, about 5 minutes after, once the session shows that it is
   working again: Rex reports it as working, or `esc to interrupt` is on screen, and the banner is no
   longer the last message. Without that there is only `continued`: look at the pane.
+- It also gives conductors [a fresh context](#the-conductor-session) after a train.
 - A pane Rex says doesn't exist is unregistered. After any other Rex error it stays registered.
 - The session then carries on from hopper's state: the conductor starts again at
   `hopper train next`, and an interrupted depart resumes where it stopped.
@@ -1243,7 +1267,7 @@ These are the contract with rex-pair lanes (holtonma/rex-pair#42):
 | `hopper train budget OWNER/REPO (N \| --clear)` | fewer trains today than `per_day` (it can only go down); it ends at local midnight |
 | `hopper desk brief [--json]`, `desk note`, `desk cursor` | what a new desk session starts from; see [The owner's desk](#the-owners-desk) |
 | `hopper events [--since N] [--wait SECS] [--repo O/R] [--kind K,K] [--as desk] [--json]` | the events log; `--end` prints the current cursor, `--desk-alive` says whether a desk is running |
-| `hopper report slow [OWNER/REPO] [--days N \| --from DATE] [--to DATE] [--json]` | what slowed things down, by time lost; see [What slows things down](#what-slows-things-down) |
+| `hopper report slow [OWNER/REPO] [--days N \| --from DATE] [--to DATE] [--periods N] [--json [--issues]]` | what slowed things down, by time lost; see [What slows things down](#what-slows-things-down) |
 
 Train state lives in the trains folder (`runs/<id>/state.json`, `train.log`, `report.md`),
 so sessions read it through these commands. The events log is
@@ -1256,9 +1280,14 @@ that the event wasn't recorded, so nobody is notified.
 ### What slows things down
 
 `hopper report slow` adds up, from the events log, how long items waited and for what. It only reads the log:
-no GitHub, no writes, and nothing may decide anything from it. It covers the last 28 days, or `--days N`, or
+no GitHub (but for `--issues`), no writes, and nothing may decide anything from it. It covers the last 28 days, or `--days N`, or
 `--from` and `--to`: days in UTC, `--to` included, at most 366. For one week, give its Monday and its Sunday:
 `--from 2026-12-07 --to 2026-12-13`. A wait that ended after the period counts up to the period's end.
+
+The Reports tab of [`hopper map`](map.md#reports) shows the same, and makes an issue from a cause.
+
+Any past period is worked out from the log, which nothing trims, so no report is saved. Whoever makes hopper trim
+the log must first keep a summary of each finished week, or the earlier weeks are lost.
 
 | Cause | An item waits from | to |
 |---|---|---|
@@ -1297,12 +1326,22 @@ null. `version` is 1. It goes up when a field goes away or changes its meaning, 
 | `causes[].reasons[]` | `reason`, `item_hours`, `times`, and `from_text`: how many were worked out from the text |
 | `biggest` | the names of up to three causes with the most item-hours |
 | `previous` | the period before: `from`, `to`, `covered`, `causes[]` without reasons and items, `trains`, `collisions` |
+| `causes[].repos[]` | the cause's hours by repo, the most first: `repo`, `item_hours` |
+| `causes[].trains[]` | the trains behind it, the most hours first: `repo`, `train`, `pr` (its release PR, like `o/app#12`, or empty), `item_hours`. A train is behind a wait aboard it, behind the rework or the new wait after it, and behind a stop that its failure caused |
+| `repos` | every repo the log names, whatever the report is for |
+| `periods[]` | with `--periods N` (at most 52) the N periods of this length up to this one, the oldest first, else empty: `from`, `to`, `partial` (not over yet), `covered` (false when the log began later than its start), `events`, `item_hours` by cause, `collisions` |
+| `issues` | null, or with `--issues` the repo's open issues that were made from a report: `open[]` with `cause`, `number` and `url`, and `error`, null or why GitHub didn't answer |
 | `weeks[]` | by week from Monday, in UTC: `week`, `partial`, `item_hours` by cause, `collisions` |
 | `trains` | `assembled`, `shipped`, `reverted`, `revert_failed`, `abandoned`, `no_train`, `cars_held_up`, and why: `abandoned_reasons[]`, `no_train_reasons[]` |
 | `collisions` | `bumps` for a conflict with the default branch, `in_review`, and `rate`: bumps for each time an item went In review, or null |
 | `events`, `skipped`, `reasons_from_text` | how many events the period has, how many of the log couldn't be used, and how many reasons came from text |
 
 With no events in the period it exits 3, and `--json` still prints the document.
+
+`--issues` needs a repo and `--json`. It is the only part that asks GitHub: one search for open issues with a line like
+`Made from hopper report slow, cause train, week of 2026-12-07.` (or `day 2026-12-07.`), which the Reports tab puts in each issue. Only
+those of the repo's owner, members and collaborators count, since anyone can open an issue in a public repo. Keep that line when you edit
+the issue. GitHub's search can lag a minute behind a new issue. When GitHub fails, the report is still complete.
 
 ### Example: a repo that deploys on merge
 

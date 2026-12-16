@@ -110,6 +110,20 @@ func TestOnlyTheAllowedCommands(t *testing.T) {
 	if _, err := c.EventsSince(t.Context(), -1); err == nil {
 		t.Error("a negative line was accepted")
 	}
+	monday := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	for _, q := range []ReportQuery{
+		{From: monday, To: monday.AddDate(0, 0, 6)},
+		{From: monday, To: monday, Repo: "o_corp/app.js", Issues: true},
+	} {
+		if out, err := c.Report(t.Context(), q); err != nil || len(out) == 0 {
+			t.Errorf("Report = %q, %v", out, err)
+		}
+	}
+	for _, bad := range []string{"--json", "-o/app", "o", "o/app/x", "o/a b", "o/app\n", "/app"} {
+		if _, err := c.Report(t.Context(), ReportQuery{From: monday, To: monday, Repo: bad}); err == nil {
+			t.Errorf("the repo %q was accepted", bad)
+		}
+	}
 	got, err := os.ReadFile(log)
 	if err != nil {
 		t.Fatal(err)
@@ -118,16 +132,21 @@ func TestOnlyTheAllowedCommands(t *testing.T) {
 		`["map" "--json" "--board-max-age" "55"]`,
 		`["events" "--json" "--since" "5"]`,
 		`["events" "--end"]`,
+		`["report" "slow" "--from" "2026-12-07" "--to" "2026-12-13" "--periods" "8" "--json"]`,
+		`["report" "slow" "o_corp/app.js" "--from" "2026-12-07" "--to" "2026-12-07" "--periods" "8" "--json" "--issues"]`,
 	}
 	if lines := strings.Split(strings.TrimSpace(string(got)), "\n"); !slices.Equal(lines, want) {
 		t.Errorf("hopper was run as %q, want %q", lines, want)
 	}
 }
 
-func TestNothingNewIsOnlyForEvents(t *testing.T) {
+func TestNothingNewIsOnlyForEventsAndReports(t *testing.T) {
 	c := client(t, "nothing")
 	if ev, err := c.EventsSince(t.Context(), 7); err != nil || ev.End != 7 || len(ev.Events) != 0 {
 		t.Errorf("EventsSince = %+v, %v", ev, err)
+	}
+	if out, err := c.Report(t.Context(), ReportQuery{}); err != nil || len(out) == 0 {
+		t.Errorf("Report = %q, %v", out, err)
 	}
 	if _, err := c.Snapshot(t.Context()); err == nil {
 		t.Error("exit 3 was accepted for the snapshot")
@@ -151,6 +170,9 @@ func TestFailures(t *testing.T) {
 			}
 		})
 	}
+	if _, err := client(t, "fail").Report(t.Context(), ReportQuery{}); err == nil || !strings.Contains(err.Error(), "can't read project") {
+		t.Errorf("Report's error = %v", err)
+	}
 	t.Run("not JSON", func(t *testing.T) {
 		c := client(t, "garbage")
 		if _, err := c.EventsSince(t.Context(), 0); err == nil {
@@ -158,6 +180,9 @@ func TestFailures(t *testing.T) {
 		}
 		if _, err := c.EventsEnd(t.Context()); err == nil {
 			t.Error("EventsEnd accepted garbage")
+		}
+		if _, err := c.Report(t.Context(), ReportQuery{}); err == nil {
+			t.Error("Report accepted garbage")
 		}
 	})
 	t.Run("missing", func(t *testing.T) {
@@ -171,7 +196,7 @@ func TestFailures(t *testing.T) {
 // hopper events builds its program first after an update; a short limit would kill each try (#92).
 func TestEventsHaveTimeToBuild(t *testing.T) {
 	c := New("/hopper")
-	for _, what := range []command{c.eventsEndCommand(), c.eventsSinceCommand(1)} {
+	for _, what := range []command{c.eventsEndCommand(), c.eventsSinceCommand(1), c.reportCommand(ReportQuery{})} {
 		if what.timeout < 2*time.Minute {
 			t.Errorf("%q may take %s, too short for a build with a download", what.args, what.timeout)
 		}

@@ -60,8 +60,8 @@ pushed commit is published.
   `scripts/same-output` compares the two before the shell version is deleted, in the same PR.
 - One package runs outside commands (`internal/proc` in `cli/`). It takes an argument list, never a shell string, and
   always a context with a timeout.
-- The map is read-only. The only commands it may run are `hopper map --json` and
-  `hopper events`, and tests prove it (`map/readonly_test.go` and `map/internal/hopper`).
+- The map is read-only. The only commands it may run are `hopper map --json`, `hopper events` and
+  `hopper report slow --json`, and tests prove it (`map/readonly_test.go` and `map/internal/hopper`).
 - Every wait can be cancelled through its context. Code that depends on the time takes a
   clock, so tests don't sleep.
 - No ignored errors. Messages are one plain sentence that says what to do next.

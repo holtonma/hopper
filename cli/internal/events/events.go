@@ -178,6 +178,9 @@ func (o options) list(ctx context.Context, env run.Env, path string) (int, error
 	}
 	start := env.Clock.Now().Unix()
 	since := o.since
+	// When this pane's session asks for a fresh context, its waits end, or they would wake the new one. A
+	// request that was there before this wait doesn't count: if it is stuck, no wait would last.
+	asked := refreshAsked(env)
 	for {
 		end, text, err := after(path, since)
 		if err != nil {
@@ -185,6 +188,9 @@ func (o options) list(ctx context.Context, env run.Env, path string) (int, error
 		}
 		found := o.filter.events(text)
 		left := o.wait - (env.Clock.Now().Unix() - start)
+		if !asked && refreshAsked(env) {
+			left = 0
+		}
 		if len(found) > 0 || left <= 0 {
 			if err := o.print(env.Stdout, end, found); err != nil {
 				return run.Error, err
@@ -207,6 +213,15 @@ func (o options) list(ctx context.Context, env run.Env, path string) (int, error
 			_ = markDesk(env)
 		}
 	}
+}
+
+func refreshAsked(env run.Env) bool {
+	block := env.Getenv("REX_BLOCK")
+	if block == "" {
+		return false
+	}
+	_, err := os.Stat(env.RefreshFile(block))
+	return err == nil
 }
 
 // markDesk notes that a desk session is listening now. Like touch, it needs no right to write in a
