@@ -108,8 +108,13 @@ type Events struct {
 	Events []json.RawMessage `json:"events"`
 }
 
-// Snapshot returns what hopper map --json prints.
+// Snapshot returns what hopper map --json prints. That command needs hopper's Go program too, and its
+// limit, which stops a gh that hangs, is too short for a build. So hopper events, which has the time,
+// builds it first when it must be. Only then does a snapshot take longer than that limit.
 func (c *Client) Snapshot(ctx context.Context) ([]byte, error) {
+	if _, err := c.EventsEnd(ctx); err != nil && ctx.Err() != nil {
+		return nil, err
+	} // else go on: hopper map says itself what is wrong, and a log that can't be read doesn't matter to it
 	return c.run(ctx, c.snapshotCommand())
 }
 

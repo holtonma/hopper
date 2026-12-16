@@ -86,6 +86,22 @@ enable_app() {
   assert_output 'o/app: running'
 }
 
+@test "hopper-guard --session-start: it has 5 seconds, so it never builds hopper's program (#307)" {
+  local copy="$HOME/copy"
+  mkdir -p "$copy/.build" "$copy/cli"
+  cp -R "$REPO_ROOT/bin" "$REPO_ROOT/lib" "$copy/"
+  PATH="$copy/bin:$BASEPATH" run "$GUARD" --session-start # there is no program
+  assert_success
+  assert_output ''
+  printf '#!/bin/bash\necho "outdated: $*"\n' >"$copy/.build/hopper-cli"
+  chmod +x "$copy/.build/hopper-cli"
+  touch -t 202001010000 "$copy/.build/hopper-cli"
+  PATH="$copy/bin:$BASEPATH" run "$GUARD" --session-start
+  assert_success
+  assert_output 'outdated: train status --all'
+  assert_equal "$(ls "$copy/.build")" hopper-cli
+}
+
 @test "skills: the conductor watches for the merging event while depart runs, and the desk pushes it (#29)" {
   local depart
   # shellcheck disable=SC2016 # Markdown backticks, not expansions

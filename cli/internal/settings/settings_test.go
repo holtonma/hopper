@@ -2,6 +2,7 @@ package settings
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"slices"
 	"strings"
@@ -363,6 +364,33 @@ func TestWindow(t *testing.T) {
 	for _, tt := range tests {
 		if got := parsed(t, tt.edits...).Window(time.Unix(tt.at, 0)).String(); got != tt.want {
 			t.Errorf("at %d with %q: %s, want %s", tt.at, tt.edits, got, tt.want)
+		}
+	}
+}
+
+func TestCached(t *testing.T) {
+	for _, text := range []string{"", "nope", "[]", "null", "{}", `{"windows":{"timezone":""}}`, `{"windows":{"timezone":5}}`} {
+		if _, err := Cached(text); !errors.Is(err, ErrNoZone) {
+			t.Errorf("Cached(%s) = %v", text, err)
+		}
+	}
+	if _, err := Cached(`{"windows":{"timezone":"No/Where"}}`); !errors.Is(err, ErrUnknownZone) {
+		t.Errorf("an unknown zone: %v", err)
+	}
+	// A key that only a newer hopper knows doesn't matter.
+	s, err := Cached(`{"newer":1,"windows":{"timezone":"Asia/Kolkata"},"trains":{"per_day":4}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, ok := s.PerDay(); !ok || n != 4 || s.Zone().String() != "Asia/Kolkata" {
+		t.Errorf("per day %d, %v in %s", n, ok, s.Zone())
+	}
+	for _, text := range []string{`{"windows":{"timezone":"UTC"}}`, `{"windows":{"timezone":"UTC"},"trains":{"per_day":"many"}}`} {
+		if s, err = Cached(text); err != nil {
+			t.Fatal(err)
+		}
+		if n, ok := s.PerDay(); ok {
+			t.Errorf("%s has %d a day", text, n)
 		}
 	}
 }

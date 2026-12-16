@@ -49,6 +49,7 @@ var commands = map[string]func(context.Context, []string, Env) int{
 	"train-block":           train.RunBlock,
 	"train-guard":           guard.Run,
 	"train-settings-errors": train.RunErrors,
+	"train-status":          train.RunStatus,
 	"wake":                  wake.Run,
 }
 

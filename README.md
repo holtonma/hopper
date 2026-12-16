@@ -206,7 +206,7 @@ its default branch (`"deploy": {"none": true}`); `hopper train next` says what t
 week by week and turns a cause into an issue.
 The commands that read the board and the checkouts (`list`, `next`, `queue`, `brief`, `name`, `where`), those that
 change the board (`add`, `set`, `move`, `claim`, `status`, `done`, `shipped`, `hold`), `worktree`,
-the events, the checks of the settings file and so every departure need Go; hopper builds that part
+the events, `train status`, `train report`, `train budget` and `map --json`, the checks of the settings file and so every departure need Go; hopper builds that part
 on first use.
 The hopper plugin (`/plugin marketplace add holtonma/hopper`) adds the guard and the
 `/hopper:conductor` skill that runs a repo's trains unattended.

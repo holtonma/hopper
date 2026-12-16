@@ -3,7 +3,8 @@
 #   assemble  build the next train: a release branch of ready cars, tested, as a PR
 #   depart    gate, review, CI, merge, deploy, verify (or roll back and revert), ship
 #   next      what the /conductor session should do now
-#   status, report, abandon, budget, bump
+#   abandon, bump
+# train status, report, budget and statusline are in cli/internal/train.
 # depart is the only command that merges or deploys. The guard lets it run only as exactly
 # `hopper train depart [flags]`, so everything it does happens inside this one process.
 # Train state lives in the trains folder: <owner>/<repo>/runs/<id>/state.json.
@@ -412,7 +413,8 @@ trains_today() { # owner/repo SETTINGS
   printf '%s' "$n"
 }
 
-# Today's budget: per_day, or the lower override set today with train budget.
+# Today's budget: per_day, or the lower override set today with train budget. budgetToday in
+# cli/internal/train is the same, for train status, until next and depart have moved (#99, #100).
 budget_today() { # owner/repo SETTINGS
   local per tz today f n day
   per="$(jq -r .trains.per_day <<<"$2")"
@@ -4272,7 +4274,7 @@ cmd_train_note() { # owner/repo [TEXT | --done N]
   jq -r '.notes[] | "\(.n). \(.text) (\(.at))"' <<<"$notes"
 }
 
-# ---- status, report, abandon, budget, bump --------------------------------------------------
+# ---- abandon, bump, and the status for the map and the desk --------------------------------
 
 # The enabled repos (owner/repo, lower-case), one per line.
 enabled_repos() {
@@ -4284,132 +4286,11 @@ enabled_repos() {
   done
 }
 
-cmd_train_status() {
-  local repo="" all=false json=false
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --all)
-        all=true
-        shift
-        ;;
-      --json)
-        json=true
-        shift
-        ;;
-      -*) usage_error "unknown option for train status: $1" ;;
-      *)
-        [ -z "$repo" ] || usage_error "train status takes one owner/repo."
-        valid_repo "$1" || usage_error "train status takes owner/repo: $1"
-        repo="$(lower "$1")"
-        shift
-        ;;
-    esac
-  done
-  local repos="" cur
-  if [ -n "$repo" ]; then
-    repos="$repo"
-  elif [ "$all" = true ] || ! cur="$(origin_repo "$(git config --get remote.origin.url 2>/dev/null)")"; then
-    repos="$(enabled_repos)"
-  else
-    repos="$(lower "$cur")"
-  fi
-  local out="[]" r
-  while IFS= read -r r; do
-    [ -n "$r" ] || continue
-    out="$(jq -c --argjson x "$(repo_status_json "$r")" '. + [$x]' <<<"$out")"
-  done <<<"$repos"
-  if [ "$json" = true ]; then
-    printf '%s\n' "$out"
-  else
-    jq -r '.[] | "\(.repo): "
-      + (if .enabled | not then "not enabled"
-         elif .stopped then "STOPPED (\(.stopped.reason))"
-         else "running" end)
-      + (if .window then ", window \(if .window.open then "open" else "closed" end)" else "" end)
-      + (if .ready != null then ", \(.ready) ready" else "" end)
-      + (if .open_train then ", train \(.open_train.id) \(.open_train.phase)"
-          + (if .open_train.hold then ": don'"'"'t merge by hand now" else "" end) else "" end)
-      + (if .last_train then ", last \(.last_train.id) \(if .last_train.merge_only and .last_train.status == "shipped" then "merged" else .last_train.status end)" else "" end)
-      + (if .today != null then ", \(.today)/\(.budget) today" else "" end)' <<<"$out"
-  fi
-}
-
-# Who holds the train lock now, as JSON, or null. A live mark that doesn't say who it is counts too.
-train_working() { # owner/repo
-  local f pid
-  TRAIN_LOCK_DIR="$(repo_dir "$1")/train.lock"
-  train_holder
-  if [ -n "$TRAIN_HOLDER" ]; then
-    jq -c '{doing, pid}' <<<"$TRAIN_HOLDER"
-    return
-  fi
-  for f in "$TRAIN_LOCK_DIR"/pid.*; do
-    pid="${f##*/pid.}"
-    if ! [[ "$pid" =~ ^[1-9][0-9]*$ ]] || [ ! -f "$f" ] || ! kill -0 "$pid" 2>/dev/null; then continue; fi
-    jq -cn --argjson pid "$pid" '{doing: null, pid: $pid}'
-    return
-  done
-  echo null
-}
-
-# One repo's status from local state only (never gh). The window is the one now, by the cached
-# settings, as are today and budget. When the last check found the settings broken, the cached
-# ones are out of date, so that check's (closed) window stands.
+# One repo's status as JSON, from local state only (never gh), for the map and the desk. The Go program
+# has it, for train status too. 1 when it can't be read; stderr says why.
 repo_status_json() { # owner/repo
-  local r="$1" d stopped check s id open="null" last="null" today=null budget=null window st w
-  d="$(repo_dir "$r")"
-  stopped="$(stop_json "$r")"
-  check="$(cat "$d/last-check.json" 2>/dev/null)" || check=null
-  # Without its cars: their reasons can be too long for an argument.
-  check="$(jq -ce 'select(type == "object") | del(.cars)' 2>/dev/null <<<"$check")" || check=null
-  window="$(jq -c 'if . then .window else null end' <<<"$check")"
-  s="$(cat "$d/settings.json" 2>/dev/null)" || s=""
-  id="$(open_train "$r")"
-  if [ -n "$id" ]; then
-    # Once a merge-only train's checks proved nothing, the owner may have to merge the fix.
-    open="$(state_read "$r" "$id" | jq -c '{id, phase, release_pr: .release.pr,
-      hold: (.unchecked == null and (.phase as $p | ["merge", "deploy", "verify", "checks", "revert"] | index($p) != null)),
-      merge_only: (.settings.deploy.none == true)}')"
-  fi
-  for id in $(train_ids "$r"); do
-    st="$(state_read "$r" "$id")" || continue
-    [ "$(jq -r .status <<<"$st")" = open ] && continue
-    last="$(jq -c '{id, status, merge, cars: [(.cars // [])[].number], when: (.shipped_at // .merged_at // .updated),
-      merge_only: (.settings.deploy.none == true),
-      cause: (if .status == "abandoned" then .abandoned_for else null end)}' <<<"$st")"
-  done
-  if [ -n "$s" ] && jq -e .windows.timezone >/dev/null 2>&1 <<<"$s"; then
-    today="$(trains_today "$r" "$s")"
-    budget="$(budget_today "$r" "$s")"
-    if jq -e '(.settings_errors // []) | length == 0' >/dev/null <<<"$check"; then
-      w="$(window_state "$s" "$(now)" 2>/dev/null)" || w="closed: couldn't work out the deploy window"
-      window="$(window_json "$w")"
-    fi
-  fi
-  jq -n --arg r "$r" --argjson en "$([ -f "$d/enabled" ] && echo true || echo false)" \
-    --argjson stopped "$stopped" --argjson check "$check" --argjson open "$open" --argjson last "$last" \
-    --argjson today "$today" --argjson budget "$budget" --argjson window "$window" \
-    --argjson working "$(train_working "$r")" '
-    {repo: $r, enabled: $en, stopped: $stopped, window: $window,
-     ready: (if $check then $check.ready else null end),
-     checked_at: (if $check then $check.checked_at else null end),
-     open_train: $open, working: $working, last_train: $last, today: $today, budget: $budget}'
-}
-
-cmd_train_report() {
-  local repo="${1:-}" id="${2:-}" f
-  [ -n "$repo" ] && [ $# -le 2 ] || usage_error "usage: hopper train report OWNER/REPO [ID]"
-  valid_repo "$repo" || usage_error "train report takes owner/repo: $repo"
-  repo="$(lower "$repo")"
-  if [ -z "$id" ]; then
-    for id in $(train_ids "$repo"); do [ -f "$(runs_dir "$repo")/$id/report.md" ] && f="$id"; done
-    id="${f:-}"
-    [ -n "$id" ] || nothing "$repo has no train reports yet."
-  fi
-  [[ "$id" =~ ^[0-9]{8}-[0-9]+$ ]] || usage_error "a train ID looks like 20261210-1: $id"
-  f="$(runs_dir "$repo")/$id/report.md"
-  [ -f "$f" ] || nothing "no report for train $id of $repo."
-  cat "$f"
+  local CLI=""
+  cli_ready && "$CLI" train-status "$1" </dev/null
 }
 
 cmd_train_abandon() {
@@ -4432,45 +4313,6 @@ cmd_train_abandon() {
       then "review" else "conductor" end' <<<"$st")" || die "can't read the cars of train $id of $repo."
   abandon_train "$repo" "$id" "abandoned by the conductor" "$cause"
   say "abandoned train $id of $repo"
-}
-
-cmd_train_budget() {
-  local repo="" n="" clear=false s per tz f
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --clear)
-        clear=true
-        shift
-        ;;
-      -*) usage_error "unknown option for train budget: $1" ;;
-      *)
-        if [ -z "$repo" ]; then
-          repo="$1"
-        elif [ -z "$n" ]; then
-          n="$1"
-        else usage_error "usage: hopper train budget OWNER/REPO (N | --clear)"; fi
-        shift
-        ;;
-    esac
-  done
-  valid_repo "$repo" || usage_error "usage: hopper train budget OWNER/REPO (N | --clear)"
-  repo="$(lower "$repo")"
-  f="$(repo_dir "$repo")/budget"
-  if [ "$clear" = true ]; then
-    [ -z "$n" ] || usage_error "use either N or --clear."
-    [ -f "$f" ] || nothing "$repo has no budget override."
-    rm -f "$f" || die "can't remove $f"
-    say "$repo: today's budget is back to the settings' per_day"
-    return 0
-  fi
-  [[ "$n" =~ ^[0-9]+$ ]] || usage_error "the budget is a number of trains: ${n:-missing}"
-  s="$(cat "$(repo_dir "$repo")/settings.json" 2>/dev/null)" ||
-    die "no settings known for $repo yet; run hopper train check $repo first."
-  per="$(jq -r .trains.per_day <<<"$s")"
-  [ "$n" -le "$per" ] || die "the budget can only go down: $repo's settings allow $per trains a day."
-  tz="$(jq -r .windows.timezone <<<"$s")"
-  printf '%s %s\n' "$n" "$(local_day "$(now)" "$tz")" | publish "$f" || die "can't write $f"
-  say "$repo: at most $n trains today (until local midnight)"
 }
 
 cmd_train_bump() {
@@ -4508,51 +4350,4 @@ cmd_train_bump() {
     "$(jq -r 'if .phase as $p | ["assembled", "gate", "review"] | index($p) != null then "review" else "conductor" end' <<<"$st")"
   state_edit "$repo" "$id" '.bumped += [{pr: $c.pr, item: $c.item, reason: $r}]' --argjson c "$car" --arg r "$reason"
   say "bumped $repo#$pr from train $id"
-}
-
-# ---- the status line ---------------------------------------------------------------------
-
-# One line for Claude Code's status line, from local state only (no gh): the repo of the
-# session's folder, when it is enabled. Reads Claude Code's status-line JSON on stdin.
-cmd_train_statusline() {
-  local in dir repo st tz line
-  in="$(cat)"
-  dir="$(jq -r '.workspace.current_dir // .cwd // empty' <<<"$in" 2>/dev/null)" || dir=""
-  [ -n "$dir" ] || dir="$PWD"
-  repo="$(origin_repo "$(git -C "$dir" config --get remote.origin.url 2>/dev/null)")" || return 0
-  repo="$(lower "$repo")"
-  [ -f "$(repo_dir "$repo")/enabled" ] || return 0
-  st="$(repo_status_json "$repo")"
-  tz="$(jq -r '.windows.timezone // "UTC"' "$(repo_dir "$repo")/settings.json" 2>/dev/null)" || tz=UTC
-  line="trains $repo: "
-  if [ "$(jq -r '.stopped != null' <<<"$st")" = true ]; then
-    line="${line}STOPPED"
-  else
-    line="$line$(jq -r '.ready // "?"' <<<"$st") ready"
-  fi
-  local next until open last lw when
-  open="$(jq -r '.open_train | if . then "train \(.id) \(.phase)" else empty end' <<<"$st")"
-  if [ -n "$open" ]; then
-    line="$line · $open"
-  else
-    next="$(cat "$(repo_dir "$repo")/next.json" 2>/dev/null)" || next=""
-    until="$(jq -r '.until // empty' <<<"$next" 2>/dev/null)" || until=""
-    [ -z "$until" ] || [ "$until" -le "$(now)" ] || line="$line · next $(date_at "$until" "$tz" '%H:%M')"
-  fi
-  last="$(jq -c '.last_train // empty' <<<"$st")"
-  if [ -n "$last" ]; then
-    lw="$(jq -r 'if .status == "shipped" then "✓" elif .status == "abandoned" then "–" else "✗" end' <<<"$last")"
-    when="$(jq -r '.when // empty | fromdateiso8601? // empty' <<<"$last")"
-    line="$line · last $lw${when:+ $(date_at "$when" "$tz" '%H:%M')}"
-  fi
-  [ "$(jq -r .today <<<"$st")" = null ] || line="$line · $(jq -r '"\(.today)/\(.budget)"' <<<"$st") today"
-  local f n
-  f="$(events_file)"
-  if [ -f "$f" ]; then
-    n="$(jq -R --arg r "$repo" --argjson since "$(($(now) - 86400))" '
-      fromjson? | select(.kind == "in-review" and ((.repo // "") | ascii_downcase) == $r)
-      | select(((.time | fromdateiso8601?) // 0) >= $since) | 1' "$f" 2>/dev/null | grep -c .)" || n=0
-    [ "$n" -eq 0 ] || line="$line · lanes $(awk -v n="$n" 'BEGIN { printf "%.1f", n / 24 }')/h"
-  fi
-  printf '%s\n' "$line"
 }

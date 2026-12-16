@@ -62,6 +62,42 @@ func Parse(text string) (*Settings, []string) {
 	return &Settings{doc: doc, zone: zone}, nil
 }
 
+var (
+	// ErrNoZone says that a text has no settings with a time zone in them.
+	ErrNoZone = errors.New("there are no settings with a time zone")
+	// ErrUnknownZone says that this machine doesn't know the time zone in the settings.
+	ErrUnknownZone = errors.New("the settings have a time zone this machine doesn't know")
+)
+
+// Cached reads the settings that the last train check kept, for showing a repo's status only. They were
+// valid then, so the other rules aren't asked again: a newer hopper in another checkout may have written
+// a key that this one doesn't know. An error is ErrNoZone or ErrUnknownZone.
+func Cached(text string) (*Settings, error) {
+	v, _ := one(text)
+	doc, ok := v.(*jsontext.Object)
+	if !ok {
+		return nil, ErrNoZone
+	}
+	name, ok := timezone(doc)
+	if !ok {
+		return nil, ErrNoZone
+	}
+	zone, err := clock.Zone(name)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s", ErrUnknownZone, name)
+	}
+	return &Settings{doc: doc, zone: zone}, nil
+}
+
+// Zone returns the time zone of the deploy window, in which the days of the budget are counted too.
+func (s *Settings) Zone() *time.Location { return s.zone }
+
+// PerDay returns how many trains may merge in a day. ok is false when cached settings don't say.
+func (s *Settings) PerDay() (n int, ok bool) {
+	n, err := strconv.Atoi(jsontext.Text(object(s.doc.Get("trains")).Get("per_day")))
+	return n, err == nil
+}
+
 // one reads a text that is one JSON value. null and false count as none.
 func one(text string) (any, bool) {
 	if halfPair(text) {

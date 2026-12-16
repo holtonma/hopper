@@ -267,7 +267,7 @@ without_go() { # COMMAND...
 
 @test "help and other commands need no Go program (#92)" {
   local args
-  for args in 'events --help' 'events --json -h' --version 'train status --all'; do
+  for args in 'events --help' 'events --json -h' --version 'train status --help'; do
     # shellcheck disable=SC2086 # one word per argument
     without_go "$COPY/bin/hopper" $args
     assert_success
@@ -289,9 +289,9 @@ without_go() { # COMMAND...
   [ ! -e "$XDG_STATE_HOME/hopper/events.jsonl" ]
 }
 
-@test "train validate, window, settings, enable, disable and start are handed over, and the rest isn't (#93, #243)" {
+@test "train validate, window, settings, enable, disable, start, status, report and budget are handed over, and the rest isn't (#93, #243, #307)" {
   local sub
-  for sub in validate window settings enable disable start; do
+  for sub in validate window settings enable disable start status report budget; do
     run --separate-stderr "$COPY/bin/hopper" train "$sub" 'a b' --json
     assert_success
     assert_output "built: train $sub a b --json"
@@ -300,8 +300,9 @@ without_go() { # COMMAND...
   rm -r "$BUILD"
   run "$COPY/bin/hopper" train validate --help
   assert_output --partial 'hopper train validate [FILE] [--json]'
-  run "$COPY/bin/hopper" train status o/app
-  assert_output 'o/app: not enabled'
+  run "$COPY/bin/hopper" train note o/app
+  assert_failure 1
+  assert_output --partial 'o/app has no trains'
   run "$COPY/bin/hopper" train nope validate
   assert_failure 2
   assert_output 'hopper: unknown train command: nope (see hopper train --help)'
@@ -474,28 +475,72 @@ with_train_settings() {
   done
 }
 
-@test "train status, the status line and the map never build the program, nor need it (#93)" {
-  with_train_settings
-  printf '%s\n' "$SETTINGS" >"$TRAINS/settings.json"
-  git init -q "$HOME/app"
-  git -C "$HOME/app" remote add origin git@github.com:o/app.git
-  with_go() { run --separate-stderr "$@"; }
-  local with
-  for with in with_go without_go; do # with_go would log a build
-    "$with" "$COPY/bin/hopper" train status o/app --json
-    assert_success
-    assert_equal "$(jq -c '.[0].window' <<<"$output")" '{"open":true,"reason":null}'
-    "$with" "$COPY/bin/hopper" map --json
-    assert_success
-    assert_equal "$(jq -c '.repos[0].window' <<<"$output")" '{"open":true,"reason":null}'
-    # shellcheck disable=SC2016 # for the inner shell to expand
-    "$with" bash -c 'jq -nc --arg d "$1" "{cwd: \$d}" | "$2" train statusline' _ "$HOME/app" "$COPY/bin/hopper"
-    assert_success
-    assert_output --partial 'trains o/app: '
+@test "the status line and the session-start summary never build the program: they run what is there (#307)" {
+  # shellcheck disable=SC2016 # for the inner shell to expand
+  line() { run --separate-stderr bash -c 'echo "{\"cwd\": \"/x\"}" | "$1" train statusline' _ "$COPY/bin/hopper"; }
+  summary() { HOPPER_NO_BUILD=1 run --separate-stderr "$COPY/bin/hopper" train status --all; }
+  silent() { # COMMAND: nothing on stdout or stderr
+    "$1"
+    assert_output ''
     assert_equal "$stderr" ''
-  done
+  }
+  # Without a program.
+  silent line
+  assert_success
+  silent summary
+  assert_success
+  # With an outdated one, which gets the JSON too.
+  mkdir -p "$BUILD"
+  # shellcheck disable=SC2016 # for the program to expand
+  printf '#!/bin/bash\necho "old: $*"; [ "$2" = status ] || cat; echo noise >&2; exit 7\n' >"$BUILD/hopper-cli"
+  chmod +x "$BUILD/hopper-cli"
+  touch -t 202001010000 "$BUILD/hopper-cli"
+  line
+  assert_success
+  assert_output $'old: train statusline\n{"cwd": "/x"}'
+  assert_equal "$stderr" ''
+  summary
+  assert_output 'old: train status --all'
+  assert_equal "$stderr" ''
+  # A broken one.
+  printf '\177ELF nonsense' >"$BUILD/hopper-cli"
+  silent line
+  assert_success
+  silent summary
   assert_equal "$(builds)" 0
-  [ ! -e "$BUILD" ]
+}
+
+@test "HOPPER_NO_BUILD is for train status alone: nothing else runs an outdated program (#307)" {
+  mkdir -p "$BUILD"
+  printf '#!/bin/bash\necho old\n' >"$BUILD/hopper-cli"
+  chmod +x "$BUILD/hopper-cli"
+  touch -t 202001010000 "$BUILD/hopper-cli"
+  HOPPER_NO_BUILD=1 run --separate-stderr "$COPY/bin/hopper" train validate x
+  assert_output 'built: train validate x'
+  assert_equal "$(builds)" 1
+}
+
+@test "train status and map --json build the program, and say what to install without Go (#307)" {
+  local needs='hopper: hopper needs Go for this: install it (brew install go, or https://go.dev/dl) and run the command again.'
+  write_config owner=o project=1
+  use_mock_gh
+  with_project '[{"id": "I1", "ref": "o/app#1"}]'
+  without_go "$COPY/bin/hopper" train status o/app
+  assert_failure 1
+  assert_equal "$stderr" "$needs"
+  without_go "$COPY/bin/hopper" map --json
+  assert_failure 1
+  assert_output ''
+  assert_equal "$stderr" "$needs"
+  # The map asks the program for each repo, and shows what it says.
+  run --separate-stderr "$COPY/bin/hopper" map --json
+  assert_failure 1 # the fake program's answer is no JSON
+  assert_equal "$(builds)" 1
+  # shellcheck disable=SC2016 # for the program to expand
+  printf '#!/bin/bash\n[ "$*" = "train-status o/app" ] && echo "{\\"enabled\\": true, \\"window\\": {\\"open\\": true}, \\"today\\": 1, \\"budget\\": 2}"\n' >"$BUILD/hopper-cli"
+  run --separate-stderr "$COPY/bin/hopper" map --json
+  assert_success
+  assert_equal "$(jq -c '.repos[0] | [.signal, .budget]' <<<"$output")" '["go",{"today":1,"per_day":2}]'
 }
 
 @test "doctor says whether events and trains can run, and never fails for it (#92)" {
@@ -514,15 +559,12 @@ with_train_settings() {
   assert_line 'ok       events and trains (built)'
 }
 
-@test "in shell, only the statusline and the map's display read the events log (#92)" {
+@test "in shell, only the map's display reads the events log (#92)" {
   # The log is a record: a command that decides something must ask GitHub (#56). The rest of
   # the proof is cli/rules_test.go.
   run bash -c 'cd "$1" && grep -rnE "events_file|events\.jsonl" bin lib | grep -vE "^lib/hopper/events\.sh:"' _ "$REPO_ROOT"
-  assert_equal "${#lines[@]}" 2
-  assert_line --partial 'lib/hopper/cmd_depart.sh:'
+  assert_equal "${#lines[@]}" 1
   assert_line --regexp '^lib/hopper/cmd_map\.sh:.* --events "\$\(events_file\)" '
-  run sed -n '/^cmd_train_statusline()/,/^}/p' "$REPO_ROOT/lib/hopper/cmd_depart.sh"
-  assert_line --partial 'events_file'
 }
 
 # The kill switch (#243).
