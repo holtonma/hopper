@@ -2,9 +2,9 @@
 
 hopper moves from shell to Go one command at a time ([#56](https://github.com/holtonma/hopper/issues/56)).
 This folder holds the commands that have moved: its own Go module and one
-binary. `bin/hopper` is still the command everyone runs. `lib/hopper/go.sh` names the moved commands,
-builds this program into the checkout's `.build/` when something here is newer than it, and hands
-over to it.
+binary, besides `cmd/shell-growth`, a check that `make lint` runs. `bin/hopper` is still the command
+everyone runs. `lib/hopper/go.sh` names the moved commands, builds this program into the checkout's
+`.build/` when something here is newer than it, and hands over to it.
 
 ## Packages
 
@@ -24,6 +24,7 @@ over to it.
 | `internal/config` | reading `~/.config/hopper/config` |
 | `internal/board` | the project: its fields, its items and their order |
 | `internal/checkout` | where a repo is checked out here, the short name for work on an issue, and asking git about a checkout |
+| `internal/growth` | no command of hopper's: the check that its shell code doesn't grow, run by `cmd/shell-growth` |
 | `internal/launchd` | installing and removing a launchd agent on macOS |
 | `internal/settings` | a repo's `.hopper/conductor.json`: the rules for it, and the deploy window |
 | `internal/guard` | `hopper train guard`: which commands an agent may run. The only one that uses a library from outside, `mvdan.cc/sh`, to parse shell commands |
