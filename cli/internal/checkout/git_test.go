@@ -4,9 +4,13 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
+
+	"github.com/holtonma/hopper/cli/internal/run"
 )
 
 func TestTop(t *testing.T) {
@@ -80,4 +84,32 @@ func TestAGitThatIsStopped(t *testing.T) {
 			t.Errorf("got %v, %q, %q", err, g.Out, g.Said)
 		}
 	}
+}
+
+func TestNoPrompt(t *testing.T) {
+	p := newPlace(t)
+	p.clone("real/app")
+	dir := filepath.Join(p.home, "real/app")
+	own := ""
+	env := run.Env{Getenv: func(name string) string { return map[string]string{"GIT_SSH_COMMAND": own}[name] }}
+	says := func(want ...string) {
+		t.Helper()
+		if got, err := NoPrompt(t.Context(), env, dir); err != nil || !slices.Equal(got, want) {
+			t.Errorf("got %q, %v, want %q", got, err, want)
+		}
+	}
+	const quiet = "GIT_TERMINAL_PROMPT=0"
+	says(quiet, "GIT_SSH_COMMAND=ssh -o BatchMode=yes -o ConnectTimeout=10")
+	stopped, cancel := context.WithCancel(t.Context())
+	cancel()
+	if got, err := NoPrompt(stopped, env, dir); err == nil {
+		t.Errorf("a look that was cut off gave %q", got)
+	}
+	own = "ssh -i mine"
+	says(quiet)
+	own = ""
+	if out, err := exec.CommandContext(t.Context(), "git", "-C", dir, "config", "core.sshCommand", "ssh -i mine").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	says(quiet)
 }

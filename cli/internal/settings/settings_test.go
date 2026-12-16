@@ -356,6 +356,11 @@ func TestWindow(t *testing.T) {
 		// 01:59 EST is followed by 03:00 EDT.
 		{1805007599, []string{"windows.open", sundayNight}, "open"},
 		{1805007600, []string{"windows.open", sundayNight}, "closed: outside the deploy windows (sun 03:00 America/New_York)"},
+		// 01:59 EDT is followed by 01:00 EST: that hour is there twice.
+		{1825565340, []string{"windows.open", sundayNight}, "closed: outside the deploy windows (sun 01:29 America/New_York)"},
+		{1825565400, []string{"windows.open", sundayNight}, "open"},
+		{1825569000, []string{"windows.open", sundayNight}, "open"},
+		{1825574400, []string{"windows.open", sundayNight}, "closed: outside the deploy windows (sun 03:00 America/New_York)"},
 		{1799247600, []string{"windows.blackouts", `[{"from": "2027-01-06T10:00", "to": "2027-01-06T10:01"}]`}, "closed: blackout until 2027-01-06T10:01 America/New_York"},
 		{1799247600, []string{"windows.blackouts", `[{"from": "2027-01-06T10:00", "to": "2027-01-06T10:01", "why": false}]`}, "closed: blackout until 2027-01-06T10:01 America/New_York"},
 		{1799247600, []string{"windows.blackouts", `[{"from": "2027-01-06T10:00", "to": "2027-01-06T10:01", "why": [1]}]`}, "closed: blackout ([1]) until 2027-01-06T10:01 America/New_York"},

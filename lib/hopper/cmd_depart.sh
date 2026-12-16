@@ -395,13 +395,6 @@ keep_awake() {
 # YYYY-MM-DD for EPOCH in TZ.
 local_day() { date_at "$1" "$2" '%Y-%m-%d'; } # EPOCH TZ
 
-# Epoch for a local time "YYYY-MM-DD HH:MM" in TZ (GNU date -d, else BSD -j -f).
-# BSD date fills fields the format leaves out from the clock, so seconds are given as :00.
-epoch_at() { # "YYYY-MM-DD HH:MM" TZ
-  LC_ALL=C TZ="$2" date -d "$1:00" +%s 2>/dev/null ||
-    LC_ALL=C TZ="$2" date -j -f '%Y-%m-%d %H:%M:%S' "$1:00" +%s 2>/dev/null
-}
-
 # Trains that merged today (local day in the settings' zone).
 trains_today() { # owner/repo SETTINGS
   local tz today id n=0
@@ -414,7 +407,7 @@ trains_today() { # owner/repo SETTINGS
 }
 
 # Today's budget: per_day, or the lower override set today with train budget. budgetToday in
-# cli/internal/train is the same, for train status, until next and depart have moved (#99, #100).
+# cli/internal/train is the same, for train status, and for check and next, until depart has moved (#100).
 budget_today() { # owner/repo SETTINGS
   local per tz today f n day
   per="$(jq -r .trains.per_day <<<"$2")"
@@ -426,46 +419,6 @@ budget_today() { # owner/repo SETTINGS
     if [ "${day:-}" = "$today" ] && [[ "${n:-}" =~ ^[0-9]+$ ]] && [ "$n" -lt "$per" ]; then per="$n"; fi
   fi
   printf '%s' "$per"
-}
-
-# The first time the deploy window is open at or after EPOCH, within 8 days; nothing if none.
-# Only the window's boundaries are tried (each open window's start on each day, and each
-# blackout's end), so this is a few dozen checks, never a minute-by-minute walk.
-next_opening() { # SETTINGS EPOCH
-  local s="$1" at="$2" tz day d from cands="" c
-  tz="$(jq -r .windows.timezone <<<"$s")"
-  [ "$(window_state "$s" "$at")" = open ] && {
-    printf '%s' "$at"
-    return 0
-  }
-  for d in 0 1 2 3 4 5 6 7 8; do
-    day="$(local_day "$((at + d * 86400))" "$tz")"
-    while IFS= read -r from; do
-      [ -n "$from" ] || continue
-      c="$(epoch_at "$day $from" "$tz")" || continue
-      cands="$cands$c"$'\n'
-    done < <(jq -r '.windows.open[].from' <<<"$s" | sort -u)
-  done
-  while IFS= read -r from; do
-    [ -n "$from" ] || continue
-    c="$(epoch_at "${from/T/ }" "$tz")" || continue
-    cands="$cands$c"$'\n'
-  done < <(jq -r '(.windows.blackouts // [])[].to' <<<"$s")
-  while IFS= read -r c; do
-    [ -n "$c" ] && [ "$c" -gt "$at" ] || continue
-    if [ "$(window_state "$s" "$c")" = open ]; then
-      printf '%s' "$c"
-      return 0
-    fi
-  done < <(printf '%s' "$cands" | sort -n -u)
-  return 0
-}
-
-# Local midnight after EPOCH, as epoch.
-next_midnight() { # SETTINGS EPOCH
-  local tz
-  tz="$(jq -r .windows.timezone <<<"$1")"
-  epoch_at "$(local_day "$(($2 + 86400))" "$tz") 00:00" "$tz"
 }
 
 # The review ID of a train: train-<slug>-<id>, with only the slug shortened to fit 64.
@@ -531,10 +484,9 @@ train_git() { # DIR GIT-ARGS...
   in_train_env "$TRAIN_GIT" -C "$dir" "$@"
 }
 
-# A mark of this session's environment: the same for each command of one session.
-session_mark() {
-  env | LC_ALL=C sort | grep -vE '^(PWD|OLDPWD|SHLVL|_)=' | cksum | cut -d' ' -f1
-}
+# A mark of this session's environment: the same for each command of one session. From the Go program, as train
+# next compares it with the one that depart_push_check kept.
+session_mark() { cli_answer train-session-mark; }
 
 # ---- argument helpers ----------------------------------------------------------------------
 
@@ -768,21 +720,11 @@ fresh_base() { # DIR DEFAULT
     git -C "$1" rev-parse -q --verify "refs/remotes/origin/$2^{commit}" 2>/dev/null
 }
 
-# Cars In review (and not drafts) that no train can take until their lane works on them: their
-# CI failed, or GitHub says they conflict with the default branch (a settled answer; while it
-# is still checking, the reason is another one). From GATE_CARS; prints a JSON list.
-JQ_SEND_BACK='[.[] | select(.item != null and (.ready | not))
-  | select(all(.reasons[]; (startswith("hopper item is ") or . == "draft") | not))
-  | . + {ci_failures: [.reasons[] | select(startswith("CI: ")
-      and test("(failure|error|cancelled|timed_out|action_required|startup_failure)$"))
-      | sub(" is "; " ")] | unique,
-      conflict: (.reasons | index("conflicts with the default branch") != null)}
-  | select((.ci_failures | length > 0) or .conflict)]'
-
-# Bump each of those cars once; prints {ci_failed: [PR], conflicts: [PR]}.
+# Bump each car of GATE_SEND_BACK once: In review, but its CI failed, or GitHub says it conflicts with the
+# default branch. Prints {ci_failed: [PR], conflicts: [PR]}.
 bump_send_back() { # owner/repo SETTINGS
   local back car day notify label code head try conflict base=""
-  back="$(jq -c "$JQ_SEND_BACK" <<<"$GATE_CARS")"
+  back="$GATE_SEND_BACK"
   day="$(local_day "$(now)" "$(jq -r .windows.timezone <<<"$2")")"
   notify="$(jq -r '.notify.push != false' <<<"$2")"
   ! jq -e 'any(.[]; .conflict)' >/dev/null <<<"$back" || base="$(fresh_base "$GATE_CO" "$GATE_DEF")" || base=""
@@ -810,18 +752,9 @@ bump_send_back() { # owner/repo SETTINGS
   jq -c '{ci_failed: map(select(.ci_failures | length > 0) | .pr), conflicts: map(select(.conflict) | .pr)}' <<<"$back"
 }
 
-# Items In review whose PRs only the owner can merge: every PR has an exclusion, and nothing left
-# for a lane to do. Being from a fork or having over 100 files never changes, so those don't hold
-# a park up. From GATE_CARS; prints [{item, prs: [PR], cars: [{pr, why: [REASON]}]}].
-JQ_EXCLUDED='[[.[] | select(.item != null)] | group_by(.item)[]
-  | select(all(.[]; .exclusions != []
-      and (.reasons - .exclusions - ["from a fork", "too many files to check (over 100)"]) == []))
-  | {item: .[0].item, prs: map(.pr), cars: map({pr, why: .reasons})}]'
-
-# Park each of those items once for the owner: Needs you, a comment, and the event the desk
+# Park each item of GATE_EXCLUDED, whose PRs only the owner can merge, once for the owner: Needs you, a comment, and the event the desk
 # pushes. Prints the PRs parked as a JSON list. When an item's status can't be set, train next
-# waits PARK_RETRY seconds before it asks for another try.
-PARK_RETRY=1800
+# waits half an hour (parkRetry in cli/internal/train/next.go) before it asks for another try.
 park_excluded() { # owner/repo
   local group text set parked="[]" failed=false f rc
   f="$(repo_dir "$1")/park-failed"
@@ -843,20 +776,13 @@ park_excluded() { # owner/repo
       failed=true
       printf "hopper: couldn't park %s; set it to Needs you by hand.\n" "$(jq -r .item <<<"$group")" >&2
     fi
-  done < <(jq -c "$JQ_EXCLUDED | .[]" <<<"$GATE_CARS")
+  done < <(jq -c '.[]' <<<"$GATE_EXCLUDED")
   if [ "$failed" = true ]; then
     now | publish "$f" || true
   else
     rm -f "$f"
   fi
   printf '%s\n' "$parked"
-}
-
-# Did a park of REPO fail less than PARK_RETRY seconds ago?
-park_failed_lately() { # owner/repo
-  local t
-  t="$(cat "$(repo_dir "$1")/park-failed" 2>/dev/null)" || return 1
-  [[ "$t" =~ ^[0-9]+$ ]] && [ $(($(now) - t)) -lt "$PARK_RETRY" ]
 }
 
 # After a revert: issue cars go back to Todo for a new PR; PR cars (their PR is merged and
@@ -924,9 +850,7 @@ return_car() { # owner/repo TRAIN CAR-JSON NOTIFY [WHAT-HAPPENED]
 }
 
 # After a revert or a finish that left cars owed: .return_tries is {n, at}, the tries of
-# return_left_cars that failed, and when the last try of any kind did.
-RETURN_TRIES=3
-RETURN_RETRY=120
+# return_left_cars that failed, and when the last try of any kind did. cli/internal/train/next.go decides by them.
 note_left_cars() { # owner/repo TRAIN
   state_edit "$1" "$2" 'if (.unreturned // []) == [] then . else .return_tries = {n: (.return_tries.n // 0), at: $now} end' \
     --argjson now "$(now)"
@@ -2582,19 +2506,6 @@ broken_base_file() { printf '%s/broken-base' "$(repo_dir "$1")"; } # owner/repo
 # From GATE_CARS: the ready cars and their heads.
 ready_set() { jq -cS '[.[] | select(.ready) | {pr, head}] | sort_by(.pr)' <<<"$GATE_CARS"; }
 
-# The broken commit, when nothing has changed since; else fails. A branch that can't be read
-# counts as unchanged.
-still_broken() { # owner/repo DEFAULT
-  local f sha head
-  f="$(broken_base_file "$1")"
-  [ -f "$f" ] || return 1
-  sha="$(jq -r --argjson now "$(ready_set)" 'select(.ready == $now) | .sha | strings' "$f" 2>/dev/null)" &&
-    [ -n "$sha" ] || return 1
-  head="$(gh_branch_head "$1" "$2" 2>/dev/null)" || head=""
-  [ -z "$head" ] || [ "$head" = "$sha" ] || return 1
-  printf '%s' "$sha"
-}
-
 # 0 when open train ID was built on a commit that is no longer the default branch's head. GitHub is
 # read before the state: depart sets phase merge before it merges, so a head that the train's own
 # merge moved never counts. A head that can't be read counts as not moved; depart_merge looks again.
@@ -3255,7 +3166,9 @@ depart_push_check() { # owner/repo ID
   local repo="$1" id="$2" st head mark log rc=0 result=ok why next
   st="$(state_read "$repo" "$id")"
   head="$(jq -r .release.head <<<"$st")"
-  mark="$(session_mark)"
+  # Without a mark, a check that nobody made could count as one.
+  mark="$(session_mark)" && [ -n "$mark" ] ||
+    die "train $id can't depart: couldn't tell this session from another (see above). It stays open; run hopper train depart $repo again."
   ! jq -e --arg h "$head" --arg m "$mark" '.push_check | .result == "ok" and .head == $h and .session == $m' \
     >/dev/null <<<"$st" || return 0
   log="$(runs_dir "$repo")/$id/push-check.log"
@@ -4027,235 +3940,7 @@ report_head() {
       (if (.bumped | length) > 0 then "", "## Bumped", "", (.bumped[] | "- \(.pr): \(.reason | split("\n")[0])") else empty end)'
 }
 
-# ---- next ---------------------------------------------------------------------------------
-
-cmd_train_next() {
-  local repo="" json=false
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --json)
-        json=true
-        shift
-        ;;
-      -*) usage_error "unknown option for train next: $1" ;;
-      *)
-        [ -z "$repo" ] || usage_error "train next takes one owner/repo."
-        repo="$1"
-        shift
-        ;;
-    esac
-  done
-  repo_or_current next "$repo"
-  repo="$REPO_ARG"
-  local out
-  out="$(train_next_json "$repo")" || exit
-  # For the status line. Only into a repo dir that exists (an enabled repo has one).
-  [ ! -d "$(repo_dir "$repo")" ] || printf '%s\n' "$out" | publish "$(repo_dir "$repo")/next.json" 2>/dev/null || true
-  if [ "$json" = true ]; then
-    printf '%s\n' "$out"
-  else
-    jq -r '"\(.action)\(if .until then " until \(.until_local)" else "" end): \(.reason)"' <<<"$out"
-  fi
-}
-
-# Cars that only wait for CI or for GitHub to work out whether they merge: soon ready, and no
-# event says when. A required check that hasn't run doesn't count alone; it may never run.
-JQ_PENDING_CI='
-  def unfinished: . == "GitHub is still checking whether it merges"
-    or test("^CI: .+ is ((pending|expected|success)/)*(pending|expected|success)$");
-  [.[] | select(.item != null and any(.reasons[]; unfinished)
-      and all(.reasons[]; unfinished or test("^CI: .+ has not run$"))) | .pr]'
-
-# One decision as JSON: {action, reason, until?, until_local?, train?, ...}.
-train_next_json() { # owner/repo
-  local repo="$1" id st t s now_s
-  now_s="$(now)"
-  id="$(open_train "$repo")"
-  # A merged train finishes whatever else is true, so a revert is never left half done.
-  if [ -n "$id" ]; then
-    st="$(state_read "$repo" "$id")"
-    if [ -n "$(jq -r '.merge // empty' <<<"$st")" ] || [ "$(jq -r .phase <<<"$st")" = merge ]; then
-      if ! merge_only "$(jq -c .settings <<<"$st")"; then
-        decision depart "train $id merged; finish deploying, verifying or reverting it" "" "$id" "$st"
-      elif [ "$(jq -r '.reverting // false' <<<"$st")" != true ] && [ "$(stop_json "$repo")" != null ] &&
-        [ -n "$(jq -r '.unchecked // empty' <<<"$st")" ]; then
-        # Looking again finds the same until the owner has done something.
-        decision stopped "train $id is merged, but its checks prove nothing: $(jq -r .unchecked <<<"$st"). To go on, $(jq -r .unchecked_fix <<<"$st"), then hopper train start $repo; or revert it: hopper train depart $repo --train $id --revert" "" "$id" ""
-      else
-        decision depart "train $id merged; finish its checks on $(jq -r .default_branch <<<"$st"), or its revert" "" "$id" "$st"
-      fi
-      return
-    fi
-  else
-    # Cars that a revert couldn't send back to their lanes, also when departures are stopped. Not for
-    # ever: an item that is gone from the board would block every train.
-    local left
-    left="$(trains_with_left_cars "$repo" | awk -v max="$RETURN_TRIES" '$2 < max' | sort -k3,3n | head -n 1)"
-    if [ -n "$left" ]; then
-      st="$(state_read "$repo" "${left%% *}")"
-      t=$((${left##* } + RETURN_RETRY))
-      if [ "$t" -le "$now_s" ]; then
-        decision depart "cars of train ${left%% *} aren't back in their lanes yet; depart sends them" "" "${left%% *}" "$st"
-      else
-        decision wait "cars of train ${left%% *} aren't back in their lanes yet; depart tries again then" "$t" "${left%% *}" "$st"
-      fi
-      return
-    fi
-  fi
-  train_gate "$repo"
-  if [ "$(jq length <<<"$GATE_HARD")" -gt 0 ]; then
-    local why
-    why="$(jq -r 'join("; ")' <<<"$GATE_HARD")"
-    st="$(last_departed "$repo")"
-    [ "$(jq -r '.status // empty' <<<"$st")" != revert-failed ] ||
-      why="$why. $(merge_only "$(jq -c .settings <<<"$st")" && echo 'See whether it is reverted' || echo 'Check production again') with hopper train depart $repo --train $(jq -r .id <<<"$st")"
-    decision stopped "$why" "" "$id" ""
-    return
-  fi
-  s="$GATE_SETTINGS"
-  local wopen ready budget today
-  wopen="$(jq -r .window.open <<<"$GATE_JSON")"
-  ready="$(jq -r .ready <<<"$GATE_JSON")"
-  budget="$(budget_today "$repo" "$s")"
-  today="$(trains_today "$repo" "$s")"
-  # The time departures can next happen, when the window is closed or the budget spent.
-  later() {
-    if [ "$today" -ge "$budget" ]; then
-      next_opening "$s" "$(next_midnight "$s" "$now_s")"
-    else
-      next_opening "$s" "$now_s"
-    fi
-  }
-  if [ -n "$id" ]; then
-    if depart_busy "$repo" "$id"; then
-      decision wait "train $id waits: a depart is still working on it" "$((now_s + 300))" "$id" "$(state_read "$repo" "$id")"
-      return
-    fi
-    # Built on an old commit, it could never merge: no review or CI for it.
-    if train_outdated "$repo" "$id"; then
-      if [ "$wopen" = true ] && [ "$today" -lt "$budget" ]; then
-        decision assemble "train $id is out of date: $GATE_DEF moved since it was assembled; assemble builds a new one" "" "$id" ""
-      else
-        decision wait "train $id is out of date ($GATE_DEF moved), and a new one waits: $(window_or_budget)" "$(later)" "$id" ""
-      fi
-      return
-    fi
-    st="$(state_read "$repo" "$id")"
-    # The last push check: a refusal holds for the session it ran in, or for all after three in
-    # a row; an origin that couldn't be reached is tried again after 10 minutes.
-    t="$(jq -r --arg m "$(session_mark)" --argjson now "$now_s" '.push_check // {}
-      | if .result == "refused" and (.session == $m or .refusals >= 3) then "refused"
-        elif .result == "unreachable" and .at + 600 > $now then .at + 600 else "" end' <<<"$st")"
-    if [ "$t" = refused ]; then
-      decision stopped "train $id can't depart: its revert couldn't be pushed. Fix what hopper train depart $repo printed and run it again, or run hopper train abandon $repo $id" "" "$id" ""
-    elif [ -n "$t" ]; then
-      decision wait "train $id waits: git couldn't reach origin to check that its revert could be pushed" "$t" "$id" "$st"
-    elif [ -n "$(jq -r '.review_id // empty' <<<"$st")" ] && ! review_done "$repo" "$st"; then
-      decision review "train $id needs its rex-pair review" "" "$id" "$st"
-    elif [ "$wopen" = true ] && [ "$today" -lt "$budget" ]; then
-      t="$(awake_problem)"
-      if [ -n "$t" ]; then
-        decision wait "train $id waits: $t" "$((now_s + 300))" "$id" "$st"
-      else
-        decision depart "train $id is assembled and reviewed" "" "$id" "$st"
-      fi
-    else
-      t="$(later)"
-      decision wait "train $id waits: $(window_or_budget)" "$t" "$id" "$st"
-    fi
-    return
-  fi
-  if [ "$wopen" != true ] || [ "$today" -ge "$budget" ]; then
-    decision wait "$(window_or_budget)" "$(later)" "" ""
-    return
-  fi
-  local per every last lt due
-  per="$(jq -r .trains.cars_per_train <<<"$s")"
-  every="$(jq -r .trains.every_hours <<<"$s")"
-  last="$(last_departed "$repo")"
-  lt=0
-  if [ -n "$last" ]; then
-    lt="$(jq -r '.merged_at | fromdateiso8601' <<<"$last")"
-  fi
-  due="$(jq -rn --argjson lt "$lt" --argjson e "$every" '$lt + ($e * 3600) | floor')"
-  local back excluded pending soon
-  back="$(jq "$JQ_SEND_BACK | length" <<<"$GATE_CARS")"
-  excluded="$(jq "$JQ_EXCLUDED | length" <<<"$GATE_CARS")"
-  pending="$(jq -c "$JQ_PENDING_CI" <<<"$GATE_CARS")"
-  soon=$((now_s + 180))
-  # Wait until UNTIL, or look again in 3 minutes while a car waits for its CI.
-  wait_for() { # REASON UNTIL
-    local why="$1" until="$2"
-    if [ "$pending" != "[]" ]; then
-      why="$why; CI is still running for $(jq -r 'join(", ")' <<<"$pending")"
-      [ "$until" -le "$soon" ] || until="$soon"
-    fi
-    decision wait "$why" "$until" "" "" | jq --argjson p "$pending" 'if $p == [] then . else . + {pending_ci: $p} end'
-  }
-  local broken
-  # Cars to send back or to park go first, whatever the branch does: one of them may hold its fix.
-  if [ "$ready" -ge 1 ] && [ "$back" -eq 0 ] &&
-    { [ "$excluded" -eq 0 ] || park_failed_lately "$repo"; } &&
-    broken="$(still_broken "$repo" "$GATE_DEF")"; then
-    wait_for "the tests fail on $GATE_DEF at ${broken:0:7} without any car; waiting for it to move or for another ready car" "$((now_s + 1800))"
-  elif [ "$ready" -ge "$per" ]; then
-    decision assemble "$ready cars ready" "" "" ""
-  elif [ "$back" -gt 0 ]; then
-    decision assemble "$back car(s) failed CI or conflict with the default branch; assemble sends them back to their lanes" "" "" ""
-  elif [ "$excluded" -gt 0 ] && ! park_failed_lately "$repo"; then
-    decision assemble "$excluded item(s) excluded from trains; assemble parks them for the owner" "" "" ""
-  elif [ "$ready" -ge 1 ] && { [ "$today" -eq 0 ] || [ "$now_s" -ge "$due" ]; }; then
-    decision assemble "$ready car(s) ready and the timer is due" "" "" ""
-  elif [ "$ready" -eq 0 ] && [ "$(active_items "$repo")" -eq 0 ]; then
-    decision "done" "nothing ready and nothing in progress for $repo" "" "" ""
-  elif [ "$ready" -ge 1 ]; then
-    wait_for "$ready car(s) ready; waiting for $per or the timer" "$due"
-  else
-    wait_for "nothing ready yet; lanes are working" "$((now_s + 1800))"
-  fi
-}
-
-window_or_budget() {
-  if [ "$today" -ge "$budget" ]; then
-    printf "today's budget of %s trains is spent" "$budget"
-  else
-    printf 'the deploy window is closed (%s)' "$(jq -r .window.reason <<<"$GATE_JSON")"
-  fi
-}
-
-# Board items of REPO that are Todo, In progress, In review, or Waiting (Todo again by themselves).
-active_items() { # owner/repo
-  pj '[.items[] | select((.ref | ascii_downcase | split("#")[0]) == $r)
-       | select((.status // "Todo" | ascii_downcase) as $s | ["todo", "waiting", "in progress", "in review"] | index($s))] | length' \
-    -r --arg r "$1"
-}
-
-review_done() { # owner/repo STATE
-  local rid plans dir why
-  rid="$(jq -r .review_id <<<"$2")"
-  plans="${REX_PAIR_PLANS:-$HOME/.claude/plans}/rex-pair-reviews"
-  for dir in "$plans"/*/runs/"$rid"; do
-    [ -d "$dir" ] || continue
-    # Nothing and a failure means that nobody looked, as in depart_review.
-    why="$(run_problem "$dir" "$1" "$(jq -r .release.head <<<"$2")" "$(jq -r .default_branch <<<"$2")" "$(jq -r .worktree <<<"$2")")" || continue
-    [ -n "$why" ] || return 0
-  done
-  return 1
-}
-
-decision() { # ACTION REASON UNTIL TRAIN STATE
-  local tz="UTC" ul=""
-  [ -z "${GATE_SETTINGS:-}" ] || tz="$(jq -r .windows.timezone <<<"$GATE_SETTINGS")"
-  [ -n "$5" ] && tz="$(jq -r '.settings.windows.timezone // "UTC"' <<<"$5")"
-  [ -z "$3" ] || ul="$(date_at "$3" "$tz" '%a %H:%M %Z')"
-  jq -n --arg a "$1" --arg r "$2" --arg u "$3" --arg ul "$ul" --arg t "$4" --slurpfile state <(printf '%s\n' "${5:-null}") '
-    $state[0] as $st # with the findings it can be too long for an argument
-    | {action: $a, reason: $r}
-    + (if $u == "" then {} else {until: ($u | tonumber), until_local: $ul} end)
-    + (if $t == "" then {} else {train: $t} end)
-    + (if $st == null then {} else {release_pr: $st.release.pr, worktree: $st.worktree, base: $st.base,
-        head: $st.release.head, review_id: $st.review_id, plan: $st.plan, phase: $st.phase} end)'
-}
+# ---- notes --------------------------------------------------------------------------------
 
 # The standing notes of a repo's conductor (notes.sh). They outlive its context.
 cmd_train_note() { # owner/repo [TEXT | --done N]

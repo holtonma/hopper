@@ -192,6 +192,19 @@ CASES
   [[ "$(reasons o/app#300)" == *"review ran in a checkout of another repo"* ]]
 }
 
+@test "check: green CI of an older head doesn't count, nor does red (#99)" {
+  local result
+  ready_pair
+  for result in SUCCESS FAILURE; do
+    CARS="$(jq -c --arg old "$BASE" --arg r "$result" '(.[] | select(.number == 300) | .commits.nodes[0].commit)
+      |= (.oid = $old | .statusCheckRollup.contexts.nodes[].conclusion = $r)' <<<"$CARS")"
+    check
+    assert_success # the other car is ready
+    assert_equal "$(reasons o/app#300)" "GitHub hasn't caught up with its head yet, so its CI isn't known"
+    assert_equal "$(jq -r .ready <<<"$output")" 1
+  done
+}
+
 @test "check: CI, mergeability and size" {
   ready_pair
   local c='.commits.nodes[0].commit.statusCheckRollup.contexts.nodes'
@@ -466,60 +479,6 @@ big_migration() { # LINE
   assert_equal "$stderr" ''
 }
 
-# PR 300 is ready, with a renamed file and a new migration, so every check of its files runs.
-renamed_and_migrated() {
-  with_project '[{"id": "I215", "ref": "o/app#215", "status": "In review"}]'
-  review hopper-app-215 SHIP SHIP "$HEAD215"
-  car 300 "$HEAD215" fix-215 "$(closes 215) | .files.nodes = [{path: \"new.txt\", changeType: \"RENAMED\"},
-    {path: \"db/migrate/002_add.rb\", changeType: \"ADDED\"}]"
-  answer api-rest.2 '[{"filename": "new.txt", "status": "renamed", "previous_filename": "old.txt"}]'
-  answer pr-diff '+++ b/db/migrate/002_add.rb
-+add_column :users, :nick, :string'
-}
-
-@test "check: a car isn't ready when jq fails at one of its checks (#199)" {
-  local want on
-  renamed_and_migrated
-  use_failing_jq
-  check
-  assert_success
-  assert_equal "$(jq -c '[.ready, .cars[0].reasons]' <<<"$output")" '[1,[]]'
-  while IFS='^' read -r on want; do
-    rm -f "$MOCK_GH_DIR/.count.api-rest"
-    export JQ_FAILS_ON="$on"
-    check
-    export JQ_FAILS_ON=""
-    [ "$status" -eq 3 ] && [[ "; $(reasons o/app#300); " == *"; $want; "* ]] || {
-      printf 'jq fails on %s: want %s, got exit %s, %s\n' "$on" "$want" "$status" "$(reasons o/app#300)"
-      return 1
-    }
-  done <<'CASES'
-migration \($f) adds^couldn't check the migrations
-"\(.path)\t\(.change)"^couldn't check the migrations
-any(.files[]; .change == "RENAMED")^couldn't read the renamed files
-read the old name of^couldn't read the renamed files
-=.files[].path^couldn't read its file names
-.item_number // empty^couldn't read which item it is for
-=.number^couldn't read its number
-=.head^couldn't read its head
-CASES
-}
-
-@test "check: exclusions that can't be read from the settings stop the check (#199)" {
-  local on
-  renamed_and_migrated
-  use_failing_jq
-  for on in '(.exclusions.paths' '(.exclusions.migrations.paths' '(.exclusions.migrations.forbid'; do
-    rm -f "$MOCK_GH_DIR/.count.api-rest"
-    export JQ_FAILS_ON="$on"
-    check
-    export JQ_FAILS_ON=""
-    assert_failure 1
-    assert_equal "$output" ''
-    [[ "$stderr" == *"couldn't read the exclusions in o/app's settings; run hopper train check o/app again."* ]] || false
-  done
-}
-
 @test "check: review records that can't be compared or read don't count (#199)" {
   ready_pair
   local d="$REX_PAIR_PLANS/rex-pair-reviews/abc/runs/hopper-app-215" f
@@ -537,14 +496,6 @@ CASES
   done
   check
   assert_equal "$(reasons o/app#300)" 'review: the plan changed after its review (hopper-app-215)'
-}
-
-@test "review_verdict: a look at the review that fails without a word isn't a SHIP (#199)" {
-  mkdir -p "$REX_PAIR_PLANS/rex-pair-reviews/abc/runs/hopper-app-215"
-  run bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_train.sh"
-    run_problem() { return 1; }
-    review_verdict o/app 215 "$2" main "$HOME/git/app"' _ "$REPO_ROOT" "$HEAD215"
-  assert_output "couldn't check the review (hopper-app-215)"
 }
 
 # COUNT more items, of another repo, with titles of LENGTH characters.
@@ -959,18 +910,10 @@ no_warnings() { assert_equal "$(jq -c .warnings <<<"$output")" '[]'; }
   done
 }
 
-@test "check: no warnings without valid settings, and a branch name is encoded (#106)" {
+@test "check: no warnings without valid settings (#106)" {
   ready_pair
   settings '.version = 2'
   check
   assert_failure 1
   no_warnings
-  protection '[]' "$NO_PROTECTION"
-  : >"$MOCK_GH_LOG"
-  run bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/gh.sh"; . "$1/lib/hopper/cmd_train.sh"
-    protection_warnings o/app "release/1#x" "$2"' _ "$REPO_ROOT" '{"ci": {"required": ["test"]}}'
-  assert_success
-  assert_output --partial 'on release/1#x'
-  grep -qx 'arg=repos/o/app/branches/release%2F1%23x' "$MOCK_GH_LOG"
-  grep -qxF 'arg=repos/o/app/rules/branches/release%2F1%23x?per_page=100' "$MOCK_GH_LOG"
 }

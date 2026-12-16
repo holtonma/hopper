@@ -157,11 +157,6 @@ case_trains() {
   answer HopperDefaultBranch '{"data":{"repository":{"defaultBranchRef":{"name":"main"}}}}'
   answer HopperCars '{"data":{"repository":{"defaultBranchRef":{"name":"main"},"pullRequests":{"nodes":[]}}}}'
   answer api-rest "$(cat "$SAME_ROOT/test/fixtures/train/conductor.json")"
-  mkdir bin
-  # The gate says when it checked: give both versions the same time.
-  printf '#!/bin/bash\n[ "$*" != +%%s ] || { echo 1799247600; exit; }\nexec "%s" "$@"\n' "$(command -v date)" >bin/date
-  chmod +x bin/date
-  export PATH="$PWD/bin:$PATH"
   hopper_run train enable o/app
   hopper_run train enable o/none
   hopper_run train check o/app --json

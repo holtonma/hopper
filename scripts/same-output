@@ -20,6 +20,8 @@
 #                                           text; a last line end is added to a text without one
 #   differs_like CHANNEL PATTERN NEW REASON the same, with a shell pattern for the old one
 #
+# An epoch within two hours of the run is compared with a minute's tolerance, and every other one exactly.
+#
 # A differs counts only while the old version hasn't moved COMMAND to Go yet. Once it has, the
 # two must be equal. $HOPPER_IMPL is shell for the old version and go for the new one.
 set -u
@@ -134,12 +136,52 @@ run_case() { # KEEP IMPL TREE FILE CASE
   fi
   chmod -R u+rwX "$run"
   # Only the time differs between two good runs, and the version's own folder, which wake install prints.
+  # The epochs come first, as they are compared with when the file was written.
+  (cd "$run" && find . -name .git -prune -o -type f -print | LC_ALL=C sort) | while IFS= read -r f; do
+    near_epochs "$run" "$f"
+  done >"$work/$1.epochs"
   find "$run" -name .git -prune -o -type f -print | while IFS= read -r f; do
     LC_ALL=C sed -E -e 's/20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z/TIME/g' \
       -e "s|$tree/bin/hopper|HOPPER|g" -e "s|$tree/bin:|HOPPER-BIN:|g" "$f" >"$work/plain" &&
       cat "$work/plain" >"$f"
   done
   mv "$run" "$work/$1"
+}
+
+at_zone() { TZ="$1" date -d "@$2" "$3" 2>/dev/null || TZ="$1" date -r "$2" "$3"; } # ZONE EPOCH FORMAT
+
+# Print the epochs in FILE within two hours of when it was written, each as "FILE EPOCH SECONDS-AFTER-THAT", and put
+# the word EPOCH in their place: they hold the time of the run (compare_epochs). An until_local that is its own
+# until, in one of the zones of the cases, follows it.
+near_epochs() { # RUN FILE
+  local f="$1/$2" wrote until zone
+  LC_ALL=C grep -qE '[0-9]{10}' "$f" || return 0
+  wrote="$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f")"
+  until="$(sed -nE 's/^ *"until": ([0-9]{10}),?$/\1/p' "$f" | head -n 1)"
+  if [ -n "$until" ] && [ $((until - wrote)) -lt 7200 ] && [ $((wrote - until)) -lt 7200 ]; then
+    for zone in America/New_York UTC Asia/Kolkata; do
+      sed "s|\"until_local\": \"$(at_zone "$zone" "$until" '+%a %H:%M %Z')\"|\"until_local\": \"ITS UNTIL $zone\"|" "$f" >"$work/plain" &&
+        cat "$work/plain" >"$f"
+    done
+  fi
+  LC_ALL=C awk -v wrote="$wrote" -v name="$2" -v new="$work/plain" '
+    BEGIN { printf "" >new }
+    {
+      rest = $0
+      line = ""
+      while (match(rest, /[0-9]+/)) {
+        n = substr(rest, RSTART, RLENGTH)
+        line = line substr(rest, 1, RSTART - 1)
+        if (RLENGTH == 10 && n - wrote < 7200 && wrote - n < 7200) {
+          print name, n, n - wrote
+          n = "EPOCH"
+        }
+        line = line n
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+      print line rest >new
+    }' "$f"
+  ! LC_ALL=C grep -q EPOCH "$work/plain" || cat "$work/plain" >"$f"
 }
 
 bad=0
@@ -199,6 +241,15 @@ compare() { # WHERE MOVED
   fi
 }
 
+# The epochs near the time of the run must be equal, or as long after their own run, to the minute.
+compare_epochs() { # WHERE
+  local off
+  off="$(paste -d ' ' "$work/a.epochs" "$work/b.epochs" | awk '
+    { d = $3 - $6 } $1 != $4 || $2 != $5 && (d > 60 || d < -60) { print }')"
+  [ -z "$off" ] || wrong "$1" "these times differ (file, epoch, seconds after the file was written; old, then new):
+$off"
+}
+
 cases=0
 calls=0
 listed=0
@@ -219,6 +270,7 @@ for file in "${files[@]}"; do
       wrong "$name" "the two versions took different ways through the case."
     fi
     compare "$name" "$was"
+    compare_epochs "$name"
     rm -rf "$work/a" "$work/b"
     cases=$((cases + 1))
   done

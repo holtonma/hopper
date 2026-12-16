@@ -1,5 +1,6 @@
 #!/usr/bin/env bats
-# lib/hopper/merge_rules.sh: which conflicts a repo's merge rules solve, on real git repos.
+# Which conflicts a repo's merge rules solve, on real git repos: the gate's trial (cli/internal/train/mergerules.go)
+# and the merge of assemble (lib/hopper/merge_rules.sh) must always agree.
 # The texts are printf formats on purpose.
 # shellcheck disable=SC2030,SC2031,SC2059
 
@@ -18,6 +19,9 @@ setup() {
   # shellcheck disable=SC2329 # finish_by_rule runs it
   train_git() { rule_git "$@"; }
 }
+
+# The gate's trial: 0 when the rules solve every conflict, and 3 when they don't.
+rules_solve() { "$REPO_ROOT/.build/hopper-cli" train-rules-solve "$1" "$2" "$3" <<<"$4"; } # DIR OURS THEIRS RULES
 
 commit() { # MESSAGE
   git -C "$R" add -A
@@ -63,7 +67,8 @@ solved() { # RULES
 # Neither does, and the merge can still be aborted.
 refused() { # RULES
   run rules_solve "$R" ours theirs "$1"
-  assert_failure 1
+  assert_failure 3
+  assert_output ''
   stopped
   local before
   before="$(git -C "$R" ls-files -s)"
@@ -338,20 +343,19 @@ CASES
 @test "the trial says no for a clean merge and for a commit that isn't there" {
   three db/schema.rb "$(schema 1)" "$(schema 1 '  ours\n')" "$(schema 1)  theirs\n"
   run rules_solve "$R" ours theirs "$RAILS"
-  assert_failure 1
+  assert_failure 3
   run rules_solve "$R" ours 1111111111111111111111111111111111111111 "$RAILS"
-  assert_failure 1
+  assert_failure 3
 }
 
 @test "with a git that can't try a merge, the rules solve nothing (#66)" {
   three db/schema.rb "$(schema 1)" "$(schema 2)" "$(schema 3)"
   # As git before 2.38 answers.
-  rule_git() {
-    local dir="$1"
-    shift
-    [ "$1" != merge-tree ] || return 129
-    git -C "$dir" "$@"
-  }
+  mkdir "$HOME/old-git"
+  # shellcheck disable=SC2016 # for the script to expand
+  printf '#!/bin/bash\n[ "${3:-}" != merge-tree ] || exit 129\nexec "%s" "$@"\n' "$(command -v git)" >"$HOME/old-git/git"
+  chmod +x "$HOME/old-git/git"
+  PATH="$HOME/old-git:$PATH"
   refused "$RAILS"
 }
 

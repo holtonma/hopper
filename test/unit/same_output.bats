@@ -157,3 +157,31 @@ compare() { run "$SAME" --old "$OLD" --new "$NEW" "$CASES" "$@"; }
   assert_failure 2
   assert_output --partial "doesn't say COMMAND="
 }
+
+@test "same-output: a time near the run may be a little off, and any other time may not (#99)" {
+  # A hopper that answers with a time OFFSET seconds from now, and with one long ago.
+  clock() { # DIR OFFSET LONG-AGO [ZONE]
+    fake_hopper "$1" <<EOF2
+until=\$((\$(date +%s) + $2))
+shown="\$(TZ="${4:-UTC}" date -d "@\$until" '+%a %H:%M %Z' 2>/dev/null || TZ="${4:-UTC}" date -r "\$until" '+%a %H:%M %Z')"
+printf '{\n  "then": %s,\n  "until": %s,\n  "until_local": "%s"\n}\n' $3 "\$until" "\$shown"
+EOF2
+  }
+  printf 'COMMAND=x\ncase_one() { hopper_run x; }\n' >"$CASES"
+  clock "$OLD" 300 1700000000
+  clock "$NEW" 310 1700000000
+  compare
+  assert_success
+  clock "$NEW" 600 1700000000
+  compare
+  assert_failure 1
+  assert_output --partial 'these times differ'
+  clock "$NEW" 300 1700000001
+  compare
+  assert_failure 1
+  assert_output --partial '+  "then": 1700000001,'
+  clock "$NEW" 300 1700000000 Asia/Kolkata # the right time, but not where the old one says it
+  compare
+  assert_failure 1
+  assert_output --partial 'ITS UNTIL'
+}
