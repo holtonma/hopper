@@ -1,6 +1,6 @@
-// Package worktree has hopper checkout-state (is this a clean place to start an issue?) and hopper
-// worktree (a fresh one for an issue or a pull request). Neither changes anyone's work: no stash, switch,
-// reset or discard. worktree prune is in lib/hopper/cmd_prune.sh.
+// Package worktree has hopper checkout-state (is this a clean place to start an issue?), hopper worktree (a
+// fresh one for an issue or a pull request) and hopper worktree prune (which ones can go). None changes
+// anyone's work: no stash, switch, reset or discard, and prune removes only what is safe elsewhere.
 package worktree
 
 import (

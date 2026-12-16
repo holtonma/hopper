@@ -754,12 +754,12 @@ no_go() { # ARGS...
     export -f command; exec "$@"' _ "$copy/bin/hopper" "$@"
 }
 
-@test "--report without Go: the event isn't recorded, it says so, and the next run tries again (#31)" {
+@test "--report without Go: it says so, nothing is recorded, and the next run tries again (#31, #282)" {
   wt idle
   no_go worktree prune --report
-  assert_success
-  assert_output --partial '1 worktree, '
-  [[ "$stderr" == *'needs Go'*"couldn't record the prunable event."* ]] || false
+  assert_failure 1
+  assert_output ''
+  [[ "$stderr" == *'needs Go'* ]] || false
   [ ! -e "$XDG_STATE_HOME/hopper/prune.notified" ]
   prune --report
   assert_success
@@ -798,10 +798,11 @@ no_go() { # ARGS...
   [[ "$stderr" == *"crontab -e"* ]] || false
 }
 
-@test "--install without Go: still installs, and says the event can't be recorded (#31)" {
-  [ "$(uname -s)" != Darwin ] || skip "launchd"
+@test "--install without Go: says so, and installs nothing (#31, #282)" {
   no_go worktree prune --install
-  assert_success
-  assert_output --partial '0 9 * * * PATH='
-  [[ "$stderr" == *'needs Go'*"can't record its prunable event"* ]] || false
+  assert_failure 1
+  assert_output ''
+  [[ "$stderr" == *'needs Go'* ]] || false
+  [ ! -e "$XDG_STATE_HOME/hopper" ]
+  [ ! -e "$HOME/Library" ]
 }

@@ -119,6 +119,19 @@ func (c *Config) Checkout(repo string) (dir string, found bool) {
 	return dir, found
 }
 
+// Checkouts returns the folders of all checkout.OWNER/REPO=DIR lines, in their order.
+func (c *Config) Checkouts() []string {
+	var dirs []string
+	for _, line := range c.lines {
+		if rest, ok := strings.CutPrefix(line, "checkout."); ok {
+			if _, dir, _ := strings.Cut(rest, "="); dir != "" {
+				dirs = append(dirs, c.ExpandTilde(dir))
+			}
+		}
+	}
+	return dirs
+}
+
 // ExpandTilde replaces a leading ~ with $HOME.
 func (c *Config) ExpandTilde(dir string) string {
 	if rest, ok := strings.CutPrefix(dir, "~"); ok && (rest == "" || rest[0] == '/') {
