@@ -1,6 +1,7 @@
 package checkout
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
@@ -137,5 +138,31 @@ func TestClones(t *testing.T) {
 	failing(t, "*/git/b*releaseFolder*", "exit 128")
 	if got := clones(""); slices.Contains(strings.Fields(got), "git/b") || !strings.Contains(p.stderr.String(), "git config failed in "+p.home+"/git/b") {
 		t.Errorf("a failing git: got %s, %q", got, &p.stderr)
+	}
+}
+
+// A git that hangs takes a minute each time it is asked, so a folder listed more than once is asked about once.
+func TestClonesAsksOnce(t *testing.T) {
+	p := newPlace(t)
+	p.clone("git/app")
+	if err := os.Symlink(p.home+"/git/app", p.home+"/link"); err != nil {
+		t.Fatal(err)
+	}
+	p.config = "checkout.o/app=~/git/app\ncheckout.o/link=~/link\n"
+	if _, err := p.find(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	p.stderr.Reset()
+	env := run.Env{Stderr: &p.stderr, Getenv: func(name string) string { return map[string]string{"HOME": p.home}[name] }}
+	cfg, err := config.Load(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel() // gives the same error as a git that takes too long
+	got := Clones(ctx, env, cfg, "")
+	want := "hopper: git didn't answer in " + p.home + "/git/app; check that folder and try again. It is left out.\n"
+	if len(got) != 0 || p.stderr.String() != want {
+		t.Errorf("got %q, %q, want only %q", got, &p.stderr, want)
 	}
 }
