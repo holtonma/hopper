@@ -140,3 +140,10 @@ func TestCheckout(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckouts(t *testing.T) {
+	c := load(t, "checkout.o/b=~/b\nowner=o\ncheckout.o/a=/a=1\ncheckout.o/none=\ncheckout.o/odd\n", nil)
+	if got := c.Checkouts(); !slices.Equal(got, []string{"/h/b", "/a=1"}) {
+		t.Errorf("got %q", got)
+	}
+}

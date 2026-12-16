@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# hopper worktree, for scripts/same-output. worktree prune is still in shell.
+# hopper worktree, for scripts/same-output. worktree prune is in worktree-prune.sh.
 # shellcheck disable=SC2034 # read by scripts/same-output
 COMMAND=worktree
 # shellcheck source=gits.bash

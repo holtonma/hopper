@@ -1,0 +1,131 @@
+package checkout
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/holtonma/hopper/cli/internal/config"
+	"github.com/holtonma/hopper/cli/internal/run"
+)
+
+// failing puts a git on PATH that does this instead when its arguments match the pattern.
+func failing(t *testing.T, pattern, instead string) {
+	t.Helper()
+	bin := t.TempDir()
+	script := "#!/bin/sh\ncase \"$*\" in " + pattern + ") " + instead + " ;; esac\nPATH='" + os.Getenv("PATH") + "' exec git \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+}
+
+func TestAnswer(t *testing.T) {
+	p := newPlace(t)
+	p.clone("app")
+	app := p.home + "/app"
+	if out, ok, err := Answer(t.Context(), app, "config", "--get", "remote.origin.url"); err != nil || !ok || out != "git@github.com:O/App.git" {
+		t.Errorf("got %q, %v, %v", out, ok, err)
+	}
+	for _, no := range [][]string{
+		{"config", "--get", "a.b"}, {"rev-parse", "-q", "--verify", "refs/heads/no"}, {"symbolic-ref", "-q", "refs/remotes/origin/HEAD"},
+	} {
+		if out, ok, err := Answer(t.Context(), app, no...); err != nil || ok {
+			t.Errorf("%q: got %q, %v, %v", no, out, ok, err)
+		}
+	}
+	// Only exit code 1 is a no.
+	for _, instead := range []string{"exit 2", "exit 128", "kill -9 $$", "kill -TERM $$"} {
+		t.Run(instead, func(t *testing.T) {
+			failing(t, "*config*", instead)
+			if out, ok, err := Answer(t.Context(), app, "config", "--get", "a.b"); err == nil || ok {
+				t.Errorf("got %q, %v", out, ok)
+			}
+			if release, err := IsRelease(t.Context(), app); err == nil {
+				t.Errorf("IsRelease gave %v", release)
+			}
+		})
+	}
+	t.Setenv("PATH", t.TempDir())
+	if _, _, err := Answer(t.Context(), app, "config", "--get", "a.b"); err == nil {
+		t.Error("without git there is no answer")
+	}
+}
+
+// A default branch that can't be read is never taken for main.
+func TestDefaultBranchThatCannotBeRead(t *testing.T) {
+	p := newPlace(t)
+	p.clone("app")
+	p.git("-C", "app", "update-ref", "refs/remotes/origin/main", "HEAD")
+	failing(t, "*symbolic-ref*", "exit 128")
+	if branch, err := DefaultBranch(t.Context(), p.home+"/app"); err == nil {
+		t.Errorf("got %q", branch)
+	}
+}
+
+func TestRepo(t *testing.T) {
+	p := newPlace(t)
+	p.clone("app")
+	p.git("init", "-q", "bare")
+	app := p.home + "/app"
+	for dir, want := range map[string]string{app: "O/App", p.home + "/bare": ""} {
+		if repo, err := Repo(t.Context(), dir); err != nil || repo != want {
+			t.Errorf("%s: got %q, %v", dir, repo, err)
+		}
+	}
+	p.git("-C", "app", "config", "url./x/.insteadOf", "git@github.com:")
+	if repo, err := Repo(t.Context(), app); err != nil || repo != "O/App" {
+		t.Errorf("rewritten: got %q, %v", repo, err)
+	}
+	failing(t, "*config*", "exit 3")
+	if repo, err := Repo(t.Context(), app); err == nil {
+		t.Errorf("got %q", repo)
+	}
+}
+
+func TestClones(t *testing.T) {
+	p := newPlace(t)
+	for _, dir := range []string{"git/app", "git/b", "else/where", "git/web", "git/release", "git/odd"} {
+		p.clone(dir)
+	}
+	p.git("-C", "git/web", "remote", "set-url", "origin", "git@github.com:o/web.git")
+	p.git("-C", "git/odd", "remote", "set-url", "origin", "/somewhere")
+	p.git("-C", "git/release", "config", "hopper.releaseFolder", "true")
+	p.git("-C", "git/app", "worktree", "add", "-q", p.home+"/git/app-x")
+	if err := os.MkdirAll(p.home+"/git/broken/.git", 0o777); err != nil {
+		t.Fatal(err)
+	}
+	p.clone("here")
+	t.Chdir(p.home + "/here")
+	t.Setenv("HOME", p.home)
+	clones := func(repo string) string {
+		t.Helper()
+		p.stderr.Reset()
+		env := run.Env{Stderr: &p.stderr, Getenv: func(name string) string { return map[string]string{"HOME": p.home}[name] }}
+		p.config = "checkout.o/app=~/else/where\ncheckout.o/gone=~/gone\n"
+		if _, err := p.find(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		p.stderr.Reset()
+		cfg, err := config.Load(env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := Clones(t.Context(), env, cfg, repo)
+		return strings.ReplaceAll(strings.Join(found, " "), p.home+"/", "")
+	}
+	if got := clones("o/app"); got != "here else/where git/app-x git/b" || p.stderr.Len() > 0 {
+		t.Errorf("one repo: got %s, %q", got, &p.stderr)
+	}
+	if got := clones(""); got != "else/where git/app-x git/b git/web" || p.stderr.Len() > 0 {
+		t.Errorf("all: got %s, %q", got, &p.stderr)
+	}
+	// Of a clone with a worktree, the first folder by name is taken.
+	// What isn't known to be no release folder is left out.
+	failing(t, "*/git/b*releaseFolder*", "exit 128")
+	if got := clones(""); slices.Contains(strings.Fields(got), "git/b") || !strings.Contains(p.stderr.String(), "git config failed in "+p.home+"/git/b") {
+		t.Errorf("a failing git: got %s, %q", got, &p.stderr)
+	}
+}

@@ -51,10 +51,13 @@ func usage(format string, args ...any) error {
 	return &problem{run.Usage, fmt.Sprintf(format, args...)}
 }
 
-// Run is hopper worktree: a fresh worktree for an issue, beside the base checkout, on a new branch from an
+// Run is hopper worktree, and hopper worktree prune (see prune.go): a fresh worktree for an issue, beside the base checkout, on a new branch from an
 // up-to-date origin/<default>. An issue that has an open pull request, and a pull request, get one on
 // the pull request's branch. It prints only the worktree's path.
 func Run(ctx context.Context, args []string, env run.Env) int {
+	if len(args) > 0 && args[0] == "prune" {
+		return runPrune(ctx, args[1:], env)
+	}
 	m := maker{env: env, fetchWithin: fetchLimit, addWithin: addLimit}
 	err := m.run(ctx, args)
 	if err == nil {
@@ -267,22 +270,31 @@ func (m *maker) onNew(ctx context.Context, name string) error {
 	return nil
 }
 
-// fetch fetches from origin without asking the user anything. ssh is told so only when the user hasn't
+// fetch fetches from origin without asking the user anything.
+func (m *maker) fetch(ctx context.Context, what string) error {
+	env, err := noPrompt(ctx, m.env, m.base)
+	if err != nil {
+		return err
+	}
+	g := checkout.Git{Dir: m.base, Args: []string{"fetch", "-q", "origin", what}, Env: env, Limit: m.fetchWithin, Writes: true}
+	return g.Run(ctx)
+}
+
+// noPrompt is the environment for a git that asks the user nothing. ssh is told so only when the user hasn't
 // chosen an ssh command of their own (GIT_SSH_COMMAND or core.sshCommand), so that their key setup still
 // works. no_prompt_env in lib/hopper/cmd_checkout.sh is the same.
-func (m *maker) fetch(ctx context.Context, what string) error {
-	g := checkout.Git{Dir: m.base, Args: []string{"fetch", "-q", "origin", what}, Env: []string{"GIT_TERMINAL_PROMPT=0"},
-		Limit: m.fetchWithin, Writes: true}
-	if m.env.Getenv("GIT_SSH_COMMAND") == "" {
-		own, _, err := checkout.Ask(ctx, m.base, "config", "--get", "core.sshCommand")
+func noPrompt(ctx context.Context, env run.Env, dir string) ([]string, error) {
+	vars := []string{"GIT_TERMINAL_PROMPT=0"}
+	if env.Getenv("GIT_SSH_COMMAND") == "" {
+		own, _, err := checkout.Ask(ctx, dir, "config", "--get", "core.sshCommand")
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if own == "" {
-			g.Env = append(g.Env, "GIT_SSH_COMMAND=ssh -o BatchMode=yes -o ConnectTimeout=10")
+			vars = append(vars, "GIT_SSH_COMMAND=ssh -o BatchMode=yes -o ConnectTimeout=10")
 		}
 	}
-	return g.Run(ctx)
+	return vars, nil
 }
 
 // add runs git worktree add, for a worktree on branch.
