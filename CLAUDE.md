@@ -37,6 +37,11 @@ pushed commit is published.
 
 ## Code rules
 
+- **No new shell.** Hopper becomes one Go program, and the shell only shrinks (#56). New behaviour is written in
+  Go. A change to a command that is still in shell moves the part it touches when that is reasonable. Shell may
+  grow only to fix a bug in a command that hasn't moved yet, or to hand a command over to Go. `make lint` fails
+  when `lib/` and `bin/` have more lines than on the base branch, unless a new file in `scripts/shell-growth/` gives
+  the reason (its README has the format). Tests in `test/` don't count.
 - **Bash 3.2 compatible.** No associative arrays, `mapfile`, `${x,,}`, namerefs, `|&`,
   `;&` or negative array indices. `#!/bin/bash`.
 - `set -u` everywhere. Quote every expansion. Never use `eval`. Build commands as arrays.

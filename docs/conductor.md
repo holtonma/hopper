@@ -1335,7 +1335,7 @@ null. `version` is 1. It goes up when a field goes away or changes its meaning, 
 | `weeks[]` | by week from Monday, in UTC: `week`, `partial`, `item_hours` by cause, `collisions` |
 | `trains` | `assembled`, `shipped`, `reverted`, `revert_failed`, `abandoned`, `no_train`, `cars_held_up`, and why: `abandoned_reasons[]`, `no_train_reasons[]` |
 | `collisions` | `bumps` for a conflict with the default branch, `in_review`, and `rate`: bumps for each time an item went In review, or null |
-| `events`, `skipped`, `reasons_from_text` | how many events the period has, how many of the log couldn't be used, and how many reasons came from text |
+| `events`, `skipped`, `reasons_from_text` | how many events the period has, how many lines of the log couldn't be used, and how many reasons came from text. `skipped` counts damaged lines and events without a readable time in the whole log, whatever the period and repo, and events from the future that the report would be about |
 
 With no events in the period it exits 3, and `--json` still prints the document.
 

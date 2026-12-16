@@ -248,10 +248,10 @@ changes_nothing() { # COMMAND...: it fails and no file changes
 }
 
 @test "lint checks the changelog" {
-  # CI's test jobs don't have lint's tools.
+  # CI's test jobs don't have lint's tools, and this repo has no cli/ for go to run.
   local tool bin="$BATS_TEST_TMPDIR/bin"
   mkdir "$bin"
-  for tool in shellcheck shfmt gitleaks; do
+  for tool in shellcheck shfmt gitleaks go; do
     printf '#!/bin/bash\n' >"$bin/$tool"
     chmod +x "$bin/$tool"
   done
@@ -264,4 +264,32 @@ changes_nothing() { # COMMAND...: it fails and no file changes
   assert_failure 1
   assert_line --partial 'changes/1-x.md:1: '
   assert_line 'lint: the changelog needs fixing (above).'
+}
+
+@test "lint runs the check for new shell, and skips it without Go only outside CI" {
+  local tool bin="$BATS_TEST_TMPDIR/bin"
+  unset CI
+  mkdir "$bin"
+  for tool in shellcheck shfmt gitleaks; do
+    printf '#!/bin/bash\n' >"$bin/$tool"
+    chmod +x "$bin/$tool"
+  done
+  # Nothing else is on PATH, so that the machine's own Go isn't found.
+  for tool in bash git grep head dirname awk; do
+    ln -s "$(command -v "$tool")" "$bin/$tool"
+  done
+  git init -q .
+  PATH="$bin" run scripts/lint
+  assert_success
+  assert_line 'lint: Go is not installed; skipping the check for new shell (CI runs it).'
+  CI=true PATH="$bin" run scripts/lint
+  assert_failure 1
+  assert_line 'lint: Go is not installed, so the check for new shell cannot run; install it.'
+
+  printf '#!/bin/bash\necho "go $*"\nexit 1\n' >"$bin/go"
+  chmod +x "$bin/go"
+  PATH="$bin" run scripts/lint
+  assert_failure 1
+  assert_line 'go run -C cli ./cmd/shell-growth'
+  assert_line 'lint: the check for new shell failed (above).'
 }

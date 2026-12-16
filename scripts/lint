@@ -1,6 +1,6 @@
 #!/bin/bash
 # Lint everything that runs: shellcheck, shfmt, no personal home paths, no secrets,
-# and the changelog files in changes/.
+# the changelog files in changes/, and no new shell code.
 # Used by `make lint`, the pre-commit hook, and CI. Exits non-zero on any problem.
 set -uo pipefail
 
@@ -58,6 +58,15 @@ fi
 
 # One file per change in changes/, and nothing written under Unreleased by hand.
 scripts/changelog check || problem 'the changelog needs fixing (above).'
+
+# No new shell: lib/ and bin/ may not grow (scripts/shell-growth/README.md).
+if command -v go >/dev/null 2>&1; then
+  go run -C cli ./cmd/shell-growth || problem 'the check for new shell failed (above).'
+elif [[ -n "${CI:-}" ]]; then
+  problem 'Go is not installed, so the check for new shell cannot run; install it.'
+else
+  printf 'lint: Go is not installed; skipping the check for new shell (CI runs it).\n' >&2
+fi
 
 # Secrets: gitleaks when available (CI always runs it on the full history).
 if command -v gitleaks >/dev/null 2>&1; then

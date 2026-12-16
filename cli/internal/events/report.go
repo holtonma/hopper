@@ -141,13 +141,15 @@ func RunReport(ctx context.Context, args []string, env run.Env) int {
 	if err != nil {
 		return env.Fail(run.Error, err.Error()+".")
 	}
-	_, text, err := after(path, 0)
+	// Also a last line without its line end: a write that failed leaves one, and it must count as damaged.
+	text, _, err := read(path)
 	if err != nil {
 		return env.Fail(run.Error, err.Error()+".")
 	}
 	// Every repo's: a stop for all repos names none, and slow.Make knows which to take.
-	all, skipped := forReport(filter{}.events(text))
-	report := slow.Make(all, o.repo, period, skipped)
+	found, unusable := filter{}.events(text)
+	all, skipped := forReport(found)
+	report := slow.Make(all, o.repo, period, unusable+skipped)
 	report.Repos = slices.DeleteFunc(report.Repos, func(repo string) bool { return !refs.ValidRepo(repo) })
 	if o.issues {
 		report.Issues = &slow.Issues{Open: []slow.Issue{}}
@@ -164,7 +166,11 @@ func RunReport(ctx context.Context, args []string, env run.Env) int {
 		return env.Fail(run.Error, err.Error()+".")
 	}
 	if report.Events == 0 {
-		return env.Fail(run.Nothing, "no events from "+report.From.Format(time.DateOnly)+" on in that period; try another with --from, or more --days.")
+		problem := "no events from " + report.From.Format(time.DateOnly) + " on in that period; try another with --from, or more --days."
+		if report.Skipped > 0 {
+			problem += " " + report.LeftOut()
+		}
+		return env.Fail(run.Nothing, problem)
 	}
 	return run.OK
 }

@@ -97,17 +97,57 @@ func TestReportReadsTheLog(t *testing.T) {
 		`{"time":"2027-01-14T05:00:00Z","kind":"bumped","repo":"o/app","ref":"o/app#1","text":"x","reason":"ci","conflict":{"real":true}}`,
 		`{"time":"2027-01-14T05:00:00Z","kind":"bumped","repo":"o/web","ref":"o/web#1","text":"x","reason":"conflict"}`)
 	r := b.reportJSON("slow", "O/App")
-	if r.Skipped != 1 || r.Events != 5 || r.Collisions.Bumps != 1 || r.Causes[0].ItemHours != 2 || r.Causes[1].ItemHours != 2 {
+	if r.Skipped != 2 || r.Events != 5 || r.Collisions.Bumps != 1 || r.Causes[0].ItemHours != 2 || r.Causes[1].ItemHours != 2 {
 		t.Errorf("report: %+v", r)
 	}
-	if code := b.report("slow"); code != run.OK || !strings.Contains(b.stdout.String(), "all repos") || b.stderr.Len() > 0 {
+	if code := b.report("slow"); code != run.OK || !strings.Contains(b.stdout.String(), "all repos") ||
+		!strings.Contains(b.stdout.String(), "- 2 lines of the log were left out") || b.stderr.Len() > 0 {
 		t.Errorf("text: %d\n%s%s", code, &b.stdout, &b.stderr)
+	}
+}
+
+// A report that leaves out a part of the log must say so (#287).
+func TestReportCountsDamagedLines(t *testing.T) {
+	const (
+		first  = `{"time":"2027-01-14T00:00:00Z","kind":"stopped","repo":null,"text":"departures stopped for all repos: lunch"}`
+		last   = `{"time":"2027-01-14T03:00:00Z","kind":"started","repo":null,"text":"departures may resume for all repos"}`
+		cutOff = `{"time":"2027-01-14T03:00:00Z","kind":"star`
+	)
+	for name, c := range map[string]struct {
+		log             string
+		skipped, events int
+	}{
+		"nothing damaged":                   {first + "\n" + last + "\n", 0, 2},
+		"cut off in the middle":             {first + "\n" + cutOff + "\n" + last + "\n", 1, 2},
+		"cut off, the next one on its line": {first + "\n" + cutOff + last + "\n" + last + "\n", 1, 2},
+		"cut off at the end":                {first + "\n" + cutOff, 1, 1},
+		"only the line end is missing":      {first + "\n" + last, 0, 2},
+		"no object":                         {first + "\n7\n" + last + "\n", 1, 2},
+		"no object, beside damage":          {first + "\n7\nnot json\n" + last + "\n", 2, 2},
+		"damage after an event":             {first + "{\n" + last + "\n", 1, 2},
+		"a blank line":                      {first + "\n\n" + last + "\n", 0, 2},
+		"a blank line, beside damage":       {first + "\n\nnot json\n" + last + "\n", 1, 2},
+	} {
+		b := newBox(t, first)
+		if err := os.WriteFile(b.path("events.jsonl"), []byte(c.log), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if r := b.reportJSON("slow"); r.Skipped != c.skipped || r.Events != c.events {
+			t.Errorf("%s: skipped %d with %d events, want %d with %d", name, r.Skipped, r.Events, c.skipped, c.events)
+		}
+	}
+}
+
+func TestReportOfOnlyDamage(t *testing.T) {
+	b := newBox(t, `{"time":"2027-01-14T03:00:00Z","kind":"star`)
+	if code := b.report("slow"); code != run.Nothing || b.stdout.Len() > 0 || !strings.Contains(b.stderr.String(), "1 lines of the log were left out") {
+		t.Errorf("%d, %q, %q", code, &b.stdout, &b.stderr)
 	}
 }
 
 func TestReportOfNothing(t *testing.T) {
 	b := newBox(t)
-	if code := b.report("slow"); code != run.Nothing || b.stdout.Len() > 0 || !strings.Contains(b.stderr.String(), "no events") {
+	if code := b.report("slow"); code != run.Nothing || b.stdout.Len() > 0 || !strings.Contains(b.stderr.String(), "no events") || strings.Contains(b.stderr.String(), "left out") {
 		t.Errorf("no log: %d, %q, %q", code, &b.stdout, &b.stderr)
 	}
 	if code := b.report("slow", "--json"); code != run.Nothing || !json.Valid([]byte(b.stdout.String())) {

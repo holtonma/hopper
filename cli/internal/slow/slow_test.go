@@ -439,7 +439,7 @@ func TestOutput(t *testing.T) {
 		"1 assembled, 0 shipped, 0 reverted, 0 revert failed, 1 abandoned (review 1)\n",
 		"Conflicts with the default branch: 2 cars sent back, for 3 times an item went In review (0.67 each)\n",
 		"- 4 reasons were worked out",
-		"- 1 events were left out",
+		"- 1 lines of the log were left out",
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("the text lacks %q:\n%s", want, out.String())

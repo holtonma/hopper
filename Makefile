@@ -17,7 +17,7 @@ hooks: ## Run lint and unit tests on every commit (sets core.hooksPath).
 	@git config core.hooksPath scripts/git-hooks
 	@echo "git hooks: scripts/git-hooks (pre-commit runs lint + unit tests)"
 
-lint: ## shellcheck, shfmt, home-path, secret and changelog checks.
+lint: ## shellcheck, shfmt, home-path, secret, changelog and no-new-shell checks.
 	@scripts/lint
 
 $(BATS):

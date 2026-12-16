@@ -228,7 +228,8 @@ make check    # lint and the full test suite
 Go is needed too: the tests run hopper's Go program. `make test-map` checks the Go code in `map/` and
 `cli/`, and fails when the tests run less than 90% of a package's statements. While a command moves
 from shell to Go, `scripts/same-output` runs the old and the new version on the same inputs and
-compares everything they do; see [cli/README.md](cli/README.md).
+compares everything they do; see [cli/README.md](cli/README.md). New behaviour is written in Go: `make lint`
+fails when the shell code grows without a reason in [scripts/shell-growth/](scripts/shell-growth/README.md).
 
 The tests never call GitHub. A mock `gh` answers each request and records it, so tests
 check exactly what would be sent. The two GitHub API behaviors Hopper relies on were
