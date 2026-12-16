@@ -275,6 +275,8 @@ func TestBumpReasons(t *testing.T) {
 		"a field wins over the text":        {inTrain(because("new\x1b-kind", bumped(2, "1", "T1", "x"))), "new-kind", false, 0},
 		"a long field is cut":               {inTrain(because(strings.Repeat("é", 50), bumped(2, "1", "T1", "x"))), strings.Repeat("é", 40), false, 0},
 		"a conflict by its field":           {alone(because("ci", with(&yes, bumped(2, "1", "T1", "x")))), "ci", false, 1},
+		"a review's words on a conflict":    {inTrain(because("review", bumped(2, "1", "T1", "lib/a.sh loses the lock, and it conflicts with the default branch"))), "review", false, 0},
+		"old words on a conflict":           {afterCI(bumped(2, "1", "T1", "lib/a.sh loses the lock, and it conflicts with the default branch")), notRecorded, false, 1},
 		"only main had moved":               {alone(because("conflict", with(&no, bumped(2, "1", "T1", "x")))), "conflict", false, 0},
 	}
 	for name, c := range cases {

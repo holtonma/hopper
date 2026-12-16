@@ -59,7 +59,8 @@ const draws = (ms) => {
 globalThis.EventSource = class { constructor(url) { streams.push(url); } addEventListener() {} close() {} };
 const streams = [];
 const asked = [];
-globalThis.fetch = (url) => new Promise((done) => { asked.push({ url, done }); });
+AbortSignal.timeout = (ms) => ({ ms });
+globalThis.fetch = (url, { signal }) => new Promise((done) => { asked.push({ url, done, limit: signal.ms }); });
 let timers = [];
 let everySecond;
 globalThis.setTimeout = (act, ms) => timers.push({ act, at: time + ms });

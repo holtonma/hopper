@@ -1,8 +1,8 @@
 // What the map and the reports page both use to build their elements and to read from the server.
 'use strict';
 
-// Longer than the server can take: a refresh under way, 2 seconds, and one refresh more. A refresh is
-// at most 60 s for hopper, 2 s to stop it and 5 s for the live commits.
+// Longer than the server can take for a snapshot: a refresh under way, 2 seconds, and one refresh more. A refresh is
+// at most 60 s for hopper, 2 s to stop it and 5 s for the live commits. Reports can take longer (reports.js).
 const FETCH_LIMIT_MS = 150000;
 const $ = (id) => document.getElementById(id);
 const svg = document.querySelector('svg'); // each page has one, which also says what namespace SVG has
@@ -24,8 +24,8 @@ function link(make, url, ...children) {
   return make('a', { href: to.href, target: '_blank', rel: 'noopener noreferrer' }, ...children);
 }
 
-async function getJSON(url) {
-  const res = await fetch(url, { signal: AbortSignal.timeout(FETCH_LIMIT_MS) });
+async function getJSON(url, limit = FETCH_LIMIT_MS) {
+  const res = await fetch(url, { signal: AbortSignal.timeout(limit) });
   if (res.status === 401) { // on the local network, after 90 days or hopper map --new-token; the answer is a page
     throw new Error(`this device is no longer let in; open the link that hopper map --link --port ${location.port || 80} prints`);
   }

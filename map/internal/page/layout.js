@@ -17,7 +17,7 @@ const BESIDE_CHARS = 30; // that fit there, and under the Terminus
 const UNDER_CHARS = 51;
 const COLOURS = 6; // .line0 to .line5 in map.css
 // A snapshot older than this turns the light amber: a minute between polls, then an answer that can
-// take FETCH_LIMIT_MS (map.js) at most.
+// take FETCH_LIMIT_MS (dom.js) at most.
 const OLD_SECONDS = 200;
 const READY_DRAWN = 6;
 const TIP_EDGE = 8; // between the tooltip and the window's edge
@@ -285,7 +285,8 @@ function lastTrainWords(last, now) {
 }
 
 // Frequent kinds, never pushed to the owner. The map itself shows what they say.
-const QUIET = ['stop', 'ready', 'claimed', 'queued', 'started', 'in-review', 'busy', 'idle'];
+// A duplicate that needs the owner comes with a parked event; one that is done needs nobody.
+const QUIET = ['stop', 'ready', 'claimed', 'queued', 'started', 'in-review', 'busy', 'idle', 'duplicate'];
 const shownEvents = (events) => events.filter((e) => !QUIET.includes(e.kind));
 
 // Events name a repo in lower case, the snapshot as the board does.
