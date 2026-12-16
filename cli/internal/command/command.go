@@ -21,6 +21,7 @@ type Env = run.Env
 var commands = map[string]func(context.Context, []string, Env) int{
 	"events":        events.Run,
 	"events-append": events.RunAppend,
+	"lane":          events.RunCollisions,
 	"list":          queue.RunList,
 	"next":          queue.RunNext,
 	"queue":         queue.RunQueue,
