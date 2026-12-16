@@ -129,6 +129,33 @@ live stream is down (the page then asks once a minute, and keeps trying to open 
 or the last board read failed, or when the snapshot is more than 200 seconds old. "Merged today"
 counts trains, also one that was reverted later.
 
+## Reports
+
+The tab **Reports** (`/reports`) is a page of its own: what slowed the lanes and trains down, from
+[`hopper report slow`](conductor.md#what-slows-things-down), one week or day at a time. Nothing of it is drawn on the map.
+
+- **Previous**, **Next**, **Week**, **Day** and the repos are plain links. Each period has its own address, so you can bookmark it, and Back
+  works. `/reports` is always this week. Days and weeks are in UTC, and weeks begin on Monday.
+- **The biggest**: the three causes that took the most item-hours, each beside the period before. A period that isn't over says so, and is
+  compared with the same part of the one before.
+- **Every cause**: tap one for its reasons, and the items and trains behind it.
+- **The last 8 periods**: the item-hours lost, and how many cars were sent back for a conflict for each time an item went In review. "Nothing
+  recorded" means the log has no event of that period, and "before the log" that it began later.
+
+### From a cause to an issue
+
+An open cause has **Create issue**. It opens GitHub's new-issue page in that repo, filled in with the numbers, the period and links to what
+waited. Edit it and submit it there: the map writes nothing. The issue isn't on the board until you run `hopper add` and then
+`hopper queue add`, as its text says.
+
+- The issue is made from that one repo's report, also when the page shows all repos; then the three repos with the most hours have a button.
+- It names only that repo's own issues, PRs and trains. Those of other repos, and sessions, are only counted, and so are reasons
+  that hopper's documents don't name: the repo may be public.
+- When an open issue was made for the cause before, the page links to that one instead. It knows it by the line "Made from hopper report
+  slow, …", so keep that line. A new issue can take some minutes to show.
+
+The page reads a report when you open it, and keeps each one for a minute. Reload for newer numbers.
+
 ## The snapshot
 
 `hopper map --json` prints what the map draws: one JSON document, a snapshot of every repo.

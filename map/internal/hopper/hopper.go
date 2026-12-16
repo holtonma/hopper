@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -34,7 +35,7 @@ const (
 type command struct {
 	args    []string
 	timeout time.Duration
-	// nothingNew: exit 3 means there was nothing new, not a failure.
+	// nothingNew: exit 3 means there was nothing new, or nothing to report, not a failure.
 	nothingNew bool
 }
 
@@ -57,6 +58,35 @@ func (c *Client) eventsSinceCommand(line int64) command {
 
 func (c *Client) eventsEndCommand() command {
 	return command{args: []string{"events", "--end"}, timeout: c.eventsTimeout}
+}
+
+// ReportPeriods is how many periods a report's trend has.
+const ReportPeriods = 8
+
+// repoName can't begin with a dash, so it is never an option.
+var repoName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$`)
+
+// ValidRepo says whether a name has the form owner/repo.
+func ValidRepo(name string) bool { return repoName.MatchString(name) }
+
+// ReportQuery says which slowdown report to read.
+type ReportQuery struct {
+	From, To time.Time // days in UTC; To is included
+	Repo     string    // empty for all
+	Issues   bool      // also ask GitHub for the issues made from a report; needs a repo
+}
+
+func (c *Client) reportCommand(q ReportQuery) command {
+	args := []string{"report", "slow"}
+	if q.Repo != "" {
+		args = append(args, q.Repo)
+	}
+	args = append(args, "--from", q.From.Format(time.DateOnly), "--to", q.To.Format(time.DateOnly),
+		"--periods", strconv.Itoa(ReportPeriods), "--json")
+	if q.Issues {
+		args = append(args, "--issues")
+	}
+	return command{args: args, timeout: c.eventsTimeout, nothingNew: true}
 }
 
 // Client runs the hopper at one path.
@@ -109,6 +139,21 @@ func (c *Client) EventsEnd(ctx context.Context) (int64, error) {
 		return 0, errors.New("hopper events --end didn't print a line number; run it to see what it says")
 	}
 	return end, nil
+}
+
+// Report returns what hopper report slow --json prints, also when it has nothing to report.
+func (c *Client) Report(ctx context.Context, q ReportQuery) ([]byte, error) {
+	if q.Repo != "" && !ValidRepo(q.Repo) {
+		return nil, fmt.Errorf("a repo is owner/name, not %q", q.Repo)
+	}
+	out, err := c.run(ctx, c.reportCommand(q))
+	if err != nil {
+		return nil, err
+	}
+	if !json.Valid(out) {
+		return nil, errors.New("hopper report slow printed something that isn't JSON; run hopper report slow --json to see it")
+	}
+	return out, nil
 }
 
 // run starts hopper in its own process group and returns what it printed. When ctx ends or

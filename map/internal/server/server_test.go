@@ -22,6 +22,13 @@ type fakeSnapshots struct {
 
 func (f fakeSnapshots) Get(context.Context) ([]byte, error) { return []byte(f.data), f.err }
 
+// fakeReports answers with the query it was asked.
+type fakeReports struct{ err error }
+
+func (f fakeReports) Get(_ context.Context, q hopper.ReportQuery) ([]byte, error) {
+	return fmt.Appendf(nil, `{"asked":"%s %s %s %t"}`, q.From.Format("0102"), q.To.Format("0102"), q.Repo, q.Issues), f.err
+}
+
 // fakeLog is an events log of so many lines; event N is {"n": N}.
 type fakeLog struct {
 	lines int64
@@ -62,7 +69,7 @@ const here = "127.0.0.1:7811"
 
 // Every file that the page and the manifest name is served.
 func TestNamedFilesAreServed(t *testing.T) {
-	h := New(7811, page.Files, fakeSnapshots{}, fakeLog{}, nil)
+	h := New(7811, page.Files, fakeSnapshots{}, fakeReports{}, fakeLog{}, nil)
 	var named []string
 	for _, match := range regexp.MustCompile(`(?:href|src)="(/[^"]*)"`).FindAllStringSubmatch(ask(t, h, "GET", here, "/").Body.String(), -1) {
 		named = append(named, match[1])
@@ -71,8 +78,8 @@ func TestNamedFilesAreServed(t *testing.T) {
 	if err := json.Unmarshal(ask(t, h, "GET", here, "/manifest.webmanifest").Body.Bytes(), &manifest); err != nil {
 		t.Fatal(err)
 	}
-	if len(named) != 7 || len(manifest.Icons) != 3 {
-		t.Errorf("the page names %q and the manifest %v, want 7 files and 3 icons", named, manifest.Icons)
+	if len(named) != 10 || len(manifest.Icons) != 3 {
+		t.Errorf("the page names %q and the manifest %v, want 10 files and 3 icons", named, manifest.Icons)
 	}
 	for _, icon := range manifest.Icons {
 		named = append(named, icon.Src)
@@ -88,7 +95,7 @@ func TestNamedFilesAreServed(t *testing.T) {
 }
 
 func TestRoutes(t *testing.T) {
-	h := New(7811, page.Files, fakeSnapshots{data: `{"v":1}`}, fakeLog{lines: 2}, nil)
+	h := New(7811, page.Files, fakeSnapshots{data: `{"v":1}`}, fakeReports{}, fakeLog{lines: 2}, nil)
 	tests := []struct {
 		method, target string
 		status         int
@@ -101,6 +108,14 @@ func TestRoutes(t *testing.T) {
 		{"GET", "/map.js", 200, "text/javascript; charset=utf-8", "textContent"},
 		{"GET", "/live.js", 200, "text/javascript; charset=utf-8", "followLog"},
 		{"GET", "/layout.js", 200, "text/javascript; charset=utf-8", "pointAt"},
+		{"GET", "/dom.js", 200, "text/javascript; charset=utf-8", "textContent"},
+		{"GET", "/reports", 200, "text/html; charset=utf-8", "<title>hopper reports</title>"},
+		{"GET", "/report.js", 200, "text/javascript; charset=utf-8", "issueMarker"},
+		{"GET", "/reports.js", 200, "text/javascript; charset=utf-8", "drawTrend"},
+		{"GET", "/report.json?from=2026-12-07&to=2026-12-13", 200, "application/json", `{"asked":"1207 1213  false"}`},
+		{"GET", "/reports.html", 404, "", ""},
+		{"GET", "/reports/", 404, "", ""},
+		{"POST", "/report.json", 405, "", ""},
 		{"GET", "/manifest.webmanifest", 200, "application/manifest+json", `"start_url":"/"`},
 		{"GET", "/icon.svg", 200, "image/svg+xml", "<svg"},
 		{"GET", "/icon-180.png", 200, "image/png", "PNG"},
@@ -133,7 +148,7 @@ func TestRoutes(t *testing.T) {
 }
 
 func TestOnlyThisMachinesNames(t *testing.T) {
-	h := New(7811, page.Files, fakeSnapshots{data: `{"v":1}`}, fakeLog{}, nil)
+	h := New(7811, page.Files, fakeSnapshots{data: `{"v":1}`}, fakeReports{}, fakeLog{}, nil)
 	for host, want := range map[string]int{
 		"127.0.0.1:7811": 200, "localhost:7811": 200, "[::1]:7811": 200,
 		"127.0.0.1": 403, "localhost:80": 403, "evil.example.com:7811": 403, "": 403,
@@ -173,7 +188,7 @@ func TestEvents(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			res := ask(t, New(7811, page.Files, nil, fakeLog{lines: tt.lines}, nil), "GET", here, "/events.json"+tt.query)
+			res := ask(t, New(7811, page.Files, nil, fakeReports{}, fakeLog{lines: tt.lines}, nil), "GET", here, "/events.json"+tt.query)
 			if res.Code != tt.status {
 				t.Fatalf("status %d, want %d", res.Code, tt.status)
 			}
@@ -201,11 +216,42 @@ func TestEvents(t *testing.T) {
 
 func TestFailuresAreSentences(t *testing.T) {
 	err := errors.New("hopper: can't read project 1 of o.")
-	h := New(7811, page.Files, fakeSnapshots{err: err}, fakeLog{err: err}, nil)
-	for _, target := range []string{"/snapshot.json", "/events.json", "/events.json?since=3"} {
+	h := New(7811, page.Files, fakeSnapshots{err: err}, fakeReports{err: err}, fakeLog{err: err}, nil)
+	for _, target := range []string{"/snapshot.json", "/events.json", "/events.json?since=3", "/report.json?from=2026-12-07&to=2026-12-07"} {
 		res := ask(t, h, "GET", here, target)
 		if want := `{"error":"hopper: can't read project 1 of o."}`; res.Code != 502 || res.Body.String() != want {
 			t.Errorf("%s: %d %s, want 502 %s", target, res.Code, res.Body, want)
+		}
+	}
+}
+
+func TestReportQueries(t *testing.T) {
+	h := New(7811, page.Files, nil, fakeReports{}, nil, nil)
+	for query, want := range map[string]string{
+		"from=2026-12-07&to=2026-12-13&repo=o/app&issues=1": "1207 1213 o/app true",
+		"from=2026-12-09&to=2026-12-09&repo=o%2Fapp":        "1209 1209 o/app false",
+		"":                                                    "from and to take dates",
+		"from=2026-12-07":                                     "from and to take dates",
+		"from=2026-02-31&to=2026-03-03":                       "from and to take dates",
+		"from=--json&to=2026-12-07":                           "from and to take dates",
+		"from=2026-12-07&to=2026-12-08":                       "one day, or one week from a Monday",
+		"from=2026-12-08&to=2026-12-14":                       "one day, or one week from a Monday",
+		"from=2026-12-07&to=2026-12-06":                       "one day, or one week from a Monday",
+		"from=2026-12-07&to=2026-12-07&repo=":                 "repo takes owner/name",
+		"from=2026-12-07&to=2026-12-07&repo=--as":             "repo takes owner/name",
+		"from=2026-12-07&to=2026-12-07&repo=o/a&repo=o/b":     "each once",
+		"from=2026-12-07&to=2026-12-07&days=3":                "each once",
+		"from=2026-12-07&to=2026-12-07&issues=1":              "needs a repo",
+		"from=2026-12-07&to=2026-12-07&repo=o/app&issues=yes": "issues takes 1",
+		"from=2026-12-07&to=%zz":                              "can't be read",
+	} {
+		res := ask(t, h, "GET", here, "/report.json?"+query)
+		status := 400
+		if strings.HasPrefix(want, "12") {
+			status = 200
+		}
+		if res.Code != status || !strings.Contains(res.Body.String(), want) {
+			t.Errorf("%s: %d %s, want %d %s", query, res.Code, res.Body, status, want)
 		}
 	}
 }

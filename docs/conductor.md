@@ -1242,7 +1242,7 @@ These are the contract with rex-pair lanes (holtonma/rex-pair#42):
 | `hopper train budget OWNER/REPO (N \| --clear)` | fewer trains today than `per_day` (it can only go down); it ends at local midnight |
 | `hopper desk brief [--json]`, `desk note`, `desk cursor` | what a new desk session starts from; see [The owner's desk](#the-owners-desk) |
 | `hopper events [--since N] [--wait SECS] [--repo O/R] [--kind K,K] [--as desk] [--json]` | the events log; `--end` prints the current cursor, `--desk-alive` says whether a desk is running |
-| `hopper report slow [OWNER/REPO] [--days N \| --from DATE] [--to DATE] [--json]` | what slowed things down, by time lost; see [What slows things down](#what-slows-things-down) |
+| `hopper report slow [OWNER/REPO] [--days N \| --from DATE] [--to DATE] [--periods N] [--json [--issues]]` | what slowed things down, by time lost; see [What slows things down](#what-slows-things-down) |
 
 Train state lives in the trains folder (`runs/<id>/state.json`, `train.log`, `report.md`),
 so sessions read it through these commands. The events log is
@@ -1255,9 +1255,14 @@ that the event wasn't recorded, so nobody is notified.
 ### What slows things down
 
 `hopper report slow` adds up, from the events log, how long items waited and for what. It only reads the log:
-no GitHub, no writes, and nothing may decide anything from it. It covers the last 28 days, or `--days N`, or
+no GitHub (but for `--issues`), no writes, and nothing may decide anything from it. It covers the last 28 days, or `--days N`, or
 `--from` and `--to`: days in UTC, `--to` included, at most 366. For one week, give its Monday and its Sunday:
 `--from 2026-12-07 --to 2026-12-13`. A wait that ended after the period counts up to the period's end.
+
+The Reports tab of [`hopper map`](map.md#reports) shows the same, and makes an issue from a cause.
+
+Any past period is worked out from the log, which nothing trims, so no report is saved. Whoever makes hopper trim
+the log must first keep a summary of each finished week, or the earlier weeks are lost.
 
 | Cause | An item waits from | to |
 |---|---|---|
@@ -1296,12 +1301,22 @@ null. `version` is 1. It goes up when a field goes away or changes its meaning, 
 | `causes[].reasons[]` | `reason`, `item_hours`, `times`, and `from_text`: how many were worked out from the text |
 | `biggest` | the names of up to three causes with the most item-hours |
 | `previous` | the period before: `from`, `to`, `covered`, `causes[]` without reasons and items, `trains`, `collisions` |
+| `causes[].repos[]` | the cause's hours by repo, the most first: `repo`, `item_hours` |
+| `causes[].trains[]` | the trains behind it, the most hours first: `repo`, `train`, `pr` (its release PR, like `o/app#12`, or empty), `item_hours`. A train is behind a wait aboard it, behind the rework or the new wait after it, and behind a stop that its failure caused |
+| `repos` | every repo the log names, whatever the report is for |
+| `periods[]` | with `--periods N` (at most 52) the N periods of this length up to this one, the oldest first, else empty: `from`, `to`, `partial` (not over yet), `covered` (false when the log began later than its start), `events`, `item_hours` by cause, `collisions` |
+| `issues` | null, or with `--issues` the repo's open issues that were made from a report: `open[]` with `cause`, `number` and `url`, and `error`, null or why GitHub didn't answer |
 | `weeks[]` | by week from Monday, in UTC: `week`, `partial`, `item_hours` by cause, `collisions` |
 | `trains` | `assembled`, `shipped`, `reverted`, `revert_failed`, `abandoned`, `no_train`, `cars_held_up`, and why: `abandoned_reasons[]`, `no_train_reasons[]` |
 | `collisions` | `bumps` for a conflict with the default branch, `in_review`, and `rate`: bumps for each time an item went In review, or null |
 | `events`, `skipped`, `reasons_from_text` | how many events the period has, how many of the log couldn't be used, and how many reasons came from text |
 
 With no events in the period it exits 3, and `--json` still prints the document.
+
+`--issues` needs a repo and `--json`. It is the only part that asks GitHub: one search for open issues with a line like
+`Made from hopper report slow, cause train, week of 2026-12-07.` (or `day 2026-12-07.`), which the Reports tab puts in each issue. Only
+those of the repo's owner, members and collaborators count, since anyone can open an issue in a public repo. Keep that line when you edit
+the issue. GitHub's search can lag a minute behind a new issue. When GitHub fails, the report is still complete.
 
 ### Example: a repo that deploys on merge
 

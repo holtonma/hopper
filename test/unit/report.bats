@@ -57,3 +57,21 @@ EOF
   assert_success
   assert_output --partial 'hopper report slow [OWNER/REPO]'
 }
+
+@test "report slow: periods in short, and the issues made from a report" {
+  use_mock_gh
+  answer HopperReportIssues '{"data": {"search": {"nodes": [{"number": 5, "url": "https://github.com/o/app/issues/5",
+    "body": "Why\r\nMade from hopper report slow, cause rework, week of 2026-11-30.\r\n", "authorAssociation": "OWNER",
+    "repository": {"nameWithOwner": "o/app"}}]}}}'
+  run --separate-stderr "$HOPPER" report slow o/app --from 2026-12-07 --to 2026-12-13 --periods 3 --json
+  assert_success
+  assert_equal "$(jq -c '[.issues, .repos, (.periods[] | [.from[:10], .covered, .events, .item_hours.owner])]' <<<"$output")" \
+    '[null,["o/app"],["2026-11-23",false,0,0],["2026-11-30",false,2,5],["2026-12-07",true,5,0]]'
+  assert_equal "$(jq -c '.causes[] | select(.cause == "rework") | [.repos, .trains]' <<<"$output")" \
+    '[[{"repo":"o/app","item_hours":24}],[{"repo":"o/app","train":"20261207-1","pr":"o/app#9","item_hours":24}]]'
+  assert_equal "$(cat "$MOCK_GH_LOG")" ''
+  run --separate-stderr "$HOPPER" report slow o/app --from 2026-12-07 --to 2026-12-13 --issues --json
+  assert_success
+  assert_equal "$(jq -c .issues <<<"$output")" \
+    '{"error":null,"open":[{"cause":"rework","number":5,"url":"https://github.com/o/app/issues/5"}]}'
+}

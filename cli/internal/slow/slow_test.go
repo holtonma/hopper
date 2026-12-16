@@ -543,8 +543,9 @@ func TestStopsOutsideThePeriod(t *testing.T) {
 // The JSON is read by others (the map's tab, #258). When this fails, either the change adds a field, so
 // add it here, or it breaks readers, so raise Version too.
 func TestJSONShape(t *testing.T) {
-	r := Make([]Event{bumped(0, "1", "T1", "The train's tests failed with it"), reviewed(1, "1"), ev(2, "abandoned", "", "T1", "no train: every car was bumped"), abandoned(2, "T1", "CI x")},
-		"o/app", period(0, 100), 0)
+	r := Make([]Event{bumped(0, "1", "T1", "The train's tests failed with it"), reviewed(1, "1"), built(1.5, "T1", "o/app#10"), ev(2, "abandoned", "", "T0", "no train: every car was bumped"), abandoned(2, "T1", "CI x")},
+		"o/app", Period{From: at(0), To: at(100), Now: at(100), Before: at(-100), Trend: 1}, 0)
+	r.Issues = &Issues{Open: []Issue{{"train", 7, "u"}}}
 	var out bytes.Buffer
 	if err := r.JSON(&out); err != nil {
 		t.Fatal(err)
@@ -570,6 +571,11 @@ func TestJSONShape(t *testing.T) {
 		".causes[].cause string", ".causes[].item_hours number", ".causes[].clock_hours number", ".causes[].times number", ".causes[].open number",
 		".causes[].reasons[].reason string", ".causes[].reasons[].item_hours number", ".causes[].reasons[].times number", ".causes[].reasons[].from_text number",
 		".causes[].items[].item string", ".causes[].items[].item_hours number", ".causes[].items[].times number", ".causes[].items[].reasons[] string", ".causes[].items[].open bool",
+		".causes[].repos[].repo string", ".causes[].repos[].item_hours number", ".causes[].trains[].repo string", ".causes[].trains[].train string",
+		".causes[].trains[].pr string", ".causes[].trains[].item_hours number", ".repos[] string",
+		".periods[].from string", ".periods[].to string", ".periods[].partial bool", ".periods[].covered bool", ".periods[].events number",
+		".periods[].collisions.bumps number", ".periods[].collisions.in_review number", ".periods[].collisions.rate number",
+		".issues.error null", ".issues.open[].cause string", ".issues.open[].number number", ".issues.open[].url string",
 		".previous.from string", ".previous.to string", ".previous.covered bool", ".previous.causes[].cause string",
 		".previous.causes[].item_hours number", ".previous.causes[].clock_hours number", ".previous.causes[].times number",
 		".previous.trains.abandoned number", ".previous.trains.assembled number", ".previous.trains.cars_held_up number", ".previous.trains.no_train number",
@@ -578,7 +584,7 @@ func TestJSONShape(t *testing.T) {
 		".weeks[].week string", ".weeks[].partial bool", ".weeks[].collisions.bumps number", ".weeks[].collisions.in_review number", ".weeks[].collisions.rate number",
 	)
 	for _, c := range causes {
-		want = append(want, ".weeks[].item_hours."+string(c)+" number")
+		want = append(want, ".weeks[].item_hours."+string(c)+" number", ".periods[].item_hours."+string(c)+" number")
 	}
 	slices.Sort(want)
 	if got := slices.Sorted(maps.Keys(paths)); !slices.Equal(got, want) {
@@ -608,5 +614,100 @@ func shape(path string, v any, paths map[string]bool) {
 		paths[path+" bool"] = true
 	default:
 		paths[path+" null"] = true
+	}
+}
+
+func TestTheReposAndTrainsOfACause(t *testing.T) {
+	r := make100(
+		reviewed(0, "1"), reviewed(0, "2"), inRepo("O/Web", ev(0, "parked", "o/web#1", "", "which?")),
+		built(2, "T1", "o/app#10, o/app#20"), // both waited 2 hours, for no train
+		stopAt(3, "T1", "ci"),
+		bumped(4, "1", "T1", "a finding"), // 1 hour of CI aboard T1, then rework
+		abandoned(5, "T1", "abandoned by the conductor"),
+		ev(6, "stopped", "", "T1", "departures stopped: train T1 failed: x"),
+		built(8, "T2", "o/app#20"),
+		ev(9, "parked", "o/app#1", "", "which?"),
+		ev(10, "claimed", "o/app#1", "", "x"), // T1's rework goes on
+		reviewed(12, "1"),
+		ev(13, "started", "", "", "departures may resume"),
+		bumped(13, "1", "conflict-20261207", "it conflicts with the default branch"),
+		reviewed(14, "1"),
+		inRepo("o/web", ev(15, "claimed", "o/web#1", "", "x")),
+		stopAt(20, "T2", "ci"),
+	)
+	type hours struct {
+		name string
+		n    float64
+	}
+	for c, want := range map[cause]struct{ repos, trains []hours }{
+		forTrain:  {[]hours{{"o/app", 5}}, []hours{{"T1", 1}}}, // T1 left #20 behind at 5
+		forStart:  {[]hours{{"o/app", 8}}, []hours{{"T1", 8}}},
+		forReview: {[]hours{{"o/app", 9}}, []hours{{"T2", 7}, {"T1", 2}}},
+		forCI:     {[]hours{{"o/app", 3}}, []hours{{"T1", 3}}},
+		forRework: {[]hours{{"o/app", 8}}, []hours{{"T1", 7}}}, // and 1 for a train that never was
+		forOwner:  {[]hours{{"o/web", 15}, {"o/app", 1}}, nil},
+		forDeploy: {},
+	} {
+		got := find(t, r, c)
+		var repos, trains []hours
+		for _, one := range got.Repos {
+			repos = append(repos, hours{one.Repo, one.ItemHours})
+		}
+		for _, one := range got.Trains {
+			trains = append(trains, hours{one.Train, one.ItemHours})
+			if one.Repo != "o/app" || one.PR != "o/app#900" {
+				t.Errorf("%s: train %+v", c, one)
+			}
+		}
+		if !slices.Equal(repos, want.repos) || !slices.Equal(trains, want.trains) {
+			t.Errorf("%s: repos %v, trains %v; want %v", c, repos, trains, want)
+		}
+	}
+	if want := []string{"o/app", "o/web"}; !slices.Equal(r.Repos, want) {
+		t.Errorf("repos %q", r.Repos)
+	}
+	if one := Make([]Event{parked(1, "1"), inRepo("o/web", parked(1, "2"))}, "o/app", period(0, 2), 0); len(one.Repos) != 2 {
+		t.Errorf("a report for one repo names %q", one.Repos)
+	}
+}
+
+// A stop that held nothing up still names the train that caused it.
+func TestAStopWithNobodyWaiting(t *testing.T) {
+	c := find(t, make100(built(0, "T1", "o/app#10"), abandoned(1, "T1", "x"), claimed(1, "1"),
+		ev(2, "stopped", "", "T1", "x"), ev(3, "started", "", "", "x")), forStart)
+	if len(c.Trains) != 1 || c.Trains[0].ItemHours != 0 || len(c.Repos) != 0 || c.Times != 1 {
+		t.Errorf("stopped: %+v", c)
+	}
+}
+
+func TestTrend(t *testing.T) {
+	// Days. The log began on Monday at 12:00; nothing happened on Tuesday, but an item waited all day.
+	events := []Event{reviewed(12, "1"), bumped(50, "1", "conflict-1", "it conflicts with the default branch"), reviewed(51, "1")}
+	p := Period{From: at(48), To: at(60), Now: at(60), Before: at(24), Trend: 4}
+	r := Make(events, "", p, 0)
+	if len(r.Periods) != 4 {
+		t.Fatalf("%d periods", len(r.Periods))
+	}
+	for i, want := range []struct {
+		from, to         float64
+		partial, covered bool
+		events           int
+		train            float64
+	}{{-24, 0, false, false, 0, 0}, {0, 24, false, false, 1, 12}, {24, 48, false, true, 0, 24}, {48, 60, true, true, 2, 2}} {
+		got := r.Periods[i]
+		if !got.From.Equal(at(want.from)) || !got.To.Equal(at(want.to)) || got.Partial != want.partial || got.Covered != want.covered ||
+			got.Events != want.events || got.ItemHours["train"] != want.train || len(got.ItemHours) != len(causes) {
+			t.Errorf("period %d: %+v, want %+v", i, got, want)
+		}
+	}
+	last := r.Periods[3]
+	if last.Events != r.Events || last.Collisions.Bumps != 1 || *last.Collisions.Rate != 1 || r.Periods[2].Collisions.Rate != nil {
+		t.Errorf("collisions: %+v", r.Periods)
+	}
+	if !r.Waited() || Make(nil, "", p, 0).Waited() {
+		t.Error("Waited")
+	}
+	if p.Trend = 0; Make(events, "", p, 0).Periods == nil {
+		t.Error("no trend is null")
 	}
 }

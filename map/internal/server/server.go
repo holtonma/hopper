@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/holtonma/hopper/map/internal/door"
 	"github.com/holtonma/hopper/map/internal/hopper"
@@ -32,20 +33,25 @@ type Log interface {
 	EventsEnd(ctx context.Context) (int64, error)
 }
 
+// Reports gives slowdown reports as JSON.
+type Reports interface {
+	Get(context.Context, hopper.ReportQuery) ([]byte, error)
+}
+
 // New returns the map's handler, for a server on the given port of this machine.
-func New(port int, files fs.FS, snapshots Snapshots, log Log, live Follower) http.Handler {
+func New(port int, files fs.FS, snapshots Snapshots, reports Reports, log Log, live Follower) http.Handler {
 	anyone := guard{still: func(*http.Request) bool { return true }}
-	return headers(onlyHere(port, routes(files, snapshots, log, live, anyone)))
+	return headers(onlyHere(port, routes(files, snapshots, reports, log, live, anyone)))
 }
 
 // NewLAN returns the map's handler for a server on the given port that other devices reach. It
 // answers only those that came in by the private link.
-func NewLAN(port int, d *door.Door, files fs.FS, snapshots Snapshots, log Log, live Follower) http.Handler {
+func NewLAN(port int, d *door.Door, files fs.FS, snapshots Snapshots, reports Reports, log Log, live Follower) http.Handler {
 	invited := guard{
 		still:  func(r *http.Request) bool { return d.Cookie(r, port) },
 		refuse: unauthorized(port),
 	}
-	return headers(onlyInvited(port, d, invited, routes(files, snapshots, log, live, invited)))
+	return headers(onlyInvited(port, d, invited, routes(files, snapshots, reports, log, live, invited)))
 }
 
 // guard says whether a request may still be answered, and answers one that may not. A route that
@@ -56,9 +62,30 @@ type guard struct {
 	refuse http.HandlerFunc
 }
 
-func routes(files fs.FS, snapshots Snapshots, log Log, live Follower, g guard) http.Handler {
+func routes(files fs.FS, snapshots Snapshots, reports Reports, log Log, live Follower, g guard) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", file(files, "index.html", "text/html; charset=utf-8"))
+	mux.HandleFunc("GET /reports", file(files, "reports.html", "text/html; charset=utf-8"))
+	for _, name := range []string{"dom.js", "report.js", "reports.js"} {
+		mux.HandleFunc("GET /"+name, file(files, name, "text/javascript; charset=utf-8"))
+	}
+	mux.HandleFunc("GET /report.json", func(w http.ResponseWriter, r *http.Request) {
+		query, problem := reportQuery(r.URL.RawQuery)
+		if problem != "" {
+			fail(w, http.StatusBadRequest, problem)
+			return
+		}
+		data, err := reports.Get(r.Context(), query)
+		if !g.still(r) {
+			g.refuse(w, r)
+			return
+		}
+		if err != nil {
+			fail(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		write(w, http.StatusOK, data)
+	})
 	mux.HandleFunc("GET /map.css", file(files, "map.css", "text/css; charset=utf-8"))
 	mux.HandleFunc("GET /layout.js", file(files, "layout.js", "text/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /live.js", file(files, "live.js", "text/javascript; charset=utf-8"))
@@ -210,6 +237,37 @@ func sinceLine(r *http.Request) (int64, bool) {
 	}
 	line, err := strconv.ParseUint(values[0], 10, 63)
 	return int64(line), err == nil
+}
+
+// reportQuery reads the query of /report.json, or says what is wrong with it. It takes one day, or one
+// week from a Monday: what the page asks for, and no more.
+func reportQuery(raw string) (q hopper.ReportQuery, problem string) {
+	values, err := url.ParseQuery(raw)
+	if err != nil {
+		return q, "the address can't be read; open /reports"
+	}
+	for name, given := range values {
+		if !slices.Contains([]string{"from", "to", "repo", "issues"}, name) || len(given) != 1 {
+			return q, "a report takes from, to, repo and issues, each once; open /reports"
+		}
+	}
+	var badFrom, badTo error
+	q.From, badFrom = time.Parse(time.DateOnly, values.Get("from"))
+	q.To, badTo = time.Parse(time.DateOnly, values.Get("to"))
+	if badFrom != nil || badTo != nil {
+		return q, "from and to take dates, like 2026-12-07"
+	}
+	week := q.From.Weekday() == time.Monday && q.From.AddDate(0, 0, 6).Equal(q.To)
+	if !week && !q.From.Equal(q.To) {
+		return q, "a report covers one day, or one week from a Monday to its Sunday"
+	}
+	if q.Repo = values.Get("repo"); values.Has("repo") && !hopper.ValidRepo(q.Repo) {
+		return q, "repo takes owner/name"
+	}
+	if q.Issues = values.Has("issues"); q.Issues && (values.Get("issues") != "1" || q.Repo == "") {
+		return q, "issues takes 1, and needs a repo"
+	}
+	return q, ""
 }
 
 // answer is what /events.json sends. Reset says the log was cut short since the reader's
