@@ -87,6 +87,11 @@ func (p *pruner) lastLook(ctx context.Context, c *clone, t tree) *look {
 	c.trees, l.t.locked = trees, trees[now].locked
 	p.issues = nil
 	p.fetch(ctx, c)
+	if release, err := checkout.IsRelease(ctx, t.path); err != nil {
+		l.keep("can't tell whether it is a release folder: %s", err)
+	} else if release {
+		l.keep("it is a release folder")
+	}
 	l.protected(ctx)
 	l.merged(ctx)
 	p.use = p.inUse(ctx)

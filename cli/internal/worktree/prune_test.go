@@ -349,6 +349,8 @@ func TestKept(t *testing.T) {
 		{"a pane that is a list", "wake/b.json is unreadable", func(p *grove, _ string) { p.write(pane, `[]`) }},
 		{"a broken pane", "wake/b.json is unreadable", func(p *grove, _ string) { p.write(pane, `x`) }},
 		{"two panes in a file", "wake/b.json is unreadable", func(p *grove, dir string) { p.write(pane, `{"dir":"/a"} {"dir":"`+dir+`"}`) }},
+		{"a pane and broken text", "wake/b.json is unreadable", func(p *grove, _ string) { p.write(pane, `{"dir":"/a"} x`) }},
+		{"a pane and half another", "wake/b.json is unreadable", func(p *grove, dir string) { p.write(pane, `{"dir":"/a"} {"dir":"`+dir+`"`) }},
 		{"no panes folder", "hopper/wake is unreadable", func(p *grove, _ string) { p.write(filepath.Dir(pane), "a file") }},
 		{"a blind lsof", "lsof doesn't show this process's own folder", func(p *grove, _ string) { p.program("lsof", "echo n/elsewhere") }},
 		{"a killed lsof", "lsof didn't finish", func(p *grove, _ string) { p.program("lsof", "pwd -P | sed s/^/n/; kill -9 $$") }},
@@ -495,13 +497,12 @@ func TestPruneGitThatFails(t *testing.T) {
 			if !p.has("hit") {
 				t.Errorf("%s wasn't asked", question)
 			}
-			if question == release { // asked only about the folder that --remove names, before any look
-				continue
-			}
-			p.breaks(question, false, instead)
-			p.run("o/app", "--json")
-			if strings.Contains(p.out.String(), `"removable": true`) || !p.has("hit") {
-				t.Errorf("%s, %s: listed as %s (asked: %v)", question, instead, &p.out, p.has("hit"))
+			if question != release { // the list asks that about a clone's main folder, or leaves the clone out
+				p.breaks(question, false, instead)
+				p.run("o/app", "--json")
+				if strings.Contains(p.out.String(), `"removable": true`) || !p.has("hit") {
+					t.Errorf("%s, %s: listed as %s (asked: %v)", question, instead, &p.out, p.has("hit"))
+				}
 			}
 			p.breaks(question, true, instead)
 			p.stays(dir, "")
@@ -542,6 +543,7 @@ func TestGitWithAnotherWay(t *testing.T) {
 func TestLastLook(t *testing.T) {
 	tests := []struct{ name, want, script string }{
 		{"a file", "uncommitted changes", `echo x >git/app-x/new`},
+		{"a release folder", "it is a release folder", `git -C git/app config hopper.releaseFolder true`},
 		{"a commit", "its branch or commit just changed", `git -C git/app-x commit -q --allow-empty -m new`},
 		{"a lock", "locked (git worktree lock)", `git -C git/app worktree lock "$PWD/git/app-x"`},
 		{"its issue", "o/app#1 is in progress", `echo '` + boardWith(1, "In progress") + `' >board`},

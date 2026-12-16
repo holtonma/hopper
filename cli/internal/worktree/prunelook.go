@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -91,7 +92,7 @@ func paneDir(file string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	if _, err := values.Next(); err == nil { // more than one
+	if _, err := values.Next(); !errors.Is(err, io.EOF) { // more than one, or broken text after it
 		return "", false
 	}
 	pane, ok := value.(*jsontext.Object)
