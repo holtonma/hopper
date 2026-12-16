@@ -2,10 +2,14 @@ package events
 
 import (
 	"context"
+	"fmt"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/holtonma/hopper/cli/internal/gh"
 	"github.com/holtonma/hopper/cli/internal/jsontext"
 	"github.com/holtonma/hopper/cli/internal/refs"
 	"github.com/holtonma/hopper/cli/internal/run"
@@ -13,16 +17,19 @@ import (
 )
 
 const (
-	reportUsage = "usage: hopper report slow [OWNER/REPO] [--days N | --from DATE] [--to DATE] [--json]"
+	reportUsage = "usage: hopper report slow [OWNER/REPO] [--days N | --from DATE] [--to DATE] [--periods N] [--json [--issues]]"
 	oneDay      = 24 * time.Hour
 	mostDays    = 366
+	mostPeriods = 52
 )
 
 type reportOptions struct {
 	repo     string
 	days     int       // 0 when --from says where to start
 	from, to time.Time // zero when not given; to is the day after the last one
+	periods  int
 	json     bool
+	issues   bool
 }
 
 func parseReport(args []string) (o reportOptions, problem string) {
@@ -33,7 +40,9 @@ func parseReport(args []string) (o reportOptions, problem string) {
 		switch arg := args[0]; {
 		case arg == "--json":
 			o.json = true
-		case arg == "--days", arg == "--from", arg == "--to":
+		case arg == "--issues":
+			o.issues = true
+		case arg == "--days", arg == "--from", arg == "--to", arg == "--periods":
 			if len(args) < 2 {
 				return o, arg + " needs a value."
 			}
@@ -54,6 +63,9 @@ func parseReport(args []string) (o reportOptions, problem string) {
 	if o.days > 0 && !o.from.IsZero() {
 		return o, "use either --days or --from."
 	}
+	if o.issues && (!o.json || o.repo == "") {
+		return o, "--issues needs one owner/repo, and --json."
+	}
 	if o.days == 0 && o.from.IsZero() {
 		o.days = 28
 	}
@@ -62,12 +74,16 @@ func parseReport(args []string) (o reportOptions, problem string) {
 
 // set takes one option with its value, or returns what is wrong with it.
 func (o *reportOptions) set(name, value string) (problem string) {
-	if name == "--days" {
-		days, err := strconv.Atoi(value)
-		if err != nil || !digits.MatchString(value) || days < 1 || days > mostDays {
-			return "--days takes a number from 1 to 366: " + value
+	if name == "--days" || name == "--periods" {
+		into, most := &o.days, mostDays
+		if name == "--periods" {
+			into, most = &o.periods, mostPeriods
 		}
-		o.days = days
+		n, err := strconv.Atoi(value)
+		if err != nil || !digits.MatchString(value) || n < 1 || n > most {
+			return fmt.Sprintf("%s takes a number from 1 to %d: %s", name, most, value)
+		}
+		*into = n
 		return ""
 	}
 	day, err := time.Parse(time.DateOnly, value)
@@ -107,11 +123,12 @@ func (o reportOptions) period(now time.Time) (p slow.Period, problem string) {
 		p.To = p.Now
 	}
 	p.Before = p.From.Add(-end.Sub(p.From))
+	p.Trend = o.periods
 	return p, ""
 }
 
 // RunReport is hopper report slow. It is for a person to read: nothing may decide from it.
-func RunReport(_ context.Context, args []string, env run.Env) int {
+func RunReport(ctx context.Context, args []string, env run.Env) int {
 	o, problem := parseReport(args)
 	if problem != "" {
 		return env.Fail(run.Usage, problem)
@@ -131,6 +148,13 @@ func RunReport(_ context.Context, args []string, env run.Env) int {
 	// Every repo's: a stop for all repos names none, and slow.Make knows which to take.
 	all, skipped := forReport(filter{}.events(text))
 	report := slow.Make(all, o.repo, period, skipped)
+	report.Repos = slices.DeleteFunc(report.Repos, func(repo string) bool { return !refs.ValidRepo(repo) })
+	if o.issues {
+		report.Issues = &slow.Issues{Open: []slow.Issue{}}
+		if report.Events > 0 || report.Waited() { // else there is nothing to make an issue of
+			report.Issues = madeBefore(ctx, gh.New(env), o.repo)
+		}
+	}
 	if o.json {
 		err = report.JSON(env.Stdout)
 	} else if report.Events > 0 {
@@ -143,6 +167,41 @@ func RunReport(_ context.Context, args []string, env run.Env) int {
 		return env.Fail(run.Nothing, "no events from "+report.From.Format(time.DateOnly)+" on in that period; try another with --from, or more --days.")
 	}
 	return run.OK
+}
+
+// marker is the line by which an issue that was made from a report is known again. The map's page writes
+// it (issueMarker in map/internal/page/report.js), and test/fixtures/report-markers.txt has examples for both.
+var marker = regexp.MustCompile(`^Made from hopper report slow, cause ([a-z]+), (?:week of|day) [0-9]{4}-[0-9]{2}-[0-9]{2}\.$`)
+
+// madeFor returns the cause that an issue's text says it was made for, or "".
+func madeFor(body string) string {
+	for line := range strings.Lines(body) {
+		// GitHub's web form ends lines with \r\n.
+		if found := marker.FindStringSubmatch(strings.TrimRight(line, " \t\r\n")); found != nil && slow.IsCause(found[1]) {
+			return found[1]
+		}
+	}
+	return ""
+}
+
+// madeBefore finds the repo's open issues that were made from a report. Anyone can write the marker in a
+// public repo, so only those of people who belong to it count.
+func madeBefore(ctx context.Context, github *gh.Client, repo string) *slow.Issues {
+	issues := &slow.Issues{Open: []slow.Issue{}}
+	found, err := github.ReportIssues(ctx, repo)
+	if err != nil {
+		why := err.Error()
+		issues.Error = &why
+		return issues
+	}
+	for _, one := range found {
+		about := madeFor(one.Body)
+		ours := slices.Contains([]string{"OWNER", "MEMBER", "COLLABORATOR"}, one.Author)
+		if about != "" && ours && strings.EqualFold(one.Repo, repo) {
+			issues.Open = append(issues.Open, slow.Issue{Cause: about, Number: one.Number, URL: one.URL})
+		}
+	}
+	return issues
 }
 
 // realConflict reads a bump's conflict field: nil without one, and false when only main had moved.

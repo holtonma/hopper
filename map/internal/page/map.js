@@ -1,10 +1,7 @@
-// Reads the snapshot and the events, and draws them. layout.js says where things go, and live.js
-// when to read.
+// Reads the snapshot and the events, and draws them. layout.js says where things go, live.js
+// when to read, and dom.js has what it shares with the reports page.
 'use strict';
 
-// Longer than the server can take: a refresh under way, 2 seconds, and one refresh more. A refresh is
-// at most 60 s for hopper, 2 s to stop it and 5 s for the live commits.
-const FETCH_LIMIT_MS = 150000;
 const SLIDE_MS = 1500;
 const BUMP_MS = 6000;
 const EVENTS_SHOWN = 8;
@@ -12,8 +9,6 @@ const CARS_DRAWN = 8;
 const SITE_DRAWN = 40; // characters; the card has all of it
 const PARKED_DRAWN = 4;
 const PARKED_LISTED = 5;
-const $ = (id) => document.getElementById(id);
-const svg = document.querySelector('svg');
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const phone = matchMedia('(max-width: 699.98px)'); // map.css has the same width
 
@@ -37,16 +32,6 @@ let timed = []; // texts that change as time passes: {el, say}
 const cars = new Map(); // every car on the map, by its data-key: {el, words}
 let tip = null; // the data-key of the car whose tooltip is open
 
-// ---- Elements. Text from the board or the events log only ever becomes textContent. ----
-
-function build(el, attrs, children) {
-  for (const [name, value] of Object.entries(attrs || {})) el.setAttribute(name, value);
-  el.append(...children.flat().filter((c) => c !== null && c !== undefined));
-  return el;
-}
-const h = (tag, attrs, ...children) => build(document.createElement(tag), attrs, children);
-const s = (tag, attrs, ...children) => build(document.createElementNS(svg.namespaceURI, tag), attrs, children);
-
 function label(x, y, words, classes) {
   const el = s('text', { x, y, class: classes || '' });
   el.textContent = words;
@@ -58,12 +43,6 @@ function placeText(p, over, beside, words, classes) {
   return plan.upright ? label(p.x + BESIDE, p.y + beside, cut(words, BESIDE_CHARS), classes) : label(p.x, p.y + over, words, `middle ${classes}`);
 }
 
-// A link to GitHub, or just its content when the address is anything else.
-function link(make, url, ...children) {
-  const to = URL.canParse(url) ? new URL(url) : null;
-  if (!to || to.protocol !== 'https:' || to.host !== 'github.com') return make === s ? s('g', {}, ...children) : h('span', {}, ...children);
-  return make('a', { href: to.href, target: '_blank', rel: 'noopener noreferrer' }, ...children);
-}
 const pullURL = (repo, number) => `${$('source').origin}/${repo}/pull/${number}`;
 
 // Put new content in, and keep the keyboard where it was.
@@ -631,16 +610,6 @@ function draw() {
   drawCard();
   drawNumbers();
   drawDepartures();
-}
-
-async function getJSON(url) {
-  const res = await fetch(url, { signal: AbortSignal.timeout(FETCH_LIMIT_MS) });
-  if (res.status === 401) { // on the local network, after 90 days or hopper map --new-token; the answer is a page
-    throw new Error(`this device is no longer let in; open the link that hopper map --link --port ${location.port || 80} prints`);
-  }
-  const body = await res.json();
-  if (!res.ok) throw new Error(body.error || `the server answered ${res.status}`);
-  return body;
 }
 
 const onPage = pageRepos();

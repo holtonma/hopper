@@ -16,8 +16,8 @@ func TestThePageIsSafe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(names) != 5 {
-		t.Errorf("the page has %q, want 5 files", names)
+	if len(names) != 9 {
+		t.Errorf("the page has %q, want 9 files", names)
 	}
 	for _, name := range names {
 		data, err := Files.ReadFile(name)
@@ -25,10 +25,10 @@ func TestThePageIsSafe(t *testing.T) {
 			t.Fatal(err)
 		}
 		text := string(data)
-		if name == "index.html" { // the footer's links, the only addresses the page may hold
+		if strings.HasSuffix(name, ".html") { // the footer's links, the only addresses the page may hold
 			for _, link := range []string{`href="https://github.com/holtonma/hopper" `, `href="https://holtonma.github.io" `} {
 				if strings.Count(text, link) != 1 {
-					t.Errorf("index.html has %s %d times, want once", link, strings.Count(text, link))
+					t.Errorf("%s has %s %d times, want once", name, link, strings.Count(text, link))
 				}
 				text = strings.Replace(text, link, "", 1)
 			}

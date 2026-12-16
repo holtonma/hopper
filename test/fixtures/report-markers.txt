@@ -1,0 +1,10 @@
+# The line that marks an issue made from a slowdown report. Columns, with tabs between: the cause or -, by, start, the line.
+# map/internal/page/report.js must write the good ones (test/unit/reports_page.bats), and hopper report slow --issues read
+# them and refuse the others (cli/internal/events/report_test.go).
+train	week	2026-12-07	Made from hopper report slow, cause train, week of 2026-12-07.
+owner	day	2027-01-01	Made from hopper report slow, cause owner, day 2027-01-01.
+-	-	-	Made from hopper report slow, cause lunch, week of 2026-12-07.
+-	-	-	Made from hopper report slow, cause train
+-	-	-	> Made from hopper report slow, cause train, week of 2026-12-07.
+-	-	-	Made from hopper report slow, cause train, week of 2026-12-07. Or not.
+-	-	-	made from hopper report slow, cause train, week of 2026-12-07.

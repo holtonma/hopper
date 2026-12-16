@@ -74,6 +74,8 @@ var everywhere = []struct {
 	{"GET", "/", 200}, {"HEAD", "/", 200}, {"GET", "/map.css", 200}, {"GET", "/layout.js", 200}, {"GET", "/live.js", 200},
 	{"GET", "/map.js", 200}, {"GET", "/manifest.webmanifest", 200}, {"GET", "/icon.svg", 200},
 	{"GET", "/icon-180.png", 200}, {"GET", "/icon-192.png", 200}, {"GET", "/icon-512.png", 200}, {"GET", "/snapshot.json", 200}, {"GET", "/events.json", 200}, {"GET", "/events.json?since=x", 400},
+	{"GET", "/dom.js", 200}, {"GET", "/reports", 200}, {"GET", "/report.js", 200}, {"GET", "/reports.js", 200},
+	{"GET", "/report.json?from=2026-12-07&to=2026-12-07", 200}, {"GET", "/report.json", 400},
 	{"HEAD", "/events", 200}, {"GET", "/events?since=x", 400},
 	{"GET", "/nope", 404}, {"GET", "/index.html", 404}, {"POST", "/snapshot.json", 405}, {"PUT", "/", 405}, {"OPTIONS", "/", 405},
 }
@@ -82,7 +84,7 @@ func TestLANNeedsTheCookieEverywhere(t *testing.T) {
 	d, _ := private(t)
 	live := follow.New(filepath.Join(t.TempDir(), "none"), func() {})
 	go live.Run(t.Context())
-	h := NewLAN(7811, d, page.Files, fakeSnapshots{data: `{"v":1}`}, fakeLog{lines: 2}, live)
+	h := NewLAN(7811, d, page.Files, fakeSnapshots{data: `{"v":1}`}, fakeReports{}, fakeLog{lines: 2}, live)
 	body := visit(t, h, "GET", "/", nil).Body.String()
 	for _, tt := range everywhere {
 		what := tt.method + " " + tt.target
@@ -101,7 +103,7 @@ func TestLANNeedsTheCookieEverywhere(t *testing.T) {
 
 func TestTheLinkIsSwappedForACookie(t *testing.T) {
 	d, _ := private(t)
-	h := NewLAN(7811, d, page.Files, fakeSnapshots{data: `{"v":1}`}, fakeLog{}, nil)
+	h := NewLAN(7811, d, page.Files, fakeSnapshots{data: `{"v":1}`}, fakeReports{}, fakeLog{}, nil)
 	res := visit(t, h, "GET", "/?t="+token, nil)
 	if res.Code != 303 || res.Header().Get("Location") != "/" || strings.Contains(res.Body.String(), token) {
 		t.Errorf("the link: %d to %q, %q", res.Code, res.Header().Get("Location"), res.Body)
@@ -146,7 +148,7 @@ func TestTheLinkIsSwappedForACookie(t *testing.T) {
 
 func TestANewTokenShutsEveryoneOut(t *testing.T) {
 	d, file := private(t)
-	h := NewLAN(7811, d, page.Files, fakeSnapshots{data: `{"v":1}`}, fakeLog{}, nil)
+	h := NewLAN(7811, d, page.Files, fakeSnapshots{data: `{"v":1}`}, fakeReports{}, fakeLog{}, nil)
 	setToken(t, file, other)
 	refused(t, "the old link", visit(t, h, "GET", "/?t="+token, nil))
 	refused(t, "the old cookie", visit(t, h, "GET", "/snapshot.json", d.NewCookie(token, 7811)))
@@ -171,7 +173,7 @@ func TestTheCookieEndsAfter90DaysEverywhere(t *testing.T) {
 	d, file := private(t)
 	live := follow.New(filepath.Join(t.TempDir(), "none"), func() {})
 	go live.Run(t.Context())
-	h := NewLAN(7811, d, page.Files, fakeSnapshots{data: `{"v":1}`}, fakeLog{lines: 2}, live)
+	h := NewLAN(7811, d, page.Files, fakeSnapshots{data: `{"v":1}`}, fakeReports{}, fakeLog{lines: 2}, live)
 	expired := doorAt(t, file, -days90).NewCookie(token, 7811)
 	for _, tt := range everywhere {
 		refused(t, tt.method+" "+tt.target, visit(t, h, tt.method, tt.target, expired))
@@ -207,8 +209,8 @@ func TestTwoMapsOnOneHost(t *testing.T) {
 	second, file := private(t)
 	setToken(t, file, other)
 	maps := map[int]http.Handler{
-		7811: NewLAN(7811, first, page.Files, nil, nil, nil),
-		7812: NewLAN(7812, second, page.Files, nil, nil, nil),
+		7811: NewLAN(7811, first, page.Files, nil, fakeReports{}, nil, nil),
+		7812: NewLAN(7812, second, page.Files, nil, fakeReports{}, nil, nil),
 	}
 	for port, token := range map[int]string{7811: token, 7812: other} {
 		if res := open(maps[port], port, "t="+token); res.Code != 303 {
@@ -233,16 +235,23 @@ func (f replacing) Get(context.Context) ([]byte, error) {
 	return []byte(`{"private":1}`), nil
 }
 
+// replacingReports is the same for a report.
+type replacingReports struct{ replacing }
+
+func (f replacingReports) Get(ctx context.Context, _ hopper.ReportQuery) ([]byte, error) {
+	return f.replacing.Get(ctx)
+}
+
 func (f replacing) EventsEnd(ctx context.Context) (int64, error) {
 	f.replace()
 	return f.fakeLog.EventsEnd(ctx)
 }
 
 func TestANewTokenStopsAnAnswerUnderWay(t *testing.T) {
-	for _, target := range []string{"/snapshot.json", "/events.json"} {
+	for _, target := range []string{"/snapshot.json", "/events.json", "/report.json?from=2026-12-07&to=2026-12-07"} {
 		d, file := private(t)
 		slow := replacing{fakeLog{lines: 2}, func() { setToken(t, file, other) }}
-		h := NewLAN(7811, d, page.Files, slow, slow, nil)
+		h := NewLAN(7811, d, page.Files, slow, replacingReports{slow}, slow, nil)
 		refused(t, target, visit(t, h, "GET", target, d.NewCookie(token, 7811)))
 	}
 }
@@ -264,7 +273,7 @@ func TestANewTokenStopsAStreamThatIsStarting(t *testing.T) {
 		for _, method := range []string{"GET", "HEAD"} {
 			d, file := private(t)
 			live := starting{replace: func() { setToken(t, file, other) }, err: err}
-			h := NewLAN(7811, d, page.Files, nil, nil, live)
+			h := NewLAN(7811, d, page.Files, nil, fakeReports{}, nil, live)
 			refused(t, fmt.Sprintf("%s with the error %v", method, err), visit(t, h, method, "/events", d.NewCookie(token, 7811)))
 		}
 	}
@@ -287,7 +296,7 @@ func TestEventsAreEncodedBeforeTheLastCheck(t *testing.T) {
 		copy(log.data, `{"n":2}`)
 		return true
 	}}
-	res := visit(t, headers(routes(page.Files, nil, log, nil, g)), "GET", "/events.json", nil)
+	res := visit(t, headers(routes(page.Files, nil, nil, log, nil, g)), "GET", "/events.json", nil)
 	if res.Code != 200 || !strings.Contains(res.Body.String(), `{"n":1}`) {
 		t.Errorf("%d %s", res.Code, res.Body)
 	}
@@ -308,7 +317,7 @@ func TestANewTokenEndsAStream(t *testing.T) {
 		ended := make(chan struct{})
 		go func() {
 			defer close(ended)
-			NewLAN(7811, d, page.Files, nil, nil, live).ServeHTTP(w, req)
+			NewLAN(7811, d, page.Files, nil, fakeReports{}, nil, live).ServeHTTP(w, req)
 		}()
 		if got := w.got(); got != sent(1, 1) {
 			t.Fatalf("the stream sent %q", got)
@@ -341,7 +350,7 @@ func TestAnExpiredCookieEndsAStream(t *testing.T) {
 		began := time.Now()
 		go func() {
 			defer close(ended)
-			NewLAN(7811, d, page.Files, nil, nil, live).ServeHTTP(w, req)
+			NewLAN(7811, d, page.Files, nil, fakeReports{}, nil, live).ServeHTTP(w, req)
 		}()
 		if got := w.got(); got != sent(1, 1) {
 			t.Fatalf("the stream sent %q", got)

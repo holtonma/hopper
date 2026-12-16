@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>hopper reports</title>
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#fff">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#14161a">
+<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<link rel="stylesheet" href="/map.css">
+<script src="/dom.js" defer></script>
+<script src="/report.js" defer></script>
+<script src="/reports.js" defer></script>
+</head>
+<body>
+<nav id="pages" aria-label="Pages"><a href="/">Map</a><a href="/reports" aria-current="page">Reports</a></nav>
+<svg hidden aria-hidden="true"></svg>
+<header>
+<div>
+<h1>What slowed things down</h1>
+<p id="period"></p>
+<p id="note" class="muted"></p>
+</div>
+</header>
+<nav id="steps" aria-label="Period and repo"></nav>
+<main id="report" aria-live="polite"><p>Loading…</p></main>
+<footer>Hopper and Conductor are open source at <a id="source" href="https://github.com/holtonma/hopper" target="_blank" rel="noopener noreferrer">holtonma/hopper</a>. By <a href="https://holtonma.github.io" target="_blank" rel="noopener noreferrer">Mark Holton</a>.</footer>
+</body>
+</html>

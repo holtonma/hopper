@@ -26,7 +26,7 @@ over to it.
 | `internal/checkout` | where a repo is checked out here, the short name for work on an issue, and asking git about a checkout |
 | `internal/settings` | a repo's `.hopper/conductor.json`: the rules for it, and the deploy window |
 | `internal/guard` | `hopper train guard`: which commands an agent may run. The only one that uses a library from outside, `mvdan.cc/sh`, to parse shell commands |
-| `internal/events` | the events log: `hopper events`, `hopper lane collisions` and `hopper report slow`, and `Append` for everything that writes to it |
+| `internal/events` | the events log: `hopper events`, `hopper lane collisions` and `hopper report slow` (with the issues made from a report, from `internal/gh`), and `Append` for everything that writes to it |
 | `internal/slow` | what `hopper report slow` calculates and prints, from events it is given |
 | `internal/queue` | `hopper list`, `next`, `queue`, `brief`, `name` and `where`, and what changes the board: `add`, `set`, `move`, `claim`, `status`, `done`, `shipped`, `hold`, `queue add`, `rm` and `clear`, and `lane next`, whose claim is that of `claim` |
 | `internal/worktree` | `hopper checkout-state` and `hopper worktree`; `worktree prune` is still in shell |
