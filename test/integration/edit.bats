@@ -659,6 +659,14 @@ events_of() { jq -c "$1" "$XDG_STATE_HOME/hopper/events.jsonl"; }
   [ ! -e "$XDG_STATE_HOME/hopper/events.jsonl" ]
 }
 
+@test "status: the usage error names every option when the status is left out (#291)" {
+  with_project '[{"id": "I1", "ref": "o/app#1"}]'
+  run "$HOPPER" status 1 --reason question
+  assert_failure 2
+  assert_output 'hopper: usage: hopper status REF STATUS [--comment TEXT] [--no-close] [--reason CODE | --duplicate-of REF2]'
+  assert_equal "$(writes HopperSetOption)" ''
+}
+
 @test "events: a log that can't be written never fails the command" {
   mkdir -p "$XDG_STATE_HOME/hopper/events.jsonl" # a folder where the log should be
   with_project '[{"id": "I1", "ref": "o/app#1"}]'

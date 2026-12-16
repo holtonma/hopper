@@ -174,7 +174,7 @@ func TestUsageOfChanges(t *testing.T) {
 		badRef = " (use 12, #12 or owner/repo#12)"
 		add    = "use either: hopper add REF... or: hopper add --repo owner/repo (--open | --dependabot)"
 		claim  = "claim takes one issue ref (see hopper claim --help)"
-		status = "usage: hopper status REF STATUS [--comment TEXT] [--no-close]"
+		status = "usage: hopper status REF STATUS [--comment TEXT] [--no-close] [--reason CODE | --duplicate-of REF2]"
 		hold   = "usage: hopper hold REF (--until REF2 [REF3...] | --clear)"
 		move   = "usage: hopper move REF (--before REF2 | --after REF2 | --top)"
 		ship   = "usage: hopper shipped REF [--commit SHA [--merged]] [--comment TEXT]"
@@ -216,6 +216,8 @@ func TestUsageOfChanges(t *testing.T) {
 		{RunClaim, "x", "not an issue ref: x" + badRef},
 		{RunStatus, "1", status},
 		{RunStatus, "1 todo x", status},
+		{RunStatus, "1 --reason question", status},
+		{RunStatus, "1 --duplicate-of 2", status},
 		{RunStatus, "1 todo --comment", "--comment needs text."},
 		{RunStatus, "1 nope", "unknown status: nope (todo, in-progress, needs-you, in-review, done)"},
 		{RunStatus, "1 waiting", "an item waits for other items: use hopper hold REF --until REF2."},
