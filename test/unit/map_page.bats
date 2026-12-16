@@ -900,6 +900,7 @@ browser() { # the test's JavaScript on stdin
 @test "map page: an event between the first snapshot and the first events moves the train (#43)" {
   browser <<'JS'
 assert.deepEqual(waitingFor(), ['/snapshot.json', '/events.json']);
+assert.equal(asked[0].limit, 150000); // only a report may take longer (#302)
 await reply('/snapshot.json', snap('ci'));
 assert.equal(phase(), 'ci');
 // The stream starts after line 5, so it never sends this one.

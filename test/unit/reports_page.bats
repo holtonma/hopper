@@ -239,6 +239,25 @@ assert.deepEqual(waitingFor(), []);
 JS
 }
 
+@test "reports page: it waits longer than a report under way and its own can take (#302)" {
+  local minutes
+  minutes="$(sed -n 's/^[[:space:]]*eventsLimit = \([0-9][0-9]*\) \* time\.Minute$/\1/p' "$REPO_ROOT/map/internal/hopper/hopper.go")"
+  [ -n "$minutes" ] || fail "hopper.go has no line 'eventsLimit = N * time.Minute' any more; read the limit another way here."
+  {
+    printf 'const server = 2 * %s * 60000;\n' "$minutes"
+    cat <<'JS'
+assert(asked[0].limit > server, `the report: ${asked[0].limit}`);
+await reply(waitingFor()[0], aReport({ train: { item_hours: 1, repos: [{ repo: 'o/app', item_hours: 1 }] } }, { repo: null }));
+const el = ids.report.all((c) => c.attrs.id === 'cause-train')[0];
+el.open = true;
+el.say('toggle');
+await settle();
+assert.match(asked[0].url, /&issues=1$/);
+assert(asked[0].limit > server, `the issue check: ${asked[0].limit}`);
+JS
+  } | browser '?start=2026-11-30'
+}
+
 @test "reports page: nothing recorded, a failure with another try, and a newer hopper" {
   browser '?by=day&start=2026-12-06&repo=o/app' <<'JS'
 const url = '/report.json?from=2026-12-06&to=2026-12-06&repo=o%2Fapp';
