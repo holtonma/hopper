@@ -11,8 +11,7 @@ import (
 )
 
 // RunClaim is hopper claim: an item In progress and assigned to the user, with a record of the lane that
-// has it. One that another lane has In progress is refused without --force. claim_item in
-// lib/hopper/cmd_edit.sh does the same for lane next, until that moves too (#97).
+// has it. One that another lane has In progress is refused without --force.
 func RunClaim(ctx context.Context, args []string, env run.Env) int {
 	return edit(ctx, env, func(ctx context.Context, e *editor) error {
 		const one = "claim takes one issue ref (see hopper claim --help)"
@@ -56,31 +55,41 @@ func RunClaim(ctx context.Context, args []string, env run.Env) int {
 		if has := e.records.Lane(ref.String()); !force && has != "" && has != lane && is(item.Status, "in progress") {
 			return failed("%[1]s is In progress for %[2]s; pick another item, or take it over with hopper claim %[1]s --force.", ref, has)
 		}
-		if err := e.hasStatus("In progress"); err != nil {
+		if ref, err = e.claim(ctx, item, lane); err != nil {
 			return err
 		}
-		ref = refs.Ref{Repo: item.Repo, Number: item.Number}
-		if item.Kind != "pr" {
-			if err := e.reopenIfClosed(ctx, ref, item); err != nil {
-				return err
-			}
-		}
-		if err := e.setStatus(ctx, item.ItemID, "In progress"); err != nil {
-			return err
-		}
-		if err := e.client.AssignMe(ctx, item.Kind, ref.Repo, number(ref)); err != nil {
-			return failed("set %s to In progress, but couldn't assign it to you.", ref)
-		}
-		e.records.Set(ctx, ref.String(), lane)
-		by := ""
-		if lane != "" {
-			by = " by " + lane
-		}
-		e.event(ctx, "claimed", ref.Repo, ref.String(), ref.String()+" claimed"+by, new(false))
 		e.locks.ReleaseLane()
 		e.say("%s: In progress, assigned to you%s", ref, e.noted())
 		return nil
 	})
+}
+
+// claim makes an item In progress and assigns it to the user, and records which lane has it ("" for none),
+// with an event. Call it with the lane lock held, for an item that was read inside it. It returns the
+// ref as the board writes it.
+func (e *editor) claim(ctx context.Context, item board.Item, lane string) (refs.Ref, error) {
+	ref := refs.Ref{Repo: item.Repo, Number: item.Number}
+	if err := e.hasStatus("In progress"); err != nil {
+		return ref, err
+	}
+	if item.Kind != "pr" {
+		if err := e.reopenIfClosed(ctx, ref, item); err != nil {
+			return ref, err
+		}
+	}
+	if err := e.setStatus(ctx, item.ItemID, "In progress"); err != nil {
+		return ref, err
+	}
+	if err := e.client.AssignMe(ctx, item.Kind, ref.Repo, number(ref)); err != nil {
+		return ref, failed("set %s to In progress, but couldn't assign it to you.", ref)
+	}
+	e.records.Set(ctx, ref.String(), lane)
+	by := ""
+	if lane != "" {
+		by = " by " + lane
+	}
+	e.event(ctx, "claimed", ref.Repo, ref.String(), ref.String()+" claimed"+by, new(false))
+	return ref, nil
 }
 
 // lockItem takes the lane lock of a ref's repo, reads the board inside it, and returns the ref's item. A

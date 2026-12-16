@@ -15,7 +15,7 @@ over to it.
 | `internal/run` | what every command shares: `Env` (where it reads and writes), exit codes, messages, the state folder |
 | `internal/clock` | the time and waiting, replaceable in tests |
 | `internal/lock` | the lock between processes, the same as `lock_take` in `lib/hopper/common.sh` |
-| `internal/lanes` | the lane lock and the board lock, letting go of them at Ctrl-C, and the records of which lane has what; `lib/hopper/cmd_lane.sh` has the same for `lane next` |
+| `internal/lanes` | the lane lock and the board lock, letting go of them at Ctrl-C, and the records of which lane has what |
 | `internal/jsontext` | reading and printing JSON exactly as jq does |
 | `internal/files` | writing a file all at once, the same as `publish` in `lib/hopper/common.sh` |
 | `internal/proc` | starting other programs: the only package that may, with an argument list and a time limit |
@@ -23,12 +23,13 @@ over to it.
 | `internal/refs` | `12`, `#12` and `owner/repo#12` |
 | `internal/config` | reading `~/.config/hopper/config` |
 | `internal/board` | the project: its fields, its items and their order |
-| `internal/checkout` | where a repo is checked out here, and the short name for work on an issue |
+| `internal/checkout` | where a repo is checked out here, the short name for work on an issue, and asking git about a checkout |
 | `internal/settings` | a repo's `.hopper/conductor.json`: the rules for it, and the deploy window |
 | `internal/guard` | `hopper train guard`: which commands an agent may run. The only one that uses a library from outside, `mvdan.cc/sh`, to parse shell commands |
 | `internal/events` | the events log: `hopper events`, `hopper lane collisions` and `hopper report slow`, and `Append` for everything that writes to it |
 | `internal/slow` | what `hopper report slow` calculates and prints, from events it is given |
-| `internal/queue` | `hopper list`, `next`, `queue`, `brief`, `name` and `where`, and what changes the board: `add`, `set`, `move`, `claim`, `status`, `done`, `shipped`, `hold` and `queue add`, `rm` and `clear` |
+| `internal/queue` | `hopper list`, `next`, `queue`, `brief`, `name` and `where`, and what changes the board: `add`, `set`, `move`, `claim`, `status`, `done`, `shipped`, `hold`, `queue add`, `rm` and `clear`, and `lane next`, whose claim is that of `claim` |
+| `internal/worktree` | `hopper checkout-state` and `hopper worktree`; `worktree prune` is still in shell |
 | `internal/train` | `hopper train validate`, `window`, `settings`, `enable`, `disable`, `stop` and `start` |
 | `internal/wake` | `hopper wake`, and what each pane is doing for `hopper desk brief` (`wake panes`) |
 
@@ -39,7 +40,6 @@ What the next steps are expected to add, each in its own package:
 
 | Step | Packages |
 |---|---|
-| #97 | `internal/lane`, which uses `internal/lanes` |
 | #99, #100 | the rest of `internal/train` |
 
 ## Reading GitHub
@@ -71,7 +71,9 @@ Shell code that still needs a moved part gets a command of its own in the table 
 doesn't name, like `events-append`, `train-settings-errors`, `train-block`, and what trains use to change the board
 (`status-car`, `shipped-car`, `queue-add-quiet` and `add-quiet`). Not for `train status`, the status line
 and the map: they must never wait for a build, so the shell's `window_state` stays until #99 and #100
-have moved what uses it, and `test/unit/train_window.bats` compares it with the Go one.
+have moved what uses it, and `test/unit/train_window.bats` compares it with the Go one. For the same
+reason `lane_order` in `lib/hopper/cmd_lane.sh` stays until the map and the desk brief move (#101): it puts
+the items they show in the order of `lane next`, and `test/integration/lane_order.bats` compares the two.
 
 `train stop` is the kill switch, so it is in shell too (`cmd_train_stop` in `lib/hopper/cmd_train.sh`), for when the
 program isn't built, must be built again, or breaks off. `test/unit/cli_build.bats` compares the two. depart uses its

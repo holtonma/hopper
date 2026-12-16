@@ -16,6 +16,7 @@ const (
 	Error   = 1
 	Usage   = 2
 	Nothing = 3
+	Later   = 4 // try again in a few minutes; only lane next has a use for it
 )
 
 // Env is what a command gets from outside.

@@ -11,6 +11,7 @@ import (
 	"github.com/holtonma/hopper/cli/internal/run"
 	"github.com/holtonma/hopper/cli/internal/train"
 	"github.com/holtonma/hopper/cli/internal/wake"
+	"github.com/holtonma/hopper/cli/internal/worktree"
 )
 
 // Env is what a command gets from outside.
@@ -19,24 +20,26 @@ type Env = run.Env
 // commands are the moved ones. bin/hopper hands over only those that go_command in
 // lib/hopper/go.sh names; the others are for hopper's own shell code.
 var commands = map[string]func(context.Context, []string, Env) int{
-	"events":        events.Run,
-	"events-append": events.RunAppend,
-	"lane":          events.RunCollisions,
-	"list":          queue.RunList,
-	"next":          queue.RunNext,
-	"queue":         queue.RunQueue,
-	"report":        events.RunReport,
-	"brief":         queue.RunBrief,
-	"name":          queue.RunName,
-	"where":         queue.RunWhere,
-	"add":           queue.RunAdd,
-	"set":           queue.RunSet,
-	"move":          queue.RunMove,
-	"claim":         queue.RunClaim,
-	"status":        queue.RunStatus,
-	"done":          queue.RunDone,
-	"shipped":       queue.RunShipped,
-	"hold":          queue.RunHold,
+	"events":         events.Run,
+	"events-append":  events.RunAppend,
+	"list":           queue.RunList,
+	"next":           queue.RunNext,
+	"queue":          queue.RunQueue,
+	"report":         events.RunReport,
+	"brief":          queue.RunBrief,
+	"name":           queue.RunName,
+	"where":          queue.RunWhere,
+	"add":            queue.RunAdd,
+	"set":            queue.RunSet,
+	"move":           queue.RunMove,
+	"claim":          queue.RunClaim,
+	"status":         queue.RunStatus,
+	"done":           queue.RunDone,
+	"shipped":        queue.RunShipped,
+	"hold":           queue.RunHold,
+	"lane":           lane,
+	"checkout-state": worktree.RunState,
+	"worktree":       worktree.Run,
 	// The same for the trains, which are still shell: see each.
 	"add-quiet":             queue.RunAddQuiet,
 	"queue-add-quiet":       queue.RunQueueAddQuiet,
@@ -47,6 +50,14 @@ var commands = map[string]func(context.Context, []string, Env) int{
 	"train-guard":           guard.Run,
 	"train-settings-errors": train.RunErrors,
 	"wake":                  wake.Run,
+}
+
+// lane is hopper lane: the report on collisions reads the events log, and next the board.
+func lane(ctx context.Context, args []string, env Env) int {
+	if len(args) > 0 && args[0] == "collisions" {
+		return events.RunCollisions(ctx, args, env)
+	}
+	return queue.RunLane(ctx, args, env)
 }
 
 // Run runs the command that args name and returns its exit code.

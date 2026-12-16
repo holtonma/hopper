@@ -6,6 +6,8 @@
 # The moved commands. scripts/same-output asks this too.
 go_command() { # NAME [SUBCOMMAND]
   case "$1 ${2:-}" in
+    'worktree prune') return 1 ;;
+    'lane next' | 'checkout-state '* | 'worktree '*) return 0 ;;
     'events '* | 'list '* | 'next '* | 'brief '* | 'name '* | 'where '* | 'queue '*) return 0 ;;
     'add '* | 'set '* | 'move '* | 'claim '* | 'status '* | 'done '* | 'shipped '* | 'hold '*) return 0 ;;
     'wake register' | 'wake unregister' | 'wake list' | 'wake run' | 'wake log' | 'wake install' | 'wake uninstall') return 0 ;;

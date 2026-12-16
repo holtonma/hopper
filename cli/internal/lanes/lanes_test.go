@@ -103,6 +103,18 @@ func TestTheBoardLockFirstIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	failure(t, l.Lane(t.Context(), "o/app"), run.Error, "took the board lock before the lane lock")
+	l.Release()
+	if err := l.Lane(t.Context(), "o/app"); err != nil {
+		t.Errorf("after the board lock is let go: %v", err)
+	}
+}
+
+func TestReleaseOfLocksNeverAskedFor(t *testing.T) {
+	e, stderr, state := env(t, nil)
+	New(e).Release()
+	if exists(filepath.Join(state, "hopper")) || stderr.Len() > 0 {
+		t.Errorf("it made something, or said %q", stderr)
+	}
 }
 
 func TestHeldLocks(t *testing.T) {
@@ -120,8 +132,10 @@ func TestHeldLocks(t *testing.T) {
 	l := New(e)
 	failure(t, l.Lane(t.Context(), "o/app"), run.Error, "another hopper command is holding the lock for o/app; try again in a minute.")
 	failure(t, l.Board(t.Context()), run.Error, "another hopper command is changing the queue; try again in a minute.")
+	l.HeldCode = run.Later
+	failure(t, l.Board(t.Context()), run.Later, "another hopper command is changing the queue; try again in a minute.")
 	// Only the old folder is held: what a hopper from before the move holds.
-	failure(t, l.Lane(t.Context(), "o/web"), run.Error, "holding the lock for o/web")
+	failure(t, l.Lane(t.Context(), "o/web"), run.Later, "holding the lock for o/web")
 	l.Release()
 	if exists(filepath.Join(state, "hopper/lane-locks/o/web.lock")) {
 		t.Error("the new lock of o/web is left")

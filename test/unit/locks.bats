@@ -1,82 +1,108 @@
 #!/usr/bin/env bats
-# The lane lock and the board lock in one process (#179). What each guards is tested with the
-# commands that take it, in test/integration/lane.bats and edit.bats.
+# The lane lock between hopper's Go program, which takes it for lane next, claim and the status commands,
+# and shell code with lock_take (common.sh): an older hopper that still runs, and the trains' own locks,
+# which work the same way. The locks themselves are tested in cli/internal/lock and cli/internal/lanes.
 
 # The commands are single-quoted on purpose.
 # shellcheck disable=SC2016
 
 load '../helpers'
+bats_require_minimum_version 1.5.0
 
 setup() {
   use_temp_home
+  use_mock_gh
+  write_config owner=o project=1
   export XDG_STATE_HOME="$HOME/state"
-  export LANE OLD BOARD
+  export LANE OLD AT
   LANE="$XDG_STATE_HOME/hopper/lane-locks/o/app.lock"
   OLD="$XDG_STATE_HOME/hopper/lanes/o/app.lock" # where the lane lock was before
-  BOARD="$XDG_STATE_HOME/hopper/board.lock"
+  AT="$BATS_TEST_TMPDIR/at"
+  mkdir "$AT"
+  answer HopperLaneItems '{"data":{"nodes":[]}}'
+  with_project '[{"id": "I1", "ref": "o/app#1", "priority": "P1"}, {"id": "I2", "ref": "o/app#2", "priority": "P2"}]'
 }
 
-# Run COMMANDS in a process of their own that has the locks. held prints how many of the three
-# folders have its mark.
-with_locks() { # COMMANDS
-  run /bin/bash -uc '
-    . "$REPO_ROOT/lib/hopper/common.sh"
-    . "$REPO_ROOT/lib/hopper/cmd_lane.sh"
-    held() { ls "$LANE" "$OLD" "$BOARD" 2>/dev/null | grep -cx "pid.$$"; }
-    '"$1"
+# Run COMMANDS in a shell of their own that has lock_take.
+in_shell() { # COMMANDS
+  /bin/bash -uc '. "$REPO_ROOT/lib/hopper/common.sh"; '"$1"
+}
+lane_next() { run --separate-stderr "$HOPPER" lane next o/app --claim --lane lane-1 --json; }
+wait_for_go='for _ in {1..300}; do [ ! -e "$AT/go" ] || break; sleep 0.1; done'
+
+@test "locks: a lane waits for a shell hopper that has the lane lock, in the new folder or the old one" {
+  local dir shell
+  for dir in "$LANE" "$OLD"; do
+    rm -f "$AT"/*
+    mkdir -p "${dir%/*}"
+    DIR="$dir" in_shell 'lock_take "$DIR" 0 && : >"$AT/locked"; '"$wait_for_go"'; lock_drop "$DIR"' 3>&- &
+    shell=$!
+    wait_for_file "$AT/locked"
+    : >"$MOCK_GH_LOG"
+    HOPPER_LANE_LOCK_WAIT=0 lane_next
+    assert_failure 4
+    assert_output ''
+    assert_equal "$stderr" 'hopper: another hopper command is holding the lock for o/app; try again in a minute.'
+    assert_equal "$(calls)" ''
+    : >"$AT/go"
+    lane_next
+    assert_success
+    assert_equal "$(jq -r .ref <<<"$output")" 'o/app#1'
+    wait "$shell"
+    [ ! -e "$LANE" ] && [ ! -e "$OLD" ]
+  done
 }
 
-none_left() {
-  [ ! -e "$LANE" ] && [ ! -e "$OLD" ] && [ ! -e "$BOARD" ]
+@test "locks: a shell hopper can't take the lane lock, in the new folder or the old one, while a lane has it" {
+  local lane
+  cp "$MOCK_GH_DIR/HopperProject.out" "$AT/page"
+  # The board is read under the lock.
+  echo ': >"$AT/reading"; '"$wait_for_go"'; cat "$AT/page"' >"$MOCK_GH_DIR/HopperProject.sh"
+  "$HOPPER" lane next o/app --claim >"$AT/out" 3>&- &
+  lane=$!
+  wait_for_file "$AT/reading"
+  run in_shell 'for dir in "$LANE" "$OLD"; do lock_take "$dir" 0; echo "$?"; done'
+  assert_output '1
+1'
+  : >"$AT/go"
+  wait "$lane"
+  run in_shell 'for dir in "$LANE" "$OLD"; do lock_take "$dir" 0; echo "$?"; done'
+  assert_output '0
+0'
 }
 
-@test "locks: the lane lock, then the board lock; the exit lets go of both" {
-  with_locks 'lane_lock O/App; board_lock; held; exit 7'
-  assert_failure 7
-  assert_output 3
-  none_left
-}
-
-@test "locks: a signal lets go of both" {
-  with_locks 'lane_lock o/app; board_lock; held; kill -TERM $$; sleep 5'
-  assert_failure 143
-  assert_output 3
-  none_left
-}
-
-@test "locks: the board lock first is refused, so two commands can't wait for each other" {
-  with_locks 'board_lock; lane_lock o/app; echo went on'
-  assert_failure 1
-  assert_output --partial 'took the board lock before the lane lock'
-  refute_output --partial 'went on'
-  none_left
-  with_locks 'board_lock; board_unlock; lane_lock o/app; echo went on'
-  assert_success
-  assert_output 'went on'
-}
-
-@test "locks: letting go of a lock never asked for does nothing" {
-  with_locks 'locks_release; echo fine'
-  assert_success
-  assert_output fine
+@test "locks: an item that another lane claims while this one waits for the lock isn't claimed again" {
+  local shell lane
+  mkdir -p "${LANE%/*}"
+  in_shell 'lock_take "$LANE" 0 && : >"$AT/locked"; '"$wait_for_go"'; lock_drop "$LANE"' 3>&- &
+  shell=$!
+  wait_for_file "$AT/locked"
+  # It is the first that a lane would take, as anyone who lists them now sees.
+  run "$HOPPER" lane next o/app
+  assert_output --partial 'o/app#1'
+  export HOPPER_LANE_TRACE="$AT/trace"
+  "$HOPPER" lane next o/app --claim --json >"$AT/out" 3>&- &
+  lane=$!
+  sleep 0.5 # it may wait by now; if not, the test passes all the same
+  with_project '[{"id": "I1", "ref": "o/app#1", "priority": "P1", "status": "In Progress"}, {"id": "I2", "ref": "o/app#2", "priority": "P2"}]'
+  : >"$AT/go"
+  wait "$shell"
+  wait "$lane"
+  assert_equal "$(jq -r .ref "$AT/out")" 'o/app#2'
+  assert_equal "$(cut -d ' ' -f 3- "$AT/trace" | sed 's/^lock .*/lock/' | paste -sd ' ' -)" 'lock board-read board-loaded claimed release'
+  run ! grep -qx 'arg=item=I1' "$MOCK_GH_LOG"
 }
 
 # A train changes statuses in subshells, where $$ is the train's pid.
 @test "locks: a subshell that outlives its hopper keeps its lock until it ends" {
   local train
-  export AT="$BATS_TEST_TMPDIR/at"
-  mkdir "$AT"
-  /bin/bash -uc '
-    . "$REPO_ROOT/lib/hopper/common.sh"
-    . "$REPO_ROOT/lib/hopper/cmd_lane.sh"
+  mkdir -p "${LANE%/*}"
+  in_shell '
     (
-      lane_lock o/app
+      lock_take "$LANE" 0
       : >"$AT/locked"
-      for _ in {1..300}; do
-        [ ! -e "$AT/go" ] || break
-        sleep 0.1
-      done
-      lane_unlock
+      '"$wait_for_go"'
+      lock_drop "$LANE"
       : >"$AT/ended"
     )
     echo not reached' 3>&- &
@@ -84,77 +110,13 @@ none_left() {
   wait_for_file "$AT/locked"
   kill -KILL "$train"
   wait "$train" || true
-  HOPPER_LANE_LOCK_WAIT=0 with_locks 'lane_lock o/app; echo went on'
-  assert_failure 1
-  assert_output --partial 'another hopper command is holding the lock for o/app'
+  run in_shell 'lock_take "$LANE" 0; echo "$?"'
+  assert_output 1
+  HOPPER_LANE_LOCK_WAIT=0 lane_next
+  assert_failure 4
   : >"$AT/go"
   wait_for_file "$AT/ended"
-  none_left
-  with_locks 'lane_lock o/app; echo went on'
-  assert_success
-}
-
-# ---- the lane lock's old folder: for a hopper started before the lock moved ----------------
-
-@test "locks: the lane lock waits for a holder in the old folder, with a repo's records there or not" {
-  local rec
-  export HOPPER_LANE_TRACE="$BATS_TEST_TMPDIR/trace"
-  export HOPPER_LANE_LOCK_WAIT=0
-  dead_pid
-  for rec in "" 7.json; do
-    mkdir -p "$OLD"
-    : >"$OLD/pid.$$"
-    [ -z "$rec" ] || echo '{}' >"$OLD/$rec"
-    : >"$HOPPER_LANE_TRACE"
-    with_locks 'lane_lock o/app; echo went on'
-    assert_failure 1
-    assert_output --partial 'another hopper command is holding the lock for o/app'
-    refute_output --partial 'went on'
-    [ ! -e "$LANE" ]
-    [ -e "$OLD/pid.$$" ]
-    # It never had the whole lock, so it traces no release.
-    assert_equal "$(cut -d ' ' -f 3- "$HOPPER_LANE_TRACE")" gave-up
-    # A dead holder's mark is cleared, and nothing else.
-    mv "$OLD/pid.$$" "$OLD/pid.$DEAD_PID"
-    with_locks 'lane_lock o/app; held'
-    assert_success
-    assert_output 2
-    assert_equal "$(ls "$OLD" 2>/dev/null)" "$rec"
-  done
-}
-
-@test "locks: a hopper from before the lock moved can't take it while another has it" {
-  with_locks 'lane_lock o/app
-    /bin/bash -uc ". \"\$REPO_ROOT/lib/hopper/common.sh\"; lock_take \"\$OLD\" 1; echo \$?"
-    held'
-  assert_success
-  assert_output '1
-2'
-}
-
-@test "locks: the old folder going away before the mark is written is tried again" {
-  local bin="$BATS_TEST_TMPDIR/vanishing"
-  export GONE="$BATS_TEST_TMPDIR/gone"
-  REAL_MKDIR="$(command -v mkdir)"
-  export REAL_MKDIR
-  mkdir -p "$bin"
-  : >"$GONE"
-  # Six times: more than the failures that count as a folder nobody can write in.
-  printf '%s\n' '#!/bin/bash' '"$REAL_MKDIR" "$@" || exit' \
-    '[ "${!#}" = "$OLD" ] && [ "$(wc -l <"$GONE")" -lt 6 ] || exit 0' \
-    'echo >>"$GONE"; rmdir "$OLD"' >"$bin/mkdir"
-  chmod +x "$bin/mkdir"
-  PATH="$bin:$PATH" with_locks 'lane_lock o/app; held'
-  assert_success
-  assert_output 2
-  assert_equal "$(wc -l <"$GONE" | tr -d ' ')" 6
-}
-
-@test "locks: an old folder that can't be made is an error, not a lock that is held" {
-  mkdir -p "$(dirname "$OLD")"
-  : >"$OLD"
-  with_locks 'lane_lock o/app; echo went on'
-  assert_failure 1
-  assert_output "hopper: can't write in $OLD"
   [ ! -e "$LANE" ]
+  lane_next
+  assert_success
 }

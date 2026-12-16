@@ -98,3 +98,24 @@ func TestMarkStopsWithItsContext(t *testing.T) {
 		t.Errorf("Mark = %v, want context.Canceled", err)
 	}
 }
+
+// Its holder lets go after we made sure that the folder is there, and takes it with it: more often than
+// the failures that count as a folder nobody can write in.
+func TestMarkWhenTheFolderGoesAway(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "l")
+	times := 0
+	made = func() {
+		if times++; times <= maxFailed+1 {
+			if err := os.Remove(dir); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	t.Cleanup(func() { made = func() {} })
+	c, _ := fake(nil)
+	l, err := Mark(t.Context(), c, dir, time.Minute)
+	held(t, l, err)
+	if times != maxFailed+2 {
+		t.Errorf("made the folder %d times, want %d", times, maxFailed+2)
+	}
+}
