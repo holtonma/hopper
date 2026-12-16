@@ -38,8 +38,9 @@ Each conductor repo commits `.hopper/conductor.json`. hopper reads it from GitHu
 default branch, never from a working tree, so a car can't change the rules it is judged by.
 `hopper train validate [FILE] [--json]` checks a file offline; unknown keys are errors. The rules are in
 hopper's Go program, for every command that checks settings: `train validate`, `window`, `settings`,
-`enable`, `check`, `next`, `assemble` and `depart` need Go, and so does `worktree`, which looks for the checkout. When it can't be built, the settings count as
-broken, so no train departs. `train status`, the status line and the map don't need it.
+`enable`, `check`, `next`, `assemble` and `depart` need Go, and so do `disable`, `start` and `worktree`. When it can't be
+built, the settings count as broken, so no train departs. `train stop` always works: without Go, or when the program
+breaks off, hopper's shell does it. `train status`, the status line and the map don't need Go.
 
 ```json
 {
@@ -482,6 +483,9 @@ hopper keeps its state in `${XDG_STATE_HOME:-~/.local/state}/hopper/trains/`:
 The owner runs the owner-only commands in a terminal, or in Claude Code with `!`. The guard
 blocks them in sessions. `train check` refreshes `block` from valid settings; it never
 empties it.
+
+`train stop` needs no network, `gh`, `jq` or Go, and writes its file before it does anything else, so it never
+waits for hopper's Go program to be built.
 
 ## The guard
 
@@ -1238,6 +1242,7 @@ These are the contract with rex-pair lanes (holtonma/rex-pair#42):
 | `hopper train budget OWNER/REPO (N \| --clear)` | fewer trains today than `per_day` (it can only go down); it ends at local midnight |
 | `hopper desk brief [--json]`, `desk note`, `desk cursor` | what a new desk session starts from; see [The owner's desk](#the-owners-desk) |
 | `hopper events [--since N] [--wait SECS] [--repo O/R] [--kind K,K] [--as desk] [--json]` | the events log; `--end` prints the current cursor, `--desk-alive` says whether a desk is running |
+| `hopper report slow [OWNER/REPO] [--days N \| --from DATE] [--to DATE] [--json]` | what slowed things down, by time lost; see [What slows things down](#what-slows-things-down) |
 
 Train state lives in the trains folder (`runs/<id>/state.json`, `train.log`, `report.md`),
 so sessions read it through these commands. The events log is
@@ -1246,6 +1251,57 @@ only ever causes a notification. `hopper events`, and the part of other commands
 log, are a Go program that hopper builds on first use and after an update, which takes some seconds.
 Without Go, `hopper events` says what to install, and other commands do their work and say on stderr
 that the event wasn't recorded, so nobody is notified.
+
+### What slows things down
+
+`hopper report slow` adds up, from the events log, how long items waited and for what. It only reads the log:
+no GitHub, no writes, and nothing may decide anything from it. It covers the last 28 days, or `--days N`, or
+`--from` and `--to`: days in UTC, `--to` included, at most 366. For one week, give its Monday and its Sunday:
+`--from 2026-12-07 --to 2026-12-13`. A wait that ended after the period counts up to the period's end.
+
+| Cause | An item waits from | to |
+|---|---|---|
+| `train` | In review, or its train was abandoned | a train is assembled with it |
+| `stopped` | any part of `train`, `review` or `ci` while departures were stopped | they start again |
+| `review` | its train is assembled | the train gets to its CI |
+| `ci` | the train gets to its CI | it merges |
+| `deploy` | the train merges | it ships, or its revert ends |
+| `rework` | a bump or a revert | it is In review again |
+| `owner` | parked | claimed, queued or In review again |
+| `limit` | a usage limit paused its session (a session counts as an item), or it was parked for one | the session works again, or as `owner` |
+
+- **Item-hours** count every item that waits; **clock hours** count time once, however many waited. For `stopped`, clock
+  hours are those of the stop itself, also when nothing waited.
+- A wait without an end in the log (say, the PR was merged by hand) is **still open**: listed, but in no hours.
+- A closed deploy window and a spent budget have no event, so they count under `review` or `ci`. Limits that
+  rex-pair waits out itself aren't in the log.
+- Reasons come from an event's `reason`. Older events have none: then hopper's own wording gives it, and the report says
+  how many it worked out that way. `not recorded` means that neither said. The names it works out:
+  - bumped: `conflict`, `ci` (the car's own checks), `train-ci`, `train-tests`, `review`
+  - reverted: `reverted`, `reverted by hand`
+  - parked: `exclusion`
+  - abandoned: `review`, `conductor`, `base-moved`, `car-changed`, `ci`, `no-cars`, `settings-changed`, `base-broken`
+  - stopped: `deploy`, `train-failed`, `checks-unproven`, `manual`
+- Beside it is the period before, equally long. A period that isn't over is compared with as much of the one before:
+  Monday to Wednesday noon with Monday to Wednesday noon. `previous.covered` is false when the log began later than that.
+
+`--json` is for other programs, such as the map. Every key is always there, hours have one decimal, and lists are empty, never
+null. `version` is 1. It goes up when a field goes away or changes its meaning, and stays when one is added, so ignore fields you don't know.
+
+| Field | What it is |
+|---|---|
+| `from`, `to`, `repo` | the period (`to` isn't included), and the repo, or null for all |
+| `causes[]` | `cause`, `item_hours`, `clock_hours`, `times`, `open`, `reasons[]` and `items[]`, always all causes in the table's order |
+| `causes[].items[]` | every item behind the cause, the most hours first: `item`, `item_hours`, `times`, `reasons`, `open` |
+| `causes[].reasons[]` | `reason`, `item_hours`, `times`, and `from_text`: how many were worked out from the text |
+| `biggest` | the names of up to three causes with the most item-hours |
+| `previous` | the period before: `from`, `to`, `covered`, `causes[]` without reasons and items, `trains`, `collisions` |
+| `weeks[]` | by week from Monday, in UTC: `week`, `partial`, `item_hours` by cause, `collisions` |
+| `trains` | `assembled`, `shipped`, `reverted`, `revert_failed`, `abandoned`, `no_train`, `cars_held_up`, and why: `abandoned_reasons[]`, `no_train_reasons[]` |
+| `collisions` | `bumps` for a conflict with the default branch, `in_review`, and `rate`: bumps for each time an item went In review, or null |
+| `events`, `skipped`, `reasons_from_text` | how many events the period has, how many of the log couldn't be used, and how many reasons came from text |
+
+With no events in the period it exits 3, and `--json` still prints the document.
 
 ### Example: a repo that deploys on merge
 

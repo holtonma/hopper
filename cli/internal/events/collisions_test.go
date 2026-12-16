@@ -33,7 +33,7 @@ func (b *box) collisions(args ...string) int {
 	return RunCollisions(b.t.Context(), append([]string{"collisions"}, args...), b.env())
 }
 
-func (b *box) report(args ...string) report {
+func (b *box) found(args ...string) report {
 	b.t.Helper()
 	if code := b.collisions(append(args, "--json")...); code != run.OK {
 		b.t.Fatalf("exit %d, %s", code, &b.stderr)
@@ -59,11 +59,11 @@ func TestCollisions(t *testing.T) {
 		day(1, `"kind":"bumped","repo":"o/none","ref":"o/none#1","reason":"ci"`),
 		`{"time":"nonsense","kind":"in-review","repo":"o/app"}`, `not json`, day(1, `"kind":"in-review","repo":["o/app"]`),
 	)
-	r := b.report()
+	r := b.found()
 	if len(r.Repos) != 2 || r.Repos[0].Repo != "o/app" || r.Repos[1].Repo != "o/web" {
 		t.Fatalf("the repos are %s", &b.stdout)
 	}
-	got, err := json.Marshal(b.report("O/app").Repos[0])
+	got, err := json.Marshal(b.found("O/app").Repos[0])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +80,7 @@ func TestCollisions(t *testing.T) {
 	if string(got) != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
-	if n := b.report("o/app", "--days", "2").Repos[0].Collisions; n != 2 {
+	if n := b.found("o/app", "--days", "2").Repos[0].Collisions; n != 2 {
 		t.Errorf("%d collisions in 2 days, want 2", n)
 	}
 
@@ -135,7 +135,7 @@ func TestOldCollisions(t *testing.T) {
 	}
 	for _, tt := range tests {
 		b := newBox(t, reviewed(1, "o/app#7"), old(1, tt.text))
-		got := b.report().Repos[0]
+		got := b.found().Repos[0]
 		if got.Collisions != tt.want || got.WithoutFiles != tt.want {
 			t.Errorf("%q counts as %d collisions, %d without files; want %d", tt.text, got.Collisions, got.WithoutFiles, tt.want)
 		}
@@ -151,7 +151,7 @@ func TestLongListsAreCutAsText(t *testing.T) {
 	if code := b.collisions(); code != run.OK || !strings.Contains(b.stdout.String(), "f09\n    and 2 more (--json has them all)\n") {
 		t.Errorf("exit %d, %s", code, &b.stdout)
 	}
-	if n := len(b.report().Repos[0].Files); n != 12 {
+	if n := len(b.found().Repos[0].Files); n != 12 {
 		t.Errorf("--json has %d files", n)
 	}
 }

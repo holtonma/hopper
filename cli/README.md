@@ -26,9 +26,10 @@ over to it.
 | `internal/checkout` | where a repo is checked out here, and the short name for work on an issue |
 | `internal/settings` | a repo's `.hopper/conductor.json`: the rules for it, and the deploy window |
 | `internal/guard` | `hopper train guard`: which commands an agent may run. The only one that uses a library from outside, `mvdan.cc/sh`, to parse shell commands |
-| `internal/events` | the events log: `hopper events`, `hopper lane collisions`, and `Append` for everything that writes to it |
+| `internal/events` | the events log: `hopper events`, `hopper lane collisions` and `hopper report slow`, and `Append` for everything that writes to it |
+| `internal/slow` | what `hopper report slow` calculates and prints, from events it is given |
 | `internal/queue` | `hopper list`, `next`, `queue`, `brief`, `name` and `where`, and what changes the board: `add`, `set`, `move`, `claim`, `status`, `done`, `shipped`, `hold` and `queue add`, `rm` and `clear` |
-| `internal/train` | `hopper train validate`, `window` and `settings` |
+| `internal/train` | `hopper train validate`, `window`, `settings`, `enable`, `disable`, `stop` and `start` |
 | `internal/wake` | `hopper wake`, and what each pane is doing for `hopper desk brief` (`wake panes`) |
 
 There are three layers, and a package imports only from the ones below its own: `command`, then one
@@ -67,15 +68,19 @@ What the next steps are expected to add, each in its own package:
 A moved subcommand is named with its command, as `train validate` is.
 
 Shell code that still needs a moved part gets a command of its own in the table that `go_command`
-doesn't name, like `events-append`, `train-settings-errors`, and what trains use to change the board
+doesn't name, like `events-append`, `train-settings-errors`, `train-block`, and what trains use to change the board
 (`status-car`, `shipped-car`, `queue-add-quiet` and `add-quiet`). Not for `train status`, the status line
 and the map: they must never wait for a build, so the shell's `window_state` stays until #99 and #100
 have moved what uses it, and `test/unit/train_window.bats` compares it with the Go one.
 
+`train stop` is the kill switch, so it is in shell too (`cmd_train_stop` in `lib/hopper/cmd_train.sh`), for when the
+program isn't built, must be built again, or breaks off. `test/unit/cli_build.bats` compares the two. depart uses its
+`write_stop` until #100.
+
 ## Rules
 
 - The command line, JSON, exit codes, the events log, state files and locks don't change.
-- The events log is never the basis for a decision. `rules_test.go` fails when a package other than
+- The events log is never the basis for a decision, and neither is `hopper report slow`. `rules_test.go` fails when a package other than
   `internal/events` names it, or when that package offers others a way to read it.
 - Only `internal/proc` starts a process. Others give it the program's name, written out, and only
   `internal/gh` runs `gh`. `rules_test.go` checks both.

@@ -25,6 +25,7 @@ func TestStateDir(t *testing.T) {
 	}{
 		{"its own variable", map[string]string{"XDG_STATE_HOME": "/s", "HOME": "/h"}, "/s/hopper"},
 		{"under HOME", map[string]string{"HOME": "/h"}, "/h/.local/state/hopper"},
+		{"as it is written", map[string]string{"XDG_STATE_HOME": "/link/.."}, "/link/../hopper"},
 		{"neither", nil, ""},
 	}
 	for _, tt := range tests {

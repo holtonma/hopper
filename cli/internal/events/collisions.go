@@ -18,9 +18,9 @@ import (
 )
 
 const (
-	defaultDays = 28
-	mostDays    = 3650
-	shown       = 10 // of each list, as text
+	defaultDays   = 28
+	collisionDays = 3650
+	shown         = 10 // of each list, as text
 )
 
 // RunCollisions is hopper lane collisions: how often cars were sent back to their lanes because they
@@ -81,8 +81,8 @@ func parseCollisions(args []string) (o collisionOptions, problem string) {
 			}
 			args = args[1:]
 			days, err := strconv.Atoi(args[0])
-			if err != nil || !digits.MatchString(args[0]) || days < 1 || days > mostDays {
-				return o, fmt.Sprintf("--days takes a number from 1 to %d: %s", mostDays, args[0])
+			if err != nil || !digits.MatchString(args[0]) || days < 1 || days > collisionDays {
+				return o, fmt.Sprintf("--days takes a number from 1 to %d: %s", collisionDays, args[0])
 			}
 			o.days = days
 		case strings.HasPrefix(arg, "-"):

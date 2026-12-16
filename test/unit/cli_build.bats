@@ -233,14 +233,16 @@ without_go() { # COMMAND...
   events
   # shellcheck disable=SC2016 # for the script to expand
   printf '#!/bin/bash\nprintf "[%%s]" "$@" >>"$LOG.asked"\n' >"$BUILD/hopper-cli"
-  # shellcheck disable=SC2016 # no expansion is the point
-  run "$COPY/bin/hopper" train stop o/app --reason 'a "b" $c'
+  # shellcheck disable=SC2016 # for the inner shell to expand
+  run bash -c '. "$1/lib/hopper/events.sh"; events_append stopped o/app "" "$2" "" "" "$(event_reason manual)"' _ "$COPY" \
+    'departures stopped for o/app: a "b" $c'
   assert_success
   # shellcheck disable=SC2016
   assert_equal "$(cat "$LOG.asked")" '[events-append][stopped][o/app][][departures stopped for o/app: a "b" $c][][][{"reason":"manual"}]'
   # An event with no further fields has no seventh argument.
   rm "$LOG.asked"
-  run "$COPY/bin/hopper" train start o/app
+  # shellcheck disable=SC2016 # for the inner shell to expand
+  run bash -c '. "$1/lib/hopper/events.sh"; events_append started o/app "" "departures may resume for o/app" "" false' _ "$COPY"
   assert_success
   assert_equal "$(cat "$LOG.asked")" '[events-append][started][o/app][][departures may resume for o/app][][false]'
 }
@@ -269,9 +271,9 @@ without_go() { # COMMAND...
   [ ! -e "$XDG_STATE_HOME/hopper/events.jsonl" ]
 }
 
-@test "train validate, window and settings are handed over, and the other train commands aren't (#93)" {
+@test "train validate, window, settings, enable, disable and start are handed over, and the rest isn't (#93, #243)" {
   local sub
-  for sub in validate window settings; do
+  for sub in validate window settings enable disable start; do
     run --separate-stderr "$COPY/bin/hopper" train "$sub" 'a b' --json
     assert_success
     assert_output "built: train $sub a b --json"
@@ -337,9 +339,13 @@ with_train_settings() {
     assert_failure 1
     assert_equal "$(jq -c '[.ok, .settings_errors, .window.open]' <<<"$output")" \
       "[false,[\"the settings couldn't be checked\"],false]"
-    run --separate-stderr "$COPY/bin/hopper" train enable o/web
-    assert_failure 1
-    [[ "$stderr" == *"hopper: o/web's .hopper/conductor.json on main isn't valid: the settings couldn't be checked" ]] || false
+    run --separate-stderr "$COPY/bin/hopper" train enable o/web # the program does all of it (#243)
+    if [ "$broken" = build ]; then
+      assert_failure 1
+      [[ "$stderr" == *"hopper: couldn't build hopper's Go program (see above); fix that and run the command again." ]] || false
+    else
+      assert_failure 2
+    fi
     [ ! -e "$XDG_STATE_HOME/hopper/trains/o/web" ]
   done
   assert_equal "$(cat "$TRAINS/block")" bin/deploy
@@ -506,4 +512,103 @@ with_train_settings() {
   assert_line --regexp '^lib/hopper/cmd_map\.sh:.* --events "\$\(events_file\)" '
   run sed -n '/^cmd_train_statusline()/,/^}/p' "$REPO_ROOT/lib/hopper/cmd_depart.sh"
   assert_line --partial 'events_file'
+}
+
+# The kill switch (#243).
+stopped_by_shell() { # what hopper train stop O/App --reason why must do, whatever the program is like
+  rm -rf "$XDG_STATE_HOME/hopper/trains"
+  run --separate-stderr "$@" "$COPY/bin/hopper" train stop O/App --reason why
+  assert_success
+  assert_output 'stopped O/App: why'
+  assert_equal "$(sed -E '2s/^20[0-9-]+T[0-9:]+Z$/TIME/' "$XDG_STATE_HOME/hopper/trains/o/app/stop")" $'why\nTIME'
+}
+
+@test "train stop works whatever is wrong with the Go program (#243)" {
+  local body
+  without_go "$COPY/bin/hopper" train stop --all
+  assert_success
+  assert_output 'stopped all repos'
+  [ -f "$XDG_STATE_HOME/hopper/trains/stop-all" ]
+  touch "$LOG.broken"
+  stopped_by_shell env
+  [[ "$stderr" == *"couldn't record the stopped event." ]] || false
+  rm "$LOG.broken"
+  mkdir -p "$BUILD"
+  # Newer than cli/, so nothing builds it again.
+  # shellcheck disable=SC2016 # for the programs to expand
+  for body in 'exit 2' 'echo "stopped O/App: why"; exit 1' 'echo odd; echo noise >&2' 'kill -9 $$' 'exit 126'; do
+    printf '#!/bin/bash\n[ "$1" = train ] || exit 0\n%s\n' "$body" >"$BUILD/hopper-cli"
+    chmod +x "$BUILD/hopper-cli"
+    stopped_by_shell env
+    assert_equal "$body: $(grep -c noise <<<"$stderr")" "$body: $([ "$body" = "${body/noise/}" ] && echo 0 || echo 1)"
+  done
+  : >"$BUILD/hopper-cli" # bash runs it as a script with nothing in it
+  stopped_by_shell env
+  printf '\177ELF nonsense' >"$BUILD/hopper-cli"
+  stopped_by_shell env
+  # It needs neither gh nor jq.
+  mkdir "$BATS_TEST_TMPDIR/few"
+  local tool
+  for tool in bash cat date dirname find head mkdir mv readlink rm tr; do ln -s "$(command -v "$tool")" "$BATS_TEST_TMPDIR/few/$tool"; done
+  stopped_by_shell env PATH="$BATS_TEST_TMPDIR/few"
+}
+
+@test "train stop stops before it builds anything (#243)" {
+  events
+  touch -t 203001010000 "$COPY/cli/main.go" # outdated
+  : >"$LOG"
+  # shellcheck disable=SC2016 # for the fake go to expand
+  sed -i.bak '1a\
+[ ! -f "$XDG_STATE_HOME/hopper/trains/o/app/stop" ] || echo "stopped already" >>"$LOG"
+' "$FAKES/go"
+  run "$COPY/bin/hopper" train stop o/app
+  assert_success
+  assert_line 'stopped o/app' # the fake program, built for the event, talks too
+  assert_equal "$(head -n 1 "$LOG") $(builds)" 'stopped already 1'
+}
+
+# Run train stop ARGS by the Go program itself and by the shell, and compare all that they did.
+both_stop() { # ARGS...
+  local by
+  for by in go shell; do
+    rm -rf "$XDG_STATE_HOME/hopper"
+    if [ "$by" = go ]; then
+      run --separate-stderr "$REPO_ROOT/.build/hopper-cli" train stop "$@"
+    else
+      # shellcheck disable=SC2016 # for the inner shell to expand
+      run --separate-stderr bash -c 'HOPPER_HOME="$1"; shift
+        for f in common go events cmd_train; do . "$HOPPER_HOME/lib/hopper/$f.sh"; done
+        cmd_train_stop "$@"' _ "$REPO_ROOT" "$@"
+    fi
+    {
+      printf '%s\n' "$status" "$output" "$stderr"
+      [ ! -d "$XDG_STATE_HOME/hopper" ] || (cd "$XDG_STATE_HOME/hopper" && find . -type f | sort && find . -type f -exec cat {} +)
+    } | sed -E 's/20[0-9]{2}-[0-9-]+T[0-9:]+Z/TIME/g' >"$BATS_TEST_TMPDIR/$by"
+  done
+  diff "$BATS_TEST_TMPDIR/go" "$BATS_TEST_TMPDIR/shell"
+  assert_equal "$status" "$WANT"
+}
+
+@test "train stop: the Go program and the shell do the same (#243)" {
+  run "$HOPPER" train stop o/app # builds it when it must be
+  run "$HOPPER" train stop o/once
+  assert_success
+  # One event, so it was the program: had it failed, the shell would have written another.
+  assert_equal "$(jq -r 'select(.repo == "o/once") | .kind' "$XDG_STATE_HOME/hopper/events.jsonl")" stopped
+  WANT=0
+  both_stop O/App
+  both_stop o/app --reason 'a "b" <c>'
+  both_stop o/app --reason ''
+  both_stop o/app --reason $'two\nlines'
+  both_stop --all
+  both_stop --all --reason 'for now'
+  WANT=2
+  both_stop
+  both_stop --reason x
+  both_stop o/app --all
+  both_stop o/app o/web
+  both_stop o/app --reason
+  both_stop 'o/app#1'
+  both_stop ''
+  both_stop o/app -x
 }
