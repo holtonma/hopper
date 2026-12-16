@@ -246,7 +246,9 @@ the last read failed. With no good board yet, the command fails.
   failed. The last good one is served until a refresh works.
 
 A `gh` that hangs instead of failing holds up the whole refresh: after 60 seconds it is stopped, and
-the map shows the last snapshot as stale.
+the map shows the last snapshot as stale. After an update, a refresh first waits for hopper's own Go
+program to be built, at most 5 minutes. A page that is open keeps its last snapshot meanwhile; one
+opened during the build waits for it. `hopper map --json` needs that program too.
 
 ### Limits
 

@@ -60,7 +60,7 @@ pushed commit is published.
 - At least 90% of a package's statements are run by its tests, aiming for 90 to 95%. Only `package
   main` is exempt, so it stays thin. `scripts/go-checks` fails below that.
 - The events log is a record: nothing decides from it. Only `cli/internal/events` opens it
-  (`cli/rules_test.go`), besides the shell statusline and the map's display.
+  (`cli/rules_test.go`), besides the map's display.
 - In `cli/`, output, exit codes, state files and locks stay as the shell version had them.
   `scripts/same-output` compares the two before the shell version is deleted, in the same PR.
 - One package runs outside commands (`internal/proc` in `cli/`). It takes an argument list, never a shell string, and

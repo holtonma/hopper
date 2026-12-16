@@ -1,0 +1,138 @@
+package train
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/holtonma/hopper/cli/internal/jsontext"
+	"github.com/holtonma/hopper/cli/internal/lock"
+	"github.com/holtonma/hopper/cli/internal/proc"
+)
+
+// working returns who has the train lock of a repo now, {doing, pid}, or nil. A live mark that doesn't
+// say who it is counts too. depart takes the lock in shell (train_lock in lib/hopper/cmd_depart.sh), whose
+// train_holder is the same as this.
+//
+// The lock is held for hours, so after a crash another program can have the holder's pid. Such a mark is
+// cleared here, as lock_take only sees that its pid lives: but only when two whole answers of one kind
+// differ. Whatever can't be read or compared is held.
+func working(ctx context.Context, dir string) any {
+	folder := dir + "/train.lock"
+	entries, err := os.ReadDir(folder)
+	if err != nil {
+		return nil
+	}
+	var holder *jsontext.Object
+	var unnamed any
+	for _, entry := range entries {
+		pid, ok := strings.CutPrefix(entry.Name(), "pid.")
+		mark := folder + "/" + entry.Name()
+		if !ok || !wholePid.MatchString(pid) || !isFile(mark) || !lock.Alive(pid) {
+			continue
+		}
+		note := readObject(mark)
+		was, now := "", ""
+		if note != nil {
+			was, _ = note.Get("proc").(string)
+		}
+		if was != "" {
+			now = procID(ctx, runtime.GOOS, pid)
+		}
+		if now != "" && was == now {
+			// Hopper itself, rather than the command it runs: that one is named only when it is alone.
+			if holder == nil || !given(note.Get("command")) {
+				holder = note
+			}
+			continue
+		}
+		if now != "" && kind(was) == kind(now) && cleared(mark, folder) {
+			continue
+		}
+		if unnamed == nil {
+			var o jsontext.Object
+			o.Set("doing", nil)
+			o.Set("pid", json.Number(pid))
+			unnamed = &o
+		}
+	}
+	if holder == nil {
+		return unnamed
+	}
+	var o jsontext.Object
+	o.Set("doing", holder.Get("doing"))
+	o.Set("pid", holder.Get("pid"))
+	return &o
+}
+
+var wholePid = regexp.MustCompile(`^[1-9][0-9]*$`)
+
+// kind is the first word of a process's identity: only two of one kind can be compared.
+func kind(id string) string {
+	word, _, _ := strings.Cut(id, " ")
+	return word
+}
+
+// cleared removes the mark of a process that is gone, and the lock's folder when nothing else is in it.
+func cleared(mark, folder string) bool {
+	if err := os.Remove(mark); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	// It fails while another has a mark there, or when it is gone; both are fine.
+	_ = syscall.Rmdir(folder)
+	return true
+}
+
+// procID says which process has this pid now: another one that gets the pid later gives another answer.
+// It must give what proc_id in lib/hopper/cmd_depart.sh does, or nothing when it can't tell.
+func procID(ctx context.Context, system, pid string) string {
+	if system != "linux" {
+		out, err := proc.Run(ctx, proc.Cmd{
+			Name: "ps", Args: []string{"-o", "lstart=", "-p", pid}, Env: []string{"LC_ALL=C", "TZ=UTC"}, Timeout: 10 * time.Second,
+		})
+		started := strings.TrimRight(spaces.ReplaceAllString(string(out), " "), "\n")
+		if err != nil || started == "" {
+			return ""
+		}
+		return "ps " + started
+	}
+	// Not ps, whose start time can shift when the clock is corrected.
+	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return ""
+	}
+	stat, err := os.ReadFile("/proc/" + pid + "/stat")
+	if err != nil {
+		return ""
+	}
+	return linuxID(string(boot), string(stat))
+}
+
+var spaces = regexp.MustCompile(` +`)
+
+// linuxID puts a process's identity together from the machine's boot ID and /proc/PID/stat.
+func linuxID(boot, stat string) string {
+	// After the program's name, which can hold spaces and brackets.
+	end := strings.LastIndex(stat, ") ")
+	if end < 0 {
+		return ""
+	}
+	fields := strings.Split(stat[end+2:], " ")
+	boot = strings.TrimRight(boot, "\n")
+	if len(fields) < 20 || boot == "" {
+		return ""
+	}
+	ticks := fields[19]
+	if _, err := strconv.ParseUint(ticks, 10, 64); err != nil {
+		return ""
+	}
+	return "linux " + boot + " " + ticks
+}
