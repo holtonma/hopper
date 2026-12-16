@@ -120,7 +120,7 @@ stops with "go.mod requires go >= 1.27.5": unset it, or install Go 1.27.5 or new
 job run it too. For this module and then `cli/`, in order, stopping at the first failure:
 
 1. `gofmt -l`: no file needs formatting.
-2. `go vet ./...`
+2. `go vet ./...`, for this machine and then for 32-bit Linux (`GOOS=linux GOARCH=arm`).
 3. `go test -count=1 -race ./...`, which includes a test that `go.mod` has no dependencies.
 4. Every package but `package main` has at least 90% of its statements run by the tests.
 5. `staticcheck ./...`

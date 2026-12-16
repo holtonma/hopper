@@ -217,7 +217,7 @@ type answer struct {
 	Removed                  bool
 	BranchDeleted            bool `json:"branch_deleted"`
 	Reasons                  []string
-	Size                     *int
+	Size                     *int64
 }
 
 func (p *grove) answers() []answer {
@@ -746,6 +746,11 @@ func TestRemovalThatFails(t *testing.T) {
 		}
 	}
 	p.ends(run.OK, "merged into main, size unknown\n", "o/app")
+	p.program("du", "echo 3145728") // in KB: more bytes than a 32-bit int holds
+	if a := p.about(dir); a.Size == nil || *a.Size != 3<<30 {
+		t.Errorf("3 GB: %+v", a)
+	}
+	p.ends(run.OK, "Can be removed: 1 worktree, 3 GB.", "o/app")
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if code := p.with(ctx, pruneLimits, "--remove", dir); code != run.Error || !p.has("git/app-x") {
@@ -841,8 +846,8 @@ func TestPruneArguments(t *testing.T) {
 }
 
 func TestHuman(t *testing.T) {
-	for size, want := range map[int]string{
-		0: "0 KB", 1: "1 KB", 4096: "4 KB", 1<<20 - 1: "1024 KB", 1 << 20: "1 MB", 5<<19 + 1: "3 MB", 1 << 30: "1 GB", 3 << 29: "1.5 GB",
+	for size, want := range map[int64]string{
+		0: "0 KB", 1: "1 KB", 4096: "4 KB", 1<<20 - 1: "1024 KB", 1 << 20: "1 MB", 5<<19 + 1: "3 MB", 1 << 30: "1 GB", 3 << 29: "1.5 GB", 3 << 30: "3 GB",
 	} {
 		if got := human(&size); got != want {
 			t.Errorf("%d: got %s, want %s", size, got, want)
@@ -940,7 +945,7 @@ func TestAgentOnAMac(t *testing.T) {
 }
 
 func TestText(t *testing.T) {
-	size := 5000
+	size := int64(5000)
 	p := &pruner{items: []*item{
 		{path: "/b", repo: "o/b", checkout: "/b", main: true, reasons: []string{"the main checkout"}},
 		{path: "/b-1", repo: "o/b", checkout: "/b", branch: "one", reasons: []string{"x", "y"}},

@@ -13,5 +13,6 @@ func changed(info fs.FileInfo) (second int64, device uint64) {
 	if !ok {
 		return math.MaxInt64, 0
 	}
-	return stat.Ctim.Sec, uint64(stat.Dev)
+	// Sec is an int32 on a 32-bit system, so the conversion is needed.
+	return int64(stat.Ctim.Sec), uint64(stat.Dev)
 }

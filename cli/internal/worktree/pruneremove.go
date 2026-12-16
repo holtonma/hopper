@@ -53,13 +53,13 @@ func (p *pruner) one(ctx context.Context, c *clone, t tree, i *item) {
 }
 
 // size returns how many bytes a folder takes, or nil when du can't say.
-func (p *pruner) size(ctx context.Context, path string) *int {
+func (p *pruner) size(ctx context.Context, path string) *int64 {
 	out, err := proc.Run(ctx, proc.Cmd{Name: "du", Args: []string{"-sk", path}, Timeout: p.limits.size})
 	fields := strings.Fields(string(out))
 	if err != nil || len(fields) == 0 {
 		return nil
 	}
-	size, err := strconv.Atoi(fields[0])
+	size, err := strconv.ParseInt(fields[0], 10, 64) // an int ends at 2 GB on a 32-bit system
 	if err != nil {
 		return nil
 	}

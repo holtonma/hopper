@@ -80,7 +80,7 @@ func TestText(t *testing.T) {
 	if got := Text("a\n\"b\""); got != "a\n\"b\"" {
 		t.Errorf("Text of a string = %q", got)
 	}
-	if got := Text([]any{"a", 1}); got != `["a",1]` {
+	if got := Text([]any{"a", 1, int64(3 << 30)}); got != `["a",1,3221225472]` {
 		t.Errorf("Text of a list = %q", got)
 	}
 }
