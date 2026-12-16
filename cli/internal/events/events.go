@@ -186,7 +186,7 @@ func (o options) list(ctx context.Context, env run.Env, path string) (int, error
 		if err != nil {
 			return run.Error, err
 		}
-		found := o.filter.events(text)
+		found, _ := o.filter.events(text)
 		left := o.wait - (env.Clock.Now().Unix() - start)
 		if !asked && refreshAsked(env) {
 			left = 0

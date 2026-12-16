@@ -197,8 +197,8 @@ type maker struct {
 	noTrain   map[string]*Reason
 }
 
-// Make reports on a period. repo is empty for all repos. skipped is how many events the caller had
-// to leave out. Events from before the period still count for what began then.
+// Make reports on a period. repo is empty for all repos. skipped is how many lines of the log the
+// caller had to leave out, the damaged ones included. Events from before the period still count for what began then.
 func Make(events []Event, repo string, p Period, skipped int) Report {
 	repo = strings.ToLower(repo)
 	var chosen []Event
