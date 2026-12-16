@@ -11,7 +11,7 @@ PROBE='build -race runtime/race'
 
 setup() {
   use_temp_home
-  unset CI
+  unset CI GOOS GOARCH
   MAKE_BIN="$(command -v make)"
   BIN="$BATS_TEST_TMPDIR/bin"
   GO_LOG="$BATS_TEST_TMPDIR/go.log"
@@ -26,14 +26,14 @@ setup() {
   : >"$GO_LOG"
 }
 
-# A go that logs each call, and "installs" tools that log theirs. `broken` makes one fail, and
+# A go that logs each call (one for another system starts with GOOS=... GOARCH=...), and "installs" tools that log theirs. `broken` makes one fail, and
 # `covered` gives it packages with test coverage.
 fake_go() {
   mkdir -p "$BATS_TEST_TMPDIR/goroot/bin"
   cat >"$BATS_TEST_TMPDIR/fake" <<FAKE
 #!/bin/bash
 # NAME ARGS...: log the call, then fail as the file for this call says.
-call="\$*"
+call="\${GOOS:+GOOS=\$GOOS GOARCH=\${GOARCH:-} }\$*"
 printf '%s|%s\n' "\$(pwd -P)" "\$call" >>"$GO_LOG"
 file="$FAIL/\${call//\//_}"
 [[ -f "\$file" ]] || exit 0
@@ -117,6 +117,7 @@ not_ran() { # `! ran` would not fail a test
 go $PROBE
 gofmt -l .
 go vet ./...
+GOOS=linux GOARCH=arm go vet ./...
 go test -count=1 -race -coverprofile=.cover.map ./...
 go list -f {{.Name}} {{.ImportPath}} ./...
 go9.8.7 install honnef.co/go/tools/cmd/staticcheck@v0.8.2
@@ -125,6 +126,7 @@ go9.8.7 install golang.org/x/vuln/cmd/govulncheck@v1.11.0
 govulncheck ./...
 cli: gofmt -l .
 cli: go vet ./...
+cli: GOOS=linux GOARCH=arm go vet ./...
 cli: go test -count=1 -race -coverprofile=.cover.cli ./...
 cli: go list -f {{.Name}} {{.ImportPath}} ./...
 cli: staticcheck ./...
@@ -178,6 +180,17 @@ cli: govulncheck ./..."
   broken 'go vet ./...' 1
   run make_map test-map
   assert_failure
+  not_ran 'go test -count=1 -race -coverprofile=.cover.map ./...'
+}
+
+@test "test-map: code that 32-bit Linux can't compile fails make, before the tests" {
+  fake_go
+  broken 'GOOS=linux GOARCH=arm go vet ./...' 1 'cannot use stat.Ctim.Sec'
+  run make_map test-map
+  assert_failure
+  assert_output --partial 'cannot use stat.Ctim.Sec'
+  assert_output --partial 'go vet found problems on 32-bit Linux'
+  ran 'go vet ./...'
   not_ran 'go test -count=1 -race -coverprofile=.cover.map ./...'
 }
 

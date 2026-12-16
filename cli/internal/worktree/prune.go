@@ -64,7 +64,7 @@ type item struct {
 	main, missing                             bool
 	reasons                                   []string // why it stays
 	why                                       string   // what makes it safe to remove
-	size                                      *int     // bytes
+	size                                      *int64   // bytes
 	removed, branchDeleted                    bool
 	note, failed                              string
 }

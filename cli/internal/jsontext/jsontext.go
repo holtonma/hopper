@@ -152,6 +152,8 @@ func write(b *strings.Builder, v any, line string) {
 		b.WriteString(strconv.FormatBool(v))
 	case int:
 		b.WriteString(strconv.Itoa(v))
+	case int64:
+		b.WriteString(strconv.FormatInt(v, 10))
 	case json.Number:
 		b.WriteString(v.String())
 	case string:
