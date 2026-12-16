@@ -97,14 +97,16 @@ function periodWords({ by, start }) {
 
 const hoursWords = (n) => `${n.toFixed(1)} h`;
 const timesWords = (n) => (n === 1 ? 'once' : `${n} times`);
-const isPartial = (view) => view.start === view.current;
+// Whether the report's period wasn't over when hopper read the log. Not from the page's clock: a page can
+// stay open past the period's end, and then reads a report of all of it.
+const isPartial = (report) => report.periods.at(-1).partial;
 
 // A cause beside the period before: {text, tone}.
 function compared(report, name, view) {
   const cause = report.causes.find((c) => c.cause === name);
   const before = report.previous.causes.find((c) => c.cause === name);
   if (!report.previous.covered || !before) return { text: 'Nothing to compare with: the log began later.', tone: 'muted' };
-  const than = isPartial(view) ? `the same part of the ${view.by} before` : `the ${view.by} before`;
+  const than = isPartial(report) ? `the same part of the ${view.by} before` : `the ${view.by} before`;
   const more = Math.round((cause.item_hours - before.item_hours) * 10) / 10;
   if (more === 0) return { text: `The same as ${than}`, tone: 'muted' };
   const share = before.item_hours > 0 ? ` (${more > 0 ? '+' : '−'}${Math.round((100 * Math.abs(more)) / before.item_hours)}%)` : '';
@@ -166,7 +168,7 @@ function issueAddress(report, name, view, github) {
       `**${causeTitle(name)}** cost ${cause.item_hours.toFixed(1)} item-hours, ${timesWords(cause.times)}, in the ${view.by === 'day' ? 'day' : 'week'} from ${isoDay(view.start)} (UTC). ${CAUSES[name][1]}`,
       '', `- ${compared(report, name, view).text}`,
       `- Time on the clock, however many waited: ${hoursWords(cause.clock_hours)}`,
-      ...(isPartial(view) ? [`- The ${view.by} wasn't over when this was written.`] : []), '',
+      ...(isPartial(report) ? [`- The ${view.by} wasn't over when this was written.`] : []), '',
       ...section('Why', knownReasons(cause.reasons).map((r) => `- ${r.reason}: ${hoursWords(r.item_hours)}, ${timesWords(r.times)}`)),
       ...section('What waited', [...mine.slice(0, shown).map((it) => `- ${own(it.item)}: ${hoursWords(it.item_hours)}${it.open ? ', and still open' : ''}`), ...rest]),
       ...section('Trains', trains.map((t) => `- ${t.train}${own(t.pr) ? ` (${own(t.pr)})` : ''}: ${hoursWords(t.item_hours)}`)),

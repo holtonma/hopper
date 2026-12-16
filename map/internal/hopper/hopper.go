@@ -63,8 +63,9 @@ func (c *Client) eventsEndCommand() command {
 // ReportPeriods is how many periods a report's trend has.
 const ReportPeriods = 8
 
-// repoName can't begin with a dash, so it is never an option.
-var repoName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$`)
+// repoName can't begin with a dash, so it is never an option. An owner can have an underscore: GitHub
+// gives one to the accounts that a company manages.
+var repoName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*/[A-Za-z0-9._-]+$`)
 
 // ValidRepo says whether a name has the form owner/repo.
 func ValidRepo(name string) bool { return repoName.MatchString(name) }

@@ -85,7 +85,7 @@ JS
   words <<'JS'
 const now = Date.parse('2026-12-12T00:00:00Z');
 const [past, current] = [viewOf('?start=2026-11-30', now), viewOf('', now)];
-const said = (hours, view, more) => compared(aReport({ train: { item_hours: hours } }, more), 'train', view);
+const said = (hours, view, more) => compared(aReport({ train: { item_hours: hours } }, { periods: [short('2026-12-07', { partial: view === current })], ...more }), 'train', view);
 assert.deepEqual(said(14, past), { text: 'Worse: 4.0 h more than the week before (+40%)', tone: 'stop' });
 assert.deepEqual(said(7.5, current), { text: 'Better: 2.5 h less than the same part of the week before (−25%)', tone: 'go' });
 assert.deepEqual(said(10, past), { text: 'The same as the week before', tone: 'muted' });
@@ -125,7 +125,11 @@ for (const line of ['- Worse: 40.0 h more than the week before', '- question: 30
   'To queue this issue, with its own number for N: `hopper add o/app#N`, then `hopper queue add o/app#N`.',
   'Made from hopper report slow, cause owner, week of 2026-12-07.']) assert(lines.includes(line), `${line} is not in\n${body}`);
 assert(!lines.includes('- #11: 2.0 h'));
-assert.match(address(viewOf('?by=day', now)).searchParams.get('body'), /wasn't over.*\nMade from hopper report slow, cause owner, day 2026-12-20\.\n$/s);
+const going = { ...report, periods: [short('2026-12-20', { partial: true })] };
+assert.match(address(viewOf('?by=day', now), going).searchParams.get('body'), /wasn't over.*\nMade from hopper report slow, cause owner, day 2026-12-20\.\n$/s);
+
+// The page was opened before the week ended, and the report was read after that.
+assert.doesNotMatch(address(viewOf('', now)).searchParams.get('body'), /wasn't over|same part/);
 
 // A long one gets shorter, and keeps its marker.
 const long = { ...aReport({ owner: { item_hours: 40, items: Array.from({ length: 10 }, (_, i) => waitedFor(`o/app#${i}${'1'.repeat(900)}`, 1)) } }) };
@@ -169,7 +173,7 @@ JS
 assert.deepEqual(waitingFor(), ['/report.json?from=2026-12-07&to=2026-12-13']);
 const evil = '<img src=x>#1';
 await reply(waitingFor()[0], aReport({ train: { item_hours: 14, times: 1, items: [waitedFor('o/app#7', 12), waitedFor(evil, 2), waitedFor('o/app#8', 0, { open: true })],
-  trains: [{ repo: 'o/app', train: '20261207-1', pr: 'o/app#90', item_hours: 1 }, { repo: 'o/app', train: 'T9', pr: 'x y', item_hours: 1 }] } }, { repo: null }));
+  trains: [{ repo: 'o/app', train: '20261207-1', pr: 'o/app#90', item_hours: 1 }, { repo: 'o/app', train: 'T9', pr: 'x y', item_hours: 1 }] } }, { repo: null, periods: [short('2026-11-30'), short('2026-12-07', { partial: true })] }));
 assert.match(ids.period.textContent, /^7 December to 13 December 2026 · all repos$/);
 assert.match(ids.note.textContent, /^This week isn't over: /);
 assert.match(ids.report.textContent, /Waiting for a train14\.0 hWorse: 4\.0 h more than the same part of the week before \(\+40%\)/);
@@ -180,6 +184,11 @@ assert.equal(to['30 November'], '/reports?start=2026-11-30');
 assert.equal(to['7 December'], '/reports');
 assert(!(evil in to) && ids.report.textContent.includes(evil)); // text, and no link
 assert.equal(ids.report.all((c) => c.tag === 'img').length, 0);
+for (const bad of ['https://example.com/x', 'javascript:alert(1)', 'http://github.com/o/app', 'x y', null]) {
+  const [html, drawn] = [link(h, bad, 'a'), link(s, bad, 'a')];
+  assert.deepEqual([html.tag, html.attrs.href, html.textContent, drawn.tag, drawn.attrs.href], ['span', undefined, 'a', 'g', undefined], String(bad));
+}
+assert.equal(item('o_corp/app#3').attrs.href, 'https://github.com/o_corp/app/issues/3');
 assert.match(ids.report.textContent, /Still open, so not in the hourso\/app#8/);
 const steps = Object.fromEntries(anchors(ids.steps).map((a) => [a.textContent, a.attrs.href]));
 assert.deepEqual(steps, { '← Previous': '/reports?start=2026-11-30', Week: '/reports', Day: '/reports?by=day', 'All repos': '/reports', 'o/app': '/reports?repo=o%2Fapp', 'o/web': '/reports?repo=o%2Fweb' });
@@ -242,7 +251,7 @@ await reply(url, aReport({}, { version: 2 }));
 assert.match(ids.report.textContent, /hopper was updated/);
 await again();
 const none = { events: 0, item_hours: byCause(0), collisions: { bumps: 0, in_review: 0, rate: null } };
-await reply(url, aReport({}, { events: 0, periods: [short('2026-12-05', { ...none, covered: false }), short('2026-12-06', none)] }));
+await reply(url, aReport({ train: { open: 2, items: [waitedFor('o/app#1', 0, { open: true })] } }, { events: 0, periods: [short('2026-12-05', { ...none, covered: false }), short('2026-12-06', none)] }));
 const said = ids.report.textContent;
 assert.match(said, /^Nothing recorded in this day\./);
 assert.match(said, /6 Decembernothing recorded––5 Decemberbefore the log––/);

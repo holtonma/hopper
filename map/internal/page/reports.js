@@ -20,7 +20,7 @@ const button = (words, act) => {
 // owner/repo#12 as a link; anything else, like a session, as it is. GitHub sends an issue's address on
 // to the PR when the number is one's.
 function item(ref) {
-  const found = /^([A-Za-z0-9-]+\/[A-Za-z0-9._-]+)#(\d+)$/.exec(ref);
+  const found = /^([A-Za-z0-9][A-Za-z0-9_-]*\/[A-Za-z0-9._-]+)#(\d+)$/.exec(ref);
   return found ? link(h, `${github}/${found[1]}/issues/${found[2]}`, ref) : ref;
 }
 
@@ -136,9 +136,9 @@ function drawTrend(report) {
 
 function draw(report) {
   drawSteps(report.repos);
-  $('note').textContent = `${isPartial(view) ? `This ${view.by} isn't over: it is compared with the same part of the ${view.by} before. ` : ''}Days are in UTC. Five items that wait one hour are five item-hours.`;
-  const waited = report.causes.some((c) => c.item_hours > 0 || c.open > 0);
-  const nothing = p(`Nothing recorded ${isPartial(view) ? 'yet ' : ''}in this ${view.by}${waited ? ', but waits from before went on' : ''}.`);
+  $('note').textContent = `${isPartial(report) ? `This ${view.by} isn't over: it is compared with the same part of the ${view.by} before. ` : ''}Days are in UTC. Five items that wait one hour are five item-hours.`;
+  const waited = report.causes.some((c) => c.item_hours > 0); // not `open`: a PR merged by hand leaves a wait open for ever
+  const nothing = p(`Nothing recorded ${isPartial(report) ? 'yet ' : ''}in this ${view.by}${waited ? ', but waits from before went on' : ''}.`);
   $('report').replaceChildren(...[
     report.events === 0 ? nothing : null,
     ...(report.events > 0 || waited ? [drawBiggest(report),

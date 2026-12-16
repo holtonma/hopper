@@ -113,7 +113,7 @@ func TestOnlyTheAllowedCommands(t *testing.T) {
 	monday := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
 	for _, q := range []ReportQuery{
 		{From: monday, To: monday.AddDate(0, 0, 6)},
-		{From: monday, To: monday, Repo: "o/app.js", Issues: true},
+		{From: monday, To: monday, Repo: "o_corp/app.js", Issues: true},
 	} {
 		if out, err := c.Report(t.Context(), q); err != nil || len(out) == 0 {
 			t.Errorf("Report = %q, %v", out, err)
@@ -133,7 +133,7 @@ func TestOnlyTheAllowedCommands(t *testing.T) {
 		`["events" "--json" "--since" "5"]`,
 		`["events" "--end"]`,
 		`["report" "slow" "--from" "2026-12-07" "--to" "2026-12-13" "--periods" "8" "--json"]`,
-		`["report" "slow" "o/app.js" "--from" "2026-12-07" "--to" "2026-12-07" "--periods" "8" "--json" "--issues"]`,
+		`["report" "slow" "o_corp/app.js" "--from" "2026-12-07" "--to" "2026-12-07" "--periods" "8" "--json" "--issues"]`,
 	}
 	if lines := strings.Split(strings.TrimSpace(string(got)), "\n"); !slices.Equal(lines, want) {
 		t.Errorf("hopper was run as %q, want %q", lines, want)

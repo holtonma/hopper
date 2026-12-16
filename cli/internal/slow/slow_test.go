@@ -671,6 +671,14 @@ func TestTheReposAndTrainsOfACause(t *testing.T) {
 	}
 }
 
+// Rework after a revert is the reverted train's.
+func TestTheTrainOfARevert(t *testing.T) {
+	c := find(t, make100(built(0, "T1", "o/app#10"), stopAt(1, "T1", "merge"), ev(2, "reverted", "o/app#901", "T1", "x"), reviewed(6, "1")), forRework)
+	if want := []Train{{"o/app", "T1", "o/app#900", 4}}; !slices.Equal(c.Trains, want) {
+		t.Errorf("trains %+v, want %+v", c.Trains, want)
+	}
+}
+
 // A stop that held nothing up still names the train that caused it.
 func TestAStopWithNobodyWaiting(t *testing.T) {
 	c := find(t, make100(built(0, "T1", "o/app#10"), abandoned(1, "T1", "x"), claimed(1, "1"),
