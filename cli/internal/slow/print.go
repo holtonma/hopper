@@ -157,6 +157,11 @@ Notes
 		fmt.Fprintf(b, "- %d reasons were worked out from the events' text, so they are approximate.\n", r.ReasonsFromText)
 	}
 	if r.Skipped > 0 {
-		fmt.Fprintf(b, "- %d events were left out: their time can't be read, or is in the future.\n", r.Skipped)
+		fmt.Fprintf(b, "- %s The hours may be off.\n", r.LeftOut())
 	}
+}
+
+// LeftOut is the sentence on the lines that Skipped counts.
+func (r Report) LeftOut() string {
+	return fmt.Sprintf("%d lines of the log were left out: they are damaged, or their time can't be read or is in the future.", r.Skipped)
 }

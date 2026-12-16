@@ -23,7 +23,7 @@ func InReview(env run.Env, repo string, since time.Time) int {
 	n := 0
 	only := filter{repo: jsontext.Lower(repo), kinds: []string{"in-review"}}
 	for line := range bytes.Lines(text) {
-		found, err := only.decode(line)
+		found, _, err := only.decode(line)
 		if err != nil {
 			continue // a damaged line
 		}

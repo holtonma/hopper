@@ -58,34 +58,40 @@ type filter struct {
 }
 
 // events returns the events in text that the filter lets through. The log can hold anything, so
-// when the text isn't all good, each line counts for itself.
-func (f filter) events(text []byte) []*jsontext.Object {
-	found, err := f.decode(text)
+// when the text isn't all good, each line counts for itself. unusable is how many lines were damaged
+// or held something else than an event.
+func (f filter) events(text []byte) (found []*jsontext.Object, unusable int) {
+	found, unusable, err := f.decode(text)
 	if err == nil {
-		return found
+		return found, unusable
 	}
-	found = nil
+	found, unusable = nil, 0
 	for line := range bytes.Lines(text) {
 		// What came before the damage on a line counts.
-		good, _ := f.decode(line)
+		good, others, err := f.decode(line)
 		found = append(found, good...)
+		unusable += others
+		if err != nil {
+			unusable++
+		}
 	}
-	return found
+	return found, unusable
 }
 
-// decode returns the matching events up to the first damage. An event that can't be compared is
-// passed by, and is an error at the end, as in jq.
-func (f filter) decode(text []byte) (found []*jsontext.Object, bad error) {
+// decode returns the matching events up to the first damage, and how many values before it weren't
+// objects. An event that can't be compared is passed by, and is an error at the end, as in jq.
+func (f filter) decode(text []byte) (found []*jsontext.Object, others int, bad error) {
 	for values := jsontext.NewDecoder(text); ; {
 		value, err := values.Next()
 		if errors.Is(err, io.EOF) {
-			return found, bad
+			return found, others, bad
 		}
 		if err != nil {
-			return found, err
+			return found, others, err
 		}
 		event, ok := value.(*jsontext.Object)
 		if !ok {
+			others++
 			continue
 		}
 		keep, err := f.matches(event)

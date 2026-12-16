@@ -43,7 +43,8 @@ func RunCollisions(_ context.Context, args []string, env run.Env) int {
 	}
 	now := env.Clock.Now().UTC()
 	r := report{Days: o.days, Since: now.AddDate(0, 0, -o.days).Format(time.RFC3339), Repos: []*repoReport{}}
-	r.count(filter{repo: o.repo, kinds: []string{"bumped", "in-review", "duplicate"}}.events(text), now)
+	found, _ := filter{repo: o.repo, kinds: []string{"bumped", "in-review", "duplicate"}}.events(text)
+	r.count(found, now)
 	out := r.text()
 	if o.json {
 		out, err = r.json()
