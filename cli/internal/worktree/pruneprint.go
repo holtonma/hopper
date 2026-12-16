@@ -58,7 +58,7 @@ func (i *item) public() *jsontext.Object {
 }
 
 // human is a size for people.
-func human(size *int) string {
+func human(size *int64) string {
 	if size == nil {
 		return "size unknown"
 	}
@@ -74,7 +74,7 @@ func human(size *int) string {
 
 // summary is how many worktrees can go and how big they are, or "" for none.
 func (p *pruner) summary() string {
-	count, total := 0, 0
+	count, total := 0, int64(0)
 	for _, i := range p.items {
 		if i.removable() {
 			count++

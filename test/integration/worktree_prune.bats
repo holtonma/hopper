@@ -806,3 +806,17 @@ no_go() { # ARGS...
   [ ! -e "$XDG_STATE_HOME/hopper" ]
   [ ! -e "$HOME/Library" ]
 }
+
+@test "a clone that git can't open is left out with a note, not without a word (#314)" {
+  wt x
+  clone bad
+  printf '[broken\n' >"$HOME/git/bad/.git/config"
+  local note="hopper: git can't open $HOME/git/bad, so it is left out; run git status there to see why."
+  prune --all --json
+  assert_success
+  [ "$(grep -cF "$note" <<<"$stderr")" = 1 ] # the first run can also say that it builds the Go program
+  [ "$(jq -r '.[].path' <<<"$output")" = "$APP"$'\n'"$APP-x" ]
+  prune o/bad
+  assert_failure 3
+  [[ "$stderr" == *"$note"$'\n'"hopper: no local checkout of o/bad found under: "* ]] || false
+}

@@ -63,13 +63,25 @@ func Clones(ctx context.Context, env run.Env, cfg *config.Config, repo string) [
 			dirs = append(dirs, root+"/"+entry)
 		}
 	}
-	seen := map[string]bool{}
+	seen, unopened := map[string]bool{}, map[string]bool{}
 	for _, dir := range dirs {
 		if _, err := os.Stat(dir + "/.git"); err != nil {
 			continue
 		}
 		common, ok, err := CommonDir(ctx, dir)
-		if err == nil && ok && !seen[common] {
+		if err == nil && !ok {
+			// The config can name a folder that is under a root too: one note is enough.
+			real, physErr := Physical(dir)
+			if physErr != nil {
+				real = dir
+			}
+			if !unopened[real] {
+				unopened[real] = true
+				env.Note("git can't open " + dir + ", so it is left out; run git status there to see why.")
+			}
+			continue
+		}
+		if err == nil && !seen[common] {
 			seen[common] = true
 			if ok, err = wanted(ctx, dir, repo); ok {
 				clones = append(clones, dir)

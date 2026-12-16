@@ -97,6 +97,16 @@ func TestClones(t *testing.T) {
 	if err := os.MkdirAll(p.home+"/git/broken/.git", 0o777); err != nil {
 		t.Fatal(err)
 	}
+	// A broken config breaks the clone's worktrees too. The config names this clone, and it is under a root.
+	p.clone("git/unread")
+	p.git("-C", "git/unread", "worktree", "add", "-q", p.home+"/git/unread-x")
+	if err := os.WriteFile(p.home+"/git/unread/.git/config", []byte("[broken\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	unopened := ""
+	for _, dir := range []string{"unread", "broken", "unread-x"} {
+		unopened += "hopper: git can't open " + p.home + "/git/" + dir + ", so it is left out; run git status there to see why.\n"
+	}
 	p.clone("here")
 	t.Chdir(p.home + "/here")
 	t.Setenv("HOME", p.home)
@@ -104,7 +114,7 @@ func TestClones(t *testing.T) {
 		t.Helper()
 		p.stderr.Reset()
 		env := run.Env{Stderr: &p.stderr, Getenv: func(name string) string { return map[string]string{"HOME": p.home}[name] }}
-		p.config = "checkout.o/app=~/else/where\ncheckout.o/gone=~/gone\n"
+		p.config = "checkout.o/app=~/else/where\ncheckout.o/gone=~/gone\ncheckout.o/unread=~/git/unread\n"
 		if _, err := p.find(t.Context()); err != nil {
 			t.Fatal(err)
 		}
@@ -116,10 +126,10 @@ func TestClones(t *testing.T) {
 		found := Clones(t.Context(), env, cfg, repo)
 		return strings.ReplaceAll(strings.Join(found, " "), p.home+"/", "")
 	}
-	if got := clones("o/app"); got != "here else/where git/app-x git/b" || p.stderr.Len() > 0 {
+	if got := clones("o/app"); got != "here else/where git/app-x git/b" || p.stderr.String() != unopened {
 		t.Errorf("one repo: got %s, %q", got, &p.stderr)
 	}
-	if got := clones(""); got != "else/where git/app-x git/b git/web" || p.stderr.Len() > 0 {
+	if got := clones(""); got != "else/where git/app-x git/b git/web" || p.stderr.String() != unopened {
 		t.Errorf("all: got %s, %q", got, &p.stderr)
 	}
 	// Of a clone with a worktree, the first folder by name is taken.

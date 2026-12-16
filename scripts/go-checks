@@ -1,5 +1,5 @@
 #!/bin/bash
-# Check the Go code in map/ and cli/: gofmt, go vet, race tests, test coverage, staticcheck and
+# Check the Go code in map/ and cli/: gofmt, go vet (also for 32-bit Linux), race tests, test coverage, staticcheck and
 # govulncheck.
 # `make test-map` and the `go` CI job both run this, so they can't drift apart.
 #
@@ -133,6 +133,9 @@ check() { # MODULE
   fi
 
   go vet ./... || fail 'go vet found problems (above); fix them.'
+  # It compiles everything too, and some of the system's types are smaller on a 32-bit system. Without cgo, which
+  # would need a C compiler for it.
+  CGO_ENABLED=0 GOOS=linux GOARCH=arm go vet ./... || fail 'go vet found problems on 32-bit Linux (above); fix them.'
 
   # ${race[@]+...}: bash 3.2 calls an empty array unbound under set -u. -count=1: one test runs
   # bin/hopper, and Go's cache of results doesn't see a change outside the module.
