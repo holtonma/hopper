@@ -367,23 +367,6 @@ SH
   assert_equal "$(cut -d ' ' -f 3- "$HOPPER_LANE_TRACE")" gave-up
 }
 
-@test "lock: a lane whose new lock was cleared and retaken before its mark backs off (#27)" {
-  with_project '[{"id": "I1", "ref": "o/app#1"}]'
-  use_pausing_mkdir "$LOCK"
-  HOPPER_LANE_LOCK_WAIT=1 "$HOPPER" lane next o/app --claim --json >"$BATS_TEST_TMPDIR/out" 2>&1 &
-  local lane=$! rc=0
-  wait_for_file "$GATE/made"
-  # Another waiter clears the folder as a dead lane's, and a third lane takes the lock.
-  rmdir "$LOCK"
-  mkdir "$LOCK"
-  : >"$LOCK/pid.$$"
-  : >"$GATE/go"
-  wait "$lane" || rc=$?
-  assert_equal "$rc" 4
-  assert_equal "$(ls "$LOCK")" "pid.$$"
-  [ "$(count_op HopperProject)" = 0 ]
-}
-
 @test "lock: a trace that can't be written doesn't stop the claim" {
   with_project '[{"id": "I1", "ref": "o/app#1"}]'
   HOPPER_LANE_TRACE="$BATS_TEST_TMPDIR/none/trace" run --separate-stderr "$HOPPER" lane next o/app --claim --json

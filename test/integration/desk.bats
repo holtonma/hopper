@@ -729,11 +729,9 @@ ANSWERED='[{"id": "I2", "ref": "o/app#2", "title": "Two", "status": "Todo"}]'
   run "$HOPPER" status o/app#2 todo --comment 'Owner answer: use v2 (desk answer 5ac1)'
   assert_success
   with_project "$ANSWERED"
-  # Another command, such as a train's bump, is changing the queue. Without a board lock (#179), the
-  # refusal is GitHub's.
+  # Another command, such as a train's bump, is changing the queue.
   mkdir -p "$lock"
   : >"$lock/pid.$$"
-  grep -q '^board_lock()' "$REPO_ROOT"/lib/hopper/*.sh || answer_exit HopperSetNumber 1
   HOPPER_LANE_LOCK_WAIT=0 run "$HOPPER" queue add o/app#2
   assert_failure 1
   # A fresh desk: nothing waits on the owner, and only the note says that something is left.

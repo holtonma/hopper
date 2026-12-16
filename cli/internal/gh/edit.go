@@ -3,14 +3,10 @@ package gh
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"strings"
-	"time"
-
-	"github.com/holtonma/hopper/cli/internal/proc"
 )
 
 // What changes the board and its issues, and the reads only those commands need. A write is sent once:
@@ -49,23 +45,6 @@ const (
 }`
 	unblock = `mutation HopperUnblock($issue: ID!, $blocker: ID!) {
   removeBlockedBy(input: {issueId: $issue, blockingIssueId: $blocker}) { issue { id } }
-}`
-	laneItems = `query HopperLaneItems($ids: [ID!]!) {
-  nodes(ids: $ids) {
-    __typename
-    ... on Issue {
-      id
-      comments(last: 100) { nodes { body createdAt } }
-      closedByPullRequestsReferences(first: 10, includeClosedPrs: false) {
-      nodes { number url state isDraft isCrossRepository headRefName createdAt
-              repository { nameWithOwner } }
-    }
-    }
-    ... on PullRequest {
-      id
-      comments(last: 100) { nodes { body createdAt } }
-    }
-  }
 }`
 )
 
@@ -201,56 +180,4 @@ func (c *Client) OpenDependabotPulls(ctx context.Context, repo string) ([]string
 	text, err := c.pages(ctx, "repos/"+repo+"/pulls?state=open&per_page=100",
 		"--jq", `.[] | select(.user.login == "dependabot[bot]") | .number`)
 	return strings.Fields(text), err
-}
-
-// Comments returns the bodies of the newest 100 comments of each issue or pull request, by node ID.
-// One that GitHub doesn't show isn't there.
-func (c *Client) Comments(ctx context.Context, ids []string) (map[string][]string, error) {
-	const atOnce = 100 // GitHub's limit
-	comments := map[string][]string{}
-	for len(ids) > 0 {
-		chunk := ids[:min(atOnce, len(ids))]
-		ids = ids[len(chunk):]
-		body, err := json.Marshal(map[string]any{"query": laneItems, "variables": map[string]any{"ids": chunk}})
-		if err != nil {
-			return nil, err
-		}
-		send := func(ctx context.Context, limit time.Duration, stderr io.Writer, args ...string) (string, error) {
-			out, err := proc.Run(ctx, proc.Cmd{Name: c.program, Args: args, Stdin: bytes.NewReader(body), Stderr: stderr, Timeout: limit})
-			return string(out), err
-		}
-		text, err := c.retry(ctx, send, oneCall, c.env.Stderr, "api", "graphql", "--input", "-")
-		if err != nil {
-			return nil, err
-		}
-		var answer struct {
-			Data struct {
-				Nodes []*struct {
-					ID       string
-					Comments struct {
-						Nodes []*struct{ Body string }
-					}
-				}
-			}
-		}
-		if err := json.Unmarshal([]byte(text), &answer); err != nil {
-			return nil, err
-		}
-		if answer.Data.Nodes == nil {
-			return nil, errors.New("GitHub's answer has no comments")
-		}
-		for _, node := range answer.Data.Nodes {
-			if node == nil {
-				continue
-			}
-			bodies := []string{}
-			for _, comment := range node.Comments.Nodes {
-				if comment != nil {
-					bodies = append(bodies, comment.Body)
-				}
-			}
-			comments[node.ID] = bodies
-		}
-	}
-	return comments, nil
 }

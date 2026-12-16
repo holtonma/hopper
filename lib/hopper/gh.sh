@@ -141,24 +141,8 @@ Q_PROJECT='query HopperProject($owner: String!, $number: Int!, $cursor: String) 
   }
 }'
 
-# An issue or a pull request: they share one number space per repo.
-Q_ITEM_ID='query HopperItemId($owner: String!, $name: String!, $number: Int!) {
-  repository(owner: $owner, name: $name) {
-    issueOrPullRequest(number: $number) {
-      __typename
-      ... on Issue { id }
-      ... on PullRequest { id }
-    }
-  }
-}'
-
 M_CREATE_PROJECT='mutation HopperCreateProject($ownerId: ID!, $title: String!) {
   createProjectV2(input: {ownerId: $ownerId, title: $title}) { projectV2 { id number } }
-}'
-
-M_SET_OPTION='mutation HopperSetOption($project: ID!, $item: ID!, $field: ID!, $option: String!) {
-  updateProjectV2ItemFieldValue(input: {projectId: $project, itemId: $item, fieldId: $field,
-    value: {singleSelectOptionId: $option}}) { projectV2Item { id } }
 }'
 
 # These two take a list of option objects, so they are sent whole with gql_json.
@@ -205,21 +189,7 @@ gh_project_pages() { # OWNER NUMBER
   printf '%s\n' "$pages"
 }
 
-# "Issue <id>" or "PullRequest <id>", or nothing when there is no such issue or PR.
-gh_item_id() { # owner/repo NUMBER
-  gql "$Q_ITEM_ID" -f owner="${1%%/*}" -f name="${1#*/}" -F number="$2" \
-    --jq '.data.repository.issueOrPullRequest | select(. != null) | "\(.__typename) \(.id)"'
-}
-
-# issue or pr, from GitHub. In $(), follow it with || exit.
-gh_item_kind() { # owner/repo NUMBER
-  local out
-  out="$(gh_item_id "$1" "$2")" && [ -n "$out" ] || return 1
-  case "$out" in PullRequest\ *) printf 'pr' ;; *) printf 'issue' ;; esac
-}
-
 gh_create_project() { gql "$M_CREATE_PROJECT" -f ownerId="$1" -f title="$2"; }
-gh_set_option() { gql "$M_SET_OPTION" -f project="$1" -f item="$2" -f field="$3" -f option="$4" >/dev/null; }
 
 gh_create_field() { # PROJECT NAME TYPE OPTIONS-JSON|null
   gql_json "$M_CREATE_FIELD" "$(jq -n --arg p "$1" --arg n "$2" --arg t "$3" --argjson o "$4" \
@@ -228,23 +198,6 @@ gh_create_field() { # PROJECT NAME TYPE OPTIONS-JSON|null
 
 gh_update_options() { # FIELD OPTIONS-JSON
   gql_json "$M_UPDATE_OPTIONS" "$(jq -n --arg f "$1" --argjson o "$2" '{field: $f, options: $o}')" >/dev/null
-}
-
-gh_assign_me() { "$GH" issue edit "$2" -R "$1" --add-assignee @me >/dev/null; }
-gh_pr_assign_me() { "$GH" pr edit "$2" -R "$1" --add-assignee @me >/dev/null; }
-
-# gh's own messages for these are shown only when the call fails.
-quiet_gh() {
-  local out
-  out="$("$GH" "$@" 2>&1)" && return 0
-  [ -z "$out" ] || printf '%s\n' "$out" >&2
-  return 1
-}
-gh_reopen_issue() { quiet_gh issue reopen "$2" -R "$1"; }
-
-# "<headRefName> <isCrossRepository>" of a PR.
-gh_pr_head() { # owner/repo NUMBER
-  gh_read pr view "$2" -R "$1" --json headRefName,isCrossRepository -q '"\(.headRefName) \(.isCrossRepository)"'
 }
 
 # ---- release trains ----------------------------------------------------------------------
@@ -340,22 +293,14 @@ gh_own_issues() { # owner/repo LOGIN SINCE
 
 # ---- lanes -------------------------------------------------------------------------------
 
-# Open, closed or merged PRs that would close an issue: the fields lane next and worktree
-# need. Only open ones are asked for.
-PR_REFS_FIELDS='closedByPullRequestsReferences(first: 10, includeClosedPrs: false) {
-      nodes { number url state isDraft isCrossRepository headRefName createdAt
-              repository { nameWithOwner } }
-    }'
-
-# Comments (newest 100, oldest first) of board items by their content IDs, and for issues
-# their open PRs. Sent with gql_json: the IDs are a JSON list.
+# Comments (newest 100, oldest first) of board items by their content IDs. Sent with gql_json: the IDs
+# are a JSON list.
 Q_LANE_ITEMS='query HopperLaneItems($ids: [ID!]!) {
   nodes(ids: $ids) {
     __typename
     ... on Issue {
       id
       comments(last: 100) { nodes { body createdAt } }
-      '"$PR_REFS_FIELDS"'
     }
     ... on PullRequest {
       id
@@ -364,16 +309,7 @@ Q_LANE_ITEMS='query HopperLaneItems($ids: [ID!]!) {
   }
 }'
 
-Q_ISSUE_PRS='query HopperIssuePrs($owner: String!, $name: String!, $number: Int!) {
-  repository(owner: $owner, name: $name) {
-    issue(number: $number) {
-      '"$PR_REFS_FIELDS"'
-    }
-  }
-}'
-
-gh_lane_items() { gql_json "$Q_LANE_ITEMS" "$(jq -nc --argjson ids "$1" '{ids: $ids}')"; }  # IDS-JSON
-gh_issue_prs() { gql "$Q_ISSUE_PRS" -f owner="${1%%/*}" -f name="${1#*/}" -F number="$2"; } # owner/repo NUMBER
+gh_lane_items() { gql_json "$Q_LANE_ITEMS" "$(jq -nc --argjson ids "$1" '{ids: $ids}')"; } # IDS-JSON
 
 # ---- worktree prune ----------------------------------------------------------------------
 

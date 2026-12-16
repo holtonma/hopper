@@ -164,8 +164,7 @@ func Load(ctx context.Context, env run.Env, client *gh.Client, project config.Pr
 	for {
 		text, err := client.ProjectPage(ctx, project.Owner, project.Number, cursor)
 		if errors.Is(err, gh.ErrUnreachable) {
-			//lint:ignore ST1005 the user reads it as it is, and load_project in lib/hopper/items.sh says the same
-			return nil, fmt.Errorf("can't reach GitHub to read project %s of %s; try again in a few minutes.", project.Number, project.Owner)
+			return nil, unreachable(fmt.Sprintf("can't reach GitHub to read project %s of %s; try again in a few minutes.", project.Number, project.Owner))
 		}
 		if err != nil {
 			return nil, fmt.Errorf("can't read project %s of %s. Check: hopper doctor", project.Number, project.Owner)
@@ -222,6 +221,14 @@ func Load(ctx context.Context, env run.Env, client *gh.Client, project config.Pr
 	}
 	return b, nil
 }
+
+// unreachable is the sentence for a GitHub that can't be reached, as load_project in
+// lib/hopper/items.sh says it. It is gh.ErrUnreachable too, for a command that can wait for that.
+type unreachable string
+
+func (u unreachable) Error() string { return string(u) }
+
+func (u unreachable) Is(err error) bool { return err == gh.ErrUnreachable }
 
 // incomplete is the sentence for a project that GitHub didn't give whole.
 func incomplete(project config.Project, why string) error {

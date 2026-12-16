@@ -10,11 +10,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/holtonma/hopper/cli/internal/config"
 	"github.com/holtonma/hopper/cli/internal/jsontext"
-	"github.com/holtonma/hopper/cli/internal/proc"
 	"github.com/holtonma/hopper/cli/internal/refs"
 	"github.com/holtonma/hopper/cli/internal/run"
 )
@@ -47,7 +45,7 @@ func Find(ctx context.Context, env run.Env, cfg *config.Config, repo string) (st
 			if !ours {
 				continue
 			}
-			main, err := isMain(ctx, dir)
+			main, err := IsMain(ctx, dir)
 			if err != nil {
 				return "", err
 			}
@@ -99,11 +97,11 @@ func folders(root string) []string {
 // isCheckoutOf says whether dir's origin is the repo, and it isn't a clone that hopper made for
 // release trains.
 func isCheckoutOf(ctx context.Context, dir, repo string) (bool, error) {
-	url, ok, err := git(ctx, dir, "remote", "get-url", "origin")
+	url, ok, err := Ask(ctx, dir, "remote", "get-url", "origin")
 	if !ok || err != nil || !strings.EqualFold(Origin(url), repo) {
 		return false, err
 	}
-	release, _, err := git(ctx, dir, "config", "--local", "--get", "hopper.releaseFolder")
+	release, _, err := Ask(ctx, dir, "config", "--local", "--get", "hopper.releaseFolder")
 	return release != "true", err
 }
 
@@ -124,38 +122,6 @@ func Origin(url string) string {
 		return ""
 	}
 	return rest
-}
-
-// isMain says whether dir is a repo's main checkout: its git folder is the one that all its
-// worktrees share (true with --separate-git-dir too). It isn't when git can't say.
-func isMain(ctx context.Context, dir string) (bool, error) {
-	out, ok, err := git(ctx, dir, "rev-parse", "--git-dir", "--git-common-dir")
-	if !ok || err != nil {
-		return false, err
-	}
-	lines := strings.Split(out, "\n")
-	if len(lines) != 2 || lines[0] == "" || lines[1] == "" {
-		return false, nil
-	}
-	for i, path := range lines {
-		if !filepath.IsAbs(path) {
-			path = dir + "/" + path
-		}
-		if lines[i], err = physical(path); err != nil {
-			return false, nil // an old git repeats the options that it doesn't know
-		}
-	}
-	return lines[0] == lines[1], nil
-}
-
-// git asks git about dir. ok is false when git has no answer. A git that takes too long is an error:
-// going on without its answer could give the wrong checkout.
-func git(ctx context.Context, dir string, args ...string) (out string, ok bool, err error) {
-	text, err := proc.Run(ctx, proc.Cmd{Name: "git", Args: append([]string{"-C", dir}, args...), Timeout: time.Minute})
-	if errors.Is(err, proc.ErrTimeout) || ctx.Err() != nil {
-		return "", false, fmt.Errorf("git didn't answer in %s; check that folder and try again", dir)
-	}
-	return strings.TrimRight(string(text), "\n"), err == nil, nil
 }
 
 func isDir(path string) bool {

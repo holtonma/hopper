@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"syscall"
 	"time"
 )
 
@@ -21,8 +23,13 @@ type Cmd struct {
 	Stdin io.Reader
 	// Stderr gets what the program says on stderr; nobody does when nil.
 	Stderr io.Writer
+	// Env are settings (NAME=value) on top of this process's own.
+	Env []string
 	// Timeout is how long it may take. It must be set.
 	Timeout time.Duration
+	// Stop is how long it gets to clean up when it is stopped: it gets a TERM, and a KILL only after
+	// that. When 0 it gets a KILL at once. What it started itself is left alone in both cases.
+	Stop time.Duration
 }
 
 // ErrTimeout says that a program was stopped because it took too long.
@@ -63,6 +70,13 @@ func Run(ctx context.Context, c Cmd) ([]byte, error) {
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = c.Stdin, &stdout, c.Stderr
 	cmd.WaitDelay = grace
+	if len(c.Env) > 0 {
+		cmd.Env = append(os.Environ(), c.Env...)
+	}
+	if c.Stop > 0 {
+		cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+		cmd.WaitDelay = c.Stop
+	}
 	err := cmd.Run()
 	if errors.Is(err, exec.ErrWaitDelay) { // only when the program itself succeeded
 		return stdout.Bytes(), nil

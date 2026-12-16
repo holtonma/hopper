@@ -61,7 +61,7 @@ load_project() {
   local pages rc=0
   pages="$(gh_project_pages "$CFG_OWNER" "$CFG_PROJECT")" || rc=$?
   [ "$rc" -ne "$GH_UNREACHABLE" ] ||
-    try_later "can't reach GitHub to read project $CFG_PROJECT of $CFG_OWNER; try again in a few minutes."
+    die "can't reach GitHub to read project $CFG_PROJECT of $CFG_OWNER; try again in a few minutes."
   [ "$rc" -eq 0 ] || die "can't read project $CFG_PROJECT of $CFG_OWNER. Check: hopper doctor"
   PROJECT="$(normalize_project <<<"$pages" 2>/dev/null)" ||
     die "project $CFG_PROJECT of $CFG_OWNER was not found. Check: hopper doctor"
@@ -100,25 +100,8 @@ pj() { # JQ-PROGRAM [jq args...]
     def statusname: (.status // "Todo") | ascii_downcase;
     def find($ref): .items | map(select((.ref | ascii_downcase) == ($ref | ascii_downcase))) | .[0];
     def field($name): .fields | map(select(.name == $name)) | .[0];
-    def option($field; $name):
-      field($field).options // [] | map(select((.name | ascii_downcase) == ($name | ascii_downcase)))
-      | .[0].id;
     '"$prog" <<<"$PROJECT"
 }
-
-# Open PRs that would close an issue, from a closedByPullRequestsReferences connection: same
-# repo, not from a fork, newest first. lane next and worktree both use these, so they agree.
-# shellcheck disable=SC2034 # used in cmd_lane.sh and cmd_checkout.sh
-OPEN_PRS_JQ='
-  def open_prs($repo):
-    [(.nodes // [])[] | select(. != null)
-     | select(.state == "OPEN" and (.isCrossRepository | not)
-              and ((.repository.nameWithOwner // "") | ascii_downcase) == ($repo | ascii_downcase))]
-    | sort_by(.createdAt // "") | reverse
-    | map({ref: "\(.repository.nameWithOwner)#\(.number)", number, url,
-           head_branch: .headRefName, draft: (.isDraft // false)});
-  def open_pr($repo): open_prs($repo) | .[0] // null;
-'
 
 # The item for REF as JSON, or nothing (exit 1) when it isn't in the project. Archived
 # items count: they are still on the project, just hidden from the views.
@@ -130,28 +113,4 @@ item_json() { # REF
   printf '%s\n' "$out"
 }
 
-field_id() { pj 'field($n).id // empty' -r --arg n "$1"; }
-option_id() { pj 'option($f; $o) // empty' -r --arg f "$1" --arg o "$2"; }
-
-need_field() { # NAME
-  local id
-  id="$(field_id "$1")"
-  [ -n "$id" ] || die "the project has no $1 field. Run: hopper init"
-  printf '%s' "$id"
-}
-
-need_option() { # FIELD NAME
-  local id
-  id="$(option_id "$1" "$2")"
-  [ -n "$id" ] || die "the $1 field has no option \"$2\". Run: hopper init"
-  printf '%s' "$id"
-}
-
 project_id() { pj '.project_id' -r; }
-
-set_option() { # ITEM-ID FIELD OPTION-NAME
-  local pid fid oid
-  pid="$(project_id)" && fid="$(need_field "$2")" && oid="$(need_option "$2" "$3")" || exit
-  gh_set_option "$pid" "$1" "$fid" "$oid" || die "couldn't set $2 to $3."
-}
-set_status() { set_option "$1" Status "$2"; } # ITEM-ID STATUS-NAME

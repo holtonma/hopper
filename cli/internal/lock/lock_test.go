@@ -237,6 +237,7 @@ func during(t *testing.T, step func()) {
 	t.Cleanup(func() { made = func() {} })
 }
 
+// A lock that was cleared, and taken by another, between our making the folder and our mark (#27).
 func TestAnotherProcessMarksTheFolderWeMade(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "l")
 	var theirs string
