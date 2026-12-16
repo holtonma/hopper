@@ -1,6 +1,7 @@
 # shellcheck shell=bash
 # Sourced by bin/hopper. Programs that launchd keeps running or starts on a schedule: their plist,
-# loading and unloading them. hopper worktree prune and hopper map use it; hopper wake has its own in Go.
+# loading and unloading them. hopper map uses it; hopper wake and hopper worktree prune have theirs in
+# cli/internal/launchd.
 
 xml_escape() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 

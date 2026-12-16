@@ -69,15 +69,15 @@ func Top(ctx context.Context, dir string) (top string, ok bool, err error) {
 	if err != nil || top == "" {
 		return "", false, nil
 	}
-	top, err = physical(top)
+	top, err = Physical(top)
 	return top, err == nil, err
 }
 
 // DefaultBranch returns the default branch of a checkout (main, master, ...), from origin/HEAD, else
-// origin/main or origin/master; "" when it can't tell. It doesn't use the network. default_branch in
+// origin/main or origin/master; "" when there is none of these. It doesn't use the network. default_branch in
 // lib/hopper/cmd_checkout.sh is the same.
 func DefaultBranch(ctx context.Context, dir string) (string, error) {
-	ref, ok, err := Ask(ctx, dir, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD")
+	ref, ok, err := Answer(ctx, dir, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD")
 	if err != nil {
 		return "", err
 	}
@@ -85,7 +85,7 @@ func DefaultBranch(ctx context.Context, dir string) (string, error) {
 		return strings.TrimPrefix(ref, "origin/"), nil
 	}
 	for _, branch := range []string{"main", "master"} {
-		if _, ok, err = Ask(ctx, dir, "rev-parse", "-q", "--verify", "refs/remotes/origin/"+branch); ok || err != nil {
+		if _, ok, err = Answer(ctx, dir, "rev-parse", "-q", "--verify", "refs/remotes/origin/"+branch); ok || err != nil {
 			return branch, err
 		}
 	}
@@ -107,9 +107,28 @@ func IsMain(ctx context.Context, dir string) (bool, error) {
 		if !filepath.IsAbs(path) {
 			path = dir + "/" + path
 		}
-		if lines[i], err = physical(path); err != nil {
+		if lines[i], err = Physical(path); err != nil {
 			return false, nil // an old git repeats the options that it doesn't know
 		}
 	}
 	return lines[0] == lines[1], nil
+}
+
+// Answer asks git about dir like Ask, for a decision that a wrong "no" would make unsafe. ok is false only
+// when git says no, which is exit code 1 of config --get, symbolic-ref -q, rev-parse -q --verify and
+// merge-base --is-ancestor. Every other failure is an error: a broken config, a git that was killed or
+// couldn't start, or one that takes too long.
+func Answer(ctx context.Context, dir string, args ...string) (out string, ok bool, err error) {
+	g := Git{Dir: dir, Args: args}
+	err = g.Run(ctx)
+	var exit interface{ ExitCode() int }
+	switch {
+	case err == nil:
+		return strings.TrimRight(g.Out, "\n"), true, nil
+	case errors.Is(err, ErrSlow) || ctx.Err() != nil:
+		return "", false, fmt.Errorf("git didn't answer in %s; check that folder and try again", dir)
+	case errors.As(err, &exit) && exit.ExitCode() == 1:
+		return "", false, nil
+	}
+	return "", false, fmt.Errorf("git %s failed in %s; check that folder and try again", args[0], dir)
 }

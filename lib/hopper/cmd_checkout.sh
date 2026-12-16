@@ -1,7 +1,7 @@
 # shellcheck shell=bash
-# Sourced by bin/hopper. What the trains and worktree prune still need of a checkout, until they move to
-# Go. checkout-state and worktree are in cli/internal/worktree, and DefaultBranch and fetch in
-# cli/internal/checkout and worktree do the same as these.
+# Sourced by bin/hopper. What the trains still need of a checkout, until they move to Go. checkout-state
+# and worktree are in cli/internal/worktree, and DefaultBranch in cli/internal/checkout and noPrompt in
+# cli/internal/worktree do the same as these.
 
 # The default branch of the checkout at DIR (main, master, ...), from origin/HEAD, else
 # origin/main or origin/master. Nothing when it can't tell. No network.

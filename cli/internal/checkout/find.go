@@ -31,7 +31,7 @@ func Find(ctx context.Context, env run.Env, cfg *config.Config, repo string) (st
 		if !isDir(dir) {
 			return "", fmt.Errorf("the checkout set for %s in %s doesn't exist: %s", repo, cfg.File, dir)
 		}
-		return physical(dir)
+		return Physical(dir)
 	}
 	_, name, _ := strings.Cut(repo, "/")
 	first, worktree := "", ""
@@ -51,7 +51,7 @@ func Find(ctx context.Context, env run.Env, cfg *config.Config, repo string) (st
 			}
 			switch {
 			case main && jsontext.Lower(entry) == jsontext.Lower(name):
-				return physical(dir)
+				return Physical(dir)
 			case main && first == "":
 				first = dir
 			case !main && worktree == "":
@@ -60,10 +60,10 @@ func Find(ctx context.Context, env run.Env, cfg *config.Config, repo string) (st
 		}
 	}
 	if first != "" {
-		return physical(first)
+		return Physical(first)
 	}
 	if worktree != "" {
-		dir, err := physical(worktree)
+		dir, err := Physical(worktree)
 		if err == nil {
 			env.Note(fmt.Sprintf("no main checkout of %s found; using the worktree at %s", repo, dir))
 		}
@@ -129,8 +129,8 @@ func isDir(path string) bool {
 	return err == nil && info.IsDir()
 }
 
-// physical returns the absolute path of a folder without links in it, as cd -P and pwd -P do.
-func physical(dir string) (string, error) {
+// Physical returns the absolute path of a folder without links in it, as cd -P and pwd -P do.
+func Physical(dir string) (string, error) {
 	if !filepath.IsAbs(dir) {
 		here, err := os.Getwd()
 		if err != nil {

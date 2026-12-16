@@ -158,7 +158,7 @@ says so.
 
 `hopper worktree prune` (this repo, `owner/repo`, or `--all`) lists the worktrees of your local clones and
 says why each can go or stays. It changes nothing. `--remove PATH` removes one of them, after checking it again;
-there is no way to remove several at once. One can go only when all of this holds:
+there is no way to remove several at once. It needs Go. One can go only when all of this holds:
 
 - **Clean**: nothing uncommitted or untracked, no rebase or merge under way, no other checkout inside it
   (not in an ignored folder or `node_modules` either).

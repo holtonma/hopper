@@ -24,12 +24,13 @@ everyone runs. `lib/hopper/go.sh` names the moved commands, builds this program 
 | `internal/config` | reading `~/.config/hopper/config` |
 | `internal/board` | the project: its fields, its items and their order |
 | `internal/checkout` | where a repo is checked out here, the short name for work on an issue, and asking git about a checkout |
+| `internal/launchd` | installing and removing a launchd agent on macOS |
 | `internal/settings` | a repo's `.hopper/conductor.json`: the rules for it, and the deploy window |
 | `internal/guard` | `hopper train guard`: which commands an agent may run. The only one that uses a library from outside, `mvdan.cc/sh`, to parse shell commands |
 | `internal/events` | the events log: `hopper events`, `hopper lane collisions` and `hopper report slow` (with the issues made from a report, from `internal/gh`), and `Append` for everything that writes to it |
 | `internal/slow` | what `hopper report slow` calculates and prints, from events it is given |
 | `internal/queue` | `hopper list`, `next`, `queue`, `brief`, `name` and `where`, and what changes the board: `add`, `set`, `move`, `claim`, `status`, `done`, `shipped`, `hold`, `queue add`, `rm` and `clear`, and `lane next`, whose claim is that of `claim` |
-| `internal/worktree` | `hopper checkout-state` and `hopper worktree`; `worktree prune` is still in shell |
+| `internal/worktree` | `hopper checkout-state`, `hopper worktree` and `hopper worktree prune` |
 | `internal/growth` | no command of hopper's: the check that its shell code doesn't grow, run by `cmd/shell-growth` |
 | `internal/train` | `hopper train validate`, `window`, `settings`, `enable`, `disable`, `stop` and `start` |
 | `internal/wake` | `hopper wake` (usage limits, and a conductor's fresh context), and what each pane is doing for `hopper desk brief` (`wake panes`) |

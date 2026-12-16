@@ -56,7 +56,7 @@ func runPass(ctx context.Context, args []string, env run.Env) int {
 		return run.OK // no pane was ever registered
 	}
 	p := &pass{env: env, zone: localZone(env)}
-	if p.now, err = timeNow(env); err != nil {
+	if p.now, err = env.Unix(); err != nil {
 		return env.Fail(run.Error, err.Error())
 	}
 	ctx, stop := untilSignal(ctx)

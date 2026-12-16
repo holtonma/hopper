@@ -67,8 +67,6 @@ fi
 . "$LIB_DIR/events.sh"
 # shellcheck source=../lib/hopper/agent.sh
 . "$LIB_DIR/agent.sh"
-# shellcheck source=../lib/hopper/cmd_prune.sh
-. "$LIB_DIR/cmd_prune.sh"
 # shellcheck source=../lib/hopper/cmd_map.sh
 . "$LIB_DIR/cmd_map.sh"
 # shellcheck source=../lib/hopper/cmd_desk.sh
@@ -305,10 +303,6 @@ main() {
   case "$cmd" in
     init) cmd_init "$@" ;;
     doctor) cmd_doctor "$@" ;;
-    worktree) # only prune: the rest has moved to Go
-      shift
-      cmd_worktree_prune "$@"
-      ;;
     lane)
       [ -n "${1:-}" ] || cmd_help lane
       usage_error "unknown lane command: $1 (see hopper lane --help)"
