@@ -27,11 +27,11 @@ over to it.
 | `internal/launchd` | installing and removing a launchd agent on macOS |
 | `internal/settings` | a repo's `.hopper/conductor.json`: the rules for it, and the deploy window |
 | `internal/guard` | `hopper train guard`: which commands an agent may run. The only one that uses a library from outside, `mvdan.cc/sh`, to parse shell commands |
-| `internal/events` | the events log: `hopper events`, `hopper lane collisions` and `hopper report slow` (with the issues made from a report, from `internal/gh`), and `Append` for everything that writes to it |
+| `internal/events` | the events log: `hopper events`, `hopper lane collisions` and `hopper report slow` (with the issues made from a report, from `internal/gh`), `Append` for everything that writes to it, and a count for the status line |
 | `internal/slow` | what `hopper report slow` calculates and prints, from events it is given |
 | `internal/queue` | `hopper list`, `next`, `queue`, `brief`, `name` and `where`, and what changes the board: `add`, `set`, `move`, `claim`, `status`, `done`, `shipped`, `hold`, `queue add`, `rm` and `clear`, and `lane next`, whose claim is that of `claim` |
 | `internal/worktree` | `hopper checkout-state`, `hopper worktree` and `hopper worktree prune` |
-| `internal/train` | `hopper train validate`, `window`, `settings`, `enable`, `disable`, `stop` and `start` |
+| `internal/train` | `hopper train validate`, `window`, `settings`, `enable`, `disable`, `stop`, `start`, `status`, `report`, `budget` and `statusline`, and a repo's status for the map and the desk brief (`train-status`) |
 | `internal/wake` | `hopper wake` (usage limits, and a conductor's fresh context), and what each pane is doing for `hopper desk brief` (`wake panes`) |
 
 There are three layers, and a package imports only from the ones below its own: `command`, then one
@@ -70,10 +70,11 @@ A moved subcommand is named with its command, as `train validate` is.
 
 Shell code that still needs a moved part gets a command of its own in the table that `go_command`
 doesn't name, like `events-append`, `train-settings-errors`, `train-block`, and what trains use to change the board
-(`status-car`, `shipped-car`, `queue-add-quiet` and `add-quiet`). Not for `train status`, the status line
-and the map: they must never wait for a build, so the shell's `window_state` stays until #99 and #100
-have moved what uses it, and `test/unit/train_window.bats` compares it with the Go one. For the same
-reason `lane_order` in `lib/hopper/cmd_lane.sh` stays until the map and the desk brief move (#101): it puts
+(`status-car`, `shipped-car`, `queue-add-quiet` and `add-quiet`), and `train-status` for the map and the desk brief. The shell's
+`window_state`, `budget_today` and `train_holder` stay until #99 and #100 have moved what uses them;
+`test/unit/train_window.bats` compares the first with the Go one.
+`train statusline` never waits for a build (`cli_as_is` in `lib/hopper/go.sh`), and neither does `train status` with
+`HOPPER_NO_BUILD=1`, which the plugin's session-start hook sets: they run the program that is there. `lane_order` in `lib/hopper/cmd_lane.sh` stays until the map and the desk brief move (#101): it puts
 the items they show in the order of `lane next`, and `test/integration/lane_order.bats` compares the two.
 
 `train stop` is the kill switch, so it is in shell too (`cmd_train_stop` in `lib/hopper/cmd_train.sh`), for when the
@@ -84,7 +85,7 @@ program isn't built, must be built again, or breaks off. `test/unit/cli_build.ba
 
 - The command line, JSON, exit codes, the events log, state files and locks don't change.
 - The events log is never the basis for a decision, and neither is `hopper report slow`. `rules_test.go` fails when a package other than
-  `internal/events` names it, or when that package offers others a way to read it.
+  `internal/events` names it, or when that package offers others a way to read it, but for the count that only the status line may use.
 - Only `internal/proc` starts a process. Others give it the program's name, written out, and only
   `internal/gh` runs `gh`. `rules_test.go` checks both.
 - Standard library only, but for `mvdan.cc/sh/v3` in `internal/guard`, which the owner allowed there alone.

@@ -62,7 +62,10 @@ func standIn(how string) int {
 				return 1
 			}
 		}
-	case "hang": // with a child that holds stdout, as hopper's gh does
+	case "hang", "hang in map": // with a child that holds stdout, as hopper's gh does
+		if how == "hang in map" && os.Args[1] != "map" {
+			return 1 // the snapshot goes on without it
+		}
 		child := exec.Command("sleep", "60")
 		child.Stdout = os.Stdout
 		if err := child.Start(); err != nil {
@@ -129,6 +132,7 @@ func TestOnlyTheAllowedCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
+		`["events" "--end"]`, // builds hopper's Go program when it must be
 		`["map" "--json" "--board-max-age" "55"]`,
 		`["events" "--json" "--since" "5"]`,
 		`["events" "--end"]`,
@@ -206,18 +210,19 @@ func TestEventsHaveTimeToBuild(t *testing.T) {
 // A timeout, or the server stopping, kills hopper and what hopper started.
 func TestTheWholeGroupIsKilled(t *testing.T) {
 	tests := []struct {
-		name, want string
-		timeout    time.Duration
-		cancel     bool
+		name, how, want string
+		timeout         time.Duration
+		cancel          bool
 	}{
-		{"timeout", "didn't finish within", 2 * time.Second, false},
-		{"cancelled", "was stopped", time.Minute, true},
+		{"timeout", "hang in map", "hopper map didn't finish within", 2 * time.Second, false},
+		{"cancelled", "hang in map", "hopper map was stopped", time.Minute, true},
+		{"cancelled during the build", "hang", "hopper events was stopped", time.Minute, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			pids := filepath.Join(t.TempDir(), "pids")
 			t.Setenv("STANDIN_PIDS", pids)
-			c := client(t, "hang")
+			c := client(t, tt.how)
 			c.snapshotTimeout = tt.timeout
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()

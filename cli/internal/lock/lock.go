@@ -179,7 +179,7 @@ func (l *Lock) others() (holder, error) {
 		if !ok || mark == l.mark {
 			continue
 		}
-		if alive(pid) {
+		if Alive(pid) {
 			return live, nil
 		}
 		if err := os.Remove(mark); err != nil && !missing(err) {
@@ -190,9 +190,9 @@ func (l *Lock) others() (holder, error) {
 	return who, nil
 }
 
-// alive is kill -0: a process of another user doesn't count, because locks are one user's and
+// Alive is kill -0 for the pid in a mark's name: a process of another user doesn't count, because locks are one user's and
 // the pid has been given out again.
-func alive(pid string) bool {
+func Alive(pid string) bool {
 	n, err := strconv.Atoi(pid)
 	return err == nil && n > 0 && syscall.Kill(n, 0) == nil
 }

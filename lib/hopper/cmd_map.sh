@@ -92,6 +92,8 @@ cmd_map() {
   repos="$(map_repos "$repo")" || die "couldn't list the repos on the board."
   # Before the train state is read: what an event of an earlier second says is in the snapshot.
   at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  # The Go program reads the trains' state. When it can't be built, it has said why.
+  [ -z "$repos" ] || cli_ready || exit 1
   all="$(
     while IFS= read -r r; do
       [ -n "$r" ] || continue

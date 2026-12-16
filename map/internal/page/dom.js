@@ -2,7 +2,8 @@
 'use strict';
 
 // Longer than the server can take for a snapshot: a refresh under way, 2 seconds, and one refresh more. A refresh is
-// at most 60 s for hopper, 2 s to stop it and 5 s for the live commits. Reports can take longer (reports.js).
+// at most 60 s for hopper, 2 s to stop it and 5 s for the live commits. Building hopper first, after an update, can
+// take longer: the page then says so, and asks again. Reports can take longer too (reports.js).
 const FETCH_LIMIT_MS = 150000;
 const $ = (id) => document.getElementById(id);
 const svg = document.querySelector('svg'); // each page has one, which also says what namespace SVG has

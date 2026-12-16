@@ -1,7 +1,7 @@
 # shellcheck shell=bash disable=SC2016 # jq programs are single-quoted on purpose
 # Sourced by bin/hopper. Release trains, the safety floor: the gate (check), and the kill switch for
 # when the Go program can't run. The guard is in cli/internal/guard, and train validate, window,
-# settings, enable, disable, stop and start are in cli/internal/train. Nothing here merges or
+# settings, enable, disable, stop, start, status, report, budget and statusline are in cli/internal/train. Nothing here merges or
 # deploys. See docs/conductor.md.
 
 # shellcheck source=go.sh
@@ -48,9 +48,9 @@ cmd_train() {
       need_basics
       "cmd_train_$sub" "$@"
       ;;
-    status | report | budget | statusline | note)
+    note)
       command -v jq >/dev/null 2>&1 || die "jq is needed (brew install jq, or apt install jq)."
-      "cmd_train_$sub" "$@"
+      cmd_train_note "$@"
       ;;
     '' | --help | -h) cmd_help train ;;
     *) usage_error "unknown train command: $sub (see hopper train --help)" ;;
@@ -83,8 +83,8 @@ date_at() { # EPOCH TZ FORMAT
 }
 
 # "open" or "closed: <reason>" for SETTINGS-JSON at EPOCH (valid settings only). The same as
-# Settings.Window in cli/, until what uses it has moved (#99, #100): train status, the status line
-# and the map must never wait for a build. test/unit/train_window.bats compares the two.
+# Settings.Window in cli/, until the gate, next and depart, which use it, have moved (#99, #100).
+# test/unit/train_window.bats compares the two.
 window_state() { # SETTINGS-JSON EPOCH
   local tz parts
   tz="$(jq -r '.windows.timezone' <<<"$1")" || return 1

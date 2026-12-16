@@ -7,7 +7,7 @@
 # shellcheck source=go.sh
 . "${BASH_SOURCE[0]%/*}/go.sh"
 
-# For the statusline and the map's live display, which read the log themselves.
+# For the map's live display, which reads the log itself.
 events_file() { printf '%s/hopper/events.jsonl' "${XDG_STATE_HOME:-$HOME/.local/state}"; }
 
 # TEXT on one line, at most 200 characters, for an event.

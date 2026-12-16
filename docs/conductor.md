@@ -38,10 +38,10 @@ Each conductor repo commits `.hopper/conductor.json`. hopper reads it from GitHu
 default branch, never from a working tree, so a car can't change the rules it is judged by.
 `hopper train validate [FILE] [--json]` checks a file offline; unknown keys are errors. The rules are in
 hopper's Go program, for every command that checks settings: `train validate`, `window`, `settings`,
-`enable`, `check`, `next`, `assemble` and `depart` need Go, and so do `disable`, `start`, and the
+`enable`, `check`, `next`, `assemble` and `depart` need Go, and so do `disable`, `start`, `status`, `report`, `budget`, and the
 commands `hopper worktree` and `hopper lane next`. When it can't be built, the settings count as broken, so no train
-departs. `train stop` always works: without Go, or when the program breaks off, hopper's shell does it. `train status`,
-the status line and the map don't need Go.
+departs. `train stop` always works: without Go, or when the program breaks off, hopper's shell does it. The
+status line never waits for a build: it uses the program that is there, also after an update, and is empty without one.
 
 ```json
 {

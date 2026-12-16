@@ -121,7 +121,7 @@ cmd_doctor() {
   else
     printf 'note     hopper map needs Go (brew install go, or https://go.dev/dl)\n'
   fi
-  # Nor does the Go program. Without it, setup, map --json, train status and train stop still work, but
+  # Nor does the Go program. Without it, setup and train stop still work, but the map shows nothing,
   # lanes get no next item, trains don't depart, and the guard blocks.
   if ! cli_outdated "$HOPPER_HOME"; then
     ok "events and trains (built)"
