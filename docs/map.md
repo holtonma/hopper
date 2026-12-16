@@ -86,7 +86,8 @@ the rest.
   behind one more tap.
 - **Departures**: the open train or the ready cars, and the last train, of every repo with trains on.
 - **Events**: the newest 8. The frequent kinds that are never pushed (`stop`, `ready`, `claimed`,
-  `queued`, `started`, `in-review`, `busy`, `idle`) are left out.
+  `queued`, `started`, `in-review`, `busy`, `idle`) are left out. So is `duplicate`: one that needs you
+  comes with a `parked` event, and one that is done needs nobody.
 
 ### Which repos come first
 

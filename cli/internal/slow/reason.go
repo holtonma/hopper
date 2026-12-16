@@ -99,11 +99,17 @@ func bumpReason(ev Event, t *train) reason {
 }
 
 // collided says whether a bumped car conflicted with the default branch, perhaps beside other problems.
+// The text counts only for an event without a reason of its own, as in lane collisions: a review's words can mention
+// a conflict too.
 func collided(ev Event, r reason) bool {
 	if ev.Conflict != nil {
 		return *ev.Conflict
 	}
-	return r.name == conflict || strings.Contains(ev.Text, "it conflicts with the default branch")
+	if r.name == conflict {
+		return true
+	}
+	_, hasReason := own(ev)
+	return !hasReason && strings.Contains(ev.Text, "it conflicts with the default branch")
 }
 
 func parkReason(ev Event) reason {
