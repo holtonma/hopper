@@ -203,6 +203,10 @@ Usage:
   hopper events [--since N] [--wait SECS] [--repo O/R] [--kind K,K] [--as desk] [--json]
                                                 the events log, for the conductor and the desk;
                                                 --end prints the cursor, --desk-alive checks
+  hopper report slow [OWNER/REPO] [--days N | --from DATE] [--to DATE] [--json]
+                                                what slowed the lanes and trains down, by time
+                                                lost, beside the period before (default: the last
+                                                28 days). Dates are in UTC, and --to is included
   hopper desk brief [--json]                    where everything stands, on every configured
                                                 machine: trains, lanes, conductors, what waits
                                                 on you, the desk's notes and its cursor
@@ -284,6 +288,7 @@ main() {
       [ -n "${1:-}" ] || cmd_help wake
       usage_error "unknown wake command: $1 (see hopper wake --help)"
       ;;
+    report) usage_error "usage: hopper report slow [OWNER/REPO] [--days N | --from DATE] [--to DATE] [--json]" ;;
   esac
   case "$cmd" in
     review-id | install-skill | train | desk) return 0 ;;
