@@ -165,9 +165,10 @@ func (c *Client) laneNodes(ctx context.Context, ids []string) ([]json.RawMessage
 		}
 		send := func(ctx context.Context, limit time.Duration, stderr io.Writer, args ...string) (string, error) {
 			out, err := proc.Run(ctx, proc.Cmd{Name: c.program, Args: args, Stdin: bytes.NewReader(body), Stderr: stderr, Timeout: limit})
+			c.slow(limit, err)
 			return string(out), err
 		}
-		text, err := c.retry(ctx, send, oneCall, c.env.Stderr, "api", "graphql", "--input", "-")
+		text, err := c.retry(ctx, send, c.one, c.env.Stderr, "api", "graphql", "--input", "-")
 		if err != nil {
 			return nil, err
 		}
@@ -213,7 +214,7 @@ func (c *Client) IssuePulls(ctx context.Context, repo, number string) ([]Pull, e
 
 // PullHead returns the branch of a pull request, and whether it is from a fork.
 func (c *Client) PullHead(ctx context.Context, repo, number string) (branch string, fork bool, err error) {
-	text, err := c.call(ctx, oneCall, c.env.Stderr, "pr", "view", number, "-R", repo,
+	text, err := c.call(ctx, c.one, c.env.Stderr, "pr", "view", number, "-R", repo,
 		"--json", "headRefName,isCrossRepository", "-q", `"\(.headRefName) \(.isCrossRepository)"`)
 	if err != nil {
 		return "", false, err

@@ -362,7 +362,8 @@ lane held the lock when, set `HOPPER_LANE_TRACE` to a file: each step is appende
 
 Every read from GitHub is tried up to 3 times when the network fails, GitHub takes too long or it
 answers with a 5xx error, after 2 and then 4 seconds (`HOPPER_RETRY_SECONDS` sets the first wait, up
-to 9999; the second is twice that). When `lane next` still can't reach GitHub, or another lane holds the lock for too
+to 9999; the second is twice that). A `gh` that hopper itself stops for taking too long (2 minutes; 5 for
+a list of several pages) isn't asked again. When `lane next` still can't reach GitHub, or another lane holds the lock for too
 long, it exits **4**: nothing is wrong with the item or the sign-in and nothing was claimed, so a lane
 hands off and asks again at its next check. Exit 1 still means stop and look. That includes a claim
 whose write failed: writes aren't tried again, since GitHub may have made the change, so the item can

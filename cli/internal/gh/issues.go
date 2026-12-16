@@ -20,7 +20,7 @@ const itemID = `query HopperItemId($owner: String!, $name: String!, $number: Int
 // issue and the user isn't told: gh issue view also opens a pull request, just without its branches
 // and files.
 func (c *Client) IsPull(ctx context.Context, repo, number string) bool {
-	return c.isPull(ctx, oneCall, repo, number)
+	return c.isPull(ctx, c.one, repo, number)
 }
 
 func (c *Client) isPull(ctx context.Context, limit time.Duration, repo, number string) bool {
@@ -33,18 +33,18 @@ func (c *Client) isPull(ctx context.Context, limit time.Duration, repo, number s
 
 // IssueTitle returns the title of an issue or a pull request.
 func (c *Client) IssueTitle(ctx context.Context, repo, number string) (string, error) {
-	return c.call(ctx, oneCall, c.env.Stderr, "issue", "view", number, "-R", repo, "--json", "title", "-q", ".title")
+	return c.call(ctx, c.one, c.env.Stderr, "issue", "view", number, "-R", repo, "--json", "title", "-q", ".title")
 }
 
 const issueFields = "number,title,url,state,body,labels,author,createdAt,comments"
 
 // IssueView returns an issue with its comments, as gh prints it in JSON.
 func (c *Client) IssueView(ctx context.Context, repo, number string) (string, error) {
-	return c.call(ctx, oneCall, c.env.Stderr, "issue", "view", number, "-R", repo, "--json", issueFields)
+	return c.call(ctx, c.one, c.env.Stderr, "issue", "view", number, "-R", repo, "--json", issueFields)
 }
 
 // PullView returns a pull request with its comments, branches and files, as gh prints it in JSON.
 func (c *Client) PullView(ctx context.Context, repo, number string) (string, error) {
-	return c.call(ctx, oneCall, c.env.Stderr, "pr", "view", number, "-R", repo, "--json",
+	return c.call(ctx, c.one, c.env.Stderr, "pr", "view", number, "-R", repo, "--json",
 		issueFields+",headRefName,baseRefName,isDraft,isCrossRepository,files")
 }

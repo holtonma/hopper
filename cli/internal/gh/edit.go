@@ -54,7 +54,7 @@ func (c *Client) write(ctx context.Context, stderr io.Writer, args ...string) (s
 	if err := ctx.Err(); err != nil {
 		return "", context.Cause(ctx)
 	}
-	return c.once(context.WithoutCancel(ctx), oneCall, stderr, args...)
+	return c.once(context.WithoutCancel(ctx), c.one, stderr, args...)
 }
 
 // ContentID returns the node ID of an issue or a pull request, or ErrMissing.
@@ -165,7 +165,7 @@ func (c *Client) saying(ctx context.Context, args ...string) (string, error) {
 
 // IssueState returns OPEN or CLOSED.
 func (c *Client) IssueState(ctx context.Context, repo, number string) (string, error) {
-	return c.call(ctx, oneCall, c.env.Stderr, "issue", "view", number, "-R", repo, "--json", "state", "-q", ".state")
+	return c.call(ctx, c.one, c.env.Stderr, "issue", "view", number, "-R", repo, "--json", "state", "-q", ".state")
 }
 
 // OpenIssues returns the numbers of a repo's open issues, without the pull requests.

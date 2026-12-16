@@ -159,13 +159,46 @@ func TestProjectPage(t *testing.T) {
 
 func TestASlowAnswer(t *testing.T) {
 	f := newFake(t, "exec sleep 60")
-	if _, err := f.call(t.Context(), 300*time.Millisecond, nil, "api"); err == nil ||
+	if _, err := f.call(t.Context(), 300*time.Millisecond, nil, "api"); !errors.Is(err, ErrUnreachable) || !errors.Is(err, proc.ErrTimeout) ||
 		f.stderr.String() != "hopper: gh didn't answer in 300ms; check your network and try again.\n" {
 		t.Errorf("got %v, %q", err, &f.stderr)
 	}
 	// hopper's own limit was a long wait already.
 	if len(f.calls()) != 1 || len(f.slept) != 0 {
 		t.Errorf("asked %d times, slept %v", len(f.calls()), f.slept)
+	}
+}
+
+// What lane next reads before it claims: it can ask again later (#296).
+func TestAReadThatHangs(t *testing.T) {
+	for name, read := range map[string]func(*fake) error{
+		"board": func(f *fake) error {
+			_, err := f.ProjectPage(t.Context(), "o", "7", "")
+			return err
+		},
+		"comments": func(f *fake) error {
+			_, err := f.LaneItems(t.Context(), []string{"A"})
+			return err
+		},
+	} {
+		f := newFake(t, "exec sleep 60")
+		f.one = 300 * time.Millisecond
+		if err := read(f); !errors.Is(err, ErrUnreachable) ||
+			f.stderr.String() != "hopper: gh didn't answer in 300ms; check your network and try again.\n" {
+			t.Errorf("%s: got %v, %q", name, err, &f.stderr)
+		}
+		if len(f.calls()) != 1 || len(f.slept) != 0 {
+			t.Errorf("%s: asked %d times, slept %v", name, len(f.calls()), f.slept)
+		}
+	}
+}
+
+// GitHub may have made the change, so it isn't the same as a read that can be sent again.
+func TestAWriteThatHangs(t *testing.T) {
+	f := newFake(t, "exec sleep 60")
+	f.one = 300 * time.Millisecond
+	if _, err := f.GraphQL(t.Context(), "mutation HopperX { x }"); !errors.Is(err, proc.ErrTimeout) || errors.Is(err, ErrUnreachable) {
+		t.Errorf("got %v", err)
 	}
 }
 
