@@ -150,12 +150,12 @@ without_go() { # COMMAND...
   [[ "$stderr" == *"hopper needs Go for this"*"hopper: couldn't record the stopped event." ]] || false
 }
 
-@test "lane next, checkout-state and worktree are handed over, and worktree prune isn't (#97)" {
+@test "lane next, checkout-state, worktree and worktree prune are handed over (#97, #282)" {
   write_config owner=o project=1
   use_mock_gh
   with_project '[{"id": "I1", "ref": "o/app#1"}]'
   local args all=('lane next o/app --claim --json' 'lane next' 'checkout-state' 'checkout-state . --json' 'worktree'
-    'worktree o/app#1 --dir .')
+    'worktree o/app#1 --dir .' 'worktree prune' 'worktree prune --remove x' 'worktree prune --report')
   for args in "${all[@]}"; do
     # shellcheck disable=SC2086 # one word per argument
     without_go "$COPY/bin/hopper" $args
@@ -183,9 +183,6 @@ without_go() { # COMMAND...
     assert_output "built: $args"
   done
   rm -r "$BUILD"
-  without_go "$COPY/bin/hopper" worktree prune --nope
-  assert_failure 2
-  [[ "$stderr" != *'needs Go'* ]] || false
   without_go "$COPY/bin/hopper" lane
   assert_success
   assert_line --partial 'hopper lane next OWNER/REPO'

@@ -1,0 +1,92 @@
+package checkout
+
+import (
+	"context"
+	"os"
+
+	"github.com/holtonma/hopper/cli/internal/config"
+	"github.com/holtonma/hopper/cli/internal/jsontext"
+	"github.com/holtonma/hopper/cli/internal/run"
+)
+
+// Repo returns the owner/repo of dir's origin, or "". Also when the user's insteadOf rewrites its URL: the
+// config has it as it was written.
+func Repo(ctx context.Context, dir string) (string, error) {
+	url, _, err := Ask(ctx, dir, "remote", "get-url", "origin")
+	if err != nil {
+		return "", err
+	}
+	if repo := Origin(url); repo != "" {
+		return repo, nil
+	}
+	url, _, err = Answer(ctx, dir, "config", "--get", "remote.origin.url")
+	return Origin(url), err
+}
+
+// CommonDir returns the git folder that all worktrees of dir's repo share, without links in it. ok is false
+// when git can't say.
+func CommonDir(ctx context.Context, dir string) (common string, ok bool, err error) {
+	common, ok, err = Ask(ctx, dir, "rev-parse", "--git-common-dir")
+	if err != nil || !ok || common == "" {
+		return "", false, err
+	}
+	if common[0] != '/' {
+		common = dir + "/" + common
+	}
+	if common, err = Physical(common); err != nil {
+		return "", false, nil
+	}
+	return common, true, nil
+}
+
+// IsRelease says whether dir is a clone that hopper made for release trains.
+func IsRelease(ctx context.Context, dir string) (bool, error) {
+	release, _, err := Answer(ctx, dir, "config", "--local", "--get", "hopper.releaseFolder")
+	return release == "true", err
+}
+
+// Clones returns a folder of each local clone of repo, or of every repo when it is "": the one we are in
+// (only for one repo), those that the config names, and those under the roots. Never a release folder. One
+// that git can't tell enough about is left out, and the user is told.
+func Clones(ctx context.Context, env run.Env, cfg *config.Config, repo string) []string {
+	var dirs, clones []string
+	if repo != "" {
+		if top, ok, err := Top(ctx, "."); err != nil {
+			env.Note(err.Error() + ".")
+		} else if ok {
+			dirs = append(dirs, top)
+		}
+	}
+	dirs = append(dirs, cfg.Checkouts()...)
+	for _, root := range cfg.Roots() {
+		for _, entry := range folders(root) {
+			dirs = append(dirs, root+"/"+entry)
+		}
+	}
+	seen := map[string]bool{}
+	for _, dir := range dirs {
+		if _, err := os.Stat(dir + "/.git"); err != nil {
+			continue
+		}
+		common, ok, err := CommonDir(ctx, dir)
+		if err == nil && ok && !seen[common] {
+			seen[common] = true
+			if ok, err = wanted(ctx, dir, repo); ok {
+				clones = append(clones, dir)
+			}
+		}
+		if err != nil {
+			env.Note(err.Error() + ". It is left out.")
+		}
+	}
+	return clones
+}
+
+// wanted says whether the clone at dir is one of repo, or of any repo when that is "".
+func wanted(ctx context.Context, dir, repo string) (bool, error) {
+	if release, err := IsRelease(ctx, dir); release || err != nil {
+		return false, err
+	}
+	found, err := Repo(ctx, dir)
+	return found != "" && (repo == "" || jsontext.Lower(found) == jsontext.Lower(repo)), err
+}

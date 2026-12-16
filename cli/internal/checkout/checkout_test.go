@@ -180,7 +180,7 @@ func TestRelativeFolders(t *testing.T) {
 	p.want("real/deep/app")
 	p.config = "checkout.o/app=link"
 	p.want("real/deep")
-	if dir, err := physical("nope"); err == nil {
+	if dir, err := Physical("nope"); err == nil {
 		t.Errorf("got %q for a folder that isn't there", dir)
 	}
 }
