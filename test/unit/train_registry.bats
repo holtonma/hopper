@@ -293,6 +293,6 @@ RUNS
   assert_success
   run "$HOPPER" train start o/app
   assert_success
-  assert_equal "$(jq -c '[.kind, .repo, .text, .notify]' "$XDG_STATE_HOME/hopper/events.jsonl" | paste -sd ' ' -)" \
-    '["stopped","o/app","departures stopped for o/app: db work",null] ["stopped",null,"departures stopped for all repos: stopped",null] ["started","o/app","departures may resume for o/app",false]'
+  assert_equal "$(jq -c '[.kind, .repo, .text, .notify, .reason]' "$XDG_STATE_HOME/hopper/events.jsonl" | paste -sd ' ' -)" \
+    '["stopped","o/app","departures stopped for o/app: db work",null,"manual"] ["stopped",null,"departures stopped for all repos: stopped",null,"manual"] ["started","o/app","departures may resume for o/app",false,null]'
 }

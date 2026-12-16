@@ -204,7 +204,12 @@ func (e *editor) queued(ctx context.Context, repo, ref, text string) {
 }
 
 func (e *editor) event(ctx context.Context, kind, repo, ref, text string, notify *bool) {
-	events.Append(ctx, e.env, events.Event{Kind: kind, Repo: jsontext.Lower(repo), Ref: ref, Text: text, Notify: notify})
+	e.eventMore(ctx, kind, repo, ref, text, notify, nil)
+}
+
+// eventMore is event with the fields that only some events have.
+func (e *editor) eventMore(ctx context.Context, kind, repo, ref, text string, notify *bool, more *jsontext.Object) {
+	events.Append(ctx, e.env, events.Event{Kind: kind, Repo: jsontext.Lower(repo), Ref: ref, Text: text, Notify: notify, More: more})
 }
 
 // ---- arguments

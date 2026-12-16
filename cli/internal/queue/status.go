@@ -64,12 +64,20 @@ func (e *editor) unheard() *gh.Client {
 	return gh.New(env)
 }
 
-// parked is the event of an item that needs its owner, for the desk.
-func (e *editor) parked(ctx context.Context, ref refs.Ref, comment string) {
+// parked is the event of an item that needs its owner, for the desk. reason is a code that
+// docs/conductor.md lists, and duplicate the ref of the item that it repeats; both can be "".
+func (e *editor) parked(ctx context.Context, ref refs.Ref, comment, reason, duplicate string) {
 	if comment == "" {
 		comment = ref.String() + " needs you"
 	}
-	e.event(ctx, "parked", ref.Repo, ref.String(), oneLine(comment), nil)
+	var more jsontext.Object
+	if duplicate != "" {
+		more.Set("reason", "duplicate")
+		more.Set("duplicate_of", duplicate)
+	} else if reason != "" {
+		more.Set("reason", reason)
+	}
+	e.eventMore(ctx, "parked", ref.Repo, ref.String(), oneLine(comment), nil, &more)
 }
 
 // oneLine is event_text in lib/hopper/events.sh: at most 200 characters, on one line.
@@ -82,6 +90,9 @@ func oneLine(text string) string {
 }
 
 // ---- status
+
+// parkReasons are the codes that --reason takes. hopper itself has more: see docs/conductor.md.
+var parkReasons = []string{"question", "audits", "limit", "owner-step", "not-ready"}
 
 // RunStatus is hopper status.
 func RunStatus(ctx context.Context, args []string, env run.Env) int {
@@ -96,10 +107,12 @@ type car struct {
 	// reopened says that an earlier try reopened the issue: a workflow of the project can have made it In
 	// progress for that. When no lane is known to have it, it stays, and the comment says so.
 	reopened bool
+	// reason is why hopper itself parks an item. It can be a code that --reason refuses from others.
+	reason string
 }
 
-// RunStatusCar is RunStatus for a train (train_status in lib/hopper/cmd_depart.sh), with --keep-taken
-// and --reopened. In place of the answer it prints "reopened " once it has reopened the issue (with
+// RunStatusCar is RunStatus for a train (train_status in lib/hopper/cmd_depart.sh), with --keep-taken,
+// --reopened and --reason CODE, for any code. In place of the answer it prints "reopened " once it has reopened the issue (with
 // --keep-taken), and "true" once the Status is written, or stays: the train has to know that also when
 // the command fails after it.
 func RunStatusCar(ctx context.Context, args []string, env run.Env) int {
@@ -112,6 +125,9 @@ func RunStatusCar(ctx context.Context, args []string, env run.Env) int {
 				c.keepTaken = true
 			} else if args[0] == "--reopened" {
 				c.reopened = true
+			} else if args[0] == "--reason" && len(args) > 1 {
+				c.reason = args[1]
+				args = args[1:]
 			} else {
 				break
 			}
@@ -133,7 +149,10 @@ func (e *editor) mark(c *car, text string) error {
 
 func (e *editor) status(ctx context.Context, args []string, c *car) error {
 	const how = "usage: hopper status REF STATUS [--comment TEXT] [--no-close]"
-	var text, slug, comment string
+	var text, slug, comment, reason, duplicate string
+	if c != nil {
+		reason = c.reason
+	}
 	noClose := false
 	for len(args) > 0 {
 		switch arg := args[0]; {
@@ -142,6 +161,20 @@ func (e *editor) status(ctx context.Context, args []string, c *car) error {
 				return usage("--comment needs text.")
 			}
 			comment = args[1]
+			args = args[1:]
+		case arg == "--reason":
+			if len(args) < 2 {
+				return usage("--reason needs a value.")
+			}
+			if reason = args[1]; !slices.Contains(parkReasons, reason) {
+				return usage("--reason takes question, audits, limit, owner-step or not-ready: %s", reason)
+			}
+			args = args[1:]
+		case arg == "--duplicate-of":
+			if len(args) < 2 || args[1] == "" {
+				return usage("--duplicate-of needs an issue ref.")
+			}
+			duplicate = args[1]
 			args = args[1:]
 		case arg == "--no-close":
 			noClose = true
@@ -169,9 +202,28 @@ func (e *editor) status(ctx context.Context, args []string, c *car) error {
 	if noClose && name != "Done" {
 		return usage("--no-close only goes with done.")
 	}
+	if reason != "" && name != "Needs you" {
+		return usage("--reason only goes with needs-you.")
+	}
+	if duplicate != "" {
+		if name != "Needs you" && name != "Done" {
+			return usage("--duplicate-of only goes with needs-you or done.")
+		}
+		if reason != "" {
+			return usage("use either --reason or --duplicate-of.")
+		}
+		other, err := e.ref(ctx, duplicate)
+		if err != nil {
+			return err
+		}
+		duplicate = other.String()
+	}
 	ref, err := e.ref(ctx, text)
 	if err != nil {
 		return err
+	}
+	if strings.EqualFold(ref.String(), duplicate) {
+		return usage("%s can't be a duplicate of itself.", ref)
 	}
 	item, err := e.lockItem(ctx, ref)
 	if err != nil {
@@ -216,10 +268,15 @@ func (e *editor) status(ctx context.Context, args []string, c *car) error {
 	if name != "In progress" {
 		e.records.Clear(ref.String())
 	}
+	if duplicate != "" {
+		var more jsontext.Object
+		more.Set("duplicate_of", duplicate)
+		e.eventMore(ctx, "duplicate", ref.Repo, ref.String(), ref.String()+" is a duplicate of "+duplicate, new(false), &more)
+	}
 	if comment != "" {
 		if post() != nil {
 			if name == "Needs you" {
-				e.parked(ctx, ref, comment) // the item has left the queue: the owner must still hear of it
+				e.parked(ctx, ref, comment, reason, duplicate) // the item has left the queue: the owner must still hear of it
 			}
 			return failed("set %s to %s, but couldn't post the comment.", ref, name)
 		}
@@ -234,7 +291,7 @@ func (e *editor) status(ctx context.Context, args []string, c *car) error {
 		e.note(fmt.Sprintf("still waiting for %s; hopper hold %s --clear ends that", waits, ref))
 	}
 	if name == "Needs you" {
-		e.parked(ctx, ref, comment)
+		e.parked(ctx, ref, comment, reason, duplicate)
 	}
 	e.locks.ReleaseLane()
 	e.say("%s: %s%s", ref, name, e.noted())

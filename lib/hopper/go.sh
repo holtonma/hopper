@@ -9,6 +9,7 @@ go_command() { # NAME [SUBCOMMAND]
     'events '* | 'list '* | 'next '* | 'brief '* | 'name '* | 'where '* | 'queue '*) return 0 ;;
     'add '* | 'set '* | 'move '* | 'claim '* | 'status '* | 'done '* | 'shipped '* | 'hold '*) return 0 ;;
     'wake register' | 'wake unregister' | 'wake list' | 'wake run' | 'wake refresh' | 'wake log' | 'wake install' | 'wake uninstall') return 0 ;;
+    'lane collisions') return 0 ;;
     'report slow') return 0 ;;
     'train guard' | 'train validate' | 'train window' | 'train settings') return 0 ;;
     'train enable' | 'train disable' | 'train stop' | 'train start') return 0 ;;

@@ -338,6 +338,16 @@ machine comments and never owner answers. An owner answer is a comment starting 
 is a prep, any other comment after it. Comments are compared by their order, not their
 times, and the newest 100 are read.
 
+A lane that finds its item is a duplicate says so when it parks or finishes it: `hopper status REF
+needs-you --duplicate-of REF2 --comment "..."`, or `done` in place of `needs-you`.
+
+`hopper lane collisions [OWNER/REPO] [--days N] [--json]` reports how often lanes collide, from the
+[events log](#why-the-reason-of-an-event) alone: how many cars went back because of a conflict for each time
+an item went In review, the files that collide most and those that collide together, the merged PRs that others
+collided with, the items, the duplicates and the trend by week. A car that went back though git merges it
+cleanly is counted apart. Events from before there was a `conflict` count without files. The log is one
+machine's, and the report decides nothing.
+
 A lane that can't go on only because another issue must ship first runs `hopper hold REF --until
 REF2 [REF3...]`, not `hopper status REF needs-you`: the owner has nothing to answer. The item is
 Todo again by itself when the last of them ships, and `shipped` or the train comments on it.
@@ -705,6 +715,7 @@ While it runs, conductors leave the pushes to it.
 | Event | Written by |
 |---|---|
 | `parked` | `hopper status REF needs-you` (the comment's first 200 characters), also when its comment couldn't be posted; `train assemble`, for a car the exclusions keep off every train (the text starts `Train exclusion:`) |
+| `duplicate` | `hopper status REF needs-you\|done --duplicate-of REF2`, with `duplicate_of` (not pushed) |
 | `in-review` | `hopper done` (lane speed in the status line; not pushed) |
 | `claimed` | `hopper claim` and `hopper lane next --claim`, with the lane's name (not pushed) |
 | `queued` | `hopper add`, `set`, `move`, and `queue add`, `rm` and `clear`: what changed (not pushed) |
@@ -721,6 +732,28 @@ While it runs, conductors leave the pushes to it.
 | `resumed` | `hopper wake run`, when a session it sent `continue` to is working again |
 | `ready` | any check of a repo (`train check`, `next`, `assemble`, `depart`) that finds another number of ready cars than the last one (not pushed) |
 | `prunable` | `hopper worktree prune --report`, at most about once a day, when some worktrees can be removed |
+
+#### Why: the reason of an event
+
+`bumped`, `parked`, `abandoned` and `stopped` events have a `reason`, so nobody has to guess it from the text.
+Without one, hopper doesn't know, or the event is older than this.
+
+| Event | `reason` |
+|---|---|
+| `bumped` | `conflict`; `ci`, the car's own checks; `train-tests`; `train-ci`; `review`, a `train bump` before the train's CI; `conductor`, a later one |
+| `parked` | what `--reason` says: `question`, `audits` (none left), `limit` (a reviewer's, when the owner asked for a park; lanes wait), `owner-step`, `not-ready`; `duplicate`; `exclusion` |
+| `abandoned` | `review`, `conductor`, `car-changed`, `base-moved`, `ci`; for a train that was never made also `no-cars`, `base-broken`, `settings-changed` |
+| `stopped` | `manual`, `deploy`, `verification`, `checks`, `checks-unproven`, `by-hand` (the train was reverted by hand), `owner-revert`, `redeploy-refused` |
+
+A `bumped` event also has the car as `pr`, and for a car that conflicts with the default branch, whatever its
+`reason`, a `conflict`:
+
+| Field | |
+|---|---|
+| `real` | true: git finds the conflict too; false: git merges it cleanly, so only the default branch had moved; null: git couldn't try |
+| `paths`, `path_count` | the files, 50 at most, and how many there are |
+| `with` | the merged PRs that changed those files since the car's branch left the default branch, `[{pr, train}]`. Cars of a train are found by hopper's own merge message; other PRs by GitHub's default title for a merge or a squash |
+| `base` | the default branch's commit |
 
 An event that can't be written never fails the command; it is a note on stderr.
 `notify.push: false` in a repo's settings keeps its train events off the phone (the desk still

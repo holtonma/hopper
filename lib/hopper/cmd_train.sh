@@ -147,10 +147,11 @@ write_stop() { # owner/repo REASON
     die "can't write $d/$f"
 }
 
-# write_stop, and its event.
-stop_departures() { # owner/repo REASON
+# write_stop, and its event. CODE is why, for the event; manual without one.
+stop_departures() { # owner/repo REASON [CODE]
   write_stop "$1" "$2"
-  events_append stopped "$(lower "$1")" "" "departures stopped for ${1:-all repos}: ${2:-stopped}"
+  events_append stopped "$(lower "$1")" "" "departures stopped for ${1:-all repos}: ${2:-stopped}" "" "" \
+    "$(event_reason "${3:-manual}")"
 }
 
 # hopper train stop when the Go program isn't built or breaks off (cli_stop in go.sh): the kill switch
