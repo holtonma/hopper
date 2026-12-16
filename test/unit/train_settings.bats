@@ -240,25 +240,6 @@ CASES
   assert_line 'deploy.command: the only placeholder is {sha}'
 }
 
-@test "block strings: cut at {sha}, trailing flags dropped, rollback added; check and enable agree" {
-  local s
-  s="$(jq -c '.deploy.command = ["gh", "workflow", "run", "deploy-production.yml", "-R", "o/app", "-f", "sha={sha}"]
-    | .deploy.rollback = ["bin/rollback", "--field", "to={sha}"] | .guard.block = ["kamal deploy"]' "$EXAMPLE")"
-  run bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_train.sh"; block_strings "$2"' _ "$REPO_ROOT" "$s"
-  assert_success
-  assert_output 'gh workflow run deploy-production.yml -R o/app
-bin/rollback
-kamal deploy'
-  run bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_train.sh"
-    block_strings "$(jq -c ".deploy.command = [\"bin/deploy\", \"-F\", \"x={sha}\"]" <<<"$2")"' _ "$REPO_ROOT" "$s"
-  assert_line --index 0 'bin/deploy'
-}
-
-@test "dependabot_major false is honored (regression: jq's // treated false as missing)" {
-  run bash -c 'grep -c "dependabot_major != false" "$1/lib/hopper/cmd_train.sh"' _ "$REPO_ROOT"
-  assert_output 1
-}
-
 @test "train review IDs keep the train ID whole, shortening only the repo" {
   run bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_train.sh"; . "$1/lib/hopper/cmd_depart.sh"
     train_review_id "o/$(printf "r%.0s" $(seq 60))" 20261210-12' _ "$REPO_ROOT"
@@ -299,11 +280,4 @@ kamal deploy'
   run "$HOPPER" train validate "$(variant '.deploy = {}')"
   assert_line 'deploy: missing "command"'
   assert_line 'deploy: missing "verify"'
-}
-
-@test "block strings: with deploy.none, only guard.block (#86)" {
-  run bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_train.sh"; block_strings "$2"' _ "$REPO_ROOT" \
-    "$(jq -c '.deploy = {none: true}' "$EXAMPLE")"
-  assert_success
-  assert_output 'kamal deploy'
 }

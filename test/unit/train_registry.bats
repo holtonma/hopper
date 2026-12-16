@@ -103,14 +103,6 @@ release folder: $git/app-train"
     assert_output --partial "isn't valid: $says"
     [ ! -e "$STATE/o/app" ]
   done
-  # And when the list can't be made all the same, the one that is there stays.
-  mkdir -p "$STATE/o/app"
-  echo 'bin/deploy' >"$STATE/o/app/block"
-  # shellcheck disable=SC2016 # for the inner shell to expand
-  run bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_train.sh"; write_block o/app nope' _ "$REPO_ROOT"
-  assert_failure 1
-  assert_output --partial "can't read the deploy commands in o/app's settings"
-  assert_equal "$(cat "$STATE/o/app/block")" 'bin/deploy'
 }
 
 @test "enable and check: a NUL byte in the settings is refused, inside them or after them (#93)" {
@@ -154,11 +146,12 @@ release folder: $git/app-train"
   TMPDIR="$BATS_TEST_TMPDIR/tmp" run "$HOPPER" train enable o/app
   assert_success
   assert_equal "$(find "$BATS_TEST_TMPDIR/tmp" -name 'hopper-settings.*')" ''
-  # Without a place for the files, the shell's gate reads nothing. Enable needs none (#243).
+  # Enable and check need no place for files (#243, #99).
   write_config owner=o project=1
-  TMPDIR="$BATS_TEST_TMPDIR/none" run "$HOPPER" train check o/app
-  assert_failure 1
-  assert_output --partial "hopper: can't make a temporary folder in $BATS_TEST_TMPDIR/none; check its space and permissions."
+  with_project '[]'
+  answer HopperCars '{"data":{"repository":{"defaultBranchRef":{"name":"main"},"pullRequests":{"nodes":[]}}}}'
+  TMPDIR="$BATS_TEST_TMPDIR/none" run --separate-stderr "$HOPPER" train check o/app --json
+  assert_equal "$(jq -c .settings_errors <<<"$output")" '[]'
   TMPDIR="$BATS_TEST_TMPDIR/none" run "$HOPPER" train enable o/web
   assert_success
 }

@@ -63,22 +63,24 @@ func Clones(ctx context.Context, env run.Env, cfg *config.Config, repo string) [
 			dirs = append(dirs, root+"/"+entry)
 		}
 	}
-	seen, unopened := map[string]bool{}, map[string]bool{}
+	looked, seen := map[string]bool{}, map[string]bool{}
 	for _, dir := range dirs {
 		if _, err := os.Stat(dir + "/.git"); err != nil {
 			continue
 		}
+		// The config can name a folder that is under a root too. One look is enough: a git that hangs takes a
+		// minute each time, and the note would be the same.
+		real, err := Physical(dir)
+		if err != nil {
+			real = dir
+		}
+		if looked[real] {
+			continue
+		}
+		looked[real] = true
 		common, ok, err := CommonDir(ctx, dir)
 		if err == nil && !ok {
-			// The config can name a folder that is under a root too: one note is enough.
-			real, physErr := Physical(dir)
-			if physErr != nil {
-				real = dir
-			}
-			if !unopened[real] {
-				unopened[real] = true
-				env.Note("git can't open " + dir + ", so it is left out; run git status there to see why.")
-			}
+			env.Note("git can't open " + dir + ", so it is left out; run git status there to see why.")
 			continue
 		}
 		if err == nil && !seen[common] {

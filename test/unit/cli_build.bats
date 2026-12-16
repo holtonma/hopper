@@ -286,9 +286,9 @@ without_go() { # COMMAND...
   [ ! -e "$XDG_STATE_HOME/hopper/events.jsonl" ]
 }
 
-@test "train validate, window, settings, enable, disable, start, status, report and budget are handed over, and the rest isn't (#93, #243, #307)" {
+@test "train validate, window, settings, enable, disable, start, status, report, budget, check and next are handed over, and the rest isn't (#93, #243, #307, #99)" {
   local sub
-  for sub in validate window settings enable disable start status report budget; do
+  for sub in validate window settings enable disable start status report budget check next; do
     run --separate-stderr "$COPY/bin/hopper" train "$sub" 'a b' --json
     assert_success
     assert_output "built: train $sub a b --json"
@@ -335,7 +335,7 @@ with_train_settings() {
 
 @test "without the Go program, settings count as broken: no train departs and no repo is enabled (#93)" {
   with_train_settings
-  local broken
+  local broken args
   for broken in build program; do
     if [ "$broken" = build ]; then
       touch "$LOG.broken"
@@ -344,39 +344,64 @@ with_train_settings() {
       printf '#!/bin/bash\nexit 2\n' >"$BUILD/hopper-cli"
       chmod +x "$BUILD/hopper-cli"
     fi
-    run --separate-stderr "$COPY/bin/hopper" train check o/app --json
-    assert_failure 1
-    assert_equal "$(jq -c '[.ok, .settings_errors, .window.open]' <<<"$output")" \
-      "[false,[\"the settings couldn't be checked\"],false]"
-    run --separate-stderr "$COPY/bin/hopper" train enable o/web # the program does all of it (#243)
-    if [ "$broken" = build ]; then
+    # The program does all of it: check and next (#99), and enable (#243).
+    for args in 'check o/app --json' 'next o/app' 'enable o/web'; do
+      # shellcheck disable=SC2086 # one word per argument
+      run --separate-stderr "$COPY/bin/hopper" train $args
+      assert_output ''
+      if [ "$broken" = build ]; then
+        assert_failure 1
+        [[ "$stderr" == *"hopper: couldn't build hopper's Go program (see above); fix that and run the command again." ]] || false
+      else
+        assert_failure 2
+      fi
+    done
+    # Assemble and depart are still shell, and ask it for the gate.
+    for args in 'assemble o/app' 'train-gate'; do
+      if [ "$args" = train-gate ]; then # what depart_gate asks first
+        # shellcheck disable=SC2016 # for the inner shell to expand
+        run --separate-stderr bash -c 'HOPPER_HOME="$1"; for f in common go cmd_read cmd_train; do . "$1/lib/hopper/$f.sh"; done
+          train_gate o/app; echo went on' _ "$COPY"
+      else
+        # shellcheck disable=SC2086 # one word per argument
+        run --separate-stderr "$COPY/bin/hopper" train $args
+      fi
       assert_failure 1
-      [[ "$stderr" == *"hopper: couldn't build hopper's Go program (see above); fix that and run the command again." ]] || false
-    else
-      assert_failure 2
-    fi
+      assert_output ''
+    done
     [ ! -e "$XDG_STATE_HOME/hopper/trains/o/web" ]
   done
   assert_equal "$(cat "$TRAINS/block")" bin/deploy
 }
 
-# With no settings on GitHub, nothing before the search for the checkout needs the program (#95).
-@test "train check without the Go program still answers, and says that it can't look for the checkout (#95)" {
-  with_train_settings
-  answer_exit api-rest 1 'HTTP 404'
-  git init -q "$HOME/git/app"
-  git -C "$HOME/git/app" remote add origin git@github.com:o/app.git
-  without_go "$COPY/bin/hopper" train check o/app --json
-  assert_failure 1
-  assert_equal "$(jq -c '[.ok, .problems[-1]]' <<<"$output")" \
-    "[false,\"can't look for the local checkout: hopper's Go program can't run; hopper where o/app says why\"]"
-  assert_equal "$stderr" ''
+# An answer that isn't the gate's whole one stops assemble, depart and a redeploy (#99).
+@test "what the gate found is taken whole, or the command stops (#99)" {
   mkdir -p "$BUILD"
-  # shellcheck disable=SC2016 # for the program to expand
-  printf '#!/bin/bash\n[ "$1" != where ] || printf "%%s\\n" "$HOME/git/app"\n' >"$BUILD/hopper-cli"
-  chmod +x "$BUILD/hopper-cli"
-  run --separate-stderr "$COPY/bin/hopper" train check o/app --json
-  assert_equal "$(jq -c '[.problems[] | select(test("local checkout"))]' <<<"$output")" '[]'
+  local says good='{"gate": {"ok": true}, "cars": [], "hard": [], "default_branch": "main", "checkout": "/x", "settings": "{}",
+    "send_back": [1], "excluded": [2], "board": {"project_id": "P"}}'
+  gate() { # SAYS [EXIT-CODE]
+    printf '%s' "$1" >"$BUILD/says"
+    printf '#!/bin/bash\n[ "$*" = "train-gate o/app" ] || exit 9\ncat "%s"\nexit %s\n' "$BUILD/says" "${2:-0}" >"$BUILD/hopper-cli"
+    chmod +x "$BUILD/hopper-cli"
+    # shellcheck disable=SC2016 # for the inner shell to expand
+    run --separate-stderr bash -uc 'HOPPER_HOME="$1"; PROJECT=""
+      for f in common go cmd_read cmd_train; do . "$1/lib/hopper/$f.sh"; done
+      train_gate o/app
+      echo "$GATE_JSON $GATE_CARS $GATE_HARD $GATE_DEF $GATE_CO $GATE_SETTINGS $GATE_SEND_BACK $GATE_EXCLUDED $PROJECT" | tr -d " \n"' _ "$COPY"
+  }
+  gate "$good"
+  assert_success
+  assert_output '{"ok":true}[][]main/x{}[1][2]{"project_id":"P"}'
+  for says in '' '{' 5 "$good$good" "$(jq -c '.board.project_id = ""' <<<"$good")" "$(jq -c 'del(.board)' <<<"$good")" \
+    "$(jq -c 'del(.cars)' <<<"$good")" "$(jq -c '.gate = null' <<<"$good")"; do
+    gate "$says"
+    assert_failure 1
+    assert_output ''
+    assert_equal "$says: $stderr" "$says: hopper: couldn't read what the gate found for o/app; run hopper train check o/app."
+  done
+  gate "$good" 1 # it said why on stderr
+  assert_failure 1
+  assert_output ''
 }
 
 @test "the reading commands are handed over (#95)" {
@@ -450,11 +475,6 @@ with_train_settings() {
   [[ "$stderr" == *"$BUILD/hopper-cli"* ]] || false
   [[ "$stderr" != *'clone it'* ]] || false
 
-  run --separate-stderr "$COPY/bin/hopper" train check o/app --json
-  assert_failure 1
-  assert_equal "$(jq -c '[.ok, .problems[-1]]' <<<"$output")" \
-    "[false,\"can't look for the local checkout: hopper's Go program can't run; hopper where o/app says why\"]"
-  [[ "$stderr" == *"$BUILD/hopper-cli"* ]] || false
   assert_equal "$(builds)" 0
 
   # One that stops without a word.

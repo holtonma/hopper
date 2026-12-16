@@ -432,7 +432,8 @@ itself or the one board issue it closes. A car is **ready** when all of these ho
   These git checks run in the repo's main checkout (`hopper where`), fetched first. With no
   local checkout, no car is ready. When hopper couldn't look for it, that is a problem of its own.
 - **CI is green:** every `ci.required` check ran and succeeded (skipped, neutral, stale or
-  pending isn't green), and no check failed.
+  pending isn't green), and no check failed. Only results of the PR's exact head commit count: while GitHub
+  still has those of an older one, the car isn't ready, and `train next` looks again after 3 minutes.
 - It **merges cleanly**, and has 100 files or fewer.
 - It touches **no exclusion**:
   - built in, and the settings can't turn them off: `.hopper/`, `.claude/`,

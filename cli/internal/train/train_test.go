@@ -70,7 +70,7 @@ func (b *box) want(code int, stdout, stderr string, args ...string) {
 
 func TestUnknown(t *testing.T) {
 	b := newBox(t)
-	for _, args := range [][]string{nil, {"check"}} {
+	for _, args := range [][]string{nil, {"assemble"}} {
 		if code := Run(t.Context(), args, b.env()); code != run.Usage || !strings.Contains(b.stderr.String(), "no such train command") {
 			t.Errorf("%q: %d, %s", args, code, &b.stderr)
 		}

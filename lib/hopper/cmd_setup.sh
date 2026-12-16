@@ -161,20 +161,12 @@ cmd_doctor() {
 # For each repo with release trains: does GitHub itself require its CI checks, and is perl here when its
 # settings need it? Never fails doctor.
 doctor_trains() {
-  local repo def warnings perl
+  local repo
   while IFS= read -r repo; do
     [ -n "$repo" ] || continue
-    SETTINGS_TEXT=""
-    if def="$(gh_default_branch "$repo" 2>/dev/null)" && [ -n "$def" ]; then fetch_settings "$repo" "$def" 2>/dev/null; fi
-    if [ -z "$SETTINGS_TEXT" ] || ! warnings="$(protection_warnings "$repo" "$def" "$SETTINGS_TEXT")"; then
+    # Why the Go program can't run is said above.
+    cli_answer train-doctor "$repo" 2>/dev/null ||
       printf "warning  %s: couldn't read its train settings, so not checked whether GitHub requires its CI checks. Run: hopper train check %s\n" "$repo" "$repo"
-    elif [ "$warnings" = "[]" ]; then
-      printf 'ok       %s: GitHub requires its CI checks on %s\n' "$repo" "$def"
-    else
-      jq -r --arg r "$repo" '.[] | "warning  \($r): \(.)"' <<<"$warnings"
-    fi
-    perl="$(perl_problem "${SETTINGS_TEXT:-null}")"
-    [ -z "$perl" ] || printf 'warning  %s: %s\n' "$repo" "$perl"
   done < <(enabled_repos)
 }
 

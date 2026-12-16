@@ -783,6 +783,7 @@ went on"
           revert-*) revert_car o/app 20261214-1 "$(car "${CALL#revert-}")" true ;;
           park)
             GATE_CARS="[$(car issue)]"
+            GATE_EXCLUDED="[{\"item\": \"o/app#1\", \"prs\": [\"o/app#301\"], \"cars\": [{\"pr\": \"o/app#301\", \"why\": [\"x\"]}]}]"
             parked="$(park_excluded o/app)" || exit
             ;;
         esac
@@ -1417,37 +1418,6 @@ depart_review_with() { # STUBS
   depart_review_with 'run_problem() { return 1; }'
   assert_failure 1
   assert_output --partial "review train $id first (rex-pair review ID $rid): couldn't check the review."
-}
-
-# review_done on its own, with the assembled train's state; STUB replaces run_problem.
-review_done_with() { # STUB
-  run bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_train.sh"; . "$1/lib/hopper/cmd_depart.sh"
-    '"$1"'
-    if review_done o/app "$2"; then echo finished; else echo unfinished; fi' _ "$REPO_ROOT" "$(state)"
-  assert_success
-}
-
-@test "next: a look at the review that fails without a word isn't a finished review (#211)" {
-  cars_ab
-  review_on
-  assemble
-  assert_success
-  local rid runs
-  rid="$(state | jq -r .review_id)"
-  runs="$REX_PAIR_PLANS/rex-pair-reviews"
-  mkdir -p "$runs/abc/runs/$rid"
-  review_done_with 'run_problem() { return 1; }'
-  assert_output unfinished
-  review_done_with 'run_problem() { printf "no diff audit"; return 1; }'
-  assert_output unfinished
-  review_done_with 'run_problem() { printf "no diff audit"; }'
-  assert_output unfinished
-  review_done_with 'run_problem() { :; }'
-  assert_output finished
-  # Another folder with the same review ID still counts.
-  mkdir -p "$runs/def/runs/$rid"
-  review_done_with 'run_problem() { case "$1" in */abc/*) return 1 ;; esac; }'
-  assert_output finished
 }
 
 @test "depart: a train with no review yet waits, open" {
@@ -3420,13 +3390,18 @@ EOF
   edit_car 301 '.mergeable = "UNKNOWN"'
   next_action
   assert_equal "$(jq -c .pending_ci <<<"$output")" '["o/app#301"]'
+  # Nor is GitHub long behind with a new head: its CI results are still another commit's (#99).
+  edit_car 301 '.mergeable = "MERGEABLE" | .commits.nodes[0].commit.oid = "1111111111111111111111111111111111111111"'
+  next_action
+  assert_equal "$(jq -c .pending_ci <<<"$output")" '["o/app#301"]'
+  waits 180 || false
   # A check that never ran may never run; an unreviewed car isn't nearly ready.
-  edit_car 301 '.mergeable = "MERGEABLE" | .commits.nodes[0].commit.statusCheckRollup = null'
+  edit_car 301 '.commits.nodes[0].commit |= (.oid = "'"$HEAD_car_a"'" | .statusCheckRollup = null)'
   next_action
   assert_equal "$(jq -c .pending_ci <<<"$output")" null
   waits 1800 || false
   car 304 4 car-d 1111111111111111111111111111111111111111 d.txt
-  edit_car 304 "$pend | .headRefOid = \"2222222222222222222222222222222222222222\""
+  edit_car 304 "$pend | (.headRefOid, .commits.nodes[0].commit.oid) = \"2222222222222222222222222222222222222222\""
   next_action
   assert_equal "$(jq -c .pending_ci <<<"$output")" null
 }
@@ -4770,6 +4745,37 @@ reference-transaction train'
   assert_equal "$(runs_of_hook)" 2
   PATH="$HOME/elsewhere:$PATH" depart
   assert_equal "$(runs_of_hook)" 3
+}
+
+# Depart, in shell, keeps the board in PROJECT, and bash passes that on when the session had exported one (#99).
+@test "push check: next knows depart's session when PROJECT is exported (#99)" {
+  hooked
+  cars_ab
+  PATH="$HOME/tools:$PATH" "$HOPPER" train assemble o/app >/dev/null
+  export PROJECT=mine
+  depart
+  assert_not_merged
+  assert_equal "$(says_next)" stopped
+}
+
+# An empty mark could be the one of a check that another empty mark kept (#99).
+@test "push check: without a mark of this session the train waits, and no old check counts (#99)" {
+  cars_ab
+  assemble
+  assert_success
+  edit_state '.push_check = {result: "ok", head: .release.head, session: "", refusals: 0}'
+  local before mark
+  before="$(state)"
+  for mark in 'return 1' ':'; do
+    # shellcheck disable=SC2016 # for the inner shell to expand
+    run --separate-stderr bash -c 'for f in common go cmd_read cmd_train cmd_depart; do . "$1/lib/hopper/$f.sh"; done
+      session_mark() { '"$mark"'; }
+      depart_push_check o/app "$2"; echo went on' _ "$REPO_ROOT" "$(train_id)"
+    assert_failure 1
+    assert_output ''
+    assert_equal "$stderr" "hopper: train $(train_id) can't depart: couldn't tell this session from another (see above). It stays open; run hopper train depart o/app again."
+    assert_equal "$(state)" "$before"
+  done
 }
 
 @test "push check: the hook sees the train's files, and nothing is left behind (#54)" {
@@ -6347,13 +6353,6 @@ CASES
   rm "$MOCK_GH_DIR/pr-diff.exit"
   answer pr-diff '+++ b/db/migrate/002_x.rb
 +remove_column :users, :nick'
-  # Nor does anybody when the check of it fails (#199).
-  use_failing_jq
-  export JQ_FAILS_ON='migration \($f) adds'
-  assemble
-  export JQ_FAILS_ON=""
-  assert_failure 3
-  no_writes
   assemble
   assert_failure 3
   assert_equal "$(writes HopperSetOption)" 'item=I3 field=F_ST option=o_need'
@@ -6387,7 +6386,7 @@ CASES
 .isDraft = true
 .mergeable = "UNKNOWN"
 .commits.nodes[0].commit.statusCheckRollup.contexts.nodes[0] |= (.conclusion = null | .status = "IN_PROGRESS")
-.headRefOid = "0000000000000000000000000000000000000001"
+(.headRefOid, .commits.nodes[0].commit.oid) = "0000000000000000000000000000000000000001"
 CASES
 }
 
@@ -6454,7 +6453,8 @@ CASES
   "$HOPPER" train abandon o/app "$(train_id)"
   CARS='[]'
   car 303 3 car-c "$HEAD_car_c" app/auth/session.rb
-  echo 1801 >"$HOME/slept"
+  # 30 minutes later, for a program that doesn't ask date what time it is.
+  echo $(($(cat "$STATE/o/app/park-failed") - 1801)) >"$STATE/o/app/park-failed"
   next_action
   [[ "$NA" == assemble* ]] || fail "$NA"
   with_project "$items"

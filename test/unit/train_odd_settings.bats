@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
-# Odd settings must get the same answer from hopper train validate (Go) and from the gate in shell, which
-# reads them with jq and bash afterwards (#93). The Go rules are tested with the same table, in
+# Odd settings must get the same answer from hopper train validate (Go) and from depart in shell, which
+# reads them with jq and bash afterwards, until #100 (#93). The Go rules are tested with the same table, in
 # cli/internal/settings.
 
 load '../helpers'
@@ -19,21 +19,20 @@ row_text() { # N
       end' "$FIXTURES/odd-settings.json"
 }
 
-# What the gate makes of FILE: its problems, or for valid settings the numbers that bash compares, as
-# bash sees them, and the window.
-gate() { # FILE EPOCH
+# What depart makes of FILE: its problems, or for valid settings those of the numbers that bash compares that
+# aren't plain ones for it.
+depart_reads() { # FILE
   # shellcheck disable=SC2016 # for the inner shell to expand
   FILE="$1" bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_train.sh"
     gh_settings_file() { cat "$FILE"; }
     fetch_settings o/app main
     [ "$SETTINGS_FETCH" = ok ] || exit 1
     [ -z "$SETTINGS_ERRORS" ] || { printf "%s\n" "$SETTINGS_ERRORS"; exit; }
-    jq -r ".trains | .cars_per_train, .per_day, .every_hours, .every_hours * 3600" <<<"$SETTINGS_TEXT" | grep -vxE "[0-9]+"
-    window_state "$SETTINGS_TEXT" "$2"' _ "$REPO_ROOT" "$2"
+    jq -r ".trains | .cars_per_train, .per_day, .every_hours, .every_hours * 3600" <<<"$SETTINGS_TEXT" | grep -vxE "[0-9]+" || true' _ "$REPO_ROOT"
 }
 
-@test "odd settings: train validate and the gate give the same answer (#93)" {
-  local file="$BATS_TEST_TMPDIR/c.json" at=1799247600 n=0 rows needs want valid=0 refused=0
+@test "odd settings: train validate and depart give the same answer (#93)" {
+  local file="$BATS_TEST_TMPDIR/c.json" n=0 rows needs want valid=0 refused=0
   rows="$(jq length "$FIXTURES/odd-settings.json")"
   while [ "$n" -lt "$rows" ]; do
     needs="$(jq -r --argjson n "$n" '.[$n].needs // empty' "$FIXTURES/odd-settings.json")"
@@ -45,17 +44,14 @@ gate() { # FILE EPOCH
       if [ -n "$want" ]; then
         assert_failure 1
         assert_output "$want"
-        run gate "$file" "$at"
+        run depart_reads "$file"
         assert_output "$want"
         refused=$((refused + 1))
       else
         assert_success
         assert_output ok
-        run "$HOPPER" train window "$file" --at "$at"
-        assert_success
-        want="$output"
-        run gate "$file" "$at"
-        assert_output "$want"
+        run depart_reads "$file"
+        assert_output ''
         valid=$((valid + 1))
       fi
     fi

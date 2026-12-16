@@ -19,7 +19,7 @@ import (
 const budgetUsage = "usage: hopper train budget OWNER/REPO (N | --clear)"
 
 // budget is hopper train budget: fewer trains today than the settings allow. Its file has the number and
-// the day it is for; next and depart read it in shell (budget_today in lib/hopper/cmd_depart.sh).
+// the day it is for; depart reads it in shell until #100 (budget_today in lib/hopper/cmd_depart.sh).
 func budget(args []string, env run.Env) int {
 	repo, n, reset := "", "", false
 	for _, arg := range args {

@@ -10,8 +10,8 @@ import (
 	"github.com/holtonma/hopper/cli/internal/jsontext"
 )
 
-// What hopper keeps about a repo's trains, read only to show it. The writers are depart, next and the
-// gate, in shell until #100.
+// What hopper keeps about a repo's trains, the last check and the last decision among it. A train's state is
+// written by assemble and depart, in shell until #100.
 
 // readObject returns the JSON object in a file, or nil when there is none.
 func readObject(path string) *jsontext.Object {
@@ -43,7 +43,10 @@ func child(o *jsontext.Object, key string) *jsontext.Object {
 func given(v any) bool { return v != nil && v != false }
 
 // savedTrain is a train's state as it is on disk: nil when that can't be read as an object.
-type savedTrain struct{ state *jsontext.Object }
+type savedTrain struct {
+	id    string // its folder's name
+	state *jsontext.Object
+}
 
 func (t savedTrain) open() bool { return t.state != nil && t.state.Get("status") == "open" }
 
@@ -55,7 +58,7 @@ func readTrains(dir string) []savedTrain {
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		t := savedTrain{}
+		t := savedTrain{id: id}
 		if err == nil {
 			t.state = parseObject(text)
 		}

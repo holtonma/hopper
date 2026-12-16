@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/holtonma/hopper/cli/internal/proc"
+	"github.com/holtonma/hopper/cli/internal/run"
 )
 
 // Git is a run of git in a checkout. Its messages are in Said, not on the user's screen.
@@ -131,4 +132,21 @@ func Answer(ctx context.Context, dir string, args ...string) (out string, ok boo
 		return "", false, nil
 	}
 	return "", false, fmt.Errorf("git %s failed in %s; check that folder and try again", args[0], dir)
+}
+
+// NoPrompt is the environment for a git that asks the user nothing. ssh is told so only when the user hasn't
+// chosen an ssh command of their own (GIT_SSH_COMMAND or core.sshCommand), so that their key setup still
+// works. no_prompt_env in lib/hopper/cmd_checkout.sh is the same.
+func NoPrompt(ctx context.Context, env run.Env, dir string) ([]string, error) {
+	vars := []string{"GIT_TERMINAL_PROMPT=0"}
+	if env.Getenv("GIT_SSH_COMMAND") == "" {
+		own, _, err := Ask(ctx, dir, "config", "--get", "core.sshCommand")
+		if err != nil {
+			return nil, err
+		}
+		if own == "" {
+			vars = append(vars, "GIT_SSH_COMMAND=ssh -o BatchMode=yes -o ConnectTimeout=10")
+		}
+	}
+	return vars, nil
 }
