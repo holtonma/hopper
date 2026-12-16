@@ -3,6 +3,7 @@ package run
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func env(values map[string]string) (Env, *strings.Builder) {
@@ -47,5 +48,22 @@ func TestRefreshFile(t *testing.T) {
 	e, _ = env(nil)
 	if got := e.RefreshFile("block:a"); got != "" {
 		t.Errorf("RefreshFile = %q without a state folder", got)
+	}
+}
+
+func TestUnix(t *testing.T) {
+	vars := map[string]string{}
+	e, _ := env(vars)
+	e.Clock.Now = func() time.Time { return time.Unix(5, 6) }
+	if now, err := e.Unix(); err != nil || now != 5 {
+		t.Errorf("the clock: %d, %v", now, err)
+	}
+	vars["HOPPER_NOW"] = "7"
+	if now, err := e.Unix(); err != nil || now != 7 {
+		t.Errorf("HOPPER_NOW: %d, %v", now, err)
+	}
+	vars["HOPPER_NOW"] = "soon"
+	if now, err := e.Unix(); err == nil {
+		t.Errorf("got %d and no error", now)
 	}
 }
