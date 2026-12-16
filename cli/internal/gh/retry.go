@@ -16,7 +16,8 @@ import (
 // tries is how often a read is sent before it fails. gh_read in lib/hopper/gh.sh has the same rules.
 const tries = 3
 
-// ErrUnreachable says that GitHub couldn't be reached, or couldn't answer now, at every try.
+// ErrUnreachable says that a read couldn't reach GitHub, or got no answer now, at every try. A gh that
+// hopper stopped for taking too long isn't tried again: that was a long wait already.
 var ErrUnreachable = errors.New("GitHub can't be reached")
 
 var (
@@ -52,15 +53,16 @@ func (c *Client) call(ctx context.Context, limit time.Duration, stderr io.Writer
 	return c.retry(ctx, c.once, limit, stderr, args...)
 }
 
-// sender is once or quiet.
+// sender is once, quiet, or one like them that sends something on stdin.
 type sender func(ctx context.Context, limit time.Duration, stderr io.Writer, args ...string) (string, error)
 
 func (c *Client) retry(ctx context.Context, send sender, limit time.Duration, stderr io.Writer, args ...string) (string, error) {
 	for try := 1; ; try++ {
 		var said bytes.Buffer
 		out, err := send(ctx, limit, &said, args...)
-		away := err != nil && !errors.Is(err, proc.ErrTimeout) && unreachable(said.String())
-		if away && try < tries && c.env.Clock.Sleep(ctx, time.Duration(try)*c.pause()) == nil {
+		late := errors.Is(err, proc.ErrTimeout)
+		away := err != nil && (late || unreachable(said.String()))
+		if away && !late && try < tries && c.env.Clock.Sleep(ctx, time.Duration(try)*c.pause()) == nil {
 			continue
 		}
 		if stderr != nil {

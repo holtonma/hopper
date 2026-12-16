@@ -32,6 +32,7 @@ var ErrMissing = errors.New("GitHub has no such thing")
 type Client struct {
 	env     run.Env
 	program string
+	one     time.Duration // for one call
 	short   time.Duration // for a question that someone waits for
 }
 
@@ -44,7 +45,7 @@ func New(env run.Env) *Client {
 	if env.Clock.Sleep == nil {
 		env.Clock.Sleep = clock.Real().Sleep
 	}
-	return &Client{env: env, program: program, short: 8 * time.Second}
+	return &Client{env: env, program: program, one: oneCall, short: 8 * time.Second}
 }
 
 // Installed says whether gh is on PATH.
@@ -55,7 +56,7 @@ func Installed() bool { return proc.Find("gh") }
 func (c *Client) GraphQL(ctx context.Context, query string, args ...string) (string, error) {
 	args = append([]string{"api", "graphql", "-f", "query=" + query}, args...)
 	if strings.HasPrefix(query, "query ") {
-		return c.call(ctx, oneCall, c.env.Stderr, args...)
+		return c.call(ctx, c.one, c.env.Stderr, args...)
 	}
 	return c.write(ctx, c.env.Stderr, args...)
 }
@@ -68,10 +69,15 @@ func (c *Client) pages(ctx context.Context, args ...string) (string, error) {
 // once runs gh and returns what it printed, without the line ends at the end. Reads use call.
 func (c *Client) once(ctx context.Context, limit time.Duration, stderr io.Writer, args ...string) (string, error) {
 	out, err := c.quiet(ctx, limit, stderr, args...)
+	c.slow(limit, err)
+	return out, err
+}
+
+// slow tells the user when err says that gh took too long.
+func (c *Client) slow(limit time.Duration, err error) {
 	if errors.Is(err, proc.ErrTimeout) {
 		c.env.Note(fmt.Sprintf("gh didn't answer in %s; check your network and try again.", limit))
 	}
-	return out, err
 }
 
 // quiet is once without a word to the user about a gh that takes too long.
@@ -82,7 +88,7 @@ func (c *Client) quiet(ctx context.Context, limit time.Duration, stderr io.Write
 
 // CurrentRepo returns the owner/repo of the folder we are in.
 func (c *Client) CurrentRepo(ctx context.Context) (string, error) {
-	return c.call(ctx, oneCall, nil, "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner")
+	return c.call(ctx, c.one, nil, "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner")
 }
 
 const defaultBranch = `query HopperDefaultBranch($owner: String!, $name: String!) {
@@ -107,7 +113,7 @@ const SettingsPath = ".hopper/conductor.json"
 // doesn't see what gh says: the caller has a better sentence.
 func (c *Client) SettingsFile(ctx context.Context, repo, branch string) (string, error) {
 	var said bytes.Buffer
-	text, err := c.call(ctx, oneCall, &said, "api", "-H", "Accept: application/vnd.github.raw",
+	text, err := c.call(ctx, c.one, &said, "api", "-H", "Accept: application/vnd.github.raw",
 		"repos/"+repo+"/contents/"+SettingsPath+"?ref="+url.QueryEscape(branch))
 	if err != nil && strings.Contains(text+said.String(), "HTTP 404") {
 		return "", ErrMissing
