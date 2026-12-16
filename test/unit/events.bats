@@ -40,6 +40,21 @@ append() { # KIND REPO REF TEXT [TRAIN] [NOTIFY]
   assert_equal "$(jq -c '[.events[] | [.text, .notify]]' <<<"$output")" '[["a",false]]'
 }
 
+@test "events: further fields come after the standard ones; bad ones are left out with a note (#256)" {
+  append bumped o/app o/app#2 b 1 true '{"reason":"conflict","kind":"x","notify":false,"conflict":{"paths":["a b"]}}'
+  append parked o/app o/app#2 b "" "" 'not json' 2>/dev/null
+  run --separate-stderr append stopped o/app "" c "" "" '[1]'
+  assert_success
+  assert_equal "$stderr" "hopper: the stopped event is recorded without its further fields, which aren't one JSON object."
+  assert_equal "$(jq -c 'del(.time)' "$LOG")" \
+    '{"kind":"bumped","repo":"o/app","ref":"o/app#2","text":"b","train":"1","notify":true,"reason":"conflict","conflict":{"paths":["a b"]}}
+{"kind":"parked","repo":"o/app","ref":"o/app#2","text":"b","train":null}
+{"kind":"stopped","repo":"o/app","ref":null,"text":"c","train":null}'
+  run "$HOPPER" lane collisions o/app
+  assert_success
+  assert_line --partial 'collisions: 1, for 0 times'
+}
+
 @test "events: a corrupt line is skipped" {
   append shipped o/app "" "a"
   printf 'not json\n' >>"$LOG"

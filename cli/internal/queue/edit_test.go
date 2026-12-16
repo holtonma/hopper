@@ -486,6 +486,57 @@ func TestStatus(t *testing.T) {
 	d.does(RunStatus, words("1 done"), "issue-close", "o/app#1: Done (closed)", done, closing)
 }
 
+// Why an item is parked goes into its event, and only there (#256).
+func TestStatusReasons(t *testing.T) {
+	d := newDesk(t)
+	log := func(want ...string) {
+		t.Helper()
+		if got := d.read(state + "events.jsonl"); strings.Count(got, "\n") != len(want) {
+			t.Errorf("%d events wanted: %s", len(want), got)
+		} else {
+			for i, line := range strings.Split(strings.TrimSpace(got), "\n") {
+				if !strings.HasSuffix(line, want[i]+"}") {
+					t.Errorf("event %s doesn't end with %s", line, want[i])
+				}
+			}
+		}
+	}
+	need := "HopperSetOption item=I1 field=ST option=need"
+	parked := "event parked o/app o/app#1: o/app#1 needs you"
+	repeats := "event duplicate o/app o/app#1: o/app#1 is a duplicate of O/Web#9 (notify false)"
+	for _, reason := range parkReasons {
+		d.does(RunStatus, words("1 needs-you --reason "+reason), "", "o/app#1: Needs you", need, parked)
+		log(`"train":null,"reason":"` + reason + `"`)
+	}
+	d.does(RunStatus, words("1 needs-you"), "", "o/app#1: Needs you", need, parked)
+	log(`"train":null`)
+	both := []string{`"notify":false,"duplicate_of":"O/Web#9"`, `"train":null,"reason":"duplicate","duplicate_of":"O/Web#9"`}
+	d.does(RunStatus, words("1 needs-you --duplicate-of O/Web#9"), "", "o/app#1: Needs you", need, repeats, parked)
+	log(both...)
+	// The comment fails after the Status is written: the events are there all the same.
+	d.does(RunStatus, words("1 needs-you --duplicate-of O/Web#9 --comment x"), "issue-comment", "no issue-comment",
+		"hopper: set o/app#1 to Needs you, but couldn't post the comment.", need, "issue-comment 1 o/app --body x", repeats,
+		"event parked o/app o/app#1: x", "exit 1")
+	log(both...)
+	d.does(RunStatus, words("1 done --no-close --duplicate-of O/Web#9"), "", "o/app#1: Done", "HopperSetOption item=I1 field=ST option=done", repeats)
+	log(both[0])
+	// A train's own reason, which nobody else can give.
+	d.does(RunStatusCar, words("--reason exclusion 1 needs-you"), "", "true"+need, parked)
+	log(`"train":null,"reason":"exclusion"`)
+
+	for args, want := range map[string]string{
+		"1 needs-you --reason":                           "--reason needs a value.",
+		"1 needs-you --reason exclusion":                 "--reason takes question, audits, limit, owner-step or not-ready: exclusion",
+		"1 todo --reason question":                       "--reason only goes with needs-you.",
+		"1 needs-you --duplicate-of":                     "--duplicate-of needs an issue ref.",
+		"1 todo --duplicate-of 2":                        "--duplicate-of only goes with needs-you or done.",
+		"1 needs-you --reason question --duplicate-of 2": "use either --reason or --duplicate-of.",
+		"1 needs-you --duplicate-of O/App#1":             "o/app#1 can't be a duplicate of itself.",
+	} {
+		d.does(RunStatus, words(args), "", "hopper: "+want, "exit 2")
+	}
+}
+
 // What a train gets: how far it came, and no answer.
 func TestStatusCar(t *testing.T) {
 	d := newDesk(t)

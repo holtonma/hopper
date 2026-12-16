@@ -222,9 +222,11 @@ func (t target) stop(ctx context.Context, env run.Env) int {
 	if err := files.Publish(file, reason+"\n"+env.Clock.Now().UTC().Format("2006-01-02T15:04:05Z")+"\n"); err != nil {
 		return env.Fail(run.Error, "can't write "+file)
 	}
+	var more jsontext.Object
+	more.Set("reason", "manual")
 	events.Append(ctx, env, events.Event{
 		Kind: "stopped", Repo: jsontext.Lower(t.repo),
-		Text: fmt.Sprintf("departures stopped for %s: %s", t, reason),
+		Text: fmt.Sprintf("departures stopped for %s: %s", t, reason), More: &more,
 	})
 	return say(env, "stopped "+t.String()+why)
 }
