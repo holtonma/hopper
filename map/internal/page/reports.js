@@ -5,6 +5,10 @@
 const LISTED = 10; // items or trains of a cause, before the others are behind one more tap
 const ISSUE_REPOS = 3; // with all repos shown, how many of a cause's repos get a button
 const BAR = 100; // a bar's full width
+// Longer than a report under way and then this one: each is at most 5 minutes (eventsLimit in hopper.go)
+// and 2 s to stop it. Only building hopper takes that long. Once a build succeeds, the reports after it are
+// quick, so a longer queue normally fits too.
+const REPORT_LIMIT_MS = 660000;
 
 const github = $('source').origin;
 const view = viewOf(location.search, Date.now());
@@ -57,7 +61,7 @@ function listed(all, draw) {
 }
 
 const ownReport = (repo) => {
-  if (!forIssues.has(repo)) forIssues.set(repo, getJSON(dataAddress(view, repo, true)));
+  if (!forIssues.has(repo)) forIssues.set(repo, getJSON(dataAddress(view, repo, true), REPORT_LIMIT_MS));
   return forIssues.get(repo);
 };
 
@@ -157,7 +161,7 @@ function draw(report) {
 async function load() {
   $('report').replaceChildren(p('Loading…'));
   try {
-    const report = await getJSON(dataAddress(view, view.repo, false));
+    const report = await getJSON(dataAddress(view, view.repo, false), REPORT_LIMIT_MS);
     if (report.version !== REPORT_VERSION) throw new Error('hopper was updated since the map started; start it again and reload this page');
     draw(report);
   } catch (err) {

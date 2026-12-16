@@ -28,6 +28,7 @@ const (
 	BoardMaxAge = 55
 	// eventsLimit leaves room for a build: after an update, hopper events first builds hopper's Go
 	// program, and may download a newer Go for it. Killing that would only start it again.
+	// REPORT_LIMIT_MS in reports.js must stay longer than two of these.
 	eventsLimit = 5 * time.Minute
 )
 
