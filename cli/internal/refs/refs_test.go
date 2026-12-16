@@ -2,6 +2,7 @@ package refs
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -50,6 +51,21 @@ func TestParse(t *testing.T) {
 			}
 		} else if err != nil || got.String() != tt.want {
 			t.Errorf("Parse(%q) = %v, %v; want %s", tt.text, got, err, tt.want)
+		}
+	}
+}
+
+func TestReviewID(t *testing.T) {
+	for _, tt := range []struct {
+		repo string
+		n, k int
+		want string
+	}{
+		{"o/app", 12, 1, "hopper-app-12"}, {"o/My.App_2", 12, 3, "hopper-my-app-2-12-3"}, {"o/...", 1, 1, "hopper-repo-1"},
+		{"o/" + strings.Repeat("a", 53) + "-b", 12, 1, "hopper-" + strings.Repeat("a", 53) + "-12"},
+	} {
+		if got := ReviewID(tt.repo, tt.n, tt.k); got != tt.want || len(got) > 64 {
+			t.Errorf("ReviewID(%s, %d, %d) = %s, want %s", tt.repo, tt.n, tt.k, got, tt.want)
 		}
 	}
 }

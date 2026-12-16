@@ -2,7 +2,9 @@
 # Sourced by bin/hopper. Merge rules (trains.merge_rules in .hopper/conductor.json): files a repo
 # says can be merged without judgment when git finds a conflict in them. A rule takes only the
 # conflicts it is sure of; with any other, the car goes back to its lane as without rules.
-# GIT below is the function that runs git: rule_git, or train_git for the train's environment.
+# Here the merge itself is made, when a train is assembled; whether the rules would solve a conflict, which the gate
+# asks, is in cli/internal/train/mergerules.go. Both are the same rules until #100.
+# GIT below is the function that runs git: train_git, for the train's environment.
 
 rule_git() { # DIR GIT-ARGS...
   local dir="$1"
@@ -102,16 +104,6 @@ conflicts_by_rule() { # GIT DIR OURS THEIRS RULES TMP
     printf '%s\t%s\t%s\t%s\n' "$mode" "$tmp/$n.out" "$rule" "$path" >>"$tmp/merged"
   done <"$tmp/conflicts"
   [ "$n" -gt 0 ]
-}
-
-# 0 when HEAD conflicts with BASE in DIR, and the rules solve every conflict.
-rules_solve() { # DIR BASE HEAD RULES
-  local tmp rc=0
-  [ "$4" != "{}" ] || return 1
-  tmp="$(mktemp -d "${TMPDIR:-/tmp}/hopper-merge.XXXXXX")" || return 1
-  conflicts_by_rule rule_git "$1" "$2" "$3" "$4" "$tmp" || rc=1
-  rm -rf "$tmp"
-  return "$rc"
 }
 
 # Finish the merge DIR stopped in, by rule, and commit it. Sets MERGED_BY_RULE to what was merged,

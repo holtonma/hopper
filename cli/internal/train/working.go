@@ -95,11 +95,8 @@ func cleared(mark, folder string) bool {
 // It must give what proc_id in lib/hopper/cmd_depart.sh does, or nothing when it can't tell.
 func procID(ctx context.Context, system, pid string) string {
 	if system != "linux" {
-		out, err := proc.Run(ctx, proc.Cmd{
-			Name: "ps", Args: []string{"-o", "lstart=", "-p", pid}, Env: []string{"LC_ALL=C", "TZ=UTC"}, Timeout: 10 * time.Second,
-		})
-		started := strings.TrimRight(spaces.ReplaceAllString(string(out), " "), "\n")
-		if err != nil || started == "" {
+		started := processStarted(ctx, pid)
+		if started == "" {
 			return ""
 		}
 		return "ps " + started
@@ -114,6 +111,18 @@ func procID(ctx context.Context, system, pid string) string {
 		return ""
 	}
 	return linuxID(string(boot), string(stat))
+}
+
+// processStarted says when a process started, as process_started in lib/hopper/cmd_depart.sh does, or nothing when
+// there is none.
+func processStarted(ctx context.Context, pid string) string {
+	out, err := proc.Run(ctx, proc.Cmd{
+		Name: "ps", Args: []string{"-o", "lstart=", "-p", pid}, Env: []string{"LC_ALL=C", "TZ=UTC"}, Timeout: 10 * time.Second,
+	})
+	if err != nil {
+		return ""
+	}
+	return strings.TrimRight(spaces.ReplaceAllString(string(out), " "), "\n")
 }
 
 var spaces = regexp.MustCompile(` +`)

@@ -219,26 +219,3 @@ func TestEnableRefuses(t *testing.T) {
 	t.Setenv("PATH", "")
 	refused("hopper: gh is needed (https://cli.github.com).\n")
 }
-
-func TestBlock(t *testing.T) {
-	b := newBox(t)
-	ask := func(stdin string, args ...string) int {
-		env := b.env()
-		env.Stdin = strings.NewReader(stdin)
-		return RunBlock(t.Context(), args, env)
-	}
-	text, err := os.ReadFile("settings")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if code := ask(string(text)); code != run.OK || b.stdout.String() != "bin/deploy\nkamal deploy\n" {
-		t.Errorf("got %d, %q", code, &b.stdout)
-	}
-	// Nothing on stdout, and an exit code: the gate then keeps the list it has.
-	if code := ask("nope"); code != run.Error || b.stdout.Len() > 0 {
-		t.Errorf("without settings: %d, %q", code, &b.stdout)
-	}
-	if code := ask("", "x"); code != run.Usage {
-		t.Errorf("with an argument: %d", code)
-	}
-}

@@ -249,10 +249,8 @@ enable_app() {
   # shellcheck disable=SC2016 # the text itself, not expansions
   depart="$(sed -n '/^- \*\*`depart`\*\*/,/^- \*\*`stopped`\*\*/p' "$REPO_ROOT/plugin/skills/conductor/SKILL.md" | tr -s ' \n' ' ')"
   [[ "${depart%%'hopper train depart OWNER/REPO'*}" == *'the train is assembled and reviewed'*'read its last plan round and its last audit'*"don't depart"*'already merged'*'never hold that one up'* ]] || false
-  # shellcheck disable=SC2016 # the text itself, not expansions
-  grep -q 'decision depart "train $id is assembled and reviewed"' "$REPO_ROOT/lib/hopper/cmd_depart.sh"
-  # shellcheck disable=SC2016 # the text itself, not expansions
-  grep -q 'decision depart "train $id merged; ' "$REPO_ROOT/lib/hopper/cmd_depart.sh"
+  grep -qF '"train " + id + " is assembled and reviewed"' "$REPO_ROOT/cli/internal/train/next.go"
+  grep -qF '"train " + id + " merged; ' "$REPO_ROOT/cli/internal/train/next.go"
   [[ "$docs" == *'makes sure that it has read both reviews, also after a restart.'* ]] || false
   # A SHIP that breaks the rule.
   for text in "$rules" "$docs"; do

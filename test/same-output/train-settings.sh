@@ -80,16 +80,6 @@ hopper: the settings on o/app's main aren't valid; fix them and commit." "$why"
   done
 }
 
-# The gate says when it checked, in seconds: give both versions the same time.
-fixed_time() {
-  mkdir bin
-  REAL_DATE="$(command -v date)"
-  # shellcheck disable=SC2016 # for the script to expand
-  printf '#!/bin/bash\n[ "$*" != +%%s ] || { echo 1799247600; exit; }\nexec "%s" "$@"\n' "$REAL_DATE" >bin/date
-  chmod +x bin/date
-  export PATH="$PWD/bin:$PATH"
-}
-
 case_enable() {
   github .
   hopper_run train enable o/app
@@ -114,7 +104,6 @@ case_enable_nul_byte() {
 }
 
 case_check() {
-  fixed_time
   write_config owner=o project=1
   github "$ALL_WEEK"
   answer HopperCars '{"data":{"repository":{"defaultBranchRef":{"name":"main"},"pullRequests":{"nodes":[]}}}}'

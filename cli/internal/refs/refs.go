@@ -46,3 +46,22 @@ func Parse(text string, current func() (string, error)) (Ref, error) {
 	}
 	return Ref{Repo: repo, Number: n}, nil
 }
+
+var notSlug = regexp.MustCompile(`[^a-z0-9]+`)
+
+// ReviewID returns the ID of the k-th rex-pair review of an issue or pull request: hopper-<repo>-<n>, with -<k>
+// after it from the second on. rex-pair takes at most 64 characters, so a long repo name is cut short.
+// review_id in lib/hopper/common.sh is the same.
+func ReviewID(repo string, n, k int) string {
+	_, name, _ := strings.Cut(repo, "/")
+	slug := strings.Trim(notSlug.ReplaceAllString(strings.ToLower(name), "-"), "-")
+	tail := fmt.Sprintf("-%d", n)
+	if k > 1 {
+		tail += fmt.Sprintf("-%d", k)
+	}
+	slug = strings.TrimSuffix(slug[:min(len(slug), 64-len("hopper-")-len(tail))], "-")
+	if slug == "" {
+		slug = "repo"
+	}
+	return "hopper-" + slug + tail
+}

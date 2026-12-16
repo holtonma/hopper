@@ -219,7 +219,7 @@ func (p *pruner) fetch(ctx context.Context, c *clone) {
 	if c.def == "" {
 		return
 	}
-	env, err := noPrompt(ctx, p.env, c.main)
+	env, err := checkout.NoPrompt(ctx, p.env, c.main)
 	if err == nil {
 		g := checkout.Git{Dir: c.main, Env: env, Limit: p.limits.fetch, Writes: true,
 			Args: []string{"-c", "maintenance.auto=false", "-c", "gc.auto=0", "fetch", "-q", "origin", c.def}}

@@ -272,29 +272,12 @@ func (m *maker) onNew(ctx context.Context, name string) error {
 
 // fetch fetches from origin without asking the user anything.
 func (m *maker) fetch(ctx context.Context, what string) error {
-	env, err := noPrompt(ctx, m.env, m.base)
+	env, err := checkout.NoPrompt(ctx, m.env, m.base)
 	if err != nil {
 		return err
 	}
 	g := checkout.Git{Dir: m.base, Args: []string{"fetch", "-q", "origin", what}, Env: env, Limit: m.fetchWithin, Writes: true}
 	return g.Run(ctx)
-}
-
-// noPrompt is the environment for a git that asks the user nothing. ssh is told so only when the user hasn't
-// chosen an ssh command of their own (GIT_SSH_COMMAND or core.sshCommand), so that their key setup still
-// works. no_prompt_env in lib/hopper/cmd_checkout.sh is the same.
-func noPrompt(ctx context.Context, env run.Env, dir string) ([]string, error) {
-	vars := []string{"GIT_TERMINAL_PROMPT=0"}
-	if env.Getenv("GIT_SSH_COMMAND") == "" {
-		own, _, err := checkout.Ask(ctx, dir, "config", "--get", "core.sshCommand")
-		if err != nil {
-			return nil, err
-		}
-		if own == "" {
-			vars = append(vars, "GIT_SSH_COMMAND=ssh -o BatchMode=yes -o ConnectTimeout=10")
-		}
-	}
-	return vars, nil
 }
 
 // add runs git worktree add, for a worktree on branch.

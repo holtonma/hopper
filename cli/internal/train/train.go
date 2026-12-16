@@ -27,6 +27,10 @@ import (
 func Run(ctx context.Context, args []string, env run.Env) int {
 	if len(args) > 0 {
 		switch args[0] {
+		case "check":
+			return check(ctx, args[1:], env)
+		case "next":
+			return next(ctx, args[1:], env)
 		case "validate":
 			return validate(ctx, args[1:], env)
 		case "window":
@@ -62,24 +66,6 @@ func RunErrors(_ context.Context, args []string, env run.Env) int {
 		return say(env, lines(problems))
 	}
 	return run.OK
-}
-
-// RunBlock prints the command texts that the guard reserves for train depart, from the settings on
-// stdin. It is for the shell's gate, which refreshes a repo's list (block_strings in
-// lib/hopper/cmd_train.sh).
-func RunBlock(_ context.Context, args []string, env run.Env) int {
-	if len(args) > 0 {
-		return env.Fail(run.Usage, "train-block reads the settings on stdin, and takes no arguments.")
-	}
-	text, err := io.ReadAll(env.Stdin)
-	if err != nil {
-		return env.Fail(run.Error, fmt.Sprintf("can't read the settings on stdin: %v.", err))
-	}
-	s, problems := settings.Parse(string(text))
-	if len(problems) > 0 {
-		return env.Fail(run.Error, "the settings on stdin aren't valid; check them with hopper train validate.")
-	}
-	return say(env, s.Block())
 }
 
 // say prints an answer.

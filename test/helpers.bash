@@ -38,12 +38,24 @@ use_mock_gh() {
   - Token scopes: 'gist', 'project', 'read:org', 'repo'"
 }
 
-# Runs COMMAND with no perl, as on a minimal Linux: hopper doesn't find it, and it can't be run.
+# Runs COMMAND with no perl, as on a minimal Linux: neither the shell nor the Go program finds it. Each
+# folder on PATH that has perl gives way to one with links to everything else in it.
 without_perl() { # COMMAND...
-  # shellcheck disable=SC2016 # for the inner shell to expand
-  run --separate-stderr bash -c 'command() { if [ "${2:-}" = perl ]; then return 1; fi; builtin command "$@"; }
-    perl() { echo "perl: command not found" >&2; return 127; }
-    export -f command perl; exec "$@"' _ "$@"
+  local path="" dir rest n=0
+  while IFS= read -r dir; do
+    if [ -e "$dir/perl" ]; then
+      n=$((n + 1))
+      rest="$BATS_TEST_TMPDIR/no-perl-$n"
+      if [ ! -d "$rest" ]; then
+        mkdir "$rest"
+        ln -s "$dir"/* "$rest"
+        rm "$rest/perl"
+      fi
+      dir="$rest"
+    fi
+    path="$path:$dir"
+  done < <(tr : '\n' <<<"$PATH")
+  run --separate-stderr env PATH="${path#:}" "$@"
 }
 
 # A mkdir on PATH that also exits 0 when the folder is already there, as Ubuntu 26.04's

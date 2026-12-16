@@ -14,7 +14,7 @@ go_command() { # NAME [SUBCOMMAND]
     'report slow') return 0 ;;
     'train guard' | 'train validate' | 'train window' | 'train settings') return 0 ;;
     'train enable' | 'train disable' | 'train stop' | 'train start') return 0 ;;
-    'train status' | 'train report' | 'train budget' | 'train statusline') return 0 ;;
+    'train check' | 'train next' | 'train status' | 'train report' | 'train budget' | 'train statusline') return 0 ;;
   esac
   return 1
 }

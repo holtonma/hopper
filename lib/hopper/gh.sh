@@ -202,82 +202,12 @@ gh_update_options() { # FIELD OPTIONS-JSON
 
 # ---- release trains ----------------------------------------------------------------------
 
-Q_DEFAULT_BRANCH='query HopperDefaultBranch($owner: String!, $name: String!) {
-  repository(owner: $owner, name: $name) { defaultBranchRef { name } }
-}'
-
-Q_CARS='query HopperCars($owner: String!, $name: String!) {
-  repository(owner: $owner, name: $name) {
-    defaultBranchRef { name }
-    pullRequests(states: OPEN, first: 100, orderBy: {field: CREATED_AT, direction: ASC}) {
-      nodes {
-        number title url isDraft mergeable headRefOid headRefName baseRefName isCrossRepository body
-        author { login }
-        labels(first: 50) { nodes { name } }
-        closingIssuesReferences(first: 10) { nodes { number body repository { nameWithOwner } } }
-        files(first: 100) { totalCount nodes { path changeType } }
-        commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { nodes {
-          __typename
-          ... on CheckRun { name conclusion status }
-          ... on StatusContext { context state }
-        } } } } } }
-      }
-    }
-  }
-}'
-
-gh_default_branch() { # owner/repo
-  gql "$Q_DEFAULT_BRANCH" -f owner="${1%%/*}" -f name="${1#*/}" --jq '.data.repository.defaultBranchRef.name // empty'
-}
-
-gh_cars() { gql "$Q_CARS" -f owner="${1%%/*}" -f name="${1#*/}"; } # owner/repo
-
 # The committed settings file at BRANCH, raw. gh's error (with "HTTP 404" when it is
 # missing) goes to stderr.
 gh_settings_file() { # owner/repo BRANCH
   local branch
   branch="$(jq -rn --arg b "$2" '$b | @uri')" || return 1 # a # or an & would end the name
   gh_read api -H 'Accept: application/vnd.github.raw' "repos/$1/contents/.hopper/conductor.json?ref=$branch"
-}
-
-# A PR's renamed files, one JSON object {path, previous} per line.
-gh_pr_renames() { # owner/repo NUMBER
-  gh_read api --paginate "repos/$1/pulls/$2/files?per_page=100" \
-    --jq '.[] | select(.status == "renamed" and .previous_filename != null)
-      | {path: .filename, previous: .previous_filename} | tojson'
-}
-
-gh_pr_diff() { gh_read pr diff "$2" -R "$1"; } # owner/repo NUMBER
-
-# The checks that GitHub requires before anything gets into BRANCH, one per line: by its rulesets, and
-# by its classic protection. Each fails when the answer can't be read, or isn't what it should be.
-gh_rule_checks() { # owner/repo BRANCH
-  local branch page
-  branch="$(jq -rn --arg b "$2" '$b | @uri')" || return 1
-  page="$(gh_read api --paginate "repos/$1/rules/branches/$branch?per_page=100")" || return 1
-  # Everything is looked at before the first name is printed.
-  jq -rs 'if length > 0 and all(.[]; type == "array") then add else error("not a list of rules") end
-    | if all(.[]; type == "object" and (.type | type) == "string") then . else error("not a rule") end
-    | [.[] | select(.type == "required_status_checks") | .parameters.required_status_checks
-       | if type == "array" then .[].context else error("no list of checks") end]
-    | if all(.[]; type == "string") then .[] else error("a check without a name") end' <<<"$page"
-}
-
-gh_protection_checks() { # owner/repo BRANCH
-  local branch page
-  branch="$(jq -rn --arg b "$2" '$b | @uri')" || return 1
-  page="$(gh_read api "repos/$1/branches/$branch")" || return 1
-  # checks is newer than contexts: GitHub can leave one of the two out.
-  jq -rs 'if length == 1 and (.[0].protection | type) == "object" then .[0].protection else error("no protection in it") end
-    | if (.enabled | type) == "boolean" then . else error("is it on?") end
-    | select(.enabled) | .required_status_checks | select(. != null)
-    | if type == "object" and (.contexts != null or .checks != null) then . else error("no list of checks") end
-    | if .enforcement_level == null or (.enforcement_level | type) == "string" then . else error("is it on?") end
-    | (.contexts | if . == null then [] else . end) as $names | (.checks | if . == null then [] else . end) as $checks
-    | if ($names | type) == "array" and all($names[]; type == "string") and ($checks | type) == "array"
-        and all($checks[]; type == "object" and (.context | type) == "string") then . else error("not a list of checks") end
-    | select(.enforcement_level != "off")
-    | $names + [$checks[].context] | unique[]' <<<"$page"
 }
 
 # Files an issue and prints its URL.
@@ -344,16 +274,6 @@ Q_COMMIT_CHECKS='query HopperCommitChecks($owner: String!, $name: String!, $oid:
   }
 }'
 
-# Without the steps: 20 commits with them are often too much for GitHub (HTTP 502).
-Q_BRANCH_CHECKS='query HopperBranchChecks($owner: String!, $name: String!, $after: String) {
-  repository(owner: $owner, name: $name) { defaultBranchRef { target { ... on Commit {
-    history(first: 20, after: $after) {
-      pageInfo { hasNextPage endCursor }
-      nodes { oid parents(first: 1) { nodes { oid } } '"${BRANCH_CONTEXTS/ steps(first: 1) { totalCount \}/}"' }
-    }
-  } } } }
-}'
-
 # All the checks of a commit, as a JSON list of contexts. A failure when there is no such commit, or
 # when GitHub didn't give the whole list: a check that isn't in it could be the one that failed.
 gh_commit_checks() { # owner/repo SHA
@@ -376,15 +296,6 @@ gh_commit_checks() { # owner/repo SHA
   done
   printf '%s\n%s\n' "$all" "$page" |
     jq -cse 'select((.[1].totalCount | type) == "number" and (.[0] | length) >= .[1].totalCount) | .[0]'
-}
-
-# A page of the default branch's history, newest first, each commit with its first 100 checks; its
-# contexts.pageInfo says whether there are more (gh_commit_checks has them all).
-gh_branch_checks() { # owner/repo AFTER
-  local more=()
-  [ -z "$2" ] || more=(-f after="$2")
-  gql "$Q_BRANCH_CHECKS" -f owner="${1%%/*}" -f name="${1#*/}" ${more[@]+"${more[@]}"} |
-    jq -ce '.data.repository.defaultBranchRef.target.history | select(.nodes)'
 }
 
 # A PR's state, head, merge commit, body and the head commit's checks.
