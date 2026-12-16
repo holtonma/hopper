@@ -285,7 +285,8 @@ function lastTrainWords(last, now) {
 }
 
 // Frequent kinds, never pushed to the owner. The map itself shows what they say.
-const QUIET = ['stop', 'ready', 'claimed', 'queued', 'started', 'in-review', 'busy', 'idle'];
+// A duplicate that needs the owner comes with a parked event; one that is done needs nobody.
+const QUIET = ['stop', 'ready', 'claimed', 'queued', 'started', 'in-review', 'busy', 'idle', 'duplicate'];
 const shownEvents = (events) => events.filter((e) => !QUIET.includes(e.kind));
 
 // Events name a repo in lower case, the snapshot as the board does.

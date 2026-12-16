@@ -159,10 +159,12 @@ JS
 @test "map page: the events list leaves out the frequent kinds, by kind and not by notify" {
   page <<'JS'
 const assert = require('node:assert');
-const quiet = ['stop', 'ready', 'claimed', 'queued', 'started', 'in-review', 'busy', 'idle'];
+const quiet = ['stop', 'ready', 'claimed', 'queued', 'started', 'in-review', 'busy', 'idle', 'duplicate'];
 const loud = ['assembled', 'merging', 'shipped', 'bumped', 'reverted', 'revert-failed', 'push-refused', 'stopped', 'post-deploy-failed', 'parked', 'abandoned', 'paused', 'continued', 'resumed'];
 assert.deepEqual(shownEvents(quiet.map((kind) => ({ kind }))), []);
 assert.deepEqual(shownEvents(loud.map((kind) => ({ kind, notify: false }))).map((e) => e.kind), loud);
+// hopper status REF needs-you --duplicate-of REF2 writes both, and takes one place (#292).
+assert.deepEqual(shownEvents([{ kind: 'duplicate', notify: false }, { kind: 'parked', reason: 'duplicate' }]).map((e) => e.kind), ['parked']);
 assert(sameRepo('Orchard/Web', 'orchard/web') && !sameRepo('orchard/web', 'orchard/api'));
 JS
 }
