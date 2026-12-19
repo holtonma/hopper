@@ -133,7 +133,7 @@ func keys(names ...string) []string { return names }
 // check returns every problem with the settings, in the order of docs/conductor.md.
 func check(doc *jsontext.Object) []string {
 	c := &checker{}
-	c.object("settings", doc, keys("version", "lanes", "trains", "windows", "tests", "ci", "deploy",
+	c.object("settings", doc, keys("version", "lanes", "trains", "windows", "setup", "tests", "ci", "deploy",
 		"post_deploy", "env", "exclusions", "guard", "notify", "why"),
 		keys("version", "lanes", "trains", "windows", "tests", "ci", "deploy", "exclusions"))
 	c.has(doc, "version", func(v any) bool { return number(v) == 1 }, "version must be 1")
@@ -144,6 +144,7 @@ func check(doc *jsontext.Object) []string {
 		{"lanes", c.lanes},
 		{"trains", c.trains},
 		{"windows", c.windows},
+		{"setup", c.setup},
 		{"tests", c.tests},
 		{"ci", c.ci},
 		{"deploy", c.deploy},
@@ -214,11 +215,12 @@ func reviewers(lanes *jsontext.Object) []string {
 }
 
 func (c *checker) trains(v any) {
-	o := c.object("trains", v, keys("cars_per_train", "every_hours", "per_day", "review", "hold_on", "bump_after_failed", "merge_rules"),
+	o := c.object("trains", v, keys("cars_per_train", "every_hours", "per_day", "review", "hold_on", "bump_after_failed", "merge_rules", "reuse_checks"),
 		keys("cars_per_train", "every_hours", "per_day"))
 	c.whole(o, "trains", "cars_per_train", 1, 20)
 	c.has(o, "review", isBool, "trains.review must be true or false")
 	c.has(o, "hold_on", func(v any) bool { return v == "danger" || v == "any" }, `trains.hold_on must be "danger" or "any"`)
+	c.has(o, "reuse_checks", isBool, "trains.reuse_checks must be true or false")
 	c.whole(o, "trains", "bump_after_failed", 1, 5)
 	c.whole(o, "trains", "per_day", 1, 50)
 	c.has(o, "every_hours", func(v any) bool { return number(v) > 0 }, "trains.every_hours must be a number above 0")
@@ -296,6 +298,15 @@ func (c *checker) blackout(where string, v any) {
 	} else if jsontext.Text(from) >= jsontext.Text(to) {
 		c.add("%s: from must be before to", where)
 	}
+}
+
+// setup is what always runs before the tests, also when those are skipped. An empty one says that there is none.
+func (c *checker) setup(v any) {
+	if !all(v, isCommand) {
+		c.add(`setup must be a list of commands, each a list of words like ["npm", "ci"]`)
+		return
+	}
+	c.oneLine("setup", list(v)...)
 }
 
 func (c *checker) tests(v any) {

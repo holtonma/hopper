@@ -80,7 +80,8 @@ new events (below), then run `train next` again.
   PR, `cars`, `bumped` (conflicts, failing tests), `left_out` (cars that conflict with one
   in this train; they wait for a later one), `merged_by_rule` (files whose conflict hopper merged
   by the repo's `trains.merge_rules`; the train's review reads them), `flaky_tests` (tests that failed once and passed when run
-  again; no car was bumped for them, so name them to the owner once), `ci_failed` and `conflicts` (cars sent back
+  again; no car was bumped for them, so name them to the owner once), `checks_reused`
+  (a one-car train with its car's files, which skipped its `tests` or will skip the wait for CI), `ci_failed` and `conflicts` (cars sent back
   because their CI failed or they conflict with the default branch), and `parked` (cars the repo's
   exclusions keep off every train; they are the owner's to merge or close). With an open train that
   is out of date (the default branch moved), it abandons that one and builds a new one. Exit 3 means
