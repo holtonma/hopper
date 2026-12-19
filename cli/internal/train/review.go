@@ -204,9 +204,21 @@ func reviewVerdict(ctx context.Context, env run.Env, n int, of reviewed) (id, wh
 		}
 	}
 	if first == "" {
-		first = "no rex-pair review found for " + refs.ReviewID(of.repo, n, 1)
+		id := refs.ReviewID(of.repo, n, 1)
+		first = "no rex-pair review found for " + id + nearMiss(ctx, env, id, of.repo)
 	}
 	return "", first
+}
+
+// nearMiss says that there is a review with -1 after an item's first ID, which has no suffix. It never counts: it
+// can be one of another repo's, such as app-9 for item 9 of app. One that is known to be isn't named.
+func nearMiss(ctx context.Context, env run.Env, id, repo string) string {
+	for _, dir := range reviewDirs(env, id+"-1") {
+		if problem, err := otherRepo(ctx, dir, repo); problem == "" && err == nil {
+			return "; there is a " + id + "-1, but the first review's ID has no suffix"
+		}
+	}
+	return ""
 }
 
 const noCheckoutOf = "no local checkout of "
