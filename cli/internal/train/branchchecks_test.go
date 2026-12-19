@@ -44,16 +44,21 @@ func TestBranchChecks(t *testing.T) {
 	const unseen = "CI: no run of lint was found on pushes to main, so a merge-only train would wait for nothing; run it on pushes to main, or correct ci.required"
 	const unread = "hopper: couldn't read the checks on o/app's main, so not checked whether its required checks run there.\n"
 	const note = "hopper: no run of lint was found on the latest pushes to o/app's main; a merge-only train waits for it there.\n"
+	var optional []string
 	says := func(name, history, want, stderr string) {
 		t.Helper()
 		b.write("history", history)
 		e := b.env()
-		if got := branchChecksProblem(t.Context(), e, gh.New(e), "o/app", "main", []string{"test", "lint"}); got != want || b.stderr.String() != stderr {
+		if got := branchChecksProblem(t.Context(), e, gh.New(e), "o/app", "main", []string{"test", "lint"}, optional); got != want || b.stderr.String() != stderr {
 			t.Errorf("%s: %q, %s, want %q, %s", name, got, &b.stderr, want, stderr)
 		}
 	}
 	says("all seen", page("", "c2 c1 test", "c1 c0 lint"), "", "")
 	says("whole history", page("", "c2 c1 test", "c1 c0 lint:SKIPPED"), unseen, "")
+	optional = []string{"lint"}
+	says("may be skipped", page("", "c2 c1 test", "c1 c0 lint:SKIPPED"), "", "")
+	says("may be skipped, but isn't there", page("", "c2 c1 test"), unseen, "")
+	optional = nil
 	says("another one runs", page("", "c2 c1 test:RUNS"), "", "")
 	says("few of its own", page("next", "c2 c0 test", "x c0 test"), "", note)
 	says("five of its own", page("next", "c5 c4 test", "c4 c3", "c3 c2", "c2 c1", "c1 c0"), unseen, "")

@@ -11,7 +11,7 @@ const onePull = `{"number": 7, "title": "T", "url": "U", "isDraft": false, "merg
   "baseRefName": "main", "isCrossRepository": true, "body": null, "author": null, "labels": {"nodes": [{"name": "l"}]},
   "closingIssuesReferences": {"nodes": [{"number": 3, "body": "B", "repository": {"nameWithOwner": "O/app"}}]},
   "files": {"totalCount": 2, "nodes": [{"path": "a", "changeType": "ADDED"}, {"path": "b", "changeType": "RENAMED"}]},
-  "commits": {"nodes": [{"commit": {"oid": "abc", "statusCheckRollup": {"contexts": {"nodes": [
+  "commits": {"nodes": [{"commit": {"oid": "abc", "statusCheckRollup": {"contexts": {"pageInfo": {"hasNextPage": false}, "nodes": [
     {"__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"},
     {"__typename": "CheckRun", "name": "lint", "status": "IN_PROGRESS", "conclusion": null},
     {"__typename": "CheckRun", "name": "odd", "conclusion": null},
@@ -34,10 +34,17 @@ func TestTrainPulls(t *testing.T) {
 		Number: 7, Title: "T", URL: "U", Fork: true, Mergeable: "MERGEABLE", Head: "abc", Branch: "fix", Base: "main",
 		Labels: []string{"l"}, Closes: []ClosedIssue{{"O/app#3", "B"}}, FileCount: 2,
 		Files: []PullFile{{"a", "ADDED"}, {"b", "RENAMED"}}, FilesRead: true, Checked: "abc",
-		Checks: []Check{{"test", "SUCCESS"}, {"lint", "PENDING"}, {"odd", "PENDING"}, {"old", "ERROR"}, {"new", "PENDING"}},
+		Checks:    []Check{{"test", "SUCCESS"}, {"lint", "PENDING"}, {"odd", "PENDING"}, {"old", "ERROR"}, {"new", "PENDING"}},
+		AllChecks: true,
 	}
 	if err != nil || branch != "main" || len(pulls) != 1 || !reflect.DeepEqual(pulls[0], want) {
 		t.Errorf("got %q, %+v, %v", branch, pulls, err)
+	}
+	for _, cut := range []string{`{"hasNextPage": true}`, "{}", "null"} { // more checks, or it doesn't say
+		_, pulls, err := says(t, trainPullsAnswer("["+strings.Replace(onePull, `{"hasNextPage": false}`, cut, 1)+"]")).TrainPulls(t.Context(), "o/app")
+		if err != nil || len(pulls) != 1 || pulls[0].AllChecks {
+			t.Errorf("%s: %+v, %v", cut, pulls, err)
+		}
 	}
 	f.want([]string{"api", "graphql", "-f", "query=HopperCars", "-f", "owner=o", "-f", "name=app"})
 

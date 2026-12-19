@@ -234,6 +234,17 @@ ${c} += [{__typename: "StatusContext", context: "deploy-preview", state: "ERROR"
 CASES
 }
 
+@test "check: a listed check may be skipped, and a missing one names the paths: trap (#330)" {
+  local c='.commits.nodes[0].commit.statusCheckRollup.contexts'
+  settings '.ci.optional_when_skipped = ["lint"] | .windows.open = [{"days": ["mon","tue","wed","thu","fri","sat","sun"], "from": "00:00", "to": "24:00"}]'
+  ready_pair
+  CARS="$(jq -c ".[0]$c |= (.pageInfo = {hasNextPage: false} | .nodes[1].conclusion = \"SKIPPED\") | .[1]$c.nodes |= .[:1]" <<<"$CARS")"
+  check
+  assert_success
+  assert_equal "$(reasons o/app#300)" ''
+  assert_equal "$(reasons o/app#250)" 'CI: lint has not run (a workflow left out by its own paths: filter never reports; skip the job with an if: instead)'
+}
+
 @test "check: a conflict that the repo's merge rules solve doesn't hold a car back (#66)" {
   local w="$HOME/seed" rules='.trains.merge_rules = {"db/schema.rb": "rails-schema"}' open
   needs_merge_tree

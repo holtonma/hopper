@@ -51,6 +51,8 @@ func TestValid(t *testing.T) {
 		{"trains.merge_rules", "{}", "trains.review", "false"},
 		{"deploy", `{"none": true}`},
 		{"deploy.rerun_failed_ci", "false"},
+		{"ci.optional_when_skipped", "[]"},
+		{"ci.optional_when_skipped", `["lint"]`},
 		{
 			"deploy.command", `["gh", "-f", "sha={sha}"]`, "deploy.rollback", `["x", "{sha}{sha}"]`,
 			"deploy.on_merge", `"a.yaml"`, "deploy.rerun_failed_ci", "true", "deploy.timeout_minutes", "180", "deploy.verify.grace_minutes", "1",
@@ -150,6 +152,8 @@ func TestProblems(t *testing.T) {
 		{"deploy", `{"none": true, "timeout_minutes": 5}`, []string{
 			"deploy.none can't be combined with deploy.timeout_minutes; remove deploy.timeout_minutes (or deploy.none, when the repo has somewhere to deploy)",
 		}},
+		{"ci.optional_when_skipped", `"lint"`, []string{"ci.optional_when_skipped must be a list of check names"}},
+		{"ci.optional_when_skipped", `["lint", "android"]`, []string{`ci.optional_when_skipped: "android" must be in ci.required too`}},
 		{"deploy", `{"none": 1}`, []string{
 			`deploy: missing "command"`, `deploy: missing "verify"`, "deploy.none must be true; leave it out for a repo that deploys",
 		}},

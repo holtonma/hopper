@@ -12,6 +12,11 @@ import (
 // Required returns the checks that a pull request needs to be ready.
 func (s *Settings) Required() []string { return texts(object(s.doc.Get("ci")).Get("required")) }
 
+// OptionalWhenSkipped returns the required checks that also pass when GitHub reports them as skipped.
+func (s *Settings) OptionalWhenSkipped() []string {
+	return texts(object(s.doc.Get("ci")).Get("optional_when_skipped"))
+}
+
 // MergeOnly says whether the repo has nowhere to deploy: its trains end once the merge's checks on the
 // default branch are green.
 func (s *Settings) MergeOnly() bool { return object(s.doc.Get("deploy")).Get("none") == true }

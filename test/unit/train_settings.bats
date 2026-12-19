@@ -74,6 +74,8 @@ del(.ci)|settings: missing "ci"
 .windows.blackouts[0].from = "April 8"|windows.blackouts[0]: from and to must be YYYY-MM-DDTHH:MM
 .tests = ["make check"]|tests must be a non-empty list of commands
 .ci.required = []|ci.required must be a non-empty list of check names
+.ci.optional_when_skipped = "lint"|ci.optional_when_skipped must be a list of check names
+.ci.optional_when_skipped = ["android"]|ci.optional_when_skipped: "android" must be in ci.required too
 .deploy.command = "bin/deploy"|deploy.command must be a list of words
 .deploy.verify.health_url = "http://x"|deploy.verify.health_url must be an https:// URL
 .deploy.verify.pages = ["ftp://x"]|deploy.verify.pages must be a list of https:// URLs
