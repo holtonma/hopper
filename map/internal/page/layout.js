@@ -187,8 +187,8 @@ function ciWords(name, results) {
   return found ? `${found[1]}: ${name}` : null;
 }
 
-// Why train check parked a car (the reasons train_gate in lib/hopper/cmd_train.sh writes), in
-// plain words. A reason this page doesn't know is shown as it is.
+// Why train check parked a car (the reasons that cli/internal/train writes), in plain
+// words. A reason this page doesn't know is shown as it is.
 function plainReason(reason) {
   for (const [pattern, words] of REASONS) {
     const match = pattern.exec(reason);

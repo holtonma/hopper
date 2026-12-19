@@ -420,7 +420,8 @@ itself or the one board issue it closes. A car is **ready** when all of these ho
 
 - Its hopper item is **In review**.
 - **rex-pair approved it.** The review ID is `hopper review-id OWNER/REPO N K`, with N the
-  issue number (or the PR number for a PR car), K from 1 to 20. In the run's folder under
+  issue number (or the PR number for a PR car), K from 1 to 20. The first ID has no suffix and the second ends
+  in `-2`: a review saved with `-1` after the first ID doesn't count, and the reason names it. In the run's folder under
   `${REX_PAIR_PLANS:-~/.claude/plans}/rex-pair-reviews/*/runs/`:
   - the latest plan round is SHIP;
   - the latest diff audit is SHIP, of the PR's exact head commit, with nothing uncommitted;

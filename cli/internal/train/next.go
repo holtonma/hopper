@@ -22,8 +22,8 @@ import (
 const (
 	soon = 3 * time.Minute  // look again while a car only waits for GitHub
 	idle = 30 * time.Minute // look again when nothing says when something changes
-	// After a park that failed, and between two tries to send back the cars of a train that was reverted. The
-	// second and how often are RETURN_RETRY and RETURN_TRIES in lib/hopper/cmd_depart.sh too.
+	// After a park that failed, and between two tries to send back the cars of a train that was reverted, with how
+	// often that is tried.
 	parkRetry   = 30 * time.Minute
 	returnRetry = 2 * time.Minute
 	returnTries = 3

@@ -121,7 +121,9 @@ the user. If it exits 3, say nothing is left in this repo and offer `hopper next
 3. Enter plan mode and plan from the brief.
 4. **In a rex-pair session** (`REX_PAIR` is exactly `1`), use this review ID instead of
    making one up. For K = 1, 2, 3, ... up to 20:
-   - `id=$(hopper review-id owner/repo N K)`
+   - `id=$(hopper review-id owner/repo N K)`. Use exactly what it prints, and never write an ID
+     by hand: the first (K = 1) has no suffix, and the second ends in `-2`. `hopper train check`
+     doesn't count a review whose ID ends in `-1` instead.
    - `rex-pair next --run "$id" --round -- "<plan path>"` (use rex-pair's full path if the
      rex-pair rule gives one).
    - If that command fails, stop and show its error to the user. If it prints `1`, use
