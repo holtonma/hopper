@@ -56,7 +56,7 @@ func TestValid(t *testing.T) {
 			"deploy.on_merge", `"a.yaml"`, "deploy.rerun_failed_ci", "true", "deploy.timeout_minutes", "180", "deploy.verify.grace_minutes", "1",
 		},
 		{"env", `{"path_prepend": ["~/bin", "/opt/x y"], "set": {"ANDROID_HOME": "~/sdk", "_A1": "", "KEY_FILE": "a=b"}}`},
-		{"exclusions", "{}", "guard", "{}", "notify", "{}", "post_deploy", "[]", "env", "{}", "windows.blackouts", "[]"},
+		{"exclusions", "{}", "guard", "{}", "notify", "{}", "post_deploy", "[]", "setup", "[]", "trains.reuse_checks", "false", "env", "{}", "windows.blackouts", "[]"},
 	} {
 		if s, problems := Parse(example(t, edits...)); s == nil || problems != nil {
 			t.Errorf("%q: %q", edits, problems)
@@ -140,6 +140,9 @@ func TestProblems(t *testing.T) {
 			"windows.blackouts[0]: from and to must be YYYY-MM-DDTHH:MM", "windows.blackouts[1]: from must be before to",
 			`windows.blackouts[2]: missing "from"`,
 		}},
+		{"setup", `[[]]`, []string{`setup must be a list of commands, each a list of words like ["npm", "ci"]`}},
+		{"setup", `{}`, []string{`setup must be a list of commands, each a list of words like ["npm", "ci"]`}},
+		{"trains.reuse_checks", `"no"`, []string{"trains.reuse_checks must be true or false"}},
 		{"tests", `[["make", ""]]`, []string{`tests must be a non-empty list of commands, each a list of words like ["make", "check"]`}},
 		{"ci", `{"required": [], "timeout_minutes": 241}`, []string{
 			"ci.required must be a non-empty list of check names", "ci.timeout_minutes must be a whole number from 1 to 240",

@@ -388,7 +388,7 @@ train_id() { find "$STATE/o/app/runs" -mindepth 1 -maxdepth 1 -exec basename {} 
 state() { cat "$STATE/o/app/runs/$(train_id)/state.json"; }
 events() { cat "$XDG_STATE_HOME/hopper/events.jsonl"; }
 # The kinds in order, without the quiet stop, ready, busy and idle events.
-kinds() { jq -r '.kind | select(IN("stop", "ready", "busy", "idle") | not)' "$XDG_STATE_HOME/hopper/events.jsonl" | paste -sd, -; }
+kinds() { jq -r '.kind | select(IN("stop", "ready", "busy", "idle", "reused") | not)' "$XDG_STATE_HOME/hopper/events.jsonl" | paste -sd, -; }
 
 # "KIND REASON" of each event that has a reason, or should have one.
 reasons_why() {
@@ -8717,4 +8717,199 @@ merge_on_main() { # BRANCH SUBJECT
   assert_failure 3
   assert_equal "$(conflicts | jq -c '[.real, (.paths | length), .path_count, .paths[0], .with]')" \
     '[true,50,56,"a, b \"c\" é.txt",[{"pr":"o/app#280","train":null}]]'
+}
+
+# ---- a one-car train with its car's tree (#329) ---------------------------------------------
+
+# A repo whose setup and tests each leave a line in $HOME/ran, and whose main branch at GitHub requires the
+# checks that $HOME/github-requires lists as JSON (none without it).
+reuse_repo() { # [JQ-EDIT of the settings]
+  tester setup-it 'echo setup >>"$HOME/ran"'
+  tester test-it 'echo tests >>"$HOME/ran"'
+  SETTINGS="$(jq -c '.setup = [["setup-it"]] | .tests = [["test-it"]]'" | ${1:-.}" <<<"$SETTINGS")"
+  settings '.'
+  local real="$MOCK_GH_DIR/api-rest.sh"
+  {
+    cat <<'EOF'
+case "$*" in
+  */rules/branches/*) echo '[]'; exit 0 ;;
+  *repos/o/app/branches/*)
+    jq -n --argjson c "$(cat "$HOME/github-requires" 2>/dev/null || echo '[]')" \
+      '{protection: {enabled: true, required_status_checks: {contexts: $c}}}'
+    exit 0 ;;
+esac
+EOF
+    cat "$real"
+  } >"$real.x" && mv "$real.x" "$real"
+}
+ran() { paste -sd, - <"$HOME/ran"; }
+# Depart asks about the release PR's checks, and they are never green. A look at the PR after the merge is fine.
+ci_never_green() {
+  fake_clock
+  echo PENDING >"$HOME/ci/900"
+  echo '[ -f "$HOME/prs/900.merged" ] || echo asked >>"$HOME/asked"' >"$HOME/ci/900.hook"
+}
+reused() { events | jq -r 'select(.kind == "reused") | "\(.ref) \(.notify) \(.text)"'; }
+not_again() { "$HOPPER" train report o/app | grep '^- Not tested again' || true; }
+
+@test "reuse: one car with the release branch's tree skips the tests and the wait for CI, and says why (#329)" {
+  # The setup still runs: the push hook and the deploy need what it makes.
+  reuse_repo
+  tester setup-it 'echo setup >>"$HOME/ran"; git config core.hooksPath "$HOME/hooks"; echo made >"$HOME/made"'
+  mkdir -p "$HOME/hooks"
+  printf '#!/bin/bash\necho pushed >>"$HOME/hooked"\nexec cat "$HOME/made"\n' >"$HOME/hooks/pre-push"
+  sed -i.bak '2i\
+cat "$HOME/made" >/dev/null || exit 1' "$HOME/bin/deploy"
+  chmod +x "$HOME/hooks/pre-push" "$HOME/bin/deploy"
+  car 301 1 car-a "$HEAD_car_a" a.txt
+  local id why="reused the car's checks: same tree as o/app#301 at ${HEAD_car_a:0:7}"
+  assemble
+  assert_success
+  id="$(train_id)"
+  assert_equal "$(ran)" setup
+  [ -s "$HOME/hooked" ]
+  [[ "$stderr" == *"hopper: skipping the tests; $why."* ]] || fail "$stderr"
+  assert_equal "$(jq -c '.checks_reused | [.pr, .head, .tests, .ci]' <<<"$output")" "[\"o/app#301\",\"$HEAD_car_a\",true,false]"
+  assert_equal "$(reused)" "o/app#900 false train $id skipped its tests; $why"
+
+  ci_never_green
+  depart
+  assert_success
+  [ ! -e "$HOME/asked" ] || fail "depart looked at the release PR's checks"
+  assert_equal "$(state | jq -r .status)" shipped
+  assert_equal "$(reused)" "o/app#900 false train $id skipped its tests; $why
+o/app#900 false train $id didn't wait for the checks of its PR; $why"
+  assert_equal "$(not_again)" "- Not tested again: the train's tests and the checks of its PR; $why"
+}
+
+@test "reuse: without setup in the settings the tests run, and only the wait for CI is skipped (#329)" {
+  reuse_repo 'del(.setup)'
+  car 301 1 car-a "$HEAD_car_a" a.txt
+  assemble
+  assert_success
+  assert_equal "$(ran)" tests
+  assert_equal "$(reused)" ''
+  ci_never_green
+  depart
+  assert_success
+  [ ! -e "$HOME/asked" ]
+  [[ "$(not_again)" == "- Not tested again: the checks of its PR; "* ]] || fail "$(not_again)"
+}
+
+@test "reuse: trains.reuse_checks false tests and waits as ever (#329)" {
+  reuse_repo '.trains.reuse_checks = false'
+  car 301 1 car-a "$HEAD_car_a" a.txt
+  assemble
+  assert_equal "$(ran)" setup,tests
+  assert_equal "$(state | jq 'has("checks_reused")')" false
+  ci_never_green
+  depart
+  assert_failure 1
+  [[ "$stderr" == *"CI didn't finish"* ]] || fail "$stderr"
+}
+
+@test "reuse: a tree that differs by one file is tested, and its CI awaited (#329)" {
+  reuse_repo
+  car 301 1 car-a "$HEAD_car_a" a.txt
+  main_gets z.txt 'z by hand' >/dev/null
+  assemble
+  assert_success
+  assert_equal "$(ran)" setup,tests
+  assert_equal "$(jq -c .checks_reused <<<"$output")" null
+  ci_never_green
+  depart
+  assert_failure 1
+  [[ "$stderr" == *"CI didn't finish"* ]] || fail "$stderr"
+  assert_equal "$(reused)" ''
+}
+
+@test "reuse: two cars are always tested, also the one left when the other fails the tests (#329)" {
+  reuse_repo
+  cars_ab
+  assemble
+  assert_success
+  assert_equal "$(ran)" setup,tests
+  ci_never_green
+  depart
+  assert_failure 1
+  [[ "$stderr" == *"CI didn't finish"* ]] || fail "$stderr"
+  rm -f "$HOME/ran" "$HOME/prs/900"
+  tester test-it 'echo tests >>"$HOME/ran"; grep -qx b b.txt'
+  assemble
+  assert_success
+  assert_equal "$(jq -c .cars <<<"$output")" '["o/app#301"]'
+  # Both cars, main alone, and then the car that is left.
+  assert_equal "$(ran)" setup,tests,setup,tests,setup,tests
+  assert_equal "$(reused)" ''
+}
+
+@test "reuse: when the default branch moves after the tests were skipped, they run after all (#329)" {
+  reuse_repo
+  car 301 1 car-a "$HEAD_car_a" a.txt
+  export -f main_gets
+  tester setup-it 'echo setup >>"$HOME/ran"; [ -e "$HOME/moved" ] || { : >"$HOME/moved"; main_gets z.txt z >/dev/null; }'
+  assemble
+  assert_success
+  assert_equal "$(ran)" setup,setup,tests
+  assert_equal "$(state | jq 'has("checks_reused")')" false
+  assert_equal "$(reused)" ''
+}
+
+@test "reuse: where GitHub requires checks on the release PR, the train waits for them and says so (#329)" {
+  reuse_repo
+  car 301 1 car-a "$HEAD_car_a" a.txt
+  echo '["test"]' >"$HOME/github-requires"
+  assemble
+  assert_equal "$(ran)" setup
+  fake_clock
+  echo 'echo asked >>"$HOME/asked"' >"$HOME/ci/900.hook"
+  depart
+  assert_success
+  [ -s "$HOME/asked" ]
+  [[ "$stderr" == *"waits for the checks of its own PR: GitHub requires checks on main (test)."* ]] || fail "$stderr"
+  [[ "$(not_again)" == "- Not tested again: the train's tests; "* ]] || fail "$(not_again)"
+}
+
+@test "reuse: a car whose checks are no longer green calls the train off (#329)" {
+  reuse_repo
+  car 301 1 car-a "$HEAD_car_a" a.txt
+  assemble
+  edit_car 301 '.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[0].conclusion = "FAILURE"'
+  depart
+  assert_failure 1
+  [[ "$stderr" == *"is no longer ready: CI: test failure"* ]] || fail "$stderr"
+  run ! grep -qx 'arg=merge' "$MOCK_GH_LOG"
+}
+
+@test "reuse: after GitHub refused the merge, the next depart waits for the PR's own checks (#329)" {
+  reuse_repo
+  car 301 1 car-a "$HEAD_car_a" a.txt
+  assemble
+  cp "$MOCK_GH_DIR/pr-merge.sh" "$HOME/pr-merge.ok"
+  printf 'echo "merge refused" >&2; exit 1\n' >"$MOCK_GH_DIR/pr-merge.sh"
+  depart
+  assert_failure 1
+  assert_equal "$(state | jq -c '.checks_reused | [.tests, .ci, .ci_refused]')" '[true,true,true]'
+  cp "$HOME/pr-merge.ok" "$MOCK_GH_DIR/pr-merge.sh"
+  echo 'echo asked >>"$HOME/asked"' >"$HOME/ci/900.hook"
+  : >"$HOME/asked"
+  depart
+  assert_success
+  [ -s "$HOME/asked" ]
+  [[ "$stderr" == *"GitHub refused to merge it without them"* ]] || fail "$stderr"
+  [[ "$(not_again)" == "- Not tested again: the train's tests; "* ]] || fail "$(not_again)"
+}
+
+@test "reuse: a merge whose answer was lost still counts as one that didn't wait (#329)" {
+  reuse_repo
+  car 301 1 car-a "$HEAD_car_a" a.txt
+  assemble
+  echo 'exit 1' >>"$MOCK_GH_DIR/pr-merge.sh"
+  depart
+  assert_failure 1
+  depart
+  assert_success
+  assert_equal "$(state | jq -r .status)" shipped
+  [[ "$(not_again)" == "- Not tested again: the train's tests and the checks of its PR; "* ]] || fail "$(not_again)"
+  assert_equal "$(reused | wc -l | tr -d ' ')" 2
 }

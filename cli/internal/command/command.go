@@ -49,11 +49,13 @@ var commands = map[string]func(context.Context, []string, Env) int{
 	"train-doctor":          train.RunDoctor,
 	"train-gate":            train.RunGate,
 	"train-guard":           guard.Run,
+	"train-reuse-ci":        train.RunReuseCI,
 	"train-review-problem":  train.RunReviewProblem,
 	"train-rules-solve":     train.RunRulesSolve,
 	"train-session-mark":    train.RunSessionMark,
 	"train-settings-errors": train.RunErrors,
 	"train-status":          train.RunStatus,
+	"train-tests":           train.RunTests,
 	"wake":                  wake.Run,
 }
 

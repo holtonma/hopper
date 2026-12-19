@@ -109,7 +109,7 @@ repo, the ref, the event's text, and what to do.
 | `refresh-failed` | yes | hopper couldn't give a conductor its fresh context, so its repo runs no trains: do in its pane what the text says |
 | `paused`, `resumed` | yes | nothing; a session hit a usage limit, or is working again after one |
 | `prunable` | yes | worktrees can be cleaned up; list them, and remove them only on the owner's yes (below) |
-| `in-review`, `assembled`, `stop`, `ready`, `claimed`, `queued`, `started`, `busy`, `idle`, `continued` | no | (lanes, trains, the queue and `hopper wake` doing their job; `--kind` leaves them out) |
+| `in-review`, `assembled`, `stop`, `ready`, `claimed`, `queued`, `started`, `busy`, `idle`, `reused`, `continued` | no | (lanes, trains, the queue and `hopper wake` doing their job; `--kind` leaves them out) |
 
 Several events at once: one push per `revert-failed`, `reverted`, `push-refused`, `stopped`, `parked` and
 `merging` event (skip a `merging` whose train has already shipped or failed), and one push summing up the rest.
