@@ -316,15 +316,3 @@ func TestNowhere(t *testing.T) {
 		t.Errorf("a stdout that fails: %d, %s", code, &b.stderr)
 	}
 }
-
-func TestOneLine(t *testing.T) {
-	for text, want := range map[string]string{
-		"a\nb\r\tc":              "a b  c",
-		strings.Repeat("é", 200): strings.Repeat("é", 200),
-		strings.Repeat("é", 201): strings.Repeat("é", 199) + "…",
-	} {
-		if got := oneLine(text); got != want {
-			t.Errorf("oneLine(%q) = %q", text, got)
-		}
-	}
-}

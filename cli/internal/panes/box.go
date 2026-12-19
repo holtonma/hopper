@@ -1,4 +1,4 @@
-package wake
+package panes
 
 import (
 	"regexp"
@@ -61,9 +61,9 @@ func dimAfter(args string, dim bool) bool {
 	return dim
 }
 
-// readBox reads a screen captured with its styles. The screen it returns is as if the input box was empty,
+// ReadBox reads a screen captured with its styles. The screen it returns is as if the input box was empty,
 // and box is what was typed in it, without white space, as a long text is wrapped over lines.
-func readBox(captured string) (scr screen, box string) {
+func ReadBox(captured string) (scr Screen, box string) {
 	var all, typed []string
 	dim := false
 	for line := range strings.Lines(captured) {
@@ -79,7 +79,7 @@ func readBox(captured string) (scr screen, box string) {
 	}
 	n := len(rules)
 	if n < 2 || rules[n-1] < rules[n-2]+2 || !boxInput.MatchString(all[rules[n-2]+1]) {
-		return readScreen(strings.Join(all, "\n")), ""
+		return ReadScreen(strings.Join(all, "\n")), ""
 	}
 	top, bottom := rules[n-2], rules[n-1]
 	box = strings.Join(strings.Fields(strings.Join(typed[top+1:bottom], " ")), "")
@@ -91,5 +91,5 @@ func readBox(captured string) (scr screen, box string) {
 		}
 	}
 	lines := append(append([]string{}, all[:top+1]...), "❯")
-	return readScreen(strings.Join(append(lines, all[bottom:]...), "\n")), box
+	return ReadScreen(strings.Join(append(lines, all[bottom:]...), "\n")), box
 }

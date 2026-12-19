@@ -11,10 +11,11 @@ go_command() { # NAME [SUBCOMMAND]
     'add '* | 'set '* | 'move '* | 'claim '* | 'status '* | 'done '* | 'shipped '* | 'hold '*) return 0 ;;
     'wake register' | 'wake unregister' | 'wake list' | 'wake run' | 'wake refresh' | 'wake log' | 'wake install' | 'wake uninstall') return 0 ;;
     'lane collisions') return 0 ;;
+    'desk brief' | 'desk note' | 'desk cursor' | 'desk machine') return 0 ;;
     'report slow') return 0 ;;
     'train guard' | 'train validate' | 'train window' | 'train settings') return 0 ;;
     'train enable' | 'train disable' | 'train stop' | 'train start') return 0 ;;
-    'train check' | 'train next' | 'train status' | 'train report' | 'train budget' | 'train statusline') return 0 ;;
+    'train check' | 'train next' | 'train status' | 'train report' | 'train budget' | 'train statusline' | 'train note') return 0 ;;
   esac
   return 1
 }

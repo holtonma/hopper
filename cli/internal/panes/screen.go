@@ -1,33 +1,30 @@
-package wake
+package panes
 
 import (
-	"hash/crc32"
-	"math/bits"
 	"regexp"
-	"strconv"
 	"strings"
 
 	"github.com/holtonma/hopper/cli/internal/jsontext"
 )
 
-// screen is what a captured screen shows.
-type screen struct {
-	// prompt: the whole input box is there and empty: one line, only ❯ or >, between two rules.
-	prompt bool
-	// auto: Claude Code is working, or will go on by itself.
-	auto bool
-	// above is what is above the box: the same on two runs means an idle pane. The footer isn't part of
+// Screen is what a captured screen shows.
+type Screen struct {
+	// Prompt: the whole input box is there and empty: one line, only ❯ or >, between two rules.
+	Prompt bool
+	// Auto: Claude Code is working, or will go on by itself.
+	Auto bool
+	// Above is what is above the box: the same on two runs means an idle pane. The footer isn't part of
 	// it, because status lines change while nothing happens.
-	above string
-	// line is the last message line above the box (of 5), without its bullet, also when the box has a
+	Above string
+	// Line is the last message line above the box (of 5), without its bullet, also when the box has a
 	// draft in it; without a box it is the last one on the screen. Hints, and the "Worked for 3m" line that
 	// can follow a limit banner, are passed over.
-	line string
-	// near is the last line with limit words, for the log.
-	near string
-	// interrupt: the screen offers to interrupt Claude Code, so it is working. This looks at the end of
+	Line string
+	// Near is the last line with limit words, for the log.
+	Near string
+	// Interrupt: the screen offers to interrupt Claude Code, so it is working. This looks at the end of
 	// the screen, with or without a whole box.
-	interrupt bool
+	Interrupt bool
 }
 
 // space is every kind of white space, for inside a [...]: Go's own \s is ASCII only.
@@ -48,8 +45,8 @@ var (
 	interrupts = regexp.MustCompile(`(?i)esc to interrupt`)
 )
 
-// readScreen reads the last 60 lines of a captured screen.
-func readScreen(captured string) screen {
+// ReadScreen reads the last 60 lines of a captured screen.
+func ReadScreen(captured string) Screen {
 	text := strings.TrimRight(strings.ReplaceAll(captured, "\x00", ""), "\n")
 	lines := last(60, strings.Split(string(jsontext.Clean([]byte(text))), "\n"))
 	var rules []int
@@ -59,7 +56,7 @@ func readScreen(captured string) screen {
 			rules = append(rules, i)
 		}
 	}
-	s := screen{interrupt: matches(interrupts, last(10, filled(lines)))}
+	s := Screen{Interrupt: matches(interrupts, last(10, filled(lines)))}
 	n := len(rules)
 	up := lines
 	if n >= 2 && boxInput.MatchString(lines[rules[n-2]+1]) {
@@ -74,12 +71,12 @@ func readScreen(captured string) screen {
 	messages = last(5, messages)
 	for i := len(messages) - 1; i >= 0; i-- {
 		if !hintLine.MatchString(messages[i]) && !workedLine.MatchString(messages[i]) {
-			s.line = bullet.ReplaceAllString(messages[i], "")
+			s.Line = bullet.ReplaceAllString(messages[i], "")
 			break
 		}
 	}
 	if n < 2 || rules[n-1] != rules[n-2]+2 || !emptyInput.MatchString(lines[rules[n-2]+1]) {
-		s.near = lastMatch(limitWords, last(15, filled(lines)))
+		s.Near = lastMatch(limitWords, last(15, filled(lines)))
 		return s
 	}
 	box := rules[n-2]
@@ -88,13 +85,13 @@ func readScreen(captured string) screen {
 		below = below[:len(below)-1]
 	}
 	if len(below) > 8 || matches(anyInput, below) { // a menu, or not the input box
-		s.near = lastMatch(limitWords, last(15, filled(lines)))
+		s.Near = lastMatch(limitWords, last(15, filled(lines)))
 		return s
 	}
-	s.prompt = true
-	s.auto = matches(goingOn, below) || matches(goingOn, messages)
-	s.above = strings.Join(last(40, up), "\n")
-	s.near = lastMatch(limitWords, last(15, filled(up)))
+	s.Prompt = true
+	s.Auto = matches(goingOn, below) || matches(goingOn, messages)
+	s.Above = strings.Join(last(40, up), "\n")
+	s.Near = lastMatch(limitWords, last(15, filled(up)))
 	return s
 }
 
@@ -120,21 +117,4 @@ func lastMatch(pattern *regexp.Regexp, lines []string) string {
 		}
 	}
 	return ""
-}
-
-// sum is what the cksum command says of a text without the line ends at its end: CRC-LENGTH. The state
-// files keep these, so a pause that an older hopper noted goes on.
-func sum(text string) string {
-	data := []byte(strings.TrimRight(text, "\n"))
-	size := len(data)
-	for n := size; n > 0; n >>= 8 {
-		data = append(data, byte(n))
-	}
-	// cksum's CRC is the usual one with the bits of each byte, and of the result, the other way round.
-	// The usual one starts from all ones and cksum from zero, hence the odd start.
-	for i := range data {
-		data[i] = bits.Reverse8(data[i])
-	}
-	crc := bits.Reverse32(crc32.Update(^uint32(0), crc32.IEEETable, data))
-	return strconv.FormatUint(uint64(crc), 10) + "-" + strconv.Itoa(size)
 }

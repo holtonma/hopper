@@ -2,25 +2,9 @@ package train
 
 import (
 	"os"
-	"slices"
 	"strings"
 	"testing"
 )
-
-func TestTrainIDs(t *testing.T) {
-	b := newBox(t)
-	want := []string{"20261209-11", "20261210", "20261210-x", "20261210-2", "20261210-10", "20261210-10b", "20261211-1"}
-	for _, id := range want {
-		b.write("repo-dir/runs/"+id+"/x", "")
-	}
-	b.write("repo-dir/runs/20270101-1", "a file")
-	if got := trainIDs("repo-dir"); !slices.Equal(got, want) {
-		t.Errorf("got %q, want %q", got, want)
-	}
-	if got := trainIDs("nowhere"); got != nil {
-		t.Errorf("without trains: %q", got)
-	}
-}
 
 func TestReleaseFolderProblem(t *testing.T) {
 	b := newBox(t)

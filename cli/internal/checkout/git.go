@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/holtonma/hopper/cli/internal/jsontext"
 	"github.com/holtonma/hopper/cli/internal/proc"
 	"github.com/holtonma/hopper/cli/internal/run"
 )
@@ -149,4 +150,13 @@ func NoPrompt(ctx context.Context, env run.Env, dir string) ([]string, error) {
 		}
 	}
 	return vars, nil
+}
+
+// OriginOf returns the repo of a folder's origin on GitHub, in lower case, or "".
+func OriginOf(ctx context.Context, dir string) (string, error) {
+	url, ok, err := Ask(ctx, dir, "config", "--get", "remote.origin.url")
+	if !ok || err != nil {
+		return "", err
+	}
+	return jsontext.Lower(Origin(url)), nil
 }

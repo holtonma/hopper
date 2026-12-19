@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
+	"math/bits"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -17,6 +20,7 @@ import (
 	"github.com/holtonma/hopper/cli/internal/files"
 	"github.com/holtonma/hopper/cli/internal/jsontext"
 	"github.com/holtonma/hopper/cli/internal/lock"
+	"github.com/holtonma/hopper/cli/internal/panes"
 	"github.com/holtonma/hopper/cli/internal/proc"
 	"github.com/holtonma/hopper/cli/internal/run"
 )
@@ -48,7 +52,7 @@ func runPass(ctx context.Context, args []string, env run.Env) int {
 	if !proc.Find("rex") {
 		return env.Fail(run.Error, "rex isn't on PATH; hopper wake run needs it.")
 	}
-	dir, err := panes(env)
+	dir, err := panes.Dir(env)
 	if err != nil {
 		return env.Fail(run.Error, err.Error()+".")
 	}
@@ -83,7 +87,7 @@ func runPass(ctx context.Context, args []string, env run.Env) int {
 		env.Note(fmt.Sprintf("couldn't note this run (%v), so no conductor gets a fresh context.", err))
 	}
 	p.banners = configured(env)
-	registered, err := paneFiles(dir)
+	registered, err := panes.Files(dir)
 	if err != nil {
 		return env.Fail(run.Error, err.Error()+".")
 	}
@@ -150,9 +154,9 @@ func (p *pass) record(ctx context.Context, kind, repo, text string) {
 }
 
 func (p *pass) pane(ctx context.Context, file string) {
-	v, err := readJSON(file)
+	v, err := panes.ReadJSON(file)
 	st, ok := v.(*jsontext.Object)
-	if err != nil || !ok || !given(st.Get("block")) {
+	if err != nil || !ok || !jsontext.Given(st.Get("block")) {
 		if err := os.Remove(file); err != nil { // unreadable: register the pane again
 			p.env.Note(fmt.Sprintf("can't read %s, nor remove it (%v); delete it.", file, err))
 		}
@@ -160,13 +164,13 @@ func (p *pass) pane(ctx context.Context, file string) {
 	}
 	block := jsontext.Text(st.Get("block"))
 	who := block + " (" + jsontext.Text(st.Get("role")) + ")"
-	captured, problem := capture(ctx, block, rexLimit)
+	captured, problem := panes.Capture(ctx, block, rexLimit)
 	if ctx.Err() != nil {
 		return
 	}
 	if problem != nil {
-		if !problem.notFound {
-			p.env.Note(fmt.Sprintf("couldn't read %s with rex (%s); it stays registered, trying again next run.", block, problem.text))
+		if !problem.NotFound {
+			p.env.Note(fmt.Sprintf("couldn't read %s with rex (%s); it stays registered, trying again next run.", block, problem.Text))
 		} else if err := os.Remove(file); err != nil {
 			p.env.Note(fmt.Sprintf("%s is gone, but %s can't be removed (%v); delete it.", block, file, err))
 		} else {
@@ -177,26 +181,26 @@ func (p *pass) pane(ctx context.Context, file string) {
 		}
 		return
 	}
-	scr := readScreen(captured)
+	scr := panes.ReadScreen(captured)
 	paused, _ := st.Get("paused").(*jsontext.Object)
 	sent := paused != nil && paused.Get("sent") == true
-	banner := p.banners.match(scr.line)
+	banner := p.banners.match(scr.Line)
 	if p.refresh(ctx, block, who, text(st.Get("repo")), banner || paused != nil) || ctx.Err() != nil {
 		return
 	}
-	limit := scr.prompt && banner
+	limit := scr.Prompt && banner
 	status := ""
-	if limit && !scr.auto || sent {
-		status = programStatus(ctx, block, rexLimit)
+	if limit && !scr.Auto || sent {
+		status = panes.ProgramStatus(ctx, block, rexLimit)
 		if ctx.Err() != nil { // no answer isn't "idle" then
 			return
 		}
 	}
-	if !limit || scr.auto || busy(status) {
-		working := sent && !banner && (status == "working" || scr.interrupt)
+	if !limit || scr.Auto || panes.Busy(status) {
+		working := sent && !banner && (status == "working" || scr.Interrupt)
 		// The banner that "continue" was sent for can stay the last message for a while, also above a
 		// draft: the proof comes after it.
-		pending := sent && banner && p.sameBanner(paused, scr.line)
+		pending := sent && banner && p.sameBanner(paused, scr.Line)
 		p.goingOn(ctx, file, st, scr, who, working, pending)
 		return
 	}
@@ -206,21 +210,21 @@ func (p *pass) pane(ctx context.Context, file string) {
 // goingOn is for a pane that isn't stopped at a limit: it forgets the pause, unless that is pending: then
 // "continue" was sent, and its banner is still there. working says that "continue" was sent and that the
 // session shows it is working again.
-func (p *pass) goingOn(ctx context.Context, file string, st *jsontext.Object, scr screen, who string, working, pending bool) {
+func (p *pass) goingOn(ctx context.Context, file string, st *jsontext.Object, scr panes.Screen, who string, working, pending bool) {
 	before := jsontext.Compact(st)
 	near := ""
-	if scr.near != "" {
-		near = sum(scr.near)
+	if scr.Near != "" {
+		near = sum(scr.Near)
 	}
 	// Say once which limit words were passed over, so that a banner hopper doesn't know shows in the log.
 	// Not the banner that "continue" was just sent for, still in view above it.
 	if near != "" && near != text(st.Get("near")) {
 		handled := ""
-		if paused, ok := st.Get("paused").(*jsontext.Object); ok && given(paused.Get("sent")) {
+		if paused, ok := st.Get("paused").(*jsontext.Object); ok && jsontext.Given(paused.Get("sent")) {
 			handled = text(paused.Get("line"))
 		}
-		if handled == "" || !strings.HasSuffix(scr.near, handled) {
-			p.say(who + ": limit words on screen, but not a limit banner over an empty, idle prompt; left alone: " + oneLine(scr.near))
+		if handled == "" || !strings.HasSuffix(scr.Near, handled) {
+			p.say(who + ": limit words on screen, but not a limit banner over an empty, idle prompt; left alone: " + run.OneLine(scr.Near))
 		}
 	}
 	if !pending {
@@ -241,8 +245,8 @@ func (p *pass) goingOn(ctx context.Context, file string, st *jsontext.Object, sc
 }
 
 // atLimit is for a pane with a limit banner above an empty, idle prompt.
-func (p *pass) atLimit(ctx context.Context, file string, st *jsontext.Object, scr screen, who string) {
-	above := sum(scr.above)
+func (p *pass) atLimit(ctx context.Context, file string, st *jsontext.Object, scr panes.Screen, who string) {
+	above := sum(scr.Above)
 	since, ok := number(st.Get("screen_at"))
 	if above != text(st.Get("screen")) || !ok {
 		st.Set("screen", above)
@@ -253,7 +257,7 @@ func (p *pass) atLimit(ctx context.Context, file string, st *jsontext.Object, sc
 	if p.now < since+stillFor {
 		return // a run right after another proves nothing
 	}
-	line, onDate := scr.line, dated(scr.line)
+	line, onDate := scr.Line, dated(scr.Line)
 	sentFor, _ := st.Get("sent_dated").([]any)
 	// A date never means another day, so one "continue" is all it gets.
 	if onDate && slices.Contains(sentFor, any(line)) {
@@ -342,11 +346,11 @@ func (p *pass) resume(ctx context.Context, file string, st, paused *jsontext.Obj
 	// From here to the state file a signal waits, or it could leave "continue" typed without Enter.
 	ctx = context.WithoutCancel(ctx)
 	block := jsontext.Text(st.Get("block"))
-	if _, err := rex(ctx, rexLimit, nil, block, []string{"send"}, "continue"); err != nil {
+	if _, err := panes.Rex(ctx, rexLimit, nil, block, []string{"send"}, "continue"); err != nil {
 		p.env.Note(fmt.Sprintf("couldn't send continue to %s; trying again next run.", block))
 		return
 	}
-	if _, err := rex(ctx, rexLimit, nil, block, []string{"send-key"}, "enter"); err != nil {
+	if _, err := panes.Rex(ctx, rexLimit, nil, block, []string{"send-key"}, "enter"); err != nil {
 		p.env.Note(fmt.Sprintf("typed continue in %s but couldn't press Enter; press it there.", block))
 		return
 	}
@@ -373,7 +377,7 @@ func names(st *jsontext.Object) string {
 
 // text returns a value as text, and "" for none.
 func text(v any) string {
-	if !given(v) {
+	if !jsontext.Given(v) {
 		return ""
 	}
 	return jsontext.Text(v)
@@ -387,4 +391,21 @@ func number(v any) (int64, bool) {
 	}
 	i, err := n.Int64()
 	return i, err == nil
+}
+
+// sum is what the cksum command says of a text without the line ends at its end: CRC-LENGTH. The state
+// files keep these, so a pause that an older hopper noted goes on.
+func sum(text string) string {
+	data := []byte(strings.TrimRight(text, "\n"))
+	size := len(data)
+	for n := size; n > 0; n >>= 8 {
+		data = append(data, byte(n))
+	}
+	// cksum's CRC is the usual one with the bits of each byte, and of the result, the other way round.
+	// The usual one starts from all ones and cksum from zero, hence the odd start.
+	for i := range data {
+		data[i] = bits.Reverse8(data[i])
+	}
+	crc := bits.Reverse32(crc32.Update(^uint32(0), crc32.IEEETable, data))
+	return strconv.FormatUint(uint64(crc), 10) + "-" + strconv.Itoa(size)
 }

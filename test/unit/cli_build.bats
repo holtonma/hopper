@@ -286,9 +286,9 @@ without_go() { # COMMAND...
   [ ! -e "$XDG_STATE_HOME/hopper/events.jsonl" ]
 }
 
-@test "train validate, window, settings, enable, disable, start, status, report, budget, check and next are handed over, and the rest isn't (#93, #243, #307, #99)" {
+@test "train validate, window, settings, enable, disable, start, status, report, budget, check, next and note are handed over, and the rest isn't (#93, #243, #307, #99)" {
   local sub
-  for sub in validate window settings enable disable start status report budget check next; do
+  for sub in validate window settings enable disable start status report budget check next note; do
     run --separate-stderr "$COPY/bin/hopper" train "$sub" 'a b' --json
     assert_success
     assert_output "built: train $sub a b --json"
@@ -297,9 +297,10 @@ without_go() { # COMMAND...
   rm -r "$BUILD"
   run "$COPY/bin/hopper" train validate --help
   assert_output --partial 'hopper train validate [FILE] [--json]'
-  run "$COPY/bin/hopper" train note o/app
-  assert_failure 1
-  assert_output --partial 'o/app has no trains'
+  use_mock_gh
+  run "$COPY/bin/hopper" train abandon o/app
+  assert_failure 2
+  assert_output --partial 'hopper: usage: hopper train abandon'
   run "$COPY/bin/hopper" train nope validate
   assert_failure 2
   assert_output 'hopper: unknown train command: nope (see hopper train --help)'
@@ -438,21 +439,30 @@ with_train_settings() {
   done
 }
 
-@test "desk brief needs the Go program for this machine's part, and the board still shows (#98)" {
-  write_config owner=o project=1
-  use_mock_gh
-  with_project '[{"id": "I1", "ref": "o/app#1", "title": "One", "status": "Needs you"}]'
-  local why='hopper: hopper needs Go for this: install it (brew install go, or https://go.dev/dl) and run the command again.'
-  without_go "$COPY/bin/hopper" desk brief --json
-  assert_success
-  assert_equal "$stderr" "$why"
-  assert_equal "$(jq -c '[.machines[0].error, .board, .repos[0].needs_you[0].ref]' <<<"$output")" \
-    '["hopper'"'"'s Go program can'"'"'t be built (see above).",null,"o/app#1"]'
-  # The last line is what another machine's brief shows.
-  without_go "$COPY/bin/hopper" desk machine --json
-  assert_failure 1
-  assert_output ''
-  assert_equal "$stderr" "$why"
+@test "desk and train note need the Go program, and say so (#98, #283)" {
+  local args
+  # The last line is what another machine's brief shows of desk machine.
+  for args in 'desk brief --json' 'desk machine --json' 'desk note x' 'desk cursor' 'train note o/app'; do
+    # shellcheck disable=SC2086 # one word per argument
+    without_go "$COPY/bin/hopper" $args
+    assert_failure 1
+    assert_output ''
+    assert_equal "$stderr" 'hopper: hopper needs Go for this: install it (brew install go, or https://go.dev/dl) and run the command again.'
+  done
+}
+
+@test "a note can say --help; only the word after note asks for it (#283)" {
+  local what
+  for what in 'desk note' 'train note'; do
+    # shellcheck disable=SC2086 # one word per argument
+    run --separate-stderr "$COPY/bin/hopper" $what 'see --help' --help -h
+    assert_success
+    assert_output "built: $what see --help --help -h"
+    # shellcheck disable=SC2086
+    run "$COPY/bin/hopper" $what --help x
+    assert_success
+    assert_output --partial "hopper $what "
+  done
 }
 
 @test "wake panes is for hopper desk only, not a command (#98)" {
@@ -569,7 +579,7 @@ with_train_settings() {
   assert_line 'ok       events and trains (built on first use)'
   without_go "$COPY/bin/hopper" doctor
   assert_success
-  assert_line 'note     hopper list, next, queue, brief, name, where, add, set, move, claim, status, done, shipped, hold, lane next, checkout-state, worktree, events, notifications and release trains need Go (brew install go, or https://go.dev/dl)'
+  assert_line 'note     hopper list, next, queue, brief, name, where, add, set, move, claim, status, done, shipped, hold, lane next, checkout-state, worktree, desk, events, notifications and release trains need Go (brew install go, or https://go.dev/dl)'
   assert_line 'note     the train guard needs Go too: where its hook is installed, it blocks every command until then'
   events
   run "$COPY/bin/hopper" doctor

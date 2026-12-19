@@ -10,14 +10,6 @@
 # For the map's live display, which reads the log itself.
 events_file() { printf '%s/hopper/events.jsonl' "${XDG_STATE_HOME:-$HOME/.local/state}"; }
 
-# TEXT on one line, at most 200 characters, for an event.
-event_text() { # TEXT
-  local t
-  t="$(printf '%s' "$1" | tr '\n\r\t' '   ')"
-  [ "${#t}" -le 200 ] || t="${t:0:199}…"
-  printf '%s' "$t"
-}
-
 # {"reason": CODE} for the MORE of an event, or nothing without a code. docs/conductor.md lists them.
 event_reason() { # CODE
   [ -z "$1" ] || printf '{"reason":"%s"}' "$1"

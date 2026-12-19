@@ -24,6 +24,10 @@ everyone runs. `lib/hopper/go.sh` names the moved commands, builds this program 
 | `internal/config` | reading `~/.config/hopper/config` |
 | `internal/board` | the project: its fields, its items and their order |
 | `internal/checkout` | where a repo is checked out here, the short name for work on an issue, and asking git about a checkout |
+| `internal/candidates` | which items of the board a lane may take, their order and why, and what an item's comments say about that, for `lane next` and the desk brief |
+| `internal/trainstate` | the release trains that are saved on this machine, and a repo's status, for `train`, the map and the desk brief |
+| `internal/panes` | Rex: the registered panes, what is on a pane's screen, and what each is doing, for `wake` and the desk brief |
+| `internal/notes` | a file of numbered notes, for `hopper desk note` and `hopper train note` |
 | `internal/growth` | no command of hopper's: the check that its shell code doesn't grow, run by `cmd/shell-growth` |
 | `internal/launchd` | installing and removing a launchd agent on macOS |
 | `internal/settings` | a repo's `.hopper/conductor.json`: the rules for it, and the deploy window |
@@ -32,12 +36,13 @@ everyone runs. `lib/hopper/go.sh` names the moved commands, builds this program 
 | `internal/slow` | what `hopper report slow` calculates and prints, from events it is given |
 | `internal/queue` | `hopper list`, `next`, `queue`, `brief`, `name` and `where`, and what changes the board: `add`, `set`, `move`, `claim`, `status`, `done`, `shipped`, `hold`, `queue add`, `rm` and `clear`, and `lane next`, whose claim is that of `claim` |
 | `internal/worktree` | `hopper checkout-state`, `hopper worktree` and `hopper worktree prune` |
-| `internal/train` | `hopper train validate`, `window`, `settings`, `enable`, `disable`, `stop`, `start`, `check`, `next`, `status`, `report`, `budget` and `statusline`, the gate that `check`, `next`, assemble and depart share (`train-gate`), and a repo's status for the map and the desk brief (`train-status`) |
-| `internal/wake` | `hopper wake` (usage limits, and a conductor's fresh context), and what each pane is doing for `hopper desk brief` (`wake panes`) |
+| `internal/train` | `hopper train validate`, `window`, `settings`, `enable`, `disable`, `stop`, `start`, `check`, `next`, `status`, `report`, `budget`, `note` and `statusline`, the gate that `check`, `next`, assemble and depart share (`train-gate`), and a repo's status for the map (`train-status`) |
+| `internal/wake` | `hopper wake` (usage limits, and a conductor's fresh context) |
+| `internal/desk` | `hopper desk brief`, `note` and `cursor`, and `desk machine`, which a brief runs on the other machines over ssh |
 
 There are three layers, and a package imports only from the ones below its own: `command`, then one
 package per command group (such as `events`), then the shared ones. Command groups don't import each other, except
-`events` for `events.Append`. That way steps that move different groups touch different folders.
+`events`: for `events.Append`, and `desk` runs `hopper events --end` with `events.Run`, only to check and save its cursor. That way steps that move different groups touch different folders.
 What the next steps are expected to add, each in its own package:
 
 | Step | Packages |
@@ -71,15 +76,15 @@ A moved subcommand is named with its command, as `train validate` is.
 
 Shell code that still needs a moved part gets a command of its own in the table that `go_command`
 doesn't name, like `events-append`, `train-settings-errors`, and what trains use to change the board
-(`status-car`, `shipped-car`, `queue-add-quiet` and `add-quiet`), and `train-status` for the map and the desk brief. Assemble and depart use `train-gate` (what the gate found, with the
+(`status-car`, `shipped-car`, `queue-add-quiet` and `add-quiet`), and `train-status` for the map. Assemble and depart use `train-gate` (what the gate found, with the
 board it read), `train-review-problem` and `train-session-mark`, and `hopper doctor` uses `train-doctor`. The shell's
 `budget_today` and `train_holder` stay until #100 has moved what uses them. The merge rules are in both languages until
 then: the gate asks whether they would solve a conflict (`internal/train/mergerules.go`), and assemble merges with them
 (`lib/hopper/merge_rules.sh`). `test/unit/merge_rules.bats` runs the same conflicts through both, with
 `train-rules-solve`, a command that only the tests use.
 `train statusline` never waits for a build (`cli_as_is` in `lib/hopper/go.sh`), and neither does `train status` with
-`HOPPER_NO_BUILD=1`, which the plugin's session-start hook sets: they run the program that is there. `lane_order` in `lib/hopper/cmd_lane.sh` stays until the map and the desk brief move (#101): it puts
-the items they show in the order of `lane next`, and `test/integration/lane_order.bats` compares the two.
+`HOPPER_NO_BUILD=1`, which the plugin's session-start hook sets: they run the program that is there. `lane_order` in `lib/hopper/cmd_lane.sh` stays until the map moves (#101): it puts
+the items it shows in the order of `lane next`, and `test/integration/lane_order.bats` compares the two.
 
 `train stop` is the kill switch, so it is in shell too (`cmd_train_stop` in `lib/hopper/cmd_train.sh`), for when the
 program isn't built, must be built again, or breaks off. `test/unit/cli_build.bats` compares the two. depart uses its

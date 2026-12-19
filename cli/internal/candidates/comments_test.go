@@ -1,4 +1,4 @@
-package queue
+package candidates
 
 import (
 	"fmt"
@@ -17,14 +17,14 @@ func hear(labels []string, bodies ...string) string {
 	}
 	s := listen(comments, board.Item{Labels: labels})
 	var parts []string
-	if s.bump != nil {
-		parts = append(parts, "bump "+*s.bump.at)
+	if s.Bump != nil {
+		parts = append(parts, "bump "+*s.Bump.At)
 	}
-	if s.prep != nil {
-		parts = append(parts, fmt.Sprintf("prep %s [%s %s %s]", *s.prep.at, s.prep.verdict, s.prep.plannedAt, s.prep.replaces))
+	if s.Prep != nil {
+		parts = append(parts, fmt.Sprintf("prep %s [%s %s %s]", *s.Prep.At, s.Prep.Verdict, s.Prep.PlannedAt, s.Prep.Replaces))
 	}
-	for _, answer := range s.answers {
-		parts = append(parts, "answer "+*answer.at)
+	for _, answer := range s.Answers {
+		parts = append(parts, "answer "+*answer.At)
 	}
 	return strings.Join(parts, ", ")
 }

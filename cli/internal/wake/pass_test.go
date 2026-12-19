@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/holtonma/hopper/cli/internal/panes"
 	"github.com/holtonma/hopper/cli/internal/run"
 )
 
@@ -233,12 +234,12 @@ func TestPanesThatCantBeRead(t *testing.T) {
 	b.register()
 	b.write("rex-capture", "echo 'Error: refused' >&2; exit 1\n")
 	b.at(0, "", "hopper: couldn't read block:a with rex (Error: refused); it stays registered, trying again next run.\n")
-	if got, err := paneFiles(stateDir); err != nil || len(got) != 1 {
+	if got, err := panes.Files(stateDir); err != nil || len(got) != 1 {
 		t.Errorf("only the good pane must stay: %q", got)
 	}
 	b.remove("rex-capture")
 	b.at(0, "block:a is gone; unregistered it\n", "")
-	if got, err := paneFiles(stateDir); err != nil || len(got) != 0 {
+	if got, err := panes.Files(stateDir); err != nil || len(got) != 0 {
 		t.Errorf("left: %q", got)
 	}
 }

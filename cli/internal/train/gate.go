@@ -23,6 +23,7 @@ import (
 	"github.com/holtonma/hopper/cli/internal/refs"
 	"github.com/holtonma/hopper/cli/internal/run"
 	"github.com/holtonma/hopper/cli/internal/settings"
+	"github.com/holtonma/hopper/cli/internal/trainstate"
 )
 
 // fetchWithin is how long git may take to fetch the heads of the cars.
@@ -135,14 +136,14 @@ func (g *gate) readSettings() {
 
 // registry looks whether trains are on here for the repo, and whether they are stopped.
 func (g *gate) registry() error {
-	if !isFile(g.dir + "/enabled") {
+	if !trainstate.IsFile(g.dir + "/enabled") {
 		g.problem("not enabled: the owner runs hopper train enable " + g.repo)
 	} else if g.settings != nil {
 		if err := g.refreshBlock(); err != nil {
 			return err
 		}
 	}
-	if g.stopped = stopped(g.trains, g.dir); g.stopped != nil {
+	if g.stopped = trainstate.Stopped(g.trains, g.dir); g.stopped != nil {
 		g.problem("stopped: " + jsontext.Text(g.stopped.(*jsontext.Object).Get("reason")))
 	}
 	return nil
@@ -255,7 +256,7 @@ func (g *gate) answer() *jsontext.Object {
 	o.Set("problems", list(g.problems))
 	o.Set("settings_errors", list(slices.DeleteFunc(slices.Clone(g.errs), func(e string) bool { return e == "" })))
 	o.Set("stopped", g.stopped)
-	o.Set("window", windowJSON(g.window))
+	o.Set("window", trainstate.WindowJSON(g.window))
 	o.Set("cars", cars)
 	o.Set("ready", g.ready())
 	return &o
@@ -277,7 +278,7 @@ func (g *gate) keep() {
 		return
 	}
 	was := "0" // with no last check, zero isn't news
-	if last := readObject(g.dir + "/last-check.json"); last != nil {
+	if last := trainstate.ReadObject(g.dir + "/last-check.json"); last != nil {
 		if n, ok := last.Get("ready").(json.Number); ok {
 			was = n.String()
 		}
@@ -330,7 +331,7 @@ func RunGate(ctx context.Context, args []string, env run.Env) int {
 	o.Set("settings", g.text)
 	o.Set("send_back", sendBack(g.cars))
 	o.Set("excluded", excluded(g.cars))
-	o.Set("board", parseObject(text))
+	o.Set("board", jsontext.ParseObject(text))
 	return say(env, jsontext.Compact(&o))
 }
 

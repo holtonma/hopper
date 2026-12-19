@@ -1,5 +1,5 @@
 // Package lanes has the two locks that guard what hopper decides from the board, and the records of
-// which lane has which item. The map and the desk brief read the records in lib/hopper/cmd_lane.sh.
+// which lane has which item. The map reads the records in lib/hopper/cmd_lane.sh.
 //
 //   - The lane lock, one per repo: who has which item (claim, lane next --claim), and every change of
 //     an item's Status that can end a claim (status, done, shipped, hold --until), so that the lane

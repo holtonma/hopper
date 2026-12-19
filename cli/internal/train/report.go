@@ -8,6 +8,7 @@ import (
 	"github.com/holtonma/hopper/cli/internal/jsontext"
 	"github.com/holtonma/hopper/cli/internal/refs"
 	"github.com/holtonma/hopper/cli/internal/run"
+	"github.com/holtonma/hopper/cli/internal/trainstate"
 )
 
 var trainID = regexp.MustCompile(`^[0-9]{8}-[0-9]+$`)
@@ -31,8 +32,8 @@ func report(args []string, env run.Env) int {
 		id = args[1]
 	}
 	if id == "" {
-		for _, one := range trainIDs(dir) {
-			if isFile(file(one)) {
+		for _, one := range trainstate.IDs(dir) {
+			if trainstate.IsFile(file(one)) {
 				id = one
 			}
 		}
@@ -43,7 +44,7 @@ func report(args []string, env run.Env) int {
 	if !trainID.MatchString(id) {
 		return env.Fail(run.Usage, "a train ID looks like 20261210-1: "+id)
 	}
-	if !isFile(file(id)) {
+	if !trainstate.IsFile(file(id)) {
 		return env.Fail(run.Nothing, "no report for train "+id+" of "+repo+".")
 	}
 	text, err := os.ReadFile(file(id))

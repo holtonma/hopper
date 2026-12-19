@@ -147,3 +147,19 @@ func TestCheckouts(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+func TestMachines(t *testing.T) {
+	c := load(t, "machine=mini\t# the small one\nmachine=me@mini.local\nowner=o\n machine=no\nmachine=mini\nmachine=me@mini.local", nil)
+	if got, err := c.Machines(); err != nil || !slices.Equal(got, []string{"mini", "me@mini.local"}) {
+		t.Errorf("got %q, %v", got, err)
+	}
+	if got, err := load(t, "", nil).Machines(); err != nil || got != nil {
+		t.Errorf("without one: %q, %v", got, err)
+	}
+	for _, host := range []string{"", "-oProxyCommand=x", "@mini", " mini", "mi/ni"} {
+		c := load(t, "machine="+host+"\n", nil)
+		if _, err := c.Machines(); err == nil || !strings.Contains(err.Error(), "machine= in "+c.File+" takes an ssh host, like mini or me@mini: ") {
+			t.Errorf("machine=%s: %v", host, err)
+		}
+	}
+}

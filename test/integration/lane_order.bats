@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
-# The order of lanes is written twice until hopper map and hopper desk brief have moved to Go (#101):
-# lane_order in lib/hopper/cmd_lane.sh for those two, and laneOrder in cli/internal/queue for lane next.
-# This compares them.
+# The order of lanes is written twice until hopper map has moved to Go (#101): lane_order in
+# lib/hopper/cmd_lane.sh for the map, and Order in cli/internal/candidates for lane next and hopper desk
+# brief. This compares them.
 
 load '../helpers'
 bats_require_minimum_version 1.5.0

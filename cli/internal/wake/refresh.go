@@ -16,6 +16,7 @@ import (
 	"github.com/holtonma/hopper/cli/internal/files"
 	"github.com/holtonma/hopper/cli/internal/jsontext"
 	"github.com/holtonma/hopper/cli/internal/lock"
+	"github.com/holtonma/hopper/cli/internal/panes"
 	"github.com/holtonma/hopper/cli/internal/proc"
 	"github.com/holtonma/hopper/cli/internal/refs"
 	"github.com/holtonma/hopper/cli/internal/run"
@@ -145,7 +146,7 @@ func refresh(ctx context.Context, args []string, env run.Env) int {
 	if block == "" {
 		return env.Fail(run.Nothing, "a refresh needs the conductor to run in a Rex pane (REX_BLOCK); go on without it.")
 	}
-	dir, err := panes(env)
+	dir, err := panes.Dir(env)
 	if err != nil {
 		return env.Fail(run.Error, err.Error()+".")
 	}
@@ -187,9 +188,9 @@ func cancelled(ctx context.Context, env run.Env, file, block string) int {
 	sent := err == nil && r.Cleared != 0
 	if err == nil && !sent && r.Typing == clearText {
 		// Rex can have failed before it typed anything. An unreadable box counts as typed.
-		captured, err := rex(ctx, rexLimit, nil, block, []string{"capture"}, "--trim", "--format", "vt")
-		scr, box := readBox(captured)
-		sent = err != nil || !scr.prompt || box != ""
+		captured, err := panes.Rex(ctx, rexLimit, nil, block, []string{"capture"}, "--trim", "--format", "vt")
+		scr, box := panes.ReadBox(captured)
+		sent = err != nil || !scr.Prompt || box != ""
 	}
 	if sent {
 		return env.Fail(run.Error, clearText+" was already typed in "+block+", so the refresh can't be cancelled.")
@@ -207,7 +208,7 @@ func (r *request) allowed(ctx context.Context, env run.Env, dir, block string, i
 	if err != nil {
 		return run.Error, err.Error() + "."
 	}
-	v, err := readJSON(paneFile(dir, block))
+	v, err := panes.ReadJSON(panes.File(dir, block))
 	pane, ok := v.(*jsontext.Object)
 	if err != nil || !ok || text(pane.Get("role")) != "conductor" || text(pane.Get("repo")) != jsontext.Lower(r.Repo) {
 		return run.Nothing, fmt.Sprintf("%s isn't registered as a conductor of %s%s", block, r.Repo, goOn)
@@ -226,7 +227,7 @@ func (r *request) allowed(ctx context.Context, env run.Env, dir, block string, i
 	if err != nil || bad != nil || now-last > agentFresh {
 		return run.Nothing, "hopper wake run hasn't run lately, and it types the refresh; set it up with hopper wake install" + goOn
 	}
-	if programStatus(ctx, block, rexLimit) == "" {
+	if panes.ProgramStatus(ctx, block, rexLimit) == "" {
 		return run.Nothing, "Rex doesn't report what the program in " + block + " is doing" + goOn
 	}
 	open, err := trainOpen(ctx, r.Repo)
@@ -503,23 +504,23 @@ func (f *refresher) done() bool {
 // look says whether the pane is idle on two reads, and what is in its input box. Without a report of what
 // the program does, which counts only after /clear, both reads must show the same.
 func (f *refresher) look(ctx context.Context, cleared bool) (box string, idle bool) {
-	var before screen
+	var before panes.Screen
 	f.broken = false
 	for i := range 2 {
 		if i > 0 && f.env.Clock.Sleep(ctx, between) != nil {
 			return "", false
 		}
-		captured, err := rex(ctx, rexLimit, nil, f.block, []string{"capture"}, "--trim", "--format", "vt")
+		captured, err := panes.Rex(ctx, rexLimit, nil, f.block, []string{"capture"}, "--trim", "--format", "vt")
 		if err != nil {
 			f.broken = true
 			return "", false
 		}
-		scr, typed := readBox(captured)
-		status := programStatus(ctx, f.block, rexLimit)
-		if !scr.prompt || scr.auto || busy(status) || f.banners.match(scr.line) || status == "" && !cleared {
+		scr, typed := panes.ReadBox(captured)
+		status := panes.ProgramStatus(ctx, f.block, rexLimit)
+		if !scr.Prompt || scr.Auto || panes.Busy(status) || f.banners.match(scr.Line) || status == "" && !cleared {
 			return "", false
 		}
-		if i > 0 && (typed != box || status == "" && scr.above != before.above) {
+		if i > 0 && (typed != box || status == "" && scr.Above != before.Above) {
 			return "", false
 		}
 		before, box = scr, typed
@@ -545,12 +546,12 @@ func (f *refresher) enter(ctx context.Context, box, what string) bool {
 		if !f.save() {
 			return false
 		}
-		if _, err := rex(ctx, rexLimit, nil, f.block, []string{"send"}, what); err != nil {
+		if _, err := panes.Rex(ctx, rexLimit, nil, f.block, []string{"send"}, what); err != nil {
 			f.env.Note(fmt.Sprintf("couldn't type in %s; trying again next run.", f.block))
 			return false
 		}
 	}
-	if _, err := rex(ctx, rexLimit, nil, f.block, []string{"send-key"}, "enter"); err != nil {
+	if _, err := panes.Rex(ctx, rexLimit, nil, f.block, []string{"send-key"}, "enter"); err != nil {
 		f.env.Note(fmt.Sprintf("typed %q in %s but couldn't press Enter; trying again next run.", what, f.block))
 		return false
 	}

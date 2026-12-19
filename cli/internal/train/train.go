@@ -45,6 +45,8 @@ func Run(ctx context.Context, args []string, env run.Env) int {
 			return report(args[1:], env)
 		case "budget":
 			return budget(args[1:], env)
+		case "note":
+			return note(ctx, args[1:], env)
 		case "statusline":
 			return statusline(ctx, env)
 		}

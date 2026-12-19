@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/holtonma/hopper/cli/internal/board"
 	"github.com/holtonma/hopper/cli/internal/gh"
@@ -77,16 +76,7 @@ func (e *editor) parked(ctx context.Context, ref refs.Ref, comment, reason, dupl
 	} else if reason != "" {
 		more.Set("reason", reason)
 	}
-	e.eventMore(ctx, "parked", ref.Repo, ref.String(), oneLine(comment), nil, &more)
-}
-
-// oneLine is event_text in lib/hopper/events.sh: at most 200 characters, on one line.
-func oneLine(text string) string {
-	text = strings.NewReplacer("\n", " ", "\r", " ", "\t", " ").Replace(text)
-	if utf8.RuneCountInString(text) > 200 {
-		text = string([]rune(text)[:199]) + "…"
-	}
-	return text
+	e.eventMore(ctx, "parked", ref.Repo, ref.String(), run.OneLine(comment), nil, &more)
 }
 
 // ---- status
