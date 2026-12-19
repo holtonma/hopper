@@ -166,3 +166,36 @@ func TestClonesAsksOnce(t *testing.T) {
 		t.Errorf("got %q, %q, want only %q", got, &p.stderr, want)
 	}
 }
+
+// The clone that we are in is under a root too. When git hangs in it, it isn't asked a second time (#326).
+func TestClonesAsksOnceAboutTheCurrentOne(t *testing.T) {
+	p := newPlace(t)
+	p.clone("git/app")
+	inside := p.home + "/git/app/sub"
+	outside := p.home + "/elsewhere"
+	for _, dir := range []string{inside, outside} {
+		if err := os.MkdirAll(dir, 0o777); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env := run.Env{Stderr: &p.stderr, Getenv: func(name string) string { return map[string]string{"HOME": p.home}[name] }}
+	cfg, err := config.Load(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel() // gives the same error as a git that takes too long
+	slow := func(dir string) string {
+		return "hopper: git didn't answer in " + p.home + dir + "; check that folder and try again."
+	}
+	for dir, want := range map[string]string{
+		inside:  slow("/git/app/sub") + " It is left out.\n",
+		outside: slow("/elsewhere") + "\n" + slow("/git/app") + " It is left out.\n",
+	} {
+		t.Chdir(dir)
+		p.stderr.Reset()
+		if got := Clones(ctx, env, cfg, "o/app"); len(got) != 0 || p.stderr.String() != want {
+			t.Errorf("in %s: got %q, %q, want only %q", dir, got, &p.stderr, want)
+		}
+	}
+}

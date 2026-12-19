@@ -123,7 +123,14 @@ func TestReviewVerdict(t *testing.T) {
 			t.Errorf("got %q, %q, want %q, %q", gotID, gotWhy, id, why)
 		}
 	}
-	verdict("", "no rex-pair review found for hopper-app-9")
+	const none = "no rex-pair review found for hopper-app-9"
+	verdict("", none)
+	// hopper-app-9-1 is no ID of this item's: the first has no suffix. It can be one of the repo app-9.
+	b.review("hopper-app-9-1", b.head)
+	verdict("", none+"; there is a hopper-app-9-1, but the first review's ID has no suffix")
+	b.write(reviews+"hopper-app-9-1/run.json", `{"repo": "`+b.dir+`/git"}`)
+	verdict("", none)
+	b.remove(reviews + "hopper-app-9-1/run.json")
 	b.review("hopper-app-9", b.base)
 	b.write(reviews+"hopper-app-9-2/x", "")
 	b.write(reviews+"hopper-app-9-3", "a file")

@@ -730,3 +730,46 @@ func (b *gateBox) contains(name string, wants ...string) {
 		}
 	}
 }
+
+// git writes a file name with a space or a character beyond ASCII in its own way, and an added line can look like a
+// file's header (#326).
+func TestMigrationNamesInDiffs(t *testing.T) {
+	b := newGate(t)
+	check := func(path, diff string, reasons ...string) {
+		t.Helper()
+		b.readyCar(fields{"files": filesOf(path + ":ADDED")})
+		b.write("diff", diff)
+		b.notReady(reasons...)
+	}
+	const cafe, spaced, both = "db/migrate/2_café.rb", "db/migrate/2 a.rb", `db/migrate/2 "é".rb`
+	check(cafe, `+++ "b/db/migrate/2_caf\303\251.rb"`+"\n@@ -0,0 +1 @@\n+drop x\n", "migration "+cafe+" adds drop ")
+	check(spaced, "+++ b/db/migrate/2 a.rb\t\n@@ -0,0 +1 @@\n+drop x\n", "migration "+spaced+" adds drop ")
+	check(both, `+++ "b/db/migrate/2 \"\303\251\".rb"`+"\t\n@@ -0,0 +1 @@\n+drop x\n", "migration "+both+" adds drop ")
+	check(cafe, `+++ "b/db/migrate/2_caf\q.rb"`+"\n@@ -0,0 +1 @@\n+x\n", "couldn't read the diff to check migrations")
+
+	const plain = "db/migrate/2.rb"
+	const adds = "migration " + plain + " adds drop "
+	check(plain, "+++ b/"+plain+"\n@@ -0,0 +1,2 @@\n+x\n+++ drop x\n", adds)
+	check(plain, "+++ b/"+plain+"\n@@ -0,0 +1,2 @@\n+++ b/other\n+drop x\n", adds)
+	// The next file is told from the last line of a hunk, also after removed lines and one without a line end.
+	check(plain, "+++ b/a\n@@ -1,3 +1,2 @@ drop\n c\n-drop y\n-z\n+drop x\n\\ No newline at end of file\n"+
+		"diff --git a/"+plain+" b/"+plain+"\n--- /dev/null\n+++ b/"+plain+"\n@@ -0,0 +1 @@\n+drop x\n", adds)
+	check(plain, "+++ b/"+plain+"\n@@ -0,0 +1 @@\n+x\ndiff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-x\n+drop x\n")
+
+	// The same from git itself.
+	for _, path := range []string{cafe, spaced, both} {
+		b.git("git/app", "switch", "-q", "--detach", b.base)
+		b.commit(path, "x\n++ y\ndrop x\n")
+		check(path, b.git("git/app", "diff", b.base, "HEAD")+"\n", "migration "+path+" adds drop ")
+	}
+}
+
+func TestNearMissReview(t *testing.T) {
+	b := newGate(t)
+	b.readyCar(nil)
+	if err := os.RemoveAll(reviews + "hopper-app-301"); err != nil {
+		t.Fatal(err)
+	}
+	b.review("hopper-app-301-1", b.head)
+	b.notReady("review: no rex-pair review found for hopper-app-301; there is a hopper-app-301-1, but the first review's ID has no suffix")
+}

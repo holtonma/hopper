@@ -2593,6 +2593,13 @@ car_message() { # ID CAR-JSON MARK
   printf 'Train %s: %s\n\nAssembly: %s' "$1" "$(jq -r '"\(.pr) \(.title)"' <<<"$2")" "$3"
 }
 
+# jq: why a train doesn't test again, from its checks_reused.
+JQ_REUSED='def reused: "reused the car\u0027s checks: same tree as \(.pr) at \(.head[:7])"; '
+
+reused_event() { # owner/repo PR ID CHECKS-REUSED WHAT
+  events_append reused "$1" "$1#$2" "train $3 $5; $(jq -r "$JQ_REUSED"reused <<<"$4")" "$3" false
+}
+
 cmd_train_assemble() {
   local repo="" skip=""
   while [ $# -gt 0 ]; do
@@ -2711,7 +2718,7 @@ cmd_train_assemble() {
   #   false for that round), or the train is built again on them, and the tests run again.
   FLAKY="[]"
   local merged="[]" bumped="[]" left_out="[]" with reason tail limit="$per" passed="" set n_merged
-  local build=true base_ok=false caught_up=false moves=0 gone="" old pr_gone start
+  local build=true base_ok=false caught_up=false moves=0 gone="" old pr_gone start todo reused=null failed=false
   while :; do
     if [ "$build" = true ]; then
       train_git "$wt" switch -q --discard-changes -C "$branch" "$base" >>"$log" 2>&1 ||
@@ -2765,13 +2772,19 @@ cmd_train_assemble() {
       printf -- '--- tests with %s on %s\n' "$set" "${base:0:7}" >>"$log"
       : >"$tlog"
       train_busy "$repo" "$id" assemble "train $id: testing $set" "$(jq -c 'map(.number)' <<<"$merged")"
-      run_tests "$wt" "$tlog" "$(jq -c .tests <<<"$s")" "$set" "$d" || ok=false
+      # After tests that failed the car may be at fault, so then its own checks don't count.
+      todo="$(cli_answer train-tests "$wt" "$base" "$(jq -c --argjson f "$failed" 'if $f then [] else map({pr, head}) end' <<<"$merged")" "$s")" &&
+        reused="$(jq -c .reused <<<"$todo")" && [ -n "$reused" ] ||
+        die "couldn't work out what to run for train $id; run hopper train assemble $repo again."
+      [ "$(jq -r '.tests?' <<<"$reused")" != true ] ||
+        jq -r "$JQ_REUSED"'"hopper: skipping the tests; \(reused)."' <<<"$reused" | tee -a "$log" >&2
+      run_tests "$wt" "$tlog" "$(jq -c .run <<<"$todo")" "$set" "$d" || ok=false
       train_busy "$repo" "$id" assemble "train $id: assembling"
       cat "$tlog" >>"$log"
     fi
     if [ "$ok" = true ]; then
       passed="$set"
-      base_ok=true
+      [ "$(jq -r '.tests?' <<<"$reused")" = true ] || base_ok=true
       rm -f "$(broken_base_file "$repo")"
       # Room left, and cars not tried yet? Fill the train.
       if [ "$limit" -lt "$per" ] &&
@@ -2813,6 +2826,7 @@ cmd_train_assemble() {
       fi
       continue
     fi
+    failed=true
     tail="$(tail -n 40 "$tlog")"
     if [ "$base_ok" != true ]; then
       # Nothing has passed on this base yet: is it the cars, or the default branch itself?
@@ -2821,7 +2835,7 @@ cmd_train_assemble() {
       train_git "$wt" switch -q --discard-changes --detach "$base" >>"$log" 2>&1 ||
         die "couldn't check out $def at ${base:0:7} in $wt; see $log."
       train_busy "$repo" "$id" assemble "train $id: testing $def without cars"
-      run_tests "$wt" "$tlog" "$(jq -c .tests <<<"$s")" "no car" "$d" || ok=broken
+      run_tests "$wt" "$tlog" "$(jq -c '(.setup // []) + .tests' <<<"$s")" "no car" "$d" || ok=broken
       train_busy "$repo" "$id" assemble "train $id: assembling"
       cat "$tlog" >>"$log"
       if [ "$ok" = broken ]; then
@@ -2882,13 +2896,13 @@ $tail
     review_id="$(train_review_id "$repo" "$id")"
     plan="${REX_PAIR_PLANS:-$HOME/.claude/plans}/train-$(slug_part "${repo%%/*}")-$(slug_part "${repo##*/}")-$id.md"
     mkdir -p "$(dirname "$plan")" || die "can't create $(dirname "$plan")"
-    train_plan "$repo" "$id" "$def" "$base" "$merged" "$manifest" "$s" "$caught_up" | publish "$plan" || die "couldn't write the train's plan $plan."
+    train_plan "$repo" "$id" "$def" "$base" "$merged" "$manifest" "$s" "$caught_up" "$reused" | publish "$plan" || die "couldn't write the train's plan $plan."
   fi
 
   # The cars come on stdin: together, their files can be too long for an argument.
   st="$(printf '%s\n' "$merged" "$bumped" "$left_out" "$FLAKY" | jq -n --arg id "$id" --arg repo "$repo" --arg def "$def" --arg base "$base" --arg head "$rhead" \
     --arg branch "$branch" --argjson pr "$pr" --arg url "$url" --arg wt "$wt" --arg plan "$plan" \
-    --arg rid "$review_id" --argjson s "$s" \
+    --arg rid "$review_id" --argjson s "$s" --argjson re "$reused" \
     --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
     input as $cars | input as $bumped | input as $left | input as $flaky
     | {id: $id, repo: $repo, status: "open", phase: "assembled", created: $t, updated: $t,
@@ -2897,11 +2911,12 @@ $tail
      plan: (if $plan == "" then null else $plan end),
      cars: [$cars[] | {pr, number, url, title, head, head_branch, kind, item, files, merged_by_rule}],
      bumped: [$bumped[] | {pr, item, reason}], left_out: [$left[] | {pr, reason}], settings: $s}
-     + (if $flaky == [] then {} else {flaky_tests: $flaky} end)')" || die "couldn't put together the state of train $id for $d/state.json."
+     + (if $flaky == [] then {} else {flaky_tests: $flaky} end) + (if $re == null then {} else {checks_reused: $re} end)')" || die "couldn't put together the state of train $id for $d/state.json."
   printf '%s\n' "$st" | publish "$d/state.json" || die "couldn't write $d/state.json."
   events_append assembled "$repo" "$repo#$pr" "train $id: $(jq -r 'map(.pr) | join(", ")' <<<"$merged")" "$id" "$notify"
+  [ "$(jq -r '.tests?' <<<"$reused")" != true ] || reused_event "$repo" "$pr" "$id" "$reused" "skipped its tests"
   printf '%s\n' "$merged" "$bumped" "$left_out" "$FLAKY" | jq -n --arg id "$id" --argjson pr "$pr" --arg url "$url" --arg wt "$wt" --arg rid "$review_id" \
-    --arg plan "$plan" --arg base "$base" \
+    --arg plan "$plan" --arg base "$base" --argjson re "$reused" \
     --argjson back "$back" --argjson parked "$parked" '
     input as $cars | input as $bumped | input as $left | input as $flaky
     | {train: $id, release_pr: $pr, url: $url, worktree: $wt, base: $base,
@@ -2909,7 +2924,7 @@ $tail
      cars: [$cars[].pr], bumped: [$bumped[] | {pr, reason}],
      merged_by_rule: [$cars[] | select(.merged_by_rule != []) | {pr, files: .merged_by_rule}],
      left_out: [$left[] | {pr, reason}], ci_failed: $back.ci_failed, conflicts: $back.conflicts,
-     parked: $parked, flaky_tests: $flaky}'
+     parked: $parked, flaky_tests: $flaky, checks_reused: $re}'
 }
 
 # The release PR's body: its cars and what each touches.
@@ -2935,9 +2950,9 @@ train_manifest() { # owner/repo ID DEFAULT BASE CARS BUMPED LEFT-OUT WAS
 # The train's plan for rex-pair: the cars, the files each touches (a renamed one under both
 # names), the overlaps, and each car's own reviewed plan. File names are JSON, so that one with a
 # comma in it can't be read as two.
-train_plan() { # owner/repo ID DEFAULT BASE CARS MANIFEST SETTINGS CAUGHT-UP
+train_plan() { # owner/repo ID DEFAULT BASE CARS MANIFEST SETTINGS CAUGHT-UP REUSED
   local car rid f
-  jq -r --arg repo "$1" --arg id "$2" --arg def "$3" --arg base "$4" --argjson up "$8" "$JQ_BY_RULE"'
+  jq -r --arg repo "$1" --arg id "$2" --arg def "$3" --arg base "$4" --argjson up "$8" --argjson re "$9" "$JQ_REUSED$JQ_BY_RULE"'
     . as $cars |
     def names: [.files[]? | .path, (.previous // empty)] | unique;
     "# Release train \($id) for \($repo)",
@@ -2946,6 +2961,7 @@ train_plan() { # owner/repo ID DEFAULT BASE CARS MANIFEST SETTINGS CAUGHT-UP
     "",
     "This train merges the cars below onto \($def) at \($base) in one merge each, in this order.",
     (if $up then "\($def) moved while the train was tested, so the release branch also merges \($def) itself, after the cars." else empty end),
+    (if $re.tests then "The train'"'"'s tests weren'"'"'t run again: \($re | reused)." else empty end),
     "Each car already passed its own plan review and diff audit. Review them **together**: do",
     "any two conflict in behavior, data, migrations, configuration or shared code, even where",
     "git merged them cleanly? Name the car(s) behind each finding by PR (like \($cars[0].pr)).",
@@ -3234,7 +3250,16 @@ depart_ci() { # owner/repo ID
   s="$GATE_SETTINGS"
   state_phase "$repo" "$id" ci
   pr="$(jq -r .release.pr <<<"$st")"
+  # The gate has just seen that the car's checks are green at its head.
+  if [ "$(cli_answer train-reuse-ci "$repo" "$id")" = yes ]; then
+    [ "$(jq -r .checks_reused.ci <<<"$st")" != true ] || return 0
+    state_edit "$repo" "$id" '.checks_reused.ci = true'
+    reused_event "$repo" "$pr" "$id" "$(jq -c .checks_reused <<<"$st")" "didn't wait for the checks of its PR"
+    say "train $id doesn't wait for the checks of its PR; $(jq -r "$JQ_REUSED.checks_reused | reused" <<<"$st")"
+    return 0
+  fi
   if wait_ci "$repo" "$pr" "$(jq -c .ci <<<"$s")" "$(jq -r '.ci.timeout_minutes // 60' <<<"$s")" "$(jq -r .release.head <<<"$st")"; then
+    state_edit "$repo" "$id" 'if .checks_reused then .checks_reused.ci = false else . end'
     return 0
   fi
   # Count a failed train against each car; bump those at the limit.
@@ -3288,6 +3313,8 @@ depart_merge() { # owner/repo ID
     state_edit "$repo" "$id" '.merge_announced = true'
   fi
   if ! gh_pr_merge "$repo" "$(jq -r .release.pr <<<"$st")" "$(jq -r .release.head <<<"$st")" >>"$DLOG" 2>&1; then
+    # Perhaps because the PR's own checks haven't run, so the next depart waits for them.
+    state_edit "$repo" "$id" 'if .checks_reused.ci then .checks_reused.ci_refused = true else . end'
     # Back before merge only when GitHub says the PR is still open; otherwise a rerun checks.
     ps="$(gh_pull_state "$repo" "$(jq -r .release.pr <<<"$st")")" || ps=""
     [ "$(jq -r '.state // empty' <<<"$ps" 2>/dev/null)" != OPEN ] || state_phase "$repo" "$id" ci
@@ -3856,7 +3883,7 @@ refresh_report() { # owner/repo ID
 
 # The report up to the verification steps, from the train's state on stdin.
 report_head() {
-  jq -r '
+  jq -r "$JQ_REUSED"'
       def took: if . < 60 then "\(.)s" elif . < 3600 then "\(. / 60 | floor)m \(. % 60)s"
         else "\(. / 3600 | floor)h \(. % 3600 / 60 | floor)m" end;
       # Stops are in the order the train came to them. Each lasts until the next one, the last
@@ -3879,6 +3906,8 @@ report_head() {
       (if .merged_at then "- Merged: \(.merged_at)" else empty end),
       (if .shipped_at then "- Shipped: \(.shipped_at)" else empty end),
       (if .failure then "- Failure: \(.failure)" else empty end),
+      (.checks_reused // {} | if .tests or .ci then "- Not tested again: " + ([(if .tests then "the train\u0027s tests" else empty end),
+        (if .ci then "the checks of its PR" else empty end)] | join(" and ")) + "; \(reused)" else empty end),
       (if .revert_pr then "- Revert PR: #\(.revert_pr)\(if .revert_merge then " (merged \(.revert_merge[:7]))" else " (not merged)" end)"
        elif .revert_merge then "- Reverted in: \(.revert_merge)" else empty end),
       ((.reverted_cars // [])[] as $r | .cars[] | select(.number == $r.number)
@@ -3921,7 +3950,7 @@ report_head() {
              elif .deploy_cancel == "unconfirmed" then " The deploy gave up while its run still waited, and depart asked GitHub to cancel that run but didn'"'"'t see it stop: check that it didn'"'"'t deploy the train after its rollback."
              elif .deploy_cancel == "failed" then " The deploy gave up while its run still waited, and depart couldn'"'"'t cancel that run: check that it didn'"'"'t deploy the train after its rollback."
              else "" end)
-          + (if .sha == $m then " The same code passed CI on the release PR, so the check is probably unreliable: fix it." else "" end))
+          + (if .sha == $m then " The same code passed CI on the \(if $st.checks_reused.ci then "car\u0027s" else "release" end) PR, so the check is probably unreliable: fix it." else "" end))
        else empty end),
       (.before as $before | .deploy_retry // empty | "", "## Deploy retry", "",
         "- Deploying \(.sha[:7]) failed (\(.why)), and production still showed \($before[:7]), from before the train.",

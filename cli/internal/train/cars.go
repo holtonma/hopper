@@ -400,22 +400,43 @@ func (g *gate) migrations(c *car, before []string) {
 		c.not("couldn't read the diff to check migrations")
 		return
 	}
-	for _, why := range forbidden(diff, added, exclusions.Forbid) {
+	found, ok := forbidden(diff, added, exclusions.Forbid)
+	if !ok {
+		c.not("couldn't read the diff to check migrations")
+	}
+	for _, why := range found {
 		c.exclude(why)
 	}
 }
 
-// forbidden returns the files whose added lines in a diff have one of the words, as reasons.
-func forbidden(diff string, added, words []string) []string {
-	var found []string
-	file := ""
+// hunk is the line before a part of a file in a diff, with how many lines that part has in the new file.
+var hunk = regexp.MustCompile(`^@@ -[0-9]+(?:,[0-9]+)? \+[0-9]+(?:,([0-9]+))? @@`)
+
+// forbidden returns the files whose added lines in a diff have one of the words, as reasons. ok is false when it
+// can't read the name of a file.
+func forbidden(diff string, added, words []string) (found []string, ok bool) {
+	file, ok := "", true
+	left := 0 // lines of the new file that are still to come in this hunk: there, "+++ " is an added line
 	for line := range strings.SplitSeq(diff, "\n") {
-		if name, ok := strings.CutPrefix(line, "+++ "); ok {
-			file, _ = strings.CutPrefix(name, "b/")
-			if file == name {
-				file = ""
+		if m := hunk.FindStringSubmatch(line); m != nil {
+			left = 1
+			if n, err := strconv.Atoi(m[1]); err == nil {
+				left = n
 			}
 			continue
+		}
+		if strings.HasPrefix(line, "diff --git ") { // never in a hunk, where each line has a sign or a space first
+			left = 0
+		}
+		if name, header := strings.CutPrefix(line, "+++ "); header && left == 0 {
+			var err error
+			if file, err = newName(name); err != nil {
+				ok = false
+			}
+			continue
+		}
+		if left > 0 && (strings.HasPrefix(line, "+") || strings.HasPrefix(line, " ")) {
+			left--
 		}
 		if file == "" || !strings.HasPrefix(line, "+") || !slices.Contains(added, file) {
 			continue
@@ -427,7 +448,23 @@ func forbidden(diff string, added, words []string) []string {
 		}
 	}
 	slices.Sort(found)
-	return slices.Compact(found)
+	return slices.Compact(found), ok
+}
+
+// newName reads the name after "+++ ", or "" for a file that was deleted. git adds a tab to a name with a space, and
+// quotes one with a character beyond ASCII, a quote or a backslash as C does, which Go reads too.
+func newName(name string) (string, error) {
+	name = strings.TrimSuffix(name, "\t")
+	if strings.HasPrefix(name, `"`) {
+		var err error
+		if name, err = strconv.Unquote(name); err != nil {
+			return "", err
+		}
+	}
+	if file, ok := strings.CutPrefix(name, "b/"); ok {
+		return file, nil
+	}
+	return "", nil
 }
 
 var failedReason = regexp.MustCompile(`(failure|error|cancelled|timed_out|action_required|startup_failure)$`)

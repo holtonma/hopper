@@ -3,6 +3,7 @@ package checkout
 import (
 	"context"
 	"os"
+	"path/filepath"
 
 	"github.com/holtonma/hopper/cli/internal/config"
 	"github.com/holtonma/hopper/cli/internal/jsontext"
@@ -50,9 +51,19 @@ func IsRelease(ctx context.Context, dir string) (bool, error) {
 // that git can't tell enough about is left out, and the user is told.
 func Clones(ctx context.Context, env run.Env, cfg *config.Config, repo string) []string {
 	var dirs, clones []string
+	looked, seen := map[string]bool{}, map[string]bool{}
 	if repo != "" {
-		if top, ok, err := Top(ctx, "."); err != nil {
-			env.Note(err.Error() + ".")
+		here, err := Physical(".")
+		if err != nil {
+			here = "."
+		}
+		if top, ok, err := Top(ctx, here); err != nil {
+			note := err.Error() + "."
+			if clone := around(here); clone != "" { // it can be listed below too, and would hang again
+				looked[clone] = true
+				note += " It is left out."
+			}
+			env.Note(note)
 		} else if ok {
 			dirs = append(dirs, top)
 		}
@@ -63,7 +74,6 @@ func Clones(ctx context.Context, env run.Env, cfg *config.Config, repo string) [
 			dirs = append(dirs, root+"/"+entry)
 		}
 	}
-	looked, seen := map[string]bool{}, map[string]bool{}
 	for _, dir := range dirs {
 		if _, err := os.Stat(dir + "/.git"); err != nil {
 			continue
@@ -94,6 +104,18 @@ func Clones(ctx context.Context, env run.Env, cfg *config.Config, repo string) [
 		}
 	}
 	return clones
+}
+
+// around returns the nearest folder with a .git, from dir upwards, without asking git; "" when there is none.
+func around(dir string) string {
+	for ; ; dir = filepath.Dir(dir) {
+		if _, err := os.Stat(dir + "/.git"); err == nil {
+			return dir
+		}
+		if dir == filepath.Dir(dir) {
+			return ""
+		}
+	}
 }
 
 // wanted says whether the clone at dir is one of repo, or of any repo when that is "".

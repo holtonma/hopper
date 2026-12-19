@@ -92,6 +92,7 @@ nested at most 16 levels deep. Anything else is refused, because the tools that 
 | `windows.open` | when trains may depart: days `mon` to `sun`, `from` before `to`, both `HH:MM` (`to` may be `24:00`). An overnight window is two entries. |
 | `windows.blackouts` | no departures from `from` to `to`, local `YYYY-MM-DDTHH:MM` |
 | `tests`, `post_deploy` | commands as lists of [words](#words-of-a-command); never run through a shell |
+| `setup` | optional: commands like those of `tests`, which prepare the release folder: install packages or git hooks, say. They run before the `tests`, and also when the tests [are skipped](#when-a-cars-checks-are-reused). `[]` says that there is nothing to prepare |
 | `env` | optional: the [environment](#the-environment) the repo's commands and git hooks need |
 | `ci.required` | the check names that must be green on a car |
 | `ci.optional_when_skipped` | optional: those of `ci.required` that also pass when GitHub reports them as skipped, see [Checks that skip themselves](#checks-that-skip-themselves) |
@@ -112,6 +113,7 @@ nested at most 16 levels deep. Anything else is refused, because the tools that 
 | `trains.review` | optional (default true): review each train with rex-pair before it departs |
 | `trains.hold_on` | optional: what the review holds a train for, `"danger"` (default) or `"any"` finding (see [What holds a train](#what-holds-a-train)) |
 | `trains.bump_after_failed` | optional, 1 to 5 (default 2): failed trains (train CI) before a car is bumped |
+| `trains.reuse_checks` | optional (default true): a train of one car with the same files as the car [reuses its checks](#when-a-cars-checks-are-reused) |
 | `trains.merge_rules` | optional: files whose simple conflicts hopper merges itself, see [Merge rules](#merge-rules) |
 
 ### Merge rules
@@ -184,13 +186,17 @@ jobs:
   [merge-only](#merge-only-trains) train's merge those of the same workflow run. On a PR with over 100 checks hopper
   doesn't see them all, and no skip counts.
 - The same holds for a car, the release PR, a revert PR and the merge commit of a merge-only train.
+- A train that [reuses its car's checks](#when-a-cars-checks-are-reused) takes over the skip too: to it, the car's
+  listed check passed.
+- A [merge-only](#merge-only-trains) repo needs these checks on the default branch as well: add
+  `push: {branches: [main]}` under `on:`, and an `actions/checkout` step before the filter, which reads git there.
 - Don't list the repo's main tests: most changes touch what they test.
 - Update hopper on the machine that runs the trains before adding this key: an older hopper says it
   is unknown, and nothing departs.
 
 ### Words of a command
 
-A word in `tests`, `post_deploy`, `deploy.command` or `deploy.rollback` can't have a newline, a tab or
+A word in `setup`, `tests`, `post_deploy`, `deploy.command` or `deploy.rollback` can't have a newline, a tab or
 another control character. Put a command of several lines in a script, and run that.
 
 ### Merge-only trains
@@ -468,7 +474,8 @@ itself or the one board issue it closes. A car is **ready** when all of these ho
 
 - Its hopper item is **In review**.
 - **rex-pair approved it.** The review ID is `hopper review-id OWNER/REPO N K`, with N the
-  issue number (or the PR number for a PR car), K from 1 to 20. In the run's folder under
+  issue number (or the PR number for a PR car), K from 1 to 20. The first ID has no suffix and the second ends
+  in `-2`: a review saved with `-1` after the first ID doesn't count, and the reason names it. In the run's folder under
   `${REX_PAIR_PLANS:-~/.claude/plans}/rex-pair-reviews/*/runs/`:
   - the latest plan round is SHIP;
   - the latest diff audit is SHIP, of the PR's exact head commit, with nothing uncommitted;
@@ -776,6 +783,7 @@ While it runs, conductors leave the pushes to it.
 | `merging` | `train depart`, just before it merges: don't merge by hand until the train ships |
 | `assembled`, `shipped`, `bumped`, `abandoned`, `reverted`, `revert-failed`, `post-deploy-failed` | `train assemble`, `train depart`, `train bump` |
 | `stop` | `train depart`, the first time a train comes to each stop (not pushed) |
+| `reused` | `train assemble` and `train depart`, when a train skips its tests or the wait for its CI, with the reason (not pushed) |
 | `busy`, `idle` | `train assemble` and `train depart`: what they start to work on, and that they stopped, however they ended, for the live map (not pushed) |
 | `refresh-failed` | `hopper wake run`, when a conductor that asked for a fresh context can't be cleared, or not started again |
 | `paused` | `hopper wake run`, when it notes a usage limit |
@@ -988,7 +996,8 @@ Then it goes through the ready cars in `train check`'s order (`--skip N,N` left 
    in this train is **left out** (`left_out` in the output): it stays In review, since
    merging the default branch in couldn't help yet. Once this train has shipped, it rides
    the next one or, if it now conflicts with the default branch, is bumped;
-2. runs `tests`. If they fail, [the failed tests run once more](#failed-tests-run-once-more) when the
+2. runs `setup` and `tests`, or only `setup` when [the car's checks count for the tests](#when-a-cars-checks-are-reused).
+   If they fail, [the failed tests run once more](#failed-tests-run-once-more) when the
    repo's test script supports it. If they still fail, and they pass on the default branch without any
    car, the last car merged is bumped. The rest must pass on their own before the train is filled
    again, so a new car isn't blamed for an older one's fault;
@@ -1011,6 +1020,41 @@ Then it goes through the ready cars in `train check`'s order (`--skip N,N` left 
 spot of one `CHANGELOG.md`, every car conflicts with every other, and trains leave with one car each. Let
 each PR add its own small file, and gather the files into the changelog at a release. hopper does so
 with [`changes/`](../changes/README.md) and `scripts/changelog`.
+
+#### When a car's checks are reused
+
+A train of one car often has exactly the code that the car's own CI has tested. Such a train doesn't test it
+again when all of this is true:
+
+- the train has exactly one car;
+- the car's branch contains the default branch's commit that the train is built on, so that its CI ran on these very files;
+- the release branch has the same git tree as the car's head: not one file differs;
+- no tests failed while this train was assembled;
+- `trains.reuse_checks` isn't `false`.
+
+Then it skips:
+
+- **the train's `tests`**, only in a repo whose settings have `setup`. `tests` often prepare the release folder
+  too, for the git hooks or the deploy, and hopper can't tell which of them do. Move those commands to `setup`, or
+  write `"setup": []` when there are none. `setup` always runs;
+- **the wait for the release PR's checks**, only where GitHub itself doesn't require any on the default branch. GitHub
+  counts them for each commit, and the release branch ends in a new merge commit, so it refuses the merge until they
+  ran there. Depart then waits for them as usual, and says so. It also waits when it can't read what GitHub
+  requires, and after GitHub refused the merge.
+
+Every gate stays. The car must be ready, with every `ci.required` check green at its exact head, when the train
+is assembled, when it departs, and once more right before the merge. The train's review, the deploy and its
+verification are the same.
+
+A `reused` event and the train's report say what was skipped and why: `reused the car's checks: same tree as
+o/app#12 at 1a2b3c4`. `checks_reused` in assemble's output has the car, the tree and what was skipped.
+
+Set `"reuse_checks": false` in `trains` when the car's checks don't say enough:
+
+- the `tests` cover more than `ci.required` does, also when a check in `ci.optional_when_skipped` was skipped;
+- a workflow runs only on release branches: nobody would wait for it, or see it fail;
+- PRs often change their base. A PR that was made onto another branch, and moved to the default branch without
+  running CI again, shows checks of other code.
 
 #### When the default branch moves, or is broken
 
@@ -1079,7 +1123,7 @@ can't see it there. A clone also can't break when the main checkout prunes objec
   rewrites, `core.sshCommand`, the commit identity and signing, line-ending and ignore settings,
   and `.git/info/exclude`. They are copied once, when the clone is made. Credential settings and
   hooks are not copied: set them globally if the release folder needs them, or let the repo's
-  `tests` install its hooks there, as husky and lefthook do. Hopper's pushes, the push check's
+  `setup` install its hooks there, as husky and lefthook do. Hopper's pushes, the push check's
   too, run the hooks git finds for the release folder: global ones, or those installed there.
 - **Reuse.** It must be clean. A broken one (a missing object, a damaged `.git`) is renamed to
   `<checkout>-train.broken-<time>` and made again; with a train open, hopper stops and says to
@@ -1153,7 +1197,7 @@ its findings that didn't hold it aren't kept, and the next train's review lists 
    to the settings, abandon the train and assemble a new one;
 2. **review** (with `trains.review`): the train's rex-pair records must show plan SHIP and a
    clean diff audit SHIP of the release head that covers the whole branch;
-3. **ci**: the release PR's required checks green. A failure abandons the train and counts
+3. **ci**: the release PR's required checks green, unless [the car's count for them](#when-a-cars-checks-are-reused). A failure abandons the train and counts
    against each car; a car in `bump_after_failed` failed trains is bumped;
 4. **gate again**, right before merging, then **merge** with a merge commit, only if the
    default branch hasn't moved since assembly and the release head is unchanged. If it moved during
