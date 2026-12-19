@@ -221,26 +221,6 @@ gh_own_issues() { # owner/repo LOGIN SINCE
       | {ref: "\(.html_url | split("/") | .[-4:-2] | join("/"))#\(.number)", author: .user.login, body} | tojson'
 }
 
-# ---- lanes -------------------------------------------------------------------------------
-
-# Comments (newest 100, oldest first) of board items by their content IDs. Sent with gql_json: the IDs
-# are a JSON list.
-Q_LANE_ITEMS='query HopperLaneItems($ids: [ID!]!) {
-  nodes(ids: $ids) {
-    __typename
-    ... on Issue {
-      id
-      comments(last: 100) { nodes { body createdAt } }
-    }
-    ... on PullRequest {
-      id
-      comments(last: 100) { nodes { body createdAt } }
-    }
-  }
-}'
-
-gh_lane_items() { gql_json "$Q_LANE_ITEMS" "$(jq -nc --argjson ids "$1" '{ids: $ids}')"; } # IDS-JSON
-
 # ---- departures (train assemble and depart) ----------------------------------------------
 
 Q_PULL_STATE='query HopperPullState($owner: String!, $name: String!, $number: Int!) {

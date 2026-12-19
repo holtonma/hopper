@@ -67,3 +67,15 @@ func TestUnix(t *testing.T) {
 		t.Errorf("got %d and no error", now)
 	}
 }
+
+func TestOneLine(t *testing.T) {
+	for text, want := range map[string]string{
+		"a\nb\r\tc":              "a b  c",
+		strings.Repeat("é", 200): strings.Repeat("é", 200),
+		strings.Repeat("é", 201): strings.Repeat("é", 199) + "…",
+	} {
+		if got := OneLine(text); got != want {
+			t.Errorf("OneLine(%q) = %q", text, got)
+		}
+	}
+}

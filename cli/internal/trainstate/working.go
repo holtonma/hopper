@@ -1,4 +1,4 @@
-package train
+package trainstate
 
 import (
 	"context"
@@ -18,14 +18,14 @@ import (
 	"github.com/holtonma/hopper/cli/internal/proc"
 )
 
-// working returns who has the train lock of a repo now, {doing, pid}, or nil. A live mark that doesn't
+// Working returns who has the train lock of a repo now, {doing, pid}, or nil. A live mark that doesn't
 // say who it is counts too. depart takes the lock in shell (train_lock in lib/hopper/cmd_depart.sh), whose
 // train_holder is the same as this.
 //
 // The lock is held for hours, so after a crash another program can have the holder's pid. Such a mark is
 // cleared here, as lock_take only sees that its pid lives: but only when two whole answers of one kind
 // differ. Whatever can't be read or compared is held.
-func working(ctx context.Context, dir string) any {
+func Working(ctx context.Context, dir string) any {
 	folder := dir + "/train.lock"
 	entries, err := os.ReadDir(folder)
 	if err != nil {
@@ -36,10 +36,10 @@ func working(ctx context.Context, dir string) any {
 	for _, entry := range entries {
 		pid, ok := strings.CutPrefix(entry.Name(), "pid.")
 		mark := folder + "/" + entry.Name()
-		if !ok || !wholePid.MatchString(pid) || !isFile(mark) || !lock.Alive(pid) {
+		if !ok || !WholePid.MatchString(pid) || !IsFile(mark) || !lock.Alive(pid) {
 			continue
 		}
-		note := readObject(mark)
+		note := ReadObject(mark)
 		was, now := "", ""
 		if note != nil {
 			was, _ = note.Get("proc").(string)
@@ -49,7 +49,7 @@ func working(ctx context.Context, dir string) any {
 		}
 		if now != "" && was == now {
 			// Hopper itself, rather than the command it runs: that one is named only when it is alone.
-			if holder == nil || !given(note.Get("command")) {
+			if holder == nil || !jsontext.Given(note.Get("command")) {
 				holder = note
 			}
 			continue
@@ -73,7 +73,8 @@ func working(ctx context.Context, dir string) any {
 	return &o
 }
 
-var wholePid = regexp.MustCompile(`^[1-9][0-9]*$`)
+// WholePid is what a process ID looks like.
+var WholePid = regexp.MustCompile(`^[1-9][0-9]*$`)
 
 // kind is the first word of a process's identity: only two of one kind can be compared.
 func kind(id string) string {
@@ -95,7 +96,7 @@ func cleared(mark, folder string) bool {
 // It must give what proc_id in lib/hopper/cmd_depart.sh does, or nothing when it can't tell.
 func procID(ctx context.Context, system, pid string) string {
 	if system != "linux" {
-		started := processStarted(ctx, pid)
+		started := ProcessStarted(ctx, pid)
 		if started == "" {
 			return ""
 		}
@@ -113,9 +114,9 @@ func procID(ctx context.Context, system, pid string) string {
 	return linuxID(string(boot), string(stat))
 }
 
-// processStarted says when a process started, as process_started in lib/hopper/cmd_depart.sh does, or nothing when
+// ProcessStarted says when a process started, as process_started in lib/hopper/cmd_depart.sh does, or nothing when
 // there is none.
-func processStarted(ctx context.Context, pid string) string {
+func ProcessStarted(ctx context.Context, pid string) string {
 	out, err := proc.Run(ctx, proc.Cmd{
 		Name: "ps", Args: []string{"-o", "lstart=", "-p", pid}, Env: []string{"LC_ALL=C", "TZ=UTC"}, Timeout: 10 * time.Second,
 	})

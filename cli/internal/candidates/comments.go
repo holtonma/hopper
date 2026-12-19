@@ -1,4 +1,4 @@
-package queue
+package candidates
 
 import (
 	"regexp"
@@ -10,23 +10,23 @@ import (
 	"github.com/holtonma/hopper/cli/internal/jsontext"
 )
 
-// said is what an item's comments tell a lane.
-type said struct {
-	bump    *comment // a train sent the item back, and nobody has said anything since
-	prep    *prep    // the newest Duet prep
-	answers []comment
+// Said is what an item's comments tell a lane.
+type Said struct {
+	Bump    *Comment // a train sent the item back, and nobody has said anything since
+	Prep    *Prep    // the newest Duet prep
+	Answers []Comment
 }
 
-// comment is a comment without its carriage returns.
-type comment struct {
-	at   *string
-	body string
+// Comment is a comment without its carriage returns.
+type Comment struct {
+	At   *string
+	Body string
 }
 
-// prep is a Duet prep: the spec of an item, written before a lane takes it.
-type prep struct {
-	at                           *string
-	verdict, plannedAt, replaces string // "" when it doesn't say
+// Prep is a Duet prep: the spec of an item, written before a lane takes it.
+type Prep struct {
+	At                           *string
+	Verdict, PlannedAt, Replaces string // "" when it doesn't say
 }
 
 // space is any white space, as unicode.IsSpace has it; \s is only that of ASCII.
@@ -47,32 +47,32 @@ var machine = []string{"Duet prep", "Lane park:", "Train bump:", "Train revert:"
 const ended = "No longer waiting:"
 
 // listen reads an item's comments, oldest first.
-func listen(comments []gh.Comment, item board.Item) said {
-	var s said
+func listen(comments []gh.Comment, item board.Item) Said {
+	var s Said
 	for _, c := range comments {
-		now := comment{at: c.CreatedAt, body: strings.ReplaceAll(c.Body, "\r", "")}
-		first, _, _ := strings.Cut(strings.TrimLeftFunc(now.body, unicode.IsSpace), "\n")
+		now := Comment{At: c.CreatedAt, Body: strings.ReplaceAll(c.Body, "\r", "")}
+		first, _, _ := strings.Cut(strings.TrimLeftFunc(now.Body, unicode.IsSpace), "\n")
 		first = strings.TrimRightFunc(first, unicode.IsSpace)
 		if strings.HasPrefix(first, "Train bump:") {
-			s.bump = &now
+			s.Bump = &now
 		} else if !strings.HasPrefix(first, ended) {
-			s.bump = nil
+			s.Bump = nil
 		}
 		if found := prepLine.FindStringSubmatch(first); found != nil {
-			s.prep = &prep{at: now.at, replaces: found[2],
-				verdict: inLine(verdictLine, now.body), plannedAt: inLine(plannedLine, now.body)}
+			s.Prep = &Prep{At: now.At, Replaces: found[2],
+				Verdict: inLine(verdictLine, now.Body), PlannedAt: inLine(plannedLine, now.Body)}
 			// What was said before the newest prep is in it, except what is marked as an answer.
-			s.answers = marked(s.answers)
+			s.Answers = marked(s.Answers)
 			continue
 		}
-		if now.marked() || s.prep != nil && !byMachine(first) {
-			s.answers = append(s.answers, now)
+		if now.marked() || s.Prep != nil && !byMachine(first) {
+			s.Answers = append(s.Answers, now)
 		}
 	}
-	if s.prep != nil && s.prep.verdict == "" {
+	if s.Prep != nil && s.Prep.Verdict == "" {
 		for _, label := range []string{"ready-for-claude", "needs-owner"} {
 			if labelled(item, label) {
-				s.prep.verdict = label
+				s.Prep.Verdict = label
 				break
 			}
 		}
@@ -81,12 +81,12 @@ func listen(comments []gh.Comment, item board.Item) said {
 }
 
 // marked says whether the owner marked a comment as an answer.
-func (c comment) marked() bool {
-	return strings.HasPrefix(strings.TrimLeftFunc(c.body, unicode.IsSpace), "Owner answer:")
+func (c Comment) marked() bool {
+	return strings.HasPrefix(strings.TrimLeftFunc(c.Body, unicode.IsSpace), "Owner answer:")
 }
 
-func marked(comments []comment) []comment {
-	var kept []comment
+func marked(comments []Comment) []Comment {
+	var kept []Comment
 	for _, c := range comments {
 		if c.marked() {
 			kept = append(kept, c)
@@ -112,33 +112,4 @@ func inLine(pattern *regexp.Regexp, body string) string {
 		}
 	}
 	return ""
-}
-
-func (c *comment) public() any {
-	if c == nil {
-		return nil
-	}
-	return object("at", value(c.at), "body", c.body)
-}
-
-func publicAll(comments []comment) []any {
-	all := []any{}
-	for _, c := range comments {
-		all = append(all, c.public())
-	}
-	return all
-}
-
-func (p *prep) public() any {
-	if p == nil {
-		return nil
-	}
-	return object("at", value(p.at), "verdict", orNull(p.verdict), "planned_at", orNull(p.plannedAt), "supersedes", orNull(p.replaces))
-}
-
-func orNull(text string) any {
-	if text == "" {
-		return nil
-	}
-	return text
 }

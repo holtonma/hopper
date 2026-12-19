@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -117,6 +119,84 @@ func (r Records) Lane(ref string) string {
 		return name
 	}
 	return ""
+}
+
+// claimedRef is the ref that a record must have to count.
+var claimedRef = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+#[1-9][0-9]*$`)
+
+// Record is which lane has an item.
+type Record struct {
+	Repo, Ref, ClaimedAt string
+	Lane                 *string // nil for a claim without a lane's name
+	Block                *string // the Rex pane that has it, when it is known
+}
+
+// All returns the records of every repo, the oldest claim first. A damaged one, or one removed while this
+// reads, is left out. A record can outlive its claim: only the board says whether it still holds.
+func (r Records) All() ([]Record, error) {
+	state, err := r.env.StateDir()
+	if err != nil {
+		return nil, err
+	}
+	var all []Record
+	for _, owner := range shown(state + "/lanes") {
+		for _, repo := range shown(owner) {
+			for _, file := range shown(repo) {
+				if !strings.HasSuffix(file, ".json") {
+					continue
+				}
+				if text, err := os.ReadFile(file); err == nil {
+					all = append(all, records(text)...)
+				}
+			}
+		}
+	}
+	slices.SortStableFunc(all, func(a, b Record) int { return strings.Compare(a.ClaimedAt, b.ClaimedAt) })
+	return all, nil
+}
+
+// shown returns the paths in a folder that a shell's * gives.
+func shown(dir string) []string {
+	entries, _ := os.ReadDir(dir) // none when nothing was ever claimed, or when this is a file
+	var paths []string
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), ".") {
+			paths = append(paths, dir+"/"+entry.Name())
+		}
+	}
+	return paths
+}
+
+// records returns the good records in a file, up to what can't be read.
+func records(text []byte) []Record {
+	var found []Record
+	for values := jsontext.NewDecoder(text); ; {
+		v, err := values.Next()
+		if err != nil {
+			return found
+		}
+		o, ok := v.(*jsontext.Object)
+		if !ok {
+			continue
+		}
+		ref, _ := o.Get("ref").(string)
+		at, dated := o.Get("claimed_at").(string)
+		lane, named := o.Get("lane").(string)
+		if !claimedRef.MatchString(ref) || !dated || !named && o.Get("lane") != nil {
+			continue
+		}
+		one := Record{Ref: ref, ClaimedAt: at}
+		one.Repo, _, _ = strings.Cut(ref, "#")
+		if named {
+			one.Lane = &lane
+		}
+		if block, ok := o.Get("block").(string); ok {
+			one.Block = &block
+		} else if strings.HasPrefix(lane, "block:") { // an older hopper wrote no block, but a lane's name can be one
+			one.Block = &lane
+		}
+		found = append(found, one)
+	}
 }
 
 // Has says whether ref has a record, with a name in it or not.

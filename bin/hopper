@@ -27,7 +27,13 @@ unset _p _t
 # A command that has moved to Go needs nothing below, except its help, and train stop when the program
 # can't do it: then cli_stop returns.
 if go_command "${1:-}" "${2:-}"; then
-  case " $* " in
+  words=" $* "
+  # A note can say --help: only `desk note --help` itself asks for it.
+  case "$1 ${2:-} ${3:-}" in
+    'desk note --help' | 'desk note -h' | 'train note --help' | 'train note -h') ;;
+    'desk note '* | 'train note '*) words="" ;;
+  esac
+  case "$words" in
     *' --help '* | *' -h '*) ;;
     *) if [ "$1 ${2:-}" = 'train stop' ]; then cli_stop "$@"; else cli_exec "$@"; fi ;;
   esac
@@ -69,8 +75,6 @@ fi
 . "$LIB_DIR/agent.sh"
 # shellcheck source=../lib/hopper/cmd_map.sh
 . "$LIB_DIR/cmd_map.sh"
-# shellcheck source=../lib/hopper/cmd_desk.sh
-. "$LIB_DIR/cmd_desk.sh"
 
 usage() {
   cat <<'USAGE'
@@ -268,14 +272,7 @@ cmd_help() { # COMMAND
 main() {
   local cmd="${1:-}"
   [ $# -eq 0 ] || shift
-  # A desk note can say --help: only `desk note --help` itself asks for it.
-  case "$cmd ${1:-} ${2:-}" in
-    'desk note --help' | 'desk note -h') cmd_help desk ;;
-    'desk note '*) ;;
-    'train note --help' | 'train note -h') cmd_help train ;;
-    'train note '*) ;;
-    *) case " $* " in *' --help '* | *' -h '*) [ -n "$cmd" ] && cmd_help "$cmd" ;; esac ;;
-  esac
+  case " $* " in *' --help '* | *' -h '*) [ -n "$cmd" ] && cmd_help "$cmd" ;; esac
   case "$cmd" in
     '' | --help | -h | help)
       usage
@@ -288,16 +285,15 @@ main() {
     review-id) cmd_review_id "$@" ;; # for the skill; not in --help
     install-skill) cmd_install_skill "$@" ;;
     train) cmd_train "$@" ;; # its parts differ in what they need
-    desk) cmd_desk "$@" ;;   # only the board's part of the brief needs gh
-    wake)
-      # Its commands have moved to Go; what is left is no command, or an unknown one.
-      [ -n "${1:-}" ] || cmd_help wake
-      usage_error "unknown wake command: $1 (see hopper wake --help)"
+    desk | wake)
+      # Their commands have moved to Go; what is left is no command, or an unknown one.
+      [ -n "${1:-}" ] || cmd_help "$cmd"
+      usage_error "unknown $cmd command: $1 (see hopper $cmd --help)"
       ;;
     report) usage_error "usage: hopper report slow [OWNER/REPO] [--days N | --from DATE] [--to DATE] [--periods N] [--json [--issues]]" ;;
   esac
   case "$cmd" in
-    review-id | install-skill | train | desk) return 0 ;;
+    review-id | install-skill | train) return 0 ;;
   esac
   need_basics
   case "$cmd" in

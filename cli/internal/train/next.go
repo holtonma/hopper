@@ -17,6 +17,7 @@ import (
 	"github.com/holtonma/hopper/cli/internal/lock"
 	"github.com/holtonma/hopper/cli/internal/refs"
 	"github.com/holtonma/hopper/cli/internal/run"
+	"github.com/holtonma/hopper/cli/internal/trainstate"
 )
 
 const (
@@ -95,7 +96,7 @@ func (d *decision) local() string {
 	zone := d.zone
 	if d.state != nil {
 		zone = time.UTC
-		if name, ok := child(child(d.state, "settings"), "windows").Get("timezone").(string); ok {
+		if name, ok := jsontext.Child(jsontext.Child(d.state, "settings"), "windows").Get("timezone").(string); ok {
 			if its, err := clock.Zone(strings.TrimRight(name, "\n")); err == nil {
 				zone = its
 			}
@@ -119,7 +120,7 @@ func (d *decision) json() *jsontext.Object {
 		o.Set("train", d.train)
 	}
 	if d.state != nil {
-		release := child(d.state, "release")
+		release := jsontext.Child(d.state, "release")
 		o.Set("release_pr", release.Get("pr"))
 		o.Set("worktree", d.state.Get("worktree"))
 		o.Set("base", d.state.Get("base"))
@@ -148,14 +149,14 @@ type planner struct {
 
 // state reads a train's state again: a depart at work changes it.
 func (p *planner) state(id string) (*jsontext.Object, error) {
-	if state := readObject(p.dir + "/runs/" + id + "/state.json"); state != nil {
+	if state := trainstate.ReadObject(p.dir + "/runs/" + id + "/state.json"); state != nil {
 		return state, nil
 	}
 	return nil, fmt.Errorf("can't read the state of train %s of %s in %s/runs; look for a damaged state.json", id, p.repo, p.dir)
 }
 
 func text(o *jsontext.Object, key string) string {
-	if v := o.Get(key); given(v) {
+	if v := o.Get(key); jsontext.Given(v) {
 		return jsontext.Text(v)
 	}
 	return ""
@@ -164,9 +165,9 @@ func text(o *jsontext.Object, key string) string {
 func (p *planner) decide() (*decision, error) {
 	var id string
 	var open *jsontext.Object
-	for _, t := range readTrains(p.dir) {
-		if t.open() {
-			id, open = t.id, t.state
+	for _, t := range trainstate.Read(p.dir) {
+		if t.Open() {
+			id, open = t.ID, t.State
 			break
 		}
 	}
@@ -187,9 +188,9 @@ func (p *planner) decide() (*decision, error) {
 	if len(g.hard) > 0 {
 		return p.halted(id), nil
 	}
-	day := today(p.env, g.settings)
-	p.merged = trainsToday(readTrains(p.dir), day)
-	p.limit, _ = budgetToday(p.dir, day, g.settings).(int)
+	day := trainstate.Today(p.env, g.settings)
+	p.merged = trainstate.Merged(trainstate.Read(p.dir), day)
+	p.limit, _ = trainstate.Budget(p.dir, day, g.settings).(int)
 	if open != nil {
 		return p.goOn(id, open)
 	}
@@ -200,9 +201,9 @@ func (p *planner) decide() (*decision, error) {
 func (p *planner) finish(id string, state *jsontext.Object) *decision {
 	d := &decision{action: "depart", train: id, state: state}
 	switch {
-	case !noDeploy(state):
+	case !trainstate.NoDeploy(state):
 		d.reason = "train " + id + " merged; finish deploying, verifying or reverting it"
-	case state.Get("reverting") != true && stopped(p.trains, p.dir) != nil && text(state, "unchecked") != "":
+	case state.Get("reverting") != true && trainstate.Stopped(p.trains, p.dir) != nil && text(state, "unchecked") != "":
 		// Looking again finds the same until the owner has done something.
 		return &decision{action: "stopped", train: id, reason: fmt.Sprintf(
 			"train %[1]s is merged, but its checks prove nothing: %[2]s. To go on, %[3]s, then hopper train start %[4]s; or revert it: hopper train depart %[4]s --train %[1]s --revert",
@@ -222,12 +223,12 @@ func (p *planner) owed() *decision {
 		state *jsontext.Object
 	}
 	var debts []debt
-	for _, id := range trainIDs(p.dir) {
-		state := readObject(p.dir + "/runs/" + id + "/state.json")
-		if state == nil || empty(state.Get("unreturned")) {
+	for _, id := range trainstate.IDs(p.dir) {
+		state := trainstate.ReadObject(p.dir + "/runs/" + id + "/state.json")
+		if state == nil || trainstate.Empty(state.Get("unreturned")) {
 			continue
 		}
-		tries := child(state, "return_tries")
+		tries := jsontext.Child(state, "return_tries")
 		if whole(tries.Get("n")) < returnTries {
 			debts = append(debts, debt{id, whole(tries.Get("at")), state})
 		}
@@ -258,7 +259,7 @@ func (p *planner) halted(id string) *decision {
 	d := &decision{action: "stopped", reason: strings.Join(p.gate.hard, "; "), train: id}
 	if last := p.lastDeparted(); last != nil && last.Get("status") == "revert-failed" {
 		look := "Check production again"
-		if noDeploy(last) {
+		if trainstate.NoDeploy(last) {
 			look = "See whether it is reverted"
 		}
 		d.reason += ". " + look + " with hopper train depart " + p.repo + " --train " + text(last, "id")
@@ -269,9 +270,9 @@ func (p *planner) halted(id string) *decision {
 // lastDeparted returns the state of the last train that merged, or nil.
 func (p *planner) lastDeparted() *jsontext.Object {
 	var last *jsontext.Object
-	for _, t := range readTrains(p.dir) {
-		if t.state != nil && text(t.state, "merged_at") != "" {
-			last = t.state
+	for _, t := range trainstate.Read(p.dir) {
+		if t.State != nil && text(t.State, "merged_at") != "" {
+			last = t.State
 		}
 	}
 	return last
@@ -328,7 +329,7 @@ func (p *planner) goOn(id string, state *jsontext.Object) (*decision, error) {
 	}
 	// The last push check: a refusal holds for the session it ran in, or for all after three in a row; an origin that
 	// couldn't be reached is tried again after 10 minutes.
-	push := child(state, "push_check")
+	push := jsontext.Child(state, "push_check")
 	if push.Get("result") == "refused" && (push.Get("session") == sessionMark(os.Environ()) || whole(push.Get("refusals")) >= 3) {
 		return &decision{action: "stopped", train: id, reason: fmt.Sprintf(
 			"train %[1]s can't depart: its revert couldn't be pushed. Fix what hopper train depart %[2]s printed and run it again, or run hopper train abandon %[2]s %[1]s", id, p.repo)}, nil
@@ -352,7 +353,7 @@ func (p *planner) goOn(id string, state *jsontext.Object) (*decision, error) {
 func (p *planner) reviewed(id string, state *jsontext.Object) bool {
 	// The release head is only in the release folder.
 	of := reviewed{
-		repo: p.repo, head: jsontext.Text(child(state, "release").Get("head")),
+		repo: p.repo, head: jsontext.Text(jsontext.Child(state, "release").Get("head")),
 		branch: jsontext.Text(state.Get("default_branch")), checkout: text(state, "worktree"),
 	}
 	return slices.ContainsFunc(reviewDirs(p.env, id), func(dir string) bool {
@@ -364,18 +365,18 @@ func (p *planner) reviewed(id string, state *jsontext.Object) bool {
 // departing says whether a depart that still runs is working on a train. Its record is busy.<pid>.json (train_busy in
 // lib/hopper/cmd_depart.sh).
 func (p *planner) departing(id string) bool {
-	return slices.ContainsFunc(shown(p.dir), func(name string) bool {
+	return slices.ContainsFunc(trainstate.Shown(p.dir), func(name string) bool {
 		if !strings.HasPrefix(name, "busy.") || !strings.HasSuffix(name, ".json") {
 			return false
 		}
-		record := readObject(p.dir + "/" + name)
+		record := trainstate.ReadObject(p.dir + "/" + name)
 		if record == nil || record.Get("doing") != "depart" || record.Get("train") != id {
 			return false
 		}
 		pid := jsontext.Text(record.Get("pid"))
 		started, _ := record.Get("started").(string)
 		// Another process can have the pid now.
-		return wholePid.MatchString(pid) && lock.Alive(pid) && started != "" && started == processStarted(p.ctx, pid)
+		return trainstate.WholePid.MatchString(pid) && lock.Alive(pid) && started != "" && started == trainstate.ProcessStarted(p.ctx, pid)
 	})
 }
 
@@ -451,7 +452,7 @@ func (p *planner) parkFailedLately() bool {
 // same cars are ready: assemble would only fail again. A branch that can't be read counts as unchanged. assemble
 // writes the record (broken_base_file in lib/hopper/cmd_depart.sh).
 func (p *planner) stillBroken() string {
-	record := readObject(p.dir + "/broken-base")
+	record := trainstate.ReadObject(p.dir + "/broken-base")
 	if record == nil {
 		return ""
 	}

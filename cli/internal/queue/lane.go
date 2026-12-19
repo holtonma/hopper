@@ -1,14 +1,13 @@
 package queue
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
 
-	"github.com/holtonma/hopper/cli/internal/board"
+	"github.com/holtonma/hopper/cli/internal/candidates"
 	"github.com/holtonma/hopper/cli/internal/gh"
 	"github.com/holtonma/hopper/cli/internal/jsontext"
 	"github.com/holtonma/hopper/cli/internal/lanes"
@@ -18,17 +17,6 @@ import (
 
 // Release-train lanes are rex-pair sessions that keep going: lane next picks the next item for one, and
 // claims it under the lane lock, so that two lanes never take the same. See docs/conductor.md.
-
-// holds are the labels that keep an item from the lanes.
-var holds = []string{"owner-task", "needs-owner", "store-release", "wontfix"}
-
-// laneItem is an item that a lane may take, and what lane next says about it.
-type laneItem struct {
-	board.Item
-	said
-	why  string
-	pull *gh.Pull // an issue's open pull request
-}
 
 // RunLane is hopper lane next. bin/hopper has the help, and the error for another subcommand.
 func RunLane(ctx context.Context, args []string, env run.Env) int {
@@ -101,17 +89,17 @@ func RunLane(ctx context.Context, args []string, env run.Env) int {
 			e.locks.ReleaseLane()
 		}
 		if asJSON {
-			e.say("%s", jsontext.Indent(item.public(claim)))
+			e.say("%s", jsontext.Indent(publicItem(item, claim)))
 		} else {
-			e.say("%s", item.line(claim))
+			e.say("%s", itemLine(item, claim))
 		}
 		return nil
 	})
 }
 
 // forLane returns the item that a lane takes next in repo, from the loaded board and the items' comments.
-func (e *editor) forLane(ctx context.Context, repo string) (laneItem, error) {
-	items := laneTodo(e.board, repo)
+func (e *editor) forLane(ctx context.Context, repo string) (candidates.Item, error) {
+	items := candidates.Todo(e.board, repo)
 	var ids []string
 	for _, item := range items {
 		if item.ContentID != "" {
@@ -119,111 +107,20 @@ func (e *editor) forLane(ctx context.Context, repo string) (laneItem, error) {
 		}
 	}
 	if len(ids) == 0 {
-		return laneItem{}, lanes.Fail(run.Nothing, "no item for a lane in "+repo+": nothing in Todo that a lane may take.")
+		return candidates.Item{}, lanes.Fail(run.Nothing, "no item for a lane in "+repo+": nothing in Todo that a lane may take.")
 	}
 	about, err := e.client.LaneItems(ctx, ids)
 	switch {
 	case err == nil:
-		return laneOrder(repo, items, about)[0], nil
+		return candidates.Order(repo, items, about)[0], nil
 	case errors.Is(err, gh.ErrUnreachable):
-		return laneItem{}, lanes.Fail(run.Later, "can't reach GitHub to read the comments of "+repo+"'s candidates; try again in a few minutes.")
+		return candidates.Item{}, lanes.Fail(run.Later, "can't reach GitHub to read the comments of "+repo+"'s candidates; try again in a few minutes.")
 	case errors.Is(err, gh.ErrNoNodes):
-		return laneItem{}, failed("GitHub's answer about the comments of %s's candidates isn't what hopper expects; try again, and report it if it stays.", repo)
+		return candidates.Item{}, failed("GitHub's answer about the comments of %s's candidates isn't what hopper expects; try again, and report it if it stays.", repo)
 	case errors.Is(err, gh.ErrOddNode):
-		return laneItem{}, failed("can't order the items of %s, as GitHub's answer about them isn't what hopper expects; try again, and report it if it stays.", repo)
+		return candidates.Item{}, failed("can't order the items of %s, as GitHub's answer about them isn't what hopper expects; try again, and report it if it stays.", repo)
 	}
-	return laneItem{}, failed("can't read the comments of %s's candidates; check gh auth status and try again.", repo)
-}
-
-// laneTodo are the items of a repo that a lane may take: those in Todo without a label that holds them
-// back. LANE_JQ in lib/hopper/cmd_lane.sh has the same rule for the map and the desk brief.
-func laneTodo(b *board.Board, repo string) []board.Item {
-	var items []board.Item
-	for _, item := range b.Items {
-		if !item.Archived && !item.Done() && jsontext.Lower(item.Repo) == jsontext.Lower(repo) &&
-			jsontext.Lower(or(item.Status, "Todo")) == "todo" && !slices.ContainsFunc(holds, func(hold string) bool { return labelled(item, hold) }) {
-			items = append(items, item)
-		}
-	}
-	return items
-}
-
-func labelled(item board.Item, label string) bool {
-	return slices.ContainsFunc(item.Labels, func(has string) bool { return jsontext.Lower(has) == label })
-}
-
-// laneOrder puts items in the order that lanes take them: those that a train sent back, the queue, those
-// labelled ready-for-claude, and the rest; by place in the queue, priority and the board's order in each.
-// lane_order in lib/hopper/cmd_lane.sh is the same for the map and the desk brief, and
-// test/integration/lane_order.bats compares them.
-func laneOrder(repo string, items []board.Item, about map[string]gh.LaneItem) []laneItem {
-	var order []laneItem
-	for _, item := range board.ByPriority(items) {
-		info := about[item.ContentID]
-		next := laneItem{Item: item, said: listen(info.Comments, item), why: "priority"}
-		if open := gh.OpenPulls(repo, info.Pulls); item.Kind == "issue" && len(open) > 0 {
-			next.pull = &open[0]
-		}
-		switch {
-		case next.bump != nil:
-			next.why = "bump"
-		case item.Queue != nil:
-			next.why = "queue"
-		case labelled(item, "ready-for-claude"):
-			next.why = "ready-for-claude"
-		}
-		order = append(order, next)
-	}
-	ranks := []string{"bump", "queue", "ready-for-claude", "priority"}
-	slices.SortStableFunc(order, func(a, b laneItem) int {
-		if c := cmp.Compare(slices.Index(ranks, a.why), slices.Index(ranks, b.why)); c != 0 {
-			return c
-		}
-		switch {
-		case a.Queue != nil && b.Queue != nil:
-			return cmp.Compare(*a.Queue, *b.Queue)
-		case a.Queue != nil:
-			return -1
-		case b.Queue != nil:
-			return 1
-		}
-		return 0
-	})
-	return order
-}
-
-// public is the item as --json prints it.
-func (i laneItem) public(claimed bool) *jsontext.Object {
-	var queue, pull any
-	if i.Queue != nil {
-		queue = json.Number(i.QueueText)
-	}
-	if i.pull != nil {
-		pull = object("ref", i.pull.Ref(), "number", i.pull.Number, "url", value(i.pull.URL),
-			"head_branch", value(i.pull.HeadRefName), "draft", i.pull.IsDraft)
-	}
-	return object("ref", i.Ref, "kind", i.Kind, "repo", i.Repo, "number", i.Number, "title", i.Title, "url", i.URL,
-		"labels", list(i.Labels), "priority", value(i.Priority), "status", value(i.Status), "queue", queue, "why", i.why,
-		"bump", i.bump.public(), "prep", i.prep.public(), "owner_answers", publicAll(i.answers), "pr", pull, "claimed", claimed)
-}
-
-// line is the item as text.
-func (i laneItem) line(claimed bool) string {
-	kind, more := "", ""
-	if i.Kind == "pr" {
-		kind = "PR "
-	}
-	if len(i.Labels) > 0 {
-		more = "  [" + strings.Join(i.Labels, ", ") + "]"
-	}
-	more += "  (" + or(i.Status, "Todo") + "; " + i.why + ")"
-	if i.pull != nil {
-		more += "  PR " + i.pull.Ref()
-	}
-	if claimed {
-		more += "  claimed"
-	}
-	return or(i.Priority, "-") + "  " + kind + i.Ref + "  " + i.Title + more
+	return candidates.Item{}, failed("can't read the comments of %s's candidates; check gh auth status and try again.", repo)
 }
 
 // object is a JSON object of keys and their values, in that order.
@@ -233,4 +130,67 @@ func object(pairs ...any) *jsontext.Object {
 		o.Set(pair[0].(string), pair[1])
 	}
 	return &o
+}
+
+// publicItem is the item as --json prints it.
+func publicItem(i candidates.Item, claimed bool) *jsontext.Object {
+	var queue, pull any
+	if i.Queue != nil {
+		queue = json.Number(i.QueueText)
+	}
+	if i.Pull != nil {
+		pull = object("ref", i.Pull.Ref(), "number", i.Pull.Number, "url", value(i.Pull.URL),
+			"head_branch", value(i.Pull.HeadRefName), "draft", i.Pull.IsDraft)
+	}
+	return object("ref", i.Ref, "kind", i.Kind, "repo", i.Repo, "number", i.Number, "title", i.Title, "url", i.URL,
+		"labels", list(i.Labels), "priority", value(i.Priority), "status", value(i.Status), "queue", queue, "why", i.Why,
+		"bump", publicComment(i.Bump), "prep", publicPrep(i.Prep), "owner_answers", publicAll(i.Answers), "pr", pull, "claimed", claimed)
+}
+
+// itemLine is the item as text.
+func itemLine(i candidates.Item, claimed bool) string {
+	kind, more := "", ""
+	if i.Kind == "pr" {
+		kind = "PR "
+	}
+	if len(i.Labels) > 0 {
+		more = "  [" + strings.Join(i.Labels, ", ") + "]"
+	}
+	more += "  (" + or(i.Status, "Todo") + "; " + i.Why + ")"
+	if i.Pull != nil {
+		more += "  PR " + i.Pull.Ref()
+	}
+	if claimed {
+		more += "  claimed"
+	}
+	return or(i.Priority, "-") + "  " + kind + i.Ref + "  " + i.Title + more
+}
+
+func publicComment(c *candidates.Comment) any {
+	if c == nil {
+		return nil
+	}
+	return object("at", value(c.At), "body", c.Body)
+}
+
+func publicAll(comments []candidates.Comment) []any {
+	all := []any{}
+	for _, c := range comments {
+		all = append(all, publicComment(&c))
+	}
+	return all
+}
+
+func publicPrep(p *candidates.Prep) any {
+	if p == nil {
+		return nil
+	}
+	return object("at", value(p.At), "verdict", orNull(p.Verdict), "planned_at", orNull(p.PlannedAt), "supersedes", orNull(p.Replaces))
+}
+
+func orNull(text string) any {
+	if text == "" {
+		return nil
+	}
+	return text
 }

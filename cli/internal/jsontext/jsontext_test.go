@@ -175,3 +175,16 @@ func TestDelete(t *testing.T) {
 		t.Errorf("got %s", got)
 	}
 }
+
+func TestChildGivenAndParseObject(t *testing.T) {
+	o := ParseObject([]byte(`{"a":{"b":1},"c":2} more`))
+	if o == nil || Text(Child(o, "a").Get("b")) != "1" || len(Child(o, "c").Keys()) != 0 || len(Child(o, "d").Keys()) != 0 {
+		t.Errorf("got %v", o)
+	}
+	if ParseObject([]byte("[]")) != nil || ParseObject([]byte("nope")) != nil {
+		t.Error("what isn't an object must be nil")
+	}
+	if Given(nil) || Given(false) || !Given("") || !Given(true) {
+		t.Error("only null and false count as missing")
+	}
+}

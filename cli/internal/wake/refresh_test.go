@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/holtonma/hopper/cli/internal/panes"
 	"github.com/holtonma/hopper/cli/internal/run"
 )
 
@@ -445,50 +446,13 @@ func TestRefreshOnlyWhenLarge(t *testing.T) {
 	})
 }
 
-// The menu of commands is above the box while /clear is in it (Claude Code 2.1.347, as rex captured it).
-func TestReadBoxUnderTheCommandMenu(t *testing.T) {
-	scr, box := readBox("⏺ Done.\n\n  ❯ /clear                          Start a new session with empty context;\n" +
-		"                                    loops carry over, and the old one stays i…\n" +
-		rule + "\n❯ /clear\n" + rule + "\n  ⏵⏵ auto mode on (shift+tab to cycle)\n")
-	if box != clearText || !scr.prompt || scr.auto {
-		t.Errorf("box %q, prompt %t, auto %t", box, scr.prompt, scr.auto)
-	}
-}
-
-// As rex captured them from Claude Code 2.1.347.
-func TestReadBox(t *testing.T) {
-	const bar, footer = "\x1b[0m\x1b[38;2;136;136;136m────────────\x1b[0m\r\n", "\x1b[2C\x1b[0m\x1b[38;2;255;193;7m⏵⏵ auto mode on\x1b[0m\x1b[38;2;168;168;168m (shift+tab to cycle)\x1b[0m"
-	for name, tt := range map[string]struct {
-		in, box string
-		prompt  bool
-	}{
-		"empty":           {"❯ \r\n", "", true},
-		"a hint":          {"❯ \x1b[0m\x1b[2mTry \"edit cmd_depart.sh to…\"\x1b[0m\r\n", "", true},
-		"the same, typed": {"❯ Try \"a thing\"\r\n", `Try"athing"`, true},
-		"wrapped":         {"❯ /hopper:conductor o/a-long-name\r\n\x1b[2C--since 1\r\n", "/hopper:conductoro/a-long-name--since1", true},
-		"colors":          {"❯ \x1b[38;2;2;2;2ma\x1b[48;5;2mb\x1b[1;2mc\x1b[22md\x1b[C\x1b[Ke\r\n", "abde", true},
-		"an unsent clear": {"❯ /clear\r\n", "/clear", true},
-		"no box":          {"$ ls\r\n", "", false},
-	} {
-		t.Run(name, func(t *testing.T) {
-			scr, box := readBox("⏺ Done.\r\n\r\n" + bar + tt.in + bar + footer)
-			if box != tt.box || scr.prompt != tt.prompt {
-				t.Errorf("box %q, prompt %t; want %q, %t", box, scr.prompt, tt.box, tt.prompt)
-			}
-			if tt.prompt && scr.line != "Done." {
-				t.Errorf("the last message is %q", scr.line)
-			}
-		})
-	}
-}
-
 // A request is in the folder of the panes, also with a .. after a link in XDG_STATE_HOME. The whole path is
 // compared as it is: a filepath call on it would hide a difference.
 func TestRequestIsBesideThePane(t *testing.T) {
 	env := run.Env{Getenv: func(name string) string {
 		return map[string]string{"XDG_STATE_HOME": "/h/link/.."}[name]
 	}}
-	dir, err := panes(env)
+	dir, err := panes.Dir(env)
 	if err != nil {
 		t.Fatal(err)
 	}

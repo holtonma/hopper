@@ -17,6 +17,7 @@ import (
 	"github.com/holtonma/hopper/cli/internal/refs"
 	"github.com/holtonma/hopper/cli/internal/run"
 	"github.com/holtonma/hopper/cli/internal/settings"
+	"github.com/holtonma/hopper/cli/internal/trainstate"
 )
 
 // The registry of enabled repos, and the kill switch. The paths are joined as text, not with
@@ -195,7 +196,7 @@ func (t target) noCheckout(env run.Env, why string) int {
 
 func (t target) disable(env run.Env) int {
 	dir := t.dir()
-	if !isFile(dir + "/enabled") {
+	if !trainstate.IsFile(dir + "/enabled") {
 		return env.Fail(run.Nothing, t.repo+" isn't enabled.")
 	}
 	// enabled first: the guard must never see an enabled repo without its block list.
@@ -233,7 +234,7 @@ func (t target) stop(ctx context.Context, env run.Env) int {
 
 func (t target) start(ctx context.Context, env run.Env) int {
 	file := t.stopFile()
-	if !isFile(file) {
+	if !trainstate.IsFile(file) {
 		return env.Fail(run.Nothing, t.String()+" wasn't stopped.")
 	}
 	if err := remove(file); err != nil {
@@ -253,9 +254,4 @@ func remove(path string) error {
 		return err
 	}
 	return nil
-}
-
-func isFile(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && info.Mode().IsRegular()
 }

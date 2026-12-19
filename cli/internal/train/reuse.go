@@ -90,7 +90,7 @@ func RunTests(ctx context.Context, args []string, env run.Env) int {
 	if err := json.Unmarshal([]byte(args[2]), &cars); err != nil {
 		return env.Fail(run.Error, fmt.Sprintf("can't read the train's cars: %v.", err))
 	}
-	s := parseObject([]byte(args[3]))
+	s := jsontext.ParseObject([]byte(args[3]))
 	if s == nil {
 		return env.Fail(run.Error, "can't read the train's settings.")
 	}
@@ -100,7 +100,7 @@ func RunTests(ctx context.Context, args []string, env run.Env) int {
 		return env.Fail(run.Error, "the train's settings have no tests.")
 	}
 	var same *jsontext.Object
-	if child(s, "trains").Get("reuse_checks") != false {
+	if jsontext.Child(s, "trains").Get("reuse_checks") != false {
 		var err error
 		if same, err = reused(ctx, args[0], args[1], cars); err != nil {
 			env.Note(fmt.Sprintf("couldn't compare the train with its car, so the tests run: %v.", err))
