@@ -1137,24 +1137,23 @@ cmd_train_worktree() {
 
 # ---- CI -----------------------------------------------------------------------------------
 
-# "green", "pending" or "failed: <why>" for a PR state (gh_pull_state) and required checks.
-ci_state() { # PULL-STATE-JSON REQUIRED-JSON
-  jq -r --argjson req "$2" '
-    def bad: ["FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"];
-    [.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[]?
-      | if .__typename == "CheckRun"
-        then {name, r: (if (.status // "COMPLETED") != "COMPLETED" then "PENDING" else (.conclusion // "PENDING") end)}
-        else {name: .context, r: (.state // "PENDING")} end] as $cx
-    | ([$cx[] | select(.r as $x | bad | index($x)) | "\(.name) \(.r | ascii_downcase)"]) as $failed
-    | if ($failed | length) > 0 then "failed: \($failed | join(", "))"
-      elif all($req[]; . as $n | [$cx[] | select(.name == $n)] | length > 0 and all(.[]; .r == "SUCCESS")) then "green"
-      elif any($req[]; . as $n | [$cx[] | select(.name == $n)] | length > 0 and any(.[]; .r == "SKIPPED" or .r == "NEUTRAL" or .r == "STALE"))
-      then "failed: a required check was skipped"
+# "green", "pending" or "failed: <why>" for a PR state, by the rules of car.ci (cli/internal/train/cars.go).
+ci_state() { # PULL-STATE-JSON CI-JSON
+  jq -r --argjson ci "$2" '
+    def is($names): .r as $r | $names | index($r) != null;
+    (.commits.nodes[0].commit.statusCheckRollup.contexts // {}) as $all | [$all.nodes[]? | if .__typename != "CheckRun" then {name: .context, r: (.state // "PENDING")}
+        else {name, r: (if (.status // "COMPLETED") != "COMPLETED" then "PENDING" else (.conclusion // "PENDING") end)} end]
+    | (if $all.pageInfo.hasNextPage != false then "SKIPPED" elif any(.[]; is(["PENDING", "EXPECTED"])) then "PENDING" else "SUCCESS" end) as $skip
+    | map(if is(["SKIPPED"]) and (.name as $n | $ci.optional_when_skipped // [] | index($n) != null) then .r = $skip else . end) as $cx
+    | [$cx[] | select(is(["FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"])) | "\(.name) \(.r | ascii_downcase)"] as $failed
+    | [$ci.required[] as $n | [$cx[] | select(.name == $n)]] as $required | if $failed != [] then "failed: \($failed | join(", "))"
+      elif all($required[]; . != [] and all(.[]; .r == "SUCCESS")) then "green"
+      elif any($required[][]; is(["SKIPPED", "NEUTRAL", "STALE"])) then "failed: a required check was skipped"
       else "pending" end' <<<"$1"
 }
 
 # Wait until PR's required checks are green: 0 green, 1 failed or timed out (WHY_FAILED).
-wait_ci() { # owner/repo PR REQUIRED-JSON TIMEOUT-MINUTES HEAD
+wait_ci() { # owner/repo PR CI-JSON TIMEOUT-MINUTES HEAD
   local st s
   WHY_FAILED=""
   wait_start
@@ -2259,40 +2258,40 @@ reverted_cars() { # owner/repo STATE
 
 # How the required checks of a commit did, waiting for them. Sets CHECKS:
 #   green;  red: one ran and failed;  never: one didn't run to an end, so nothing is proven.
-# WHY_FAILED says which, and CHECKS_FIX what to do about never.
-CHECKS=""
-CHECKS_FIX=""
-wait_checks() { # owner/repo SHA REQUIRED-JSON TIMEOUT-MINUTES
+# WHY_FAILED says which, and CHECKS_FIX what to do about never. A check that may be skipped (optional_when_skipped) is
+# green then, unless another one failed or was cancelled. It waits for an unfinished one of its workflow run.
+CHECKS="" CHECKS_FIX=""
+wait_checks() { # owner/repo SHA CI-JSON TIMEOUT-MINUTES
   local cx v last="" verdict
   wait_start
   while :; do
     v=""
     if cx="$(gh_commit_checks "$1" "$2" 2>>"$DLOG")"; then
-      v="$(jq -c --argjson req "$3" "$JQ_BRANCH_CHECKS"'
+      v="$(jq -c --argjson ci "$3" "$JQ_BRANCH_CHECKS"'
         def words: "\(.name) \(if .state == "running" then .status else .result end | ascii_downcase | gsub("_"; " "))"
           + (if .state == "notrun" and .result == "FAILURE" then " without starting" else "" end);
-        (branch_checks) as $all
-        | [$req[] as $n | ([$all[] | select(.name == $n)] | if length == 0 then {name: $n, state: "missing"} else .[] end)] as $c
+        def unproven: .state == "red" or (.state == "notrun" and .result != "SKIPPED" and .result != "NEUTRAL");
+        (branch_checks) as $read | ($read | map(. as $c
+            | if .result != "SKIPPED" or ($ci.optional_when_skipped // [] | index($c.name)) == null or any($read[]; unproven) then .
+              elif any($read[]; .state == "running" and .run == $c.run) then .state = "running" | .status = "PENDING"
+              else .state = "green" end)) as $all
+        | [$ci.required[] as $n | ([$all[] | select(.name == $n)] | if length == 0 then {name: $n, state: "missing"} else .[] end)] as $c
         | def those($s): [$c[] | select(.state == $s)];
-          if those("red") != [] then {v: "red", why: (those("red") | map(words) | unique | join(", "))}
-          elif those("running") != [] then {v: "wait", fix: "run",
-            why: (those("running") | map(words) | unique | join(", "))}
-          elif those("notrun") != [] then {v: "never", fix: "run", why: (those("notrun") | map(words) | unique | join(", "))}
-          elif those("missing") != [] then {v: "wait", fix: "push", why: (those("missing") | map("\(.name) has not run") | unique | join(", "))}
+          def why($s): those($s) | map(if $s == "missing" then "\(.name) has not run" else words end) | unique | join(", ");
+          if those("red") != [] then {v: "red", why: why("red")}
+          elif those("running") != [] then {v: "wait", fix: "run", why: why("running")}
+          elif those("notrun") != [] then {v: "never", fix: "run", why: why("notrun")}
+          elif those("missing") != [] then {v: "wait", fix: "push", why: why("missing")}
           else {v: "green"} end' <<<"$cx" 2>>"$DLOG")" || v=""
     fi
     if [ -n "$v" ]; then
       last="$v"
       verdict="$(jq -r .v <<<"$v")"
       if [ "$verdict" != wait ]; then
-        CHECKS="$verdict"
-        break
+        CHECKS="$verdict" && break
       fi
     fi
-    if [ "$WAITED" -ge $(($4 * 60)) ]; then
-      CHECKS=never
-      break
-    fi
+    [ "$WAITED" -lt $(($4 * 60)) ] || { CHECKS=never && break; }
     if [ -n "$v" ]; then wait_tick; else wait_tick unread; fi
   done
   [ -n "$last" ] || last='{"v": "wait", "fix": "run", "why": "GitHub did not say how they did"}'
@@ -2314,12 +2313,12 @@ JQ_CARS_OUT='(if (.reverted_cars // []) != $r then .items_shipped = false else .
 # After the merge of a merge-only train: the required checks on the default branch decide. Returns
 # when they are green; else the train is reverted, or stays open when nothing is proven.
 depart_checks() { # owner/repo ID
-  local repo="$1" id="$2" st m def wt required tmo target limit first red="" head
+  local repo="$1" id="$2" st m def wt ci tmo target limit first red="" head
   st="$(state_read "$repo" "$id")"
   m="$(jq -r .merge <<<"$st")"
   def="$(jq -r .default_branch <<<"$st")"
   wt="$(jq -r .worktree <<<"$st")"
-  required="$(train_ci "$st" | jq -c .required)"
+  ci="$(train_ci "$st")"
   tmo="$(train_ci "$st" | jq -r '.timeout_minutes // 60')"
   state_phase "$repo" "$id" checks
   target="$m"
@@ -2328,7 +2327,8 @@ depart_checks() { # owner/repo ID
   [ -z "$(jq -r '.unchecked // empty' <<<"$st")" ] || limit=0
   first="$limit"
   while :; do
-    wait_checks "$repo" "$target" "$required" "$limit"
+    # A skip on a newer commit says nothing about the train: its path filter looked at another push.
+    wait_checks "$repo" "$target" "$(jq -c --arg on "$target" --arg m "$m" 'if $on == $m then . else del(.optional_when_skipped) end' <<<"$ci")" "$limit"
     reverted_by "$repo" "$st" ||
       die "couldn't fetch $repo to see whether train $id is still on $def. It stays open; run hopper train depart $repo again."
     if [ -n "$REVERTED_BY" ]; then
@@ -2358,7 +2358,7 @@ depart_checks() { # owner/repo ID
     if [ -n "$red" ] && [ "$target" != "$m" ]; then
       # That was before the wait for the newer commit: the merge's checks may have been run again.
       target="$m"
-      wait_checks "$repo" "$m" "$required" 0
+      wait_checks "$repo" "$m" "$ci" 0
       [ "$CHECKS" != green ] || break
       red="$WHY_FAILED"
       if [ "$CHECKS" != red ]; then
@@ -3258,7 +3258,7 @@ depart_ci() { # owner/repo ID
     say "train $id doesn't wait for the checks of its PR; $(jq -r "$JQ_REUSED.checks_reused | reused" <<<"$st")"
     return 0
   fi
-  if wait_ci "$repo" "$pr" "$(jq -c .ci.required <<<"$s")" "$(jq -r '.ci.timeout_minutes // 60' <<<"$s")" "$(jq -r .release.head <<<"$st")"; then
+  if wait_ci "$repo" "$pr" "$(jq -c .ci <<<"$s")" "$(jq -r '.ci.timeout_minutes // 60' <<<"$s")" "$(jq -r .release.head <<<"$st")"; then
     state_edit "$repo" "$id" 'if .checks_reused then .checks_reused.ci = false else . end'
     return 0
   fi
@@ -3505,7 +3505,7 @@ depart_revert() { # owner/repo ID WHY CODE
     fi
     if [ -z "$rm" ] && [ "$again" = false ]; then
       unmerged=""
-      if ! wait_ci "$repo" "$rpr" "$(train_ci "$st" | jq -c .required)" "$(train_ci "$st" | jq -r '.timeout_minutes // 60')" "$(jq -r .revert_head <<<"$st")"; then
+      if ! wait_ci "$repo" "$rpr" "$(train_ci "$st")" "$(train_ci "$st" | jq -r '.timeout_minutes // 60')" "$(jq -r .revert_head <<<"$st")"; then
         unmerged="$WHY_FAILED"
       fi
       # CI can take an hour: someone may have reverted the train by now.

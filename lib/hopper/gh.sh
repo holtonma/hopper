@@ -247,7 +247,7 @@ Q_PULL_STATE='query HopperPullState($owner: String!, $name: String!, $number: In
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       number state headRefOid body mergeCommit { oid }
-      commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { nodes {
+      commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { pageInfo { hasNextPage } nodes {
         __typename
         ... on CheckRun { name conclusion status }
         ... on StatusContext { context state }

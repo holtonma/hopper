@@ -26,7 +26,7 @@ const trainPulls = `query HopperCars($owner: String!, $name: String!) {
         labels(first: 50) { nodes { name } }
         closingIssuesReferences(first: 10) { nodes { number body repository { nameWithOwner } } }
         files(first: 100) { totalCount nodes { path changeType } }
-        commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { nodes {
+        commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { pageInfo { hasNextPage } nodes {
           __typename
           ... on CheckRun { name conclusion status }
           ... on StatusContext { context state }
@@ -57,6 +57,8 @@ type TrainPull struct {
 	// Checked is the commit that Checks are of. GitHub can be a moment behind with it.
 	Checked string
 	Checks  []Check
+	// AllChecks says that Checks are all there are: GitHub gives the first 100, and whether there are more.
+	AllChecks bool
 }
 
 // ClosedIssue is an issue that merging a pull request closes.
@@ -186,6 +188,8 @@ func (n *trainPull) pull() TrainPull {
 	if len(n.Commits.Nodes) > 0 {
 		commit := n.Commits.Nodes[0].Commit
 		p.Checked = commit.Oid
+		more := commit.StatusCheckRollup.Contexts.PageInfo.HasNextPage
+		p.AllChecks = more != nil && !*more
 		for _, check := range commit.StatusCheckRollup.Contexts.Nodes {
 			p.Checks = append(p.Checks, check.check())
 		}
