@@ -43,7 +43,7 @@ func branchRuns(checks []gh.CommitCheck) []gh.CommitCheck {
 // branchChecksProblem says that a merge-only train would wait for nothing: a required check was never seen on a push
 // to the default branch, by its latest commits. It takes the whole history, or 5 commits of the branch itself, to say
 // so; with less it is only a note.
-func branchChecksProblem(ctx context.Context, env run.Env, client *gh.Client, repo, branch string, required []string) string {
+func branchChecksProblem(ctx context.Context, env run.Env, client *gh.Client, repo, branch string, required, optional []string) string {
 	unread := fmt.Sprintf("couldn't read the checks on %s's %s, so not checked whether its required checks run there.", repo, branch)
 	var commits []gh.BranchCommit
 	var missing []string
@@ -56,7 +56,7 @@ func branchChecksProblem(ctx context.Context, env run.Env, client *gh.Client, re
 		}
 		commits, after = append(commits, more...), next
 		for {
-			if missing, running = notSeen(commits, required); len(missing) == 0 {
+			if missing, running = notSeen(commits, required, optional); len(missing) == 0 {
 				return ""
 			}
 			// It may be among the checks that the page left out of a commit with more than 100.
@@ -83,12 +83,13 @@ func branchChecksProblem(ctx context.Context, env run.Env, client *gh.Client, re
 	return ""
 }
 
-// notSeen returns the required checks that no commit has a run of, and whether anything still runs.
-func notSeen(commits []gh.BranchCommit, required []string) (missing []string, running bool) {
+// notSeen returns the required checks that no commit has a run of, and whether anything still runs. A skipped run
+// counts only for the optional ones, which may be skipped.
+func notSeen(commits []gh.BranchCommit, required, optional []string) (missing []string, running bool) {
 	seen := map[string]bool{}
 	for _, commit := range commits {
 		for _, c := range branchRuns(commit.Checks) {
-			seen[c.Name] = seen[c.Name] || c.Result != "SKIPPED"
+			seen[c.Name] = seen[c.Name] || c.Result != "SKIPPED" || slices.Contains(optional, c.Name)
 			running = running || !c.Done
 		}
 	}

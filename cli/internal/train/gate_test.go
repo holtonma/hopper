@@ -610,6 +610,49 @@ func TestRenamesAndMigrations(t *testing.T) {
 	b.notReady("changes an existing migration db/migrate/a\nb")
 }
 
+// A check of ci.optional_when_skipped that GitHub reports as skipped counts as passing, and nothing else does (#330).
+func TestOptionalWhenSkipped(t *testing.T) {
+	b := newGate(t)
+	b.write("settings", strings.Replace(gateSettings, `"ci": {"required": ["test"]}`,
+		`"ci": {"required": ["test", "android", "ios"], "optional_when_skipped": ["android"]}`, 1))
+	for _, tt := range []struct {
+		name    string
+		cut     bool
+		android []string // the results of android
+		ios     string
+		other   string // the result of a check that isn't required
+		want    []string
+	}{
+		{"skipped", false, []string{"SKIPPED"}, "SUCCESS", "SUCCESS", nil},
+		{"another skipped", false, []string{"SKIPPED"}, "SUCCESS", "SKIPPED", nil},
+		{"skipped and run", false, []string{"SKIPPED", "SUCCESS"}, "SUCCESS", "SUCCESS", nil},
+		{"green", true, []string{"SUCCESS"}, "SUCCESS", "SUCCESS", nil},
+		{"not listed", false, []string{"SUCCESS"}, "SKIPPED", "SUCCESS", []string{"CI: ios is skipped"}},
+		{"failed", false, []string{"FAILURE"}, "SUCCESS", "SUCCESS", []string{"CI: android failure", "CI: android is failure"}},
+		{"cancelled", false, []string{"CANCELLED"}, "SUCCESS", "SUCCESS", []string{"CI: android cancelled", "CI: android is cancelled"}},
+		{"neutral", false, []string{"NEUTRAL"}, "SUCCESS", "SUCCESS", []string{"CI: android is neutral"}},
+		{"skipped and neutral", false, []string{"SKIPPED", "NEUTRAL"}, "SUCCESS", "SUCCESS", []string{"CI: android is neutral/success"}},
+		{"pending", false, []string{""}, "SUCCESS", "SUCCESS", []string{"CI: android is pending"}},
+		{"skipped and pending", false, []string{"SKIPPED", ""}, "SUCCESS", "SUCCESS", []string{"CI: android is pending"}},
+		{"missing", false, nil, "SUCCESS", "SUCCESS", []string{"CI: android has not run" + pathsTrap}},
+		// What it needs may have failed, run again, or be among the checks that weren't read.
+		{"another failed", false, []string{"SKIPPED"}, "SUCCESS", "FAILURE", []string{"CI: other failure"}},
+		{"another runs", false, []string{"SKIPPED"}, "SUCCESS", "", []string{"CI: android is pending"}},
+		{"over 100 checks", true, []string{"SKIPPED"}, "SUCCESS", "SUCCESS", []string{"CI: android is skipped"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			b.t = t
+			checks := []fields{ran("test", "SUCCESS"), ran("ios", tt.ios), ran("other", tt.other)}
+			for _, result := range tt.android {
+				checks = append(checks, ran("android", result))
+			}
+			b.readyCar(fields{"commits": fields{"nodes": []any{fields{"commit": fields{"oid": b.head, "statusCheckRollup": fields{
+				"contexts": fields{"pageInfo": fields{"hasNextPage": tt.cut}, "nodes": checks}}}}}}})
+			b.notReady(tt.want...)
+		})
+	}
+}
+
 func TestWhatWaits(t *testing.T) {
 	item := "o/app#1"
 	c := func(reasons ...string) *car { return &car{repo: "o/app", item: item, reasons: reasons} }
@@ -627,6 +670,8 @@ func TestWhatWaits(t *testing.T) {
 		{[]string{behind}, 0, 1, 0},
 		{[]string{merging, "CI: test is pending", "CI: lint has not run"}, 0, 1, 0},
 		{[]string{"CI: lint has not run"}, 0, 0, 0},
+		{[]string{"CI: test is pending", "CI: lint has not run" + pathsTrap}, 0, 1, 0},
+		{[]string{"CI: lint has not run" + pathsTrap}, 0, 0, 0},
 		{[]string{"CI: test is pending/success", draft}, 0, 0, 0},
 		{nil, 0, 0, 0},
 	} {

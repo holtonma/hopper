@@ -491,6 +491,8 @@ const words = {
   'CI: test is stale': 'CI is out of date: test',
   'CI: test is strange': 'CI: test is strange',
   'CI: build and test has not run': "CI hasn't run: build and test",
+  'CI: android has not run (a workflow left out by its own paths: filter never reports; skip the job with an if: instead)':
+    "CI hasn't run: android",
   'hopper item is Needs you, not In review': 'Its item is Needs you, not In review',
   'touches .github/workflows/ci.yml': 'Touches .github/workflows/ci.yml, which trains never carry',
   'label do-not-merge': 'Has the label do-not-merge',

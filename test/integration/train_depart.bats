@@ -190,8 +190,10 @@ jq -n --argjson n "$n" --arg h "$head" --arg m "$merged" --arg ci "$ci" '
   {data: {repository: {pullRequest: {number: $n, headRefOid: $h, body: "",
     state: (if $m == "" then "OPEN" else "MERGED" end),
     mergeCommit: (if $m == "" then null else {oid: $m} end),
-    commits: {nodes: [{commit: {oid: $h, statusCheckRollup: {contexts: {nodes: [
-      if $ci == "PENDING" then {__typename: "CheckRun", name: "test", status: "IN_PROGRESS", conclusion: null}
+    commits: {nodes: [{commit: {oid: $h, statusCheckRollup: {contexts: {pageInfo: {hasNextPage: ($ci | startswith("more"))}, nodes: [
+      if $ci | contains("=") then $ci | split(" ")[] | select(contains("=")) / "=" # NAME=RESULT..., after "more" when there are others
+        | {__typename: "CheckRun", name: .[0], status: (if .[1] == "" then "IN_PROGRESS" else "COMPLETED" end), conclusion: .[1]}
+      elif $ci == "PENDING" then {__typename: "CheckRun", name: "test", status: "IN_PROGRESS", conclusion: null}
       else {__typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: $ci} end]}}}}]}}}}}'
 EOF
   # The PRs that $HOME/release-prs lists (none without it), newest first, 2 on a page.
@@ -8717,4 +8719,110 @@ merge_on_main() { # BRANCH SUBJECT
   assert_failure 3
   assert_equal "$(conflicts | jq -c '[.real, (.paths | length), .path_count, .paths[0], .with]')" \
     '[true,50,56,"a, b \"c\" é.txt",[{"pr":"o/app#280","train":null}]]'
+}
+
+# ---- checks that may be skipped (#330) ---------------------------------------------------
+
+# A merge-only o/app that requires test and new, where new may be skipped, with two cars whose new was.
+may_skip() {
+  mkdir -p "$HOME/ci"
+  merge_only '.ci = {required: ["test", "new"], optional_when_skipped: ["new"], timeout_minutes: 2}'
+  cars_ab
+  local n
+  for n in 301 302; do
+    edit_car "$n" '.commits.nodes[0].commit.statusCheckRollup.contexts |= (.pageInfo = {hasNextPage: false}
+      | .nodes += [{__typename: "CheckRun", name: "new", conclusion: "SKIPPED", status: "COMPLETED"}])'
+  done
+  echo 'test=SUCCESS new=SKIPPED' | tee "$HOME/ci/900" >"$HOME/ci/901"
+  checks default '[{"r": "SUCCESS"}, {"name": "new", "r": "SKIPPED"}]'
+  fake_clock
+  assemble
+  assert_success
+}
+
+@test "depart: a listed check that is skipped on the release PR and on main ships the train (#330)" {
+  may_skip
+  # Nor does another job that is skipped, or one of another workflow run that isn't finished, matter on main.
+  checks default '[{"r": "SUCCESS"}, {"name": "new", "r": "SKIPPED"}, {"name": "x", "r": "SKIPPED"}, {"name": "y", "r": null, "s": "QUEUED", "run": 2}]'
+  depart
+  assert_success
+  assert_equal "$(state | jq -r .status)" shipped
+}
+
+@test "depart: on the release PR only a listed check may be skipped, and only when nothing failed (#330)" {
+  local ci why
+  while IFS='|' read -r ci why; do
+    fresh
+    may_skip
+    echo "$ci" >"$HOME/ci/900"
+    depart
+    assert_failure 1
+    [[ "$stderr" == *"abandoned: CI $why"* ]] || {
+      printf '%s: want %s, got %s\n' "$ci" "$why" "$stderr"
+      return 1
+    }
+  done <<'CASES'
+test=SKIPPED new=SUCCESS|a required check was skipped
+test=SUCCESS new=FAILURE|new failure
+test=SUCCESS new=CANCELLED|new cancelled
+test=SUCCESS new=SKIPPED new=NEUTRAL|a required check was skipped
+test=SUCCESS new=SKIPPED x=FAILURE|x failure
+more test=SUCCESS new=SKIPPED|a required check was skipped
+test=SUCCESS|didn't finish within 2 minutes
+test=SUCCESS new=SKIPPED new=|didn't finish within 2 minutes
+test=SUCCESS new=SKIPPED x=|didn't finish within 2 minutes
+CASES
+}
+
+@test "merge-only: a listed skip proves nothing when what it needs may have failed (#330)" {
+  local more why
+  while IFS='|' read -r more why; do
+    fresh
+    may_skip
+    checks default "[{\"r\": \"SUCCESS\"}, {\"name\": \"new\", \"r\": \"SKIPPED\"}, {\"name\": \"x\", $more}]"
+    depart
+    [[ "$stderr" == *"$why"* ]] || {
+      printf '%s: want %s, got %s\n' "$more" "$why" "$stderr"
+      return 1
+    }
+    assert_unproven
+  done <<'CASES'
+"r": "FAILURE"|new skipped
+"r": "FAILURE", "steps": 0|new skipped
+"r": "CANCELLED", "run": 2|new skipped
+"r": null, "s": "QUEUED"|new pending
+CASES
+}
+
+@test "merge-only: a skip on a newer commit says nothing about the train (#330)" {
+  local newer
+  may_skip
+  checks default '[{"r": "SUCCESS"}, {"name": "new", "r": "CANCELLED"}]'
+  depart
+  assert_unproven
+  newer="$(main_gets fix.txt fix)"
+  checks "$newer" '[{"r": "SUCCESS"}, {"name": "new", "r": "SKIPPED"}]'
+  depart
+  assert_failure 1
+  assert_output --partial "main has moved on to ${newer:0:7}"
+  [[ "$stderr" == *"prove nothing: new skipped"* ]] || false
+  assert_equal "$(state | jq -r .status)" open
+
+  # It failed on the merge, and the newer commit is there before depart looks at the branch again.
+  fresh
+  may_skip
+  cat >"$HOME/checks/hook" <<'SH'
+rm "$HOME/checks/hook"
+git clone -q "$HOME/origin.git" "$HOME/other"
+cd "$HOME/other" || exit 1
+echo '[{"r": "SUCCESS"}, {"name": "new", "r": "FAILURE"}]' >"$HOME/checks/$(git rev-parse HEAD)"
+echo docs >docs.txt
+git add -A
+git commit -q -m docs
+git push -q origin main
+SH
+  depart
+  assert_failure 1
+  assert_output --partial 'main has moved on to'
+  assert_equal "$(state | jq -r .status)" reverted
 }

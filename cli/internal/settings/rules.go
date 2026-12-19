@@ -307,8 +307,16 @@ func (c *checker) tests(v any) {
 }
 
 func (c *checker) ci(v any) {
-	o := c.object("ci", v, keys("required", "timeout_minutes"), keys("required"))
+	o := c.object("ci", v, keys("required", "optional_when_skipped", "timeout_minutes"), keys("required"))
 	c.has(o, "required", func(v any) bool { return some(v, isText) }, "ci.required must be a non-empty list of check names")
+	c.has(o, "optional_when_skipped", isTexts, "ci.optional_when_skipped must be a list of check names")
+	if optional := o.Get("optional_when_skipped"); isTexts(optional) {
+		for _, name := range list(optional) {
+			if !slices.Contains(list(o.Get("required")), name) {
+				c.add("ci.optional_when_skipped: %s must be in ci.required too", jsontext.Compact(name))
+			}
+		}
+	}
 	c.whole(o, "ci", "timeout_minutes", 1, 240)
 }
 

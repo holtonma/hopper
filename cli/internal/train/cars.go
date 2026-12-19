@@ -174,7 +174,7 @@ func (g *gate) findCars(pulls []gh.TrainPull) {
 		if g.settings == nil {
 			c.not("settings missing or invalid; CI and exclusions not checked")
 		} else {
-			c.ci(g.settings.Required())
+			c.ci(g.settings.Required(), g.settings.OptionalWhenSkipped())
 			for _, why := range g.labelled(pull, closes, bot) {
 				c.exclude(why)
 			}
@@ -205,8 +205,25 @@ func (c *car) state() {
 
 var failedCheck = []string{"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"}
 
-// ci adds each check that failed, and each required one that isn't green, at exactly the pull request's head.
-func (c *car) ci(required []string) {
+// pathsTrap is what to do about a check that may be skipped, when GitHub has no check of that name at all.
+const pathsTrap = " (a workflow left out by its own paths: filter never reports; skip the job with an if: instead)"
+
+// skipped returns what a skipped check counts as when the settings let it be skipped. GitHub also reports a job as
+// skipped when one that it needs failed. A failed check blocks the car anyway, but only when it is among those that
+// were read, and while it is run again the old skip still shows.
+func (c *car) skipped() string {
+	switch {
+	case !c.pull.AllChecks:
+		return "SKIPPED"
+	case slices.ContainsFunc(c.pull.Checks, func(check gh.Check) bool { return check.Result == "PENDING" || check.Result == "EXPECTED" }):
+		return "PENDING"
+	}
+	return "SUCCESS"
+}
+
+// ci adds each check that failed, and each required one that isn't green, at exactly the pull request's head. The
+// optional ones may also be skipped. ci_state in lib/hopper/cmd_depart.sh has the same rules for a release PR.
+func (c *car) ci(required, optional []string) {
 	if c.pull.Checked != c.pull.Head {
 		c.not(behind)
 		return
@@ -219,15 +236,21 @@ func (c *car) ci(required []string) {
 	}
 	for _, name := range required {
 		var results []string
-		green := true
+		green, listed := true, slices.Contains(optional, name)
 		for _, check := range c.pull.Checks {
 			if check.Name == name {
-				results = append(results, jsontext.Lower(check.Result))
-				green = green && check.Result == "SUCCESS"
+				result := check.Result
+				if listed && result == "SKIPPED" {
+					result = c.skipped()
+				}
+				results = append(results, jsontext.Lower(result))
+				green = green && result == "SUCCESS"
 			}
 		}
 		slices.Sort(results)
 		switch {
+		case len(results) == 0 && listed:
+			found = append(found, "CI: "+name+" has not run"+pathsTrap)
 		case len(results) == 0:
 			found = append(found, "CI: "+name+" has not run")
 		case !green:
@@ -482,7 +505,7 @@ func (c *car) onlyOwner() bool {
 
 var (
 	unfinished = regexp.MustCompile(`^CI: .+ is (?:(?:pending|expected|success)/)*(?:pending|expected|success)$`)
-	notRun     = regexp.MustCompile(`^CI: .+ has not run$`)
+	notRun     = regexp.MustCompile(`^CI: .+ has not run(?:` + regexp.QuoteMeta(pathsTrap) + `)?$`)
 )
 
 // pendingCI returns the cars that only wait for CI, or for GitHub to work something out: soon ready, and no event

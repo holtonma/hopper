@@ -13,6 +13,12 @@ func TestForTheGate(t *testing.T) {
 		s.CarsPerTrain() != 5 || s.Every() != 3*time.Hour {
 		t.Errorf("%q, %v, %v, %v, %d, %s", s.Required(), s.MergeOnly(), s.RerunsCI(), s.MergeRules(), s.CarsPerTrain(), s.Every())
 	}
+	if got := s.OptionalWhenSkipped(); len(got) != 0 {
+		t.Errorf("may be skipped without the setting: %q", got)
+	}
+	if got := parsed(t, "ci.optional_when_skipped", `["lint"]`).OptionalWhenSkipped(); !slices.Equal(got, []string{"lint"}) {
+		t.Errorf("may be skipped: %q", got)
+	}
 	want := Exclusions{
 		Paths: []string{"app/auth/*", "app/payments/*"}, Labels: []string{"needs-owner"}, Markers: []string{"CONFIRM_PRODUCTION"},
 		DependabotMajor: true, Migrations: []string{"db/migrate/*"}, Forbid: []string{"drop ", "remove_column", "rename_column", "change_column"},

@@ -166,7 +166,7 @@ const CI_WORDS = [
   ['expected', 'CI is still running'], ['stale', 'CI is out of date'], ['skipped', 'CI was skipped'], ['neutral', 'CI gave no result'],
 ];
 const REASONS = [
-  [/^CI: (.+) has not run$/, (name) => `CI hasn't run: ${name}`],
+  [/^CI: (.+?) has not run(?: \(a workflow left out .+\))?$/, (name) => `CI hasn't run: ${name}`],
   // Several checks of one name have their results joined: "is failure/success".
   [/^CI: (.+) is ([a-z_/]+)$/, ciWords],
   [/^CI: (.+) ([a-z_]+)$/, ciWords],

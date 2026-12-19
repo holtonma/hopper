@@ -94,6 +94,7 @@ nested at most 16 levels deep. Anything else is refused, because the tools that 
 | `tests`, `post_deploy` | commands as lists of [words](#words-of-a-command); never run through a shell |
 | `env` | optional: the [environment](#the-environment) the repo's commands and git hooks need |
 | `ci.required` | the check names that must be green on a car |
+| `ci.optional_when_skipped` | optional: those of `ci.required` that also pass when GitHub reports them as skipped, see [Checks that skip themselves](#checks-that-skip-themselves) |
 | `deploy.command` | the deploy command, as a list of [words](#words-of-a-command) |
 | `deploy.none` | `true` for a repo with nowhere to deploy: see [Merge-only trains](#merge-only-trains). It stands alone in `deploy` |
 | `deploy.verify` | `https://` URLs checked after a deploy |
@@ -141,6 +142,52 @@ There is no rule for changelogs: keep one changelog file per change instead, as
 - Update hopper on the machine that runs the trains before adding this key: an older hopper says it
   is unknown, and nothing departs.
 
+### Checks that skip themselves
+
+A repo can split its CI into a fast gate that runs on every PR, and heavy jobs that run only when their files change.
+Require both, and say which ones may be skipped:
+
+```json
+"ci": {"required": ["test", "android"], "optional_when_skipped": ["android"]}
+```
+
+The job has to be skipped by its own `if:`, for example after a job in the same workflow that looks at the paths:
+
+```yaml
+on: pull_request
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    permissions: {contents: read, pull-requests: read}
+    outputs:
+      android: ${{ steps.filter.outputs.android }}
+    steps:
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            android: ['android/**']
+  android:
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
+    runs-on: ubuntu-latest
+    steps: [...]
+```
+
+- **Not with `paths:` on the workflow** (`on.pull_request.paths`). GitHub then never creates the check, so hopper can't
+  tell it from one that hasn't started, and the car waits. `train check` says so when a listed check is missing entirely.
+- **Not with an `if:` on a matrix job.** Skipped, it is one check without the matrix values, so names like
+  `test (ubuntu-latest)` are missing. Put the `if:` on its steps, or require a job that isn't a matrix.
+- Only `skipped` counts as passing. A listed check that failed, was cancelled, is neutral or never started still blocks.
+- GitHub also skips a job when one that it `needs` failed. So a skip counts only when no other check failed or was
+  cancelled, and reads as pending while others are unfinished: on a PR any other check, and after a
+  [merge-only](#merge-only-trains) train's merge those of the same workflow run. On a PR with over 100 checks hopper
+  doesn't see them all, and no skip counts.
+- The same holds for a car, the release PR, a revert PR and the merge commit of a merge-only train.
+- Don't list the repo's main tests: most changes touch what they test.
+- Update hopper on the machine that runs the trains before adding this key: an older hopper says it
+  is unknown, and nothing departs.
+
 ### Words of a command
 
 A word in `tests`, `post_deploy`, `deploy.command` or `deploy.rollback` can't have a newline, a tab or
@@ -164,7 +211,7 @@ checks **on the merge commit, on the default branch**, for at most `ci.timeout_m
 - **Red** (a required check ran and failed): the train is reverted by a PR that merges once its own
   checks are green, the repo is stopped and the cars go back to their lanes: `reverted`. When that PR
   can't merge it is `revert-failed`, since the default branch still holds the train.
-- **Nothing proven** (no runner, a spending limit, a cancelled or skipped check, no answer in time):
+- **Nothing proven** (no runner, a spending limit, a cancelled check, a skipped one that [may not be](#checks-that-skip-themselves), no answer in time):
   nothing is reverted. The repo is stopped, the owner gets a `stopped` event, and the train stays
   open. Fix what it names, then `hopper train start` and `hopper train depart` look again. If a check
   never ran at all, push a commit that runs it or correct `ci.required`: from then on the train uses
@@ -172,7 +219,8 @@ checks **on the merge commit, on the default branch**, for at most `ci.timeout_m
   `hopper train depart OWNER/REPO --train ID --revert`.
 
 When the default branch has moved on and still contains the train, the newer commit's checks count
-too: a newer push may have cancelled the train's, or brought the fix. A train that someone reverted by
+too: a newer push may have cancelled the train's, or brought the fix. A skipped check never counts there: it only says
+that the newer push didn't touch its files. A train that someone reverted by
 hand is recorded as `reverted`, never as shipped. A single car reverted by hand goes back to its lane
 and the rest ships. Hopper knows a revert by the text that git and GitHub's Revert button write
 (`This reverts commit …`, `Reverts owner/repo#N`), so keep it in the commit message. A
@@ -432,7 +480,7 @@ itself or the one board issue it closes. A car is **ready** when all of these ho
   These git checks run in the repo's main checkout (`hopper where`), fetched first. With no
   local checkout, no car is ready. When hopper couldn't look for it, that is a problem of its own.
 - **CI is green:** every `ci.required` check ran and succeeded (skipped, neutral, stale or
-  pending isn't green), and no check failed. Only results of the PR's exact head commit count: while GitHub
+  pending isn't green, except a [check that may be skipped](#checks-that-skip-themselves)), and no check failed. Only results of the PR's exact head commit count: while GitHub
   still has those of an older one, the car isn't ready, and `train next` looks again after 3 minutes.
 - It **merges cleanly**, and has 100 files or fewer.
 - It touches **no exclusion**:
