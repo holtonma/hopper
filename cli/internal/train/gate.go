@@ -173,7 +173,7 @@ func (g *gate) depart() {
 		g.problems = append(g.problems, "window "+g.window.String())
 	}
 	if g.settings.MergeOnly() {
-		if why := branchChecksProblem(g.ctx, g.env, g.client, g.repo, g.branch, g.settings.Required()); why != "" {
+		if why := branchChecksProblem(g.ctx, g.env, g.client, g.repo, g.branch, g.settings.Required(), g.settings.OptionalWhenSkipped()); why != "" {
 			g.problem(why)
 		}
 	}
