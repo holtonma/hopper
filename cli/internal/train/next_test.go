@@ -11,6 +11,7 @@ import (
 
 	"github.com/holtonma/hopper/cli/internal/jsontext"
 	"github.com/holtonma/hopper/cli/internal/run"
+	"github.com/holtonma/hopper/cli/internal/trainstate"
 )
 
 // now is the time in a gateBox.
@@ -22,7 +23,7 @@ func (b *gateBox) next() string {
 	if code := Run(b.t.Context(), []string{"next", "o/app", "--json"}, b.env()); code != run.OK {
 		return fmt.Sprintf("%d %s", code, &b.stderr)
 	}
-	o := parseObject([]byte(b.stdout.String()))
+	o := jsontext.ParseObject([]byte(b.stdout.String()))
 	says := jsontext.Text(o.Get("action")) + "|" + jsontext.Text(o.Get("reason"))
 	if o.Has("until") {
 		says += fmt.Sprintf("|+%d", whole(o.Get("until"))-now)
@@ -80,7 +81,7 @@ func TestNextWithWaitingCars(t *testing.T) {
 	const pending = "wait|nothing ready yet; lanes are working; CI is still running for o/app#300|+180"
 	b.readyCar(fields{"mergeable": "UNKNOWN"})
 	b.says(pending)
-	if got := jsontext.Compact(readObject(app + "/next.json").Get("pending_ci")); got != `["o/app#300"]` {
+	if got := jsontext.Compact(trainstate.ReadObject(app + "/next.json").Get("pending_ci")); got != `["o/app#300"]` {
 		t.Errorf("pending_ci is %s", got)
 	}
 	// GitHub hasn't caught up with the head: neither bumped nor forgotten (#99).
@@ -140,7 +141,7 @@ func TestNextAfterTheMerge(t *testing.T) {
 	b.says("depart|train " + id + " merged; finish deploying, verifying or reverting it|" + id)
 	b.state(id, `{"id": "`+id+`", "status": "open", "phase": "merge", "release": {"pr": 9, "head": "h"}, "worktree": "/w", "base": "b", "review_id": "r", "plan": "p"}`)
 	b.says("depart|train " + id + " merged; finish deploying, verifying or reverting it|" + id)
-	if got := b.stdout.String(); jsontext.Compact(parseObject([]byte(got))) != `{"action":"depart","reason":"train `+id+` merged; finish deploying, verifying or reverting it","train":"`+id+
+	if got := b.stdout.String(); jsontext.Compact(jsontext.ParseObject([]byte(got))) != `{"action":"depart","reason":"train `+id+` merged; finish deploying, verifying or reverting it","train":"`+id+
 		`","release_pr":9,"worktree":"/w","base":"b","head":"h","review_id":"r","plan":"p","phase":"merge"}` {
 		t.Errorf("got %s", got)
 	}
@@ -211,13 +212,13 @@ func TestNextWithAnOpenTrain(t *testing.T) {
 	b.write("bin/uname", "#!/bin/sh\necho Darwin\n")
 	b.write("bin/pmset", "#!/bin/sh\necho \"'Battery Power'\"\n")
 	b.says("wait|train " + id + " waits: this Mac is on battery power and could sleep while the train is out; plug it in|+300|" + id)
-	if got := readObject(app + "/next.json").Get("until_local"); got != "Wed 19:05 JST" { // where the train's window is
+	if got := trainstate.ReadObject(app + "/next.json").Get("until_local"); got != "Wed 19:05 JST" { // where the train's window is
 		t.Errorf("until_local is %v", got)
 	}
 
 	// A depart that still works on it, and records that aren't of one.
 	pid := strconv.Itoa(os.Getpid())
-	started := processStarted(t.Context(), pid)
+	started := trainstate.ProcessStarted(t.Context(), pid)
 	if started == "" {
 		t.Fatal("ps can't tell when this process started")
 	}
@@ -249,7 +250,7 @@ func TestStateThatGoesAway(t *testing.T) {
 
 	pid := strconv.Itoa(os.Getpid())
 	b.state(id, `{"id": "`+id+`", "status": "open", "base": "abc"}`)
-	b.write(app+"/busy.1.json", fmt.Sprintf(`{"pid": %s, "doing": "depart", "train": %q, "started": %q}`, pid, id, processStarted(t.Context(), pid)))
+	b.write(app+"/busy.1.json", fmt.Sprintf(`{"pid": %s, "doing": "depart", "train": %q, "started": %q}`, pid, id, trainstate.ProcessStarted(t.Context(), pid)))
 	b.write("bin/gh", routes)
 	b.write("bin/git", "#!/bin/sh\nrm -f "+file+"\nPATH=${PATH#*:} exec git \"$@\"\n")
 	b.says(want)
@@ -289,7 +290,7 @@ func TestLocalTime(t *testing.T) {
 	if got := (&decision{until: at}).local(); got != "Wed 10:00 UTC" {
 		t.Errorf("without a zone: %s", got)
 	}
-	state := parseObject([]byte(`{"settings": {"windows": {"timezone": "No/Where"}}}`))
+	state := jsontext.ParseObject([]byte(`{"settings": {"windows": {"timezone": "No/Where"}}}`))
 	if got := (&decision{until: at, state: state}).local(); got != "Wed 10:00 UTC" {
 		t.Errorf("with an unknown zone: %s", got)
 	}

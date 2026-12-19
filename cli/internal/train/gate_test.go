@@ -14,6 +14,7 @@ import (
 
 	"github.com/holtonma/hopper/cli/internal/jsontext"
 	"github.com/holtonma/hopper/cli/internal/run"
+	"github.com/holtonma/hopper/cli/internal/trainstate"
 )
 
 // routes is a gh that answers each question from a file of its own, and fails when there is a NAME.err.
@@ -196,7 +197,7 @@ func (b *gateBox) look(code int) *jsontext.Object {
 	if got := Run(b.t.Context(), []string{"check", "--json", "o/app"}, b.env()); got != code {
 		b.t.Errorf("train check = %d, want %d: %s%s", got, code, &b.stdout, &b.stderr)
 	}
-	o := parseObject([]byte(b.stdout.String()))
+	o := jsontext.ParseObject([]byte(b.stdout.String()))
 	if o == nil {
 		b.t.Fatalf("train check gave no JSON: %s", &b.stderr)
 	}
@@ -244,7 +245,7 @@ func TestCheck(t *testing.T) {
 	}
 	b.holds(app+"/block", "bin/deploy\n")
 	b.holds(app+"/settings.json", gateSettings+"\n")
-	last := readObject(app + "/last-check.json")
+	last := trainstate.ReadObject(app + "/last-check.json")
 	if jsontext.Compact(last.Get("checked_at")) != "1799229600" || last.Has("warnings") {
 		t.Errorf("last-check.json has %s", jsontext.Compact(last))
 	}
@@ -476,7 +477,7 @@ func TestRunGate(t *testing.T) {
 	if code := RunGate(t.Context(), []string{"o/app"}, b.env()); code != run.OK {
 		t.Fatalf("train-gate = %d, %s", code, &b.stderr)
 	}
-	o := parseObject([]byte(b.stdout.String()))
+	o := jsontext.ParseObject([]byte(b.stdout.String()))
 	for key, want := range map[string]string{
 		"hard": "[]", "default_branch": `"main"`, "checkout": jsontext.Compact(filepath.Join(b.dir, "git/app")), "settings": jsontext.Compact(gateSettings),
 		"excluded": `[{"item":"o/app#321","prs":["o/app#320"],"cars":[{"pr":"o/app#320","why":["label needs-owner"]}]}]`,
@@ -498,7 +499,7 @@ func TestRunGate(t *testing.T) {
 	if c := back[0].(*jsontext.Object); c.Get("pr") != "o/app#310" || c.Get("conflict") != true || jsontext.Compact(c.Get("ci_failures")) != `["CI: test failure"]` {
 		t.Errorf("send_back is %s", jsontext.Compact(back))
 	}
-	if board := child(o, "board"); board.Get("project_id") != "PROJ" || len(board.Get("items").([]any)) != 3 {
+	if board := jsontext.Child(o, "board"); board.Get("project_id") != "PROJ" || len(board.Get("items").([]any)) != 3 {
 		t.Errorf("the board is %s", jsontext.Compact(board))
 	}
 }

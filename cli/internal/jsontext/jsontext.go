@@ -50,6 +50,27 @@ func (o *Object) Has(key string) bool {
 // Keys returns the keys in their order.
 func (o *Object) Keys() []string { return slices.Clone(o.keys) }
 
+// Child returns the object at a key, or an empty one.
+func Child(o *Object, key string) *Object {
+	if c, ok := o.Get(key).(*Object); ok {
+		return c
+	}
+	return &Object{}
+}
+
+// Given says whether jq takes a value as true: null and false count as missing.
+func Given(v any) bool { return v != nil && v != false }
+
+// ParseObject returns the JSON object that a text starts with, or nil when there is none.
+func ParseObject(text []byte) *Object {
+	v, err := NewDecoder(text).Next()
+	if err != nil {
+		return nil
+	}
+	o, _ := v.(*Object)
+	return o
+}
+
 // Decoder reads the JSON values of a text, one after another.
 type Decoder struct{ from *json.Decoder }
 

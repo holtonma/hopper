@@ -13,6 +13,7 @@ import (
 	"github.com/holtonma/hopper/cli/internal/jsontext"
 	"github.com/holtonma/hopper/cli/internal/refs"
 	"github.com/holtonma/hopper/cli/internal/run"
+	"github.com/holtonma/hopper/cli/internal/trainstate"
 )
 
 // rex-pair's review records, which are only read here.
@@ -38,7 +39,7 @@ func reviewDirs(env run.Env, id string) []string {
 	}
 	plans += "/rex-pair-reviews"
 	var dirs []string
-	for _, plan := range shown(plans) {
+	for _, plan := range trainstate.Shown(plans) {
 		dir := plans + "/" + plan + "/runs/" + id
 		if info, err := os.Stat(dir); err == nil && info.IsDir() {
 			dirs = append(dirs, dir)
@@ -52,8 +53,8 @@ func reviewDirs(env run.Env, id string) []string {
 func latestStatus(dir, kind string) (status *jsontext.Object, found bool) {
 	name := regexp.MustCompile(`^` + kind + `-([0-9]+)\.status\.json$`)
 	best, file := 0, ""
-	for _, entry := range shown(dir) {
-		if m := name.FindStringSubmatch(entry); m != nil && isFile(dir+"/"+entry) {
+	for _, entry := range trainstate.Shown(dir) {
+		if m := name.FindStringSubmatch(entry); m != nil && trainstate.IsFile(dir+"/"+entry) {
 			if n, err := strconv.Atoi(m[1]); err == nil && n > best {
 				best, file = n, dir+"/"+entry
 			}
@@ -88,7 +89,7 @@ func shipped(status *jsontext.Object) (instead string, ok bool) {
 	if status.Get("outcome") == "ok" && status.Get("verdict") == "SHIP" {
 		return "", true
 	}
-	if verdict := status.Get("verdict"); given(verdict) {
+	if verdict := status.Get("verdict"); jsontext.Given(verdict) {
 		return jsontext.Text(verdict), false
 	}
 	return jsontext.Text(status.Get("outcome")), false
@@ -174,7 +175,7 @@ func otherRepo(ctx context.Context, dir, repo string) (string, error) {
 	if info, err := os.Stat(folder); err != nil || !info.IsDir() {
 		return "", nil
 	}
-	ran, err := originOf(ctx, folder)
+	ran, err := checkout.OriginOf(ctx, folder)
 	if err == nil && ran != jsontext.Lower(repo) {
 		return "review ran in a checkout of another repo", nil
 	}

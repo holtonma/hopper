@@ -8,9 +8,11 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/holtonma/hopper/cli/internal/checkout"
 	"github.com/holtonma/hopper/cli/internal/events"
 	"github.com/holtonma/hopper/cli/internal/jsontext"
 	"github.com/holtonma/hopper/cli/internal/run"
+	"github.com/holtonma/hopper/cli/internal/trainstate"
 )
 
 // statusline is hopper train statusline: one line for Claude Code's status line, whose JSON is on stdin,
@@ -20,9 +22,9 @@ func statusline(ctx context.Context, env run.Env) int {
 	dir := "."
 	// Without a folder in it, whatever is on stdin, the current one counts.
 	if in, err := io.ReadAll(env.Stdin); err == nil {
-		if said := parseObject(in); said != nil {
-			folder := child(said, "workspace").Get("current_dir")
-			if !given(folder) {
+		if said := jsontext.ParseObject(in); said != nil {
+			folder := jsontext.Child(said, "workspace").Get("current_dir")
+			if !jsontext.Given(folder) {
 				folder = said.Get("cwd")
 			}
 			if name, ok := folder.(string); ok && name != "" {
@@ -30,7 +32,7 @@ func statusline(ctx context.Context, env run.Env) int {
 			}
 		}
 	}
-	repo, err := originOf(ctx, dir)
+	repo, err := checkout.OriginOf(ctx, dir)
 	if err != nil || repo == "" {
 		return run.OK
 	}
@@ -39,10 +41,10 @@ func statusline(ctx context.Context, env run.Env) int {
 		return run.OK
 	}
 	trains := state + "/trains"
-	if !isFile(trains + "/" + repo + "/enabled") {
+	if !trainstate.IsFile(trains + "/" + repo + "/enabled") {
 		return run.OK
 	}
-	status, err := repoStatus(ctx, env, trains, repo)
+	status, err := trainstate.Status(ctx, env, trains, repo)
 	if err != nil {
 		return run.OK
 	}
@@ -52,7 +54,7 @@ func statusline(ctx context.Context, env run.Env) int {
 // shortLine is the status line of a repo.
 func shortLine(env run.Env, dir string, status *jsontext.Object) string {
 	now, zone := env.Clock.Now(), time.UTC
-	if s, err := cachedSettings(dir); err == nil {
+	if s, err := trainstate.CachedSettings(dir); err == nil {
 		zone = s.Zone()
 	}
 	text := func(o *jsontext.Object, key string) string { return jsontext.Text(o.Get(key)) }
@@ -60,22 +62,22 @@ func shortLine(env run.Env, dir string, status *jsontext.Object) string {
 	switch {
 	case status.Get("stopped") != nil:
 		line += "STOPPED"
-	case given(status.Get("ready")):
+	case jsontext.Given(status.Get("ready")):
 		line += text(status, "ready") + " ready"
 	default:
 		line += "? ready"
 	}
 	if status.Get("open_train") != nil {
-		open := child(status, "open_train")
+		open := jsontext.Child(status, "open_train")
 		line += " · train " + text(open, "id") + " " + text(open, "phase")
-	} else if next := readObject(dir + "/next.json"); next != nil {
+	} else if next := trainstate.ReadObject(dir + "/next.json"); next != nil {
 		until, _ := next.Get("until").(json.Number)
 		if at, err := strconv.ParseInt(until.String(), 10, 64); err == nil && at > now.Unix() {
 			line += " · next " + time.Unix(at, 0).In(zone).Format("15:04")
 		}
 	}
 	if status.Get("last_train") != nil {
-		last := child(status, "last_train")
+		last := jsontext.Child(status, "last_train")
 		sign := "✗"
 		switch last.Get("status") {
 		case "shipped":

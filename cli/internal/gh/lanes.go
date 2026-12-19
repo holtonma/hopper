@@ -38,6 +38,21 @@ const laneItems = `query HopperLaneItems($ids: [ID!]!) {
   }
 }`
 
+// itemComments is the part of laneItems that hopper desk brief needs.
+const itemComments = `query HopperLaneItems($ids: [ID!]!) {
+  nodes(ids: $ids) {
+    __typename
+    ... on Issue {
+      id
+      comments(last: 100) { nodes { body createdAt } }
+    }
+    ... on PullRequest {
+      id
+      comments(last: 100) { nodes { body createdAt } }
+    }
+  }
+}`
+
 const issuePulls = `query HopperIssuePrs($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     issue(number: $number) {
@@ -109,7 +124,7 @@ type LaneItem struct {
 // LaneItems returns the comments and the pull requests of items, by node ID. One that GitHub doesn't show
 // isn't there. An error is ErrUnreachable, ErrNoNodes, ErrOddNode or that of gh, which the user has seen.
 func (c *Client) LaneItems(ctx context.Context, ids []string) (map[string]LaneItem, error) {
-	nodes, err := c.laneNodes(ctx, ids)
+	nodes, err := c.laneNodes(ctx, laneItems, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -137,6 +152,41 @@ func (c *Client) LaneItems(ctx context.Context, ids []string) (map[string]LaneIt
 	return items, nil
 }
 
+// LaneComments returns the newest 100 comments of items, oldest first, by node ID. Unlike in LaneItems, an
+// item whose comments aren't there whole, or aren't what hopper expects, costs only itself: it isn't in the
+// answer, which the caller must check. An error is ErrUnreachable, ErrNoNodes or that of gh.
+func (c *Client) LaneComments(ctx context.Context, ids []string) (map[string]LaneItem, error) {
+	nodes, err := c.laneNodes(ctx, itemComments, ids)
+	if err != nil {
+		return nil, err
+	}
+	items := map[string]LaneItem{}
+	for _, raw := range nodes {
+		var node *struct {
+			ID       *string
+			Comments *struct{ Nodes []json.RawMessage }
+		}
+		if json.Unmarshal(raw, &node) != nil || node == nil || node.ID == nil || node.Comments == nil || node.Comments.Nodes == nil {
+			continue
+		}
+		item, good := LaneItem{}, true
+		for _, raw := range node.Comments.Nodes {
+			var comment *Comment
+			if json.Unmarshal(raw, &comment) != nil {
+				good = false
+				break
+			}
+			if comment != nil { // one that we may not see
+				item.Comments = append(item.Comments, *comment)
+			}
+		}
+		if good {
+			items[*node.ID] = item
+		}
+	}
+	return items, nil
+}
+
 // Comments returns the bodies of the newest 100 comments of each issue or pull request, by node ID.
 // One that GitHub doesn't show isn't there.
 func (c *Client) Comments(ctx context.Context, ids []string) (map[string][]string, error) {
@@ -156,10 +206,10 @@ func (c *Client) Comments(ctx context.Context, ids []string) (map[string][]strin
 }
 
 // laneNodes asks about items by node ID, as many at a time as GitHub takes.
-func (c *Client) laneNodes(ctx context.Context, ids []string) ([]json.RawMessage, error) {
+func (c *Client) laneNodes(ctx context.Context, query string, ids []string) ([]json.RawMessage, error) {
 	var all []json.RawMessage
 	for chunk := range slices.Chunk(ids, 100) {
-		body, err := json.Marshal(map[string]any{"query": laneItems, "variables": map[string]any{"ids": chunk}})
+		body, err := json.Marshal(map[string]any{"query": query, "variables": map[string]any{"ids": chunk}})
 		if err != nil {
 			return nil, err
 		}

@@ -3,7 +3,9 @@ package gh
 import (
 	"errors"
 	"fmt"
+	"os"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -124,5 +126,33 @@ func TestPullHead(t *testing.T) {
 	}
 	if _, _, err := newFake(t, "exit 1").PullHead(t.Context(), "o/app", "5"); err == nil {
 		t.Error("a failure must be an error")
+	}
+}
+
+// One item's comments that aren't there whole, or aren't what they should be, cost only that item.
+func TestLaneComments(t *testing.T) {
+	const good = `{"id":"B","comments":{"nodes":[null,{"body":"one","createdAt":"T1"},{"body":null,"createdAt":null},{}]}}`
+	for _, bad := range []string{
+		`null`, `"x"`, `7`, `{}`, `{"id":null,"comments":{"nodes":[]}}`, `{"id":7,"comments":{"nodes":[]}}`, `{"comments":{"nodes":[]}}`,
+		`{"id":"A"}`, `{"id":"A","comments":null}`, `{"id":"A","comments":"x"}`, `{"id":"A","comments":{}}`, `{"id":"A","comments":{"nodes":null}}`,
+		`{"id":"A","comments":{"nodes":{}}}`, `{"id":"A","comments":{"nodes":["x"]}}`, `{"id":"A","comments":{"nodes":[{"body":7}]}}`,
+		`{"id":"A","comments":{"nodes":[{"body":"x","createdAt":{}}]}}`,
+	} {
+		f := newFake(t, `cat >"$log.in"; echo '{"data":{"nodes":[`+bad+`,`+good+`]}}'`)
+		items, err := f.LaneComments(t.Context(), []string{"A", "B"})
+		if err != nil || len(items) != 1 || len(items["B"].Comments) != 3 || items["B"].Comments[0].Body != "one" || *items["B"].Comments[0].CreatedAt != "T1" {
+			t.Errorf("with %s: %+v, %v", bad, items, err)
+		}
+		asked, err := os.ReadFile(f.log + ".in")
+		if err != nil || !strings.Contains(string(asked), "query HopperLaneItems(") || strings.Contains(string(asked), "closedBy") {
+			t.Errorf("asked %s, %v", asked, err)
+		}
+	}
+	f := newFake(t, `cat >/dev/null; echo '{"data":{}}'`)
+	if _, err := f.LaneComments(t.Context(), []string{"A"}); !errors.Is(err, ErrNoNodes) {
+		t.Errorf("without nodes: %v", err)
+	}
+	if items, err := f.LaneComments(t.Context(), nil); err != nil || len(items) != 0 || len(f.calls()) != 1 {
+		t.Errorf("without IDs nothing is asked: %v, %v", items, err)
 	}
 }

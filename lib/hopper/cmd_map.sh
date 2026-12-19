@@ -433,7 +433,7 @@ map_repo_json() { # owner/repo
   busy="$(train_busy_json "$r")" && [ -n "$busy" ] || busy="[]"
   check="$(json_object "$d/last-check.json")"
   settings="$(json_object "$d/settings.json")"
-  next="$(lane_order "$1" '[]' | jq -c --argjson n "$MAP_NEXT_MAX" '[.[:$n][] | {ref, title, why, url}]')" &&
+  next="$(lane_order "$1" | jq -c --argjson n "$MAP_NEXT_MAX" '[.[:$n][] | {ref, title, why, url}]')" &&
     [ -n "$next" ] || die "couldn't order the items of $1."
   lanes="$(lane_records "$1")" && [ -n "$lanes" ] || die "couldn't read the lane records of $1."
   pj "$LANE_JQ"'

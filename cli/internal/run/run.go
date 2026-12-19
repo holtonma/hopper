@@ -8,6 +8,7 @@ import (
 	"io"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"github.com/holtonma/hopper/cli/internal/clock"
 )
@@ -91,4 +92,13 @@ func (e Env) StateDir() (string, error) {
 	// Not filepath.Join, which takes a .. after a link for the wrong folder: the shell commands must
 	// find what is written there.
 	return base + "/hopper", nil
+}
+
+// OneLine is a text on one line, at most 200 characters.
+func OneLine(text string) string {
+	text = strings.NewReplacer("\n", " ", "\r", " ", "\t", " ").Replace(text)
+	if r := []rune(text); len(r) > 200 {
+		return string(r[:199]) + "…"
+	}
+	return text
 }

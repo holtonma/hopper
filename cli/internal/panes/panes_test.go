@@ -1,24 +1,9 @@
-package wake
+package panes
 
 import (
-	"errors"
-	"strings"
+	"os"
 	"testing"
-	"testing/iotest"
-
-	"github.com/holtonma/hopper/cli/internal/run"
 )
-
-// panes runs wake panes with these blocks and checks what it says.
-func (b *box) panes(blocks, want string) {
-	b.t.Helper()
-	env := b.env()
-	env.Stdin = strings.NewReader(blocks)
-	got := Run(b.t.Context(), []string{"panes", "1"}, env)
-	if got != run.OK || b.stdout.String() != want+"\n" || b.stderr.String() != "" {
-		b.t.Errorf("wake panes = %d\n%s%s, want\n%s", got, &b.stdout, &b.stderr, want)
-	}
-}
 
 // A rex whose panes are files: pane-ID has the program status, or is missing for a pane that is gone.
 const manyPanes = `#!/bin/sh
@@ -49,26 +34,16 @@ func TestPanes(t *testing.T) {
 		b.write("pane-"+name, "")
 		b.write("pane-"+name+".screen", screen)
 	}
-	b.panes("working\nidle\ndone\nerror\nfailed\nblocked\nwaiting\n\nbroken\nhung\nnone\nbusy\nfree\ndraft\nidle\nblank",
+	b.states("working\nidle\ndone\nerror\nfailed\nblocked\nwaiting\n\nbroken\nhung\nnone\nbusy\nfree\ndraft\nidle\nblank",
 		`{"working":"working","idle":"idle","done":"idle","error":"idle","failed":"idle","blocked":"waiting","waiting":"waiting",`+
 			`"broken":"unknown","hung":"unknown","none":"gone","busy":"working","free":"idle","draft":"unknown","blank":"unknown"}`)
 	if asked := b.read("pane-idle.asked"); asked != "capture\nblock\n" {
 		t.Errorf("a block named twice was asked %q", asked)
 	}
-	b.panes("", "{}")
-	b.remove("bin/rex")
+	b.states("", "{}")
+	if err := os.Remove("bin/rex"); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("PATH", b.home+"/bin")
-	b.panes("idle\n", "null")
-}
-
-func TestPanesRefuses(t *testing.T) {
-	b := newBox(t)
-	for _, args := range [][]string{{}, {"0"}, {"1.5"}, {"10s"}, {"10000"}, {"1", "2"}} {
-		b.says(run.Usage, "wake panes takes the seconds", append([]string{"panes"}, args...)...)
-	}
-	env := b.env()
-	env.Stdin = iotest.ErrReader(errors.New("closed"))
-	if got := Run(t.Context(), []string{"panes", "1"}, env); got != run.Error || !strings.Contains(b.stderr.String(), "can't read the blocks on stdin: closed.") {
-		t.Errorf("wake panes = %d, %q", got, &b.stderr)
-	}
+	b.states("idle\n", "null")
 }

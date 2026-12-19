@@ -1,6 +1,7 @@
 // Package config reads hopper's config, ${XDG_CONFIG_HOME:-~/.config}/hopper/config. Its lines are
 //
 //	owner=<login>  project=<number>  root=<dir> (repeatable)  checkout.<owner>/<repo>=<dir>
+//	machine=<ssh host> (repeatable)
 //
 // and others are left alone. A leading ~ in a root means $HOME.
 package config
@@ -11,7 +12,9 @@ import (
 	"io/fs"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/holtonma/hopper/cli/internal/run"
 )
@@ -130,6 +133,31 @@ func (c *Config) Checkouts() []string {
 		}
 	}
 	return dirs
+}
+
+// sshHost is what can be an ssh destination, and never an option.
+var sshHost = regexp.MustCompile(`^[A-Za-z0-9._][A-Za-z0-9._@-]*$`)
+
+// Machines returns the hosts of the machine=SSH-HOST lines, each once, in their order. What follows a host
+// after a space is a comment. An error is the sentence for the user.
+func (c *Config) Machines() ([]string, error) {
+	var hosts []string
+	for _, line := range c.lines {
+		host, ok := strings.CutPrefix(line, "machine=")
+		if !ok {
+			continue
+		}
+		if at := strings.IndexFunc(host, unicode.IsSpace); at >= 0 {
+			host = host[:at]
+		}
+		if !sshHost.MatchString(host) {
+			return nil, fmt.Errorf("machine= in %s takes an ssh host, like mini or me@mini: %s", c.File, host)
+		}
+		if !slices.Contains(hosts, host) {
+			hosts = append(hosts, host)
+		}
+	}
+	return hosts, nil
 }
 
 // ExpandTilde replaces a leading ~ with $HOME.

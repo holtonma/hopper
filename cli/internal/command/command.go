@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/holtonma/hopper/cli/internal/desk"
 	"github.com/holtonma/hopper/cli/internal/events"
 	"github.com/holtonma/hopper/cli/internal/guard"
 	"github.com/holtonma/hopper/cli/internal/queue"
@@ -20,6 +21,7 @@ type Env = run.Env
 // commands are the moved ones. bin/hopper hands over only those that go_command in
 // lib/hopper/go.sh names; the others are for hopper's own shell code.
 var commands = map[string]func(context.Context, []string, Env) int{
+	"desk":           desk.Run,
 	"events":         events.Run,
 	"events-append":  events.RunAppend,
 	"list":           queue.RunList,

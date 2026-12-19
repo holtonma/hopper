@@ -21,49 +21,6 @@ func TestSum(t *testing.T) {
 	}
 }
 
-func TestReadScreen(t *testing.T) {
-	const rule = "──────"
-	empty := "\n" + rule + "\n❯\u00a0\n" + rule
-	for _, tt := range []struct {
-		name, in string
-		want     screen
-	}{
-		{"nothing", "", screen{}},
-		{
-			"a banner", "a\n\n  ⎿\u00a0 " + limit + "  " + empty + "\n\n",
-			screen{prompt: true, above: "a\n\n  ⎿  " + limit, line: limit, near: "  ⎿  " + limit},
-		},
-		{"a box", "⏺ hi\n╭────╮\n│ >  │\n╰────╯\n  ? for shortcuts", screen{prompt: true, above: "⏺ hi", line: "hi"}},
-		{
-			"hints", "● one\n  ⎿ /upgrade now\n✻ Worked for 3m 2s" + empty,
-			screen{prompt: true, above: "● one\n  ⎿ /upgrade now\n✻ Worked for 3m 2s", line: "one"},
-		},
-		{"hints only", "/upgrade" + empty, screen{prompt: true, above: "/upgrade"}},
-		{"a draft", "usage limit\n" + rule + "\n❯ hi\n" + rule, screen{line: "usage limit", near: "usage limit"}},
-		{"a box without spaces", "usage limit\n────\n│❯│\n────", screen{prompt: true, above: "usage limit", line: "usage limit", near: "usage limit"}},
-		{"an odd space in the box", "a\n────\n\u2003❯\u2003\u2003│\n────", screen{prompt: true, above: "a", line: "a"}},
-		{"a draft after an odd space", "a\n────\n❯\u2003hi\n────", screen{line: "a"}},
-		{"a menu", "a" + empty + "\n❯ 1. Stop", screen{line: "a"}},
-		{"a long footer", "a" + empty + strings.Repeat("\nx", 9), screen{line: "a"}},
-		{
-			"going on by itself", "Continuing automatically at 3" + empty,
-			screen{prompt: true, auto: true, above: "Continuing automatically at 3", line: "Continuing automatically at 3"},
-		},
-		{"working", "a" + empty + "\n  ESC to interrupt", screen{prompt: true, auto: true, interrupt: true, above: "a", line: "a"}},
-		{"working, with a draft", rule + "\n❯ hi\n" + rule + "\nesc to interrupt", screen{interrupt: true}},
-		{"far up it proves nothing", "esc to interrupt" + strings.Repeat("\nx", 10), screen{line: "x"}},
-		{
-			"60 lines, and 40 above the box", "usage limit" + strings.Repeat("\nx", 80) + empty,
-			screen{prompt: true, above: strings.Repeat("x\n", 39) + "x", line: "x"},
-		},
-		{"odd bytes", "nul \x00here \xff" + empty, screen{prompt: true, above: "nul here \ufffd", line: "nul here \ufffd"}},
-	} {
-		if got := readScreen(tt.in); got != tt.want {
-			t.Errorf("%s:\n got %+v\nwant %+v", tt.name, got, tt.want)
-		}
-	}
-}
-
 func TestBanners(t *testing.T) {
 	own, err := newBanners(defaultPattern)
 	if err != nil {

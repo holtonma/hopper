@@ -3970,26 +3970,7 @@ report_head() {
       (if (.bumped | length) > 0 then "", "## Bumped", "", (.bumped[] | "- \(.pr): \(.reason | split("\n")[0])") else empty end)'
 }
 
-# ---- notes --------------------------------------------------------------------------------
-
-# The standing notes of a repo's conductor (notes.sh). They outlive its context.
-cmd_train_note() { # owner/repo [TEXT | --done N]
-  local repo="${1:-}" notes
-  valid_repo "$repo" || usage_error 'usage: hopper train note OWNER/REPO ["TEXT" | --done N]'
-  repo="$(lower "$repo")"
-  shift
-  [ -d "$(repo_dir "$repo")" ] || die "$repo has no trains; the owner turns them on with hopper train enable $repo."
-  if [ $# -gt 0 ]; then
-    notes_edit "$(repo_dir "$repo")" "train note" "hopper train note $repo" "hopper train note $repo lists them" "$@"
-    return
-  fi
-  notes="$(notes_read "$(repo_dir "$repo")/notes.json")" ||
-    die "the notes in $(repo_dir "$repo")/notes.json are damaged; fix the file or move it away."
-  [ "$(jq '.notes | length' <<<"$notes")" -gt 0 ] || nothing "no notes for $repo."
-  jq -r '.notes[] | "\(.n). \(.text) (\(.at))"' <<<"$notes"
-}
-
-# ---- abandon, bump, and the status for the map and the desk --------------------------------
+# ---- abandon, bump, and the status for the map --------------------------------------------
 
 # The enabled repos (owner/repo, lower-case), one per line.
 enabled_repos() {
@@ -4001,7 +3982,7 @@ enabled_repos() {
   done
 }
 
-# One repo's status as JSON, from local state only (never gh), for the map and the desk. The Go program
+# One repo's status as JSON, from local state only (never gh), for the map. The Go program
 # has it, for train status too. 1 when it can't be read; stderr says why.
 repo_status_json() { # owner/repo
   local CLI=""
