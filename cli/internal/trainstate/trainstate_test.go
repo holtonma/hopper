@@ -177,8 +177,9 @@ func TestProcID(t *testing.T) {
 	if got, want := ProcIDOn(t.Context(), "darwin", "7"), "ps Wed Jan 6 10:00:00 2027 "; got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
-	if got := ProcID(t.Context(), strconv.Itoa(os.Getpid())); got != procID(t.Context(), runtime.GOOS, strconv.Itoa(os.Getpid())) || got == "" {
-		t.Errorf("this process is %q", got)
+	// This machine's way: on macOS the ps above, which only knows pid 7.
+	if got, want := ProcID(t.Context(), strconv.Itoa(os.Getpid())), procID(t.Context(), runtime.GOOS, strconv.Itoa(os.Getpid())); got != want {
+		t.Errorf("this process is %q, want %q", got, want)
 	}
 	if got := procID(t.Context(), "darwin", "8"); got != "" {
 		t.Errorf("a process that is gone has %q", got)
