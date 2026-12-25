@@ -254,3 +254,7 @@ func deskAlive(env run.Env) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.Mode().IsRegular() && env.Clock.Now().Sub(info.ModTime()) < deskFresh
 }
+
+// DisplayPath is where the log is, for the map's server alone: it shows the log, and decides nothing
+// from it. cli/rules_test.go lets only the map hand it on.
+func DisplayPath(env run.Env) (string, error) { return logFile(env) }

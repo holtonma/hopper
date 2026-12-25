@@ -4,6 +4,8 @@
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 export REPO_ROOT
+# Set by a running hopper for its own program alone (cli_exec in lib/hopper/go.sh): a train's tests may get it (#355).
+unset HOPPER_HOME
 
 load "$REPO_ROOT/.deps/bats-support/load"
 load "$REPO_ROOT/.deps/bats-assert/load"
@@ -38,24 +40,39 @@ use_mock_gh() {
   - Token scopes: 'gist', 'project', 'read:org', 'repo'"
 }
 
-# Runs COMMAND with no perl, as on a minimal Linux: neither the shell nor the Go program finds it. Each
-# folder on PATH that has perl gives way to one with links to everything else in it.
-without_perl() { # COMMAND...
+# PATH as it is, but without TOOL, for the shell and the Go program alike: each folder on PATH that has
+# TOOL gives way to one with links to everything else in it.
+path_without() { # TOOL
   local path="" dir rest n=0
   while IFS= read -r dir; do
-    if [ -e "$dir/perl" ]; then
+    if [ -e "$dir/$1" ]; then
       n=$((n + 1))
-      rest="$BATS_TEST_TMPDIR/no-perl-$n"
+      rest="$BATS_TEST_TMPDIR/no-$1-$n"
       if [ ! -d "$rest" ]; then
         mkdir "$rest"
         ln -s "$dir"/* "$rest"
-        rm "$rest/perl"
+        rm "$rest/$1"
       fi
       dir="$rest"
     fi
     path="$path:$dir"
   done < <(tr : '\n' <<<"$PATH")
-  run --separate-stderr env PATH="${path#:}" "$@"
+  printf '%s' "${path#:}"
+}
+
+# Runs COMMAND with no perl, as on a minimal Linux: neither the shell nor the Go program finds it.
+without_perl() { # COMMAND...
+  local path
+  path="$(path_without perl)"
+  run --separate-stderr env PATH="$path" "$@"
+}
+
+# hopper's Go program, up to date, in a copy of hopper at DIR that has no cli/ of its own: so a fake go
+# there builds only what the test is about.
+copy_cli() { # DIR
+  mkdir -p "$1/cli" "$1/.build"
+  cp "$REPO_ROOT/.build/hopper-cli" "$1/.build/hopper-cli"
+  touch -t 202601010000 "$1/cli"
 }
 
 # A mkdir on PATH that also exits 0 when the folder is already there, as Ubuntu 26.04's

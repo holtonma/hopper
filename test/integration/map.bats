@@ -175,23 +175,17 @@ busy() { # REPO TRAIN assemble|depart SINCE [TESTING-JSON] [PID] [STARTED]
   done
 }
 
-@test "last_train: its cars; and generated_at is from before the train state was read (#111)" {
+@test "last_train: its cars; and generated_at is when the snapshot was made (#111)" {
   enable o/app
   train o/app 20261211-1 '{"status": "shipped", "shipped_at": "2026-12-11T10:09:00Z", "cars": [{"number": 10}, {"number": 12}]}'
-  map
-  assert_equal "$(pick '.repos[0].last_train.cars')" '[10,12]'
-  # Reading the train state takes 2 seconds here.
-  mkdir -p "$HOME/bin"
-  cat >"$HOME/bin/find" <<EOF
-#!/bin/bash
-[ -e "$HOME/read" ] || { sleep 2; date -u +%Y-%m-%dT%H:%M:%SZ >"$HOME/read"; }
-exec $(command -v find) "\$@"
-EOF
-  chmod +x "$HOME/bin/find"
-  PATH="$HOME/bin:$PATH"
+  local before
+  before="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   map
   assert_success
-  [[ "$(jq -r .generated_at <<<"$output")" < "$(cat "$HOME/read")" ]] || fail "generated_at is too late"
+  assert_equal "$(pick '.repos[0].last_train.cars')" '[10,12]'
+  # That it is from before the train state was read is TestGeneratedBeforeTheTrains in cli/internal/livemap.
+  [[ "$(jq -r .generated_at <<<"$output")" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || false
+  [[ ! "$(jq -r .generated_at <<<"$output")" < "$before" ]] || fail "generated_at is too early"
 }
 
 @test "last_train: why it was called off, and null when nothing says so (#157)" {
@@ -551,7 +545,7 @@ age_board() { # SECS
 # ---- The live map --------------------------------------------------------------------
 
 # A copy of hopper with its own map/ folder, and fake go, open and xdg-open commands. go logs
-# its arguments and builds a server that logs its own.
+# its arguments and builds a server that logs its own. The copy has hopper's own Go program, built.
 live() {
   COPY="$(cd "$BATS_TEST_TMPDIR" && pwd -P)/copy"
   BIN="$XDG_STATE_HOME/hopper/map/hopper-map"
@@ -561,6 +555,7 @@ live() {
   claim_port
   mkdir -p "$COPY/map/internal" "$FAKES"
   cp -R "$REPO_ROOT/bin" "$REPO_ROOT/lib" "$COPY/"
+  copy_cli "$COPY"
   : >"$COPY/map/main.go"
   : >"$COPY/map/internal/x.go"
   find "$COPY/map" -exec touch -t 202601010000 {} +
@@ -591,9 +586,9 @@ OPEN
 start() { run --separate-stderr "$COPY/bin/hopper" map --port "$PORT" "$@"; }
 # Run COMMAND as if this machine had no go, wherever it is on PATH.
 without_go() { # COMMAND...
-  # shellcheck disable=SC2016 # for the inner shell to expand
-  run --separate-stderr bash -c 'command() { if [ "${2:-}" = go ]; then return 1; fi; builtin command "$@"; }
-    export -f command; exec "$@"' _ "$@"
+  local path
+  path="$(path_without go)"
+  run --separate-stderr env PATH="$path" "$@"
 }
 builds() { grep -c '^go ' "$LOG" || true; }
 
@@ -807,9 +802,10 @@ over_planted() { # [TARGET]
   local first
   "$COPY/bin/hopper" map --new-token
   first="$(cat "$(token_file)")"
-  printf '#!/bin/bash\nexit 1\n' >"$FAKES/mv"
-  chmod +x "$FAKES/mv"
+  # A folder it can't write in: the new token can't even be begun.
+  chmod 500 "$XDG_STATE_HOME/hopper/map"
   run --separate-stderr "$COPY/bin/hopper" map --new-token
+  chmod 700 "$XDG_STATE_HOME/hopper/map"
   assert_failure 1
   assert_equal "$stderr" "hopper: can't write the token in $XDG_STATE_HOME/hopper/map; check that the folder is yours."
   assert_equal "$(cat "$(token_file)")" "$first"

@@ -128,6 +128,16 @@ func ProcessStarted(ctx context.Context, pid string) string {
 
 var spaces = regexp.MustCompile(` +`)
 
+// Running says whether the process of a busy record still runs: the same one, not another that has its pid now. Its
+// pid is a whole number, and it started when the record says. Assemble clears records that fail this, and the map
+// shows only those that pass.
+func Running(ctx context.Context, record *jsontext.Object) bool {
+	pid, ok := record.Get("pid").(json.Number)
+	started, _ := record.Get("started").(string)
+	return ok && WholePid.MatchString(pid.String()) && lock.Alive(pid.String()) && started != "" &&
+		started == ProcessStarted(ctx, pid.String())
+}
+
 // linuxID puts a process's identity together from the machine's boot ID and /proc/PID/stat.
 func linuxID(boot, stat string) string {
 	// After the program's name, which can hold spaces and brackets.

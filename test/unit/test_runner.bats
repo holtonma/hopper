@@ -565,6 +565,16 @@ failing_suite() {
   assert_equal "$(leftovers)" ''
 }
 
+@test "the tests don't see the HOPPER_HOME of the hopper that runs them, as under a train (#355)" {
+  printf 'load %q\n' "$REPO_ROOT/test/helpers" >"$REPO/test/h.bats"
+  # shellcheck disable=SC2016 # for the sample to expand
+  sample h 'no hopper home' '[ -z "${HOPPER_HOME+x}" ] && [ "$(. "$REPO_ROOT/lib/hopper/go.sh" && cli_home)" = "$REPO_ROOT" ]'
+  mkdir "$BATS_TEST_TMPDIR/empty"
+  run outside env HOPPER_HOME="$BATS_TEST_TMPDIR/empty" scripts/test test
+  assert_success
+  assert_output --partial 'test: 1 tests, 0 failed, '
+}
+
 @test "once more: relative paths are from the folder it was started in, and the tests see neither" {
   many a 2
   # shellcheck disable=SC2016 # for the sample to expand

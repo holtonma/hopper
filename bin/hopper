@@ -57,10 +57,6 @@ fi
 . "$LIB_DIR/cmd_read.sh"
 # shellcheck source=../lib/hopper/cmd_checkout.sh
 . "$LIB_DIR/cmd_checkout.sh"
-# shellcheck source=../lib/hopper/cmd_setup.sh
-. "$LIB_DIR/cmd_setup.sh"
-# shellcheck source=../lib/hopper/cmd_lane.sh
-. "$LIB_DIR/cmd_lane.sh"
 # shellcheck source=../lib/hopper/cmd_train.sh
 . "$LIB_DIR/cmd_train.sh"
 # shellcheck source=../lib/hopper/cmd_depart.sh
@@ -69,10 +65,6 @@ fi
 . "$LIB_DIR/cmd_followups.sh"
 # shellcheck source=../lib/hopper/events.sh
 . "$LIB_DIR/events.sh"
-# shellcheck source=../lib/hopper/agent.sh
-. "$LIB_DIR/agent.sh"
-# shellcheck source=../lib/hopper/cmd_map.sh
-. "$LIB_DIR/cmd_map.sh"
 
 usage() {
   cat <<'USAGE'
@@ -281,8 +273,7 @@ main() {
       return 0
       ;;
     review-id) cmd_review_id "$@" ;; # for the skill; not in --help
-    install-skill) cmd_install_skill "$@" ;;
-    train) cmd_train "$@" ;; # its parts differ in what they need
+    train) cmd_train "$@" ;;         # its parts differ in what they need
     desk | wake)
       # Their commands have moved to Go; what is left is no command, or an unknown one.
       [ -n "${1:-}" ] || cmd_help "$cmd"
@@ -291,17 +282,14 @@ main() {
     report) usage_error "usage: hopper report slow [OWNER/REPO] [--days N | --from DATE] [--to DATE] [--periods N] [--json [--issues]]" ;;
   esac
   case "$cmd" in
-    review-id | install-skill | train) return 0 ;;
+    review-id | train) return 0 ;;
   esac
   need_basics
   case "$cmd" in
-    init) cmd_init "$@" ;;
-    doctor) cmd_doctor "$@" ;;
     lane)
       [ -n "${1:-}" ] || cmd_help lane
       usage_error "unknown lane command: $1 (see hopper lane --help)"
       ;;
-    map) cmd_map "$@" ;;
     *) usage_error "unknown command: $cmd (see hopper --help)" ;;
   esac
 }

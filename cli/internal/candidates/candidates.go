@@ -23,16 +23,38 @@ type Item struct {
 }
 
 // Todo are the items of a repo that a lane may take: those in Todo without a label that holds them
-// back. LANE_JQ in lib/hopper/cmd_lane.sh has the same rule for the map.
+// back.
 func Todo(b *board.Board, repo string) []board.Item {
 	var items []board.Item
-	for _, item := range b.Items {
-		if !item.Archived && !item.Done() && jsontext.Lower(item.Repo) == jsontext.Lower(repo) &&
-			jsontext.Lower(or(item.Status, "Todo")) == "todo" && !slices.ContainsFunc(holds, func(hold string) bool { return labelled(item, hold) }) {
+	for _, item := range Eligible(b, repo) {
+		if Hold(item) == "" {
 			items = append(items, item)
 		}
 	}
 	return items
+}
+
+// Eligible are the items of a repo in Todo that aren't archived or done, held back or not. The map counts
+// them.
+func Eligible(b *board.Board, repo string) []board.Item {
+	var items []board.Item
+	for _, item := range b.Items {
+		if !item.Archived && !item.Done() && jsontext.Lower(item.Repo) == jsontext.Lower(repo) &&
+			jsontext.Lower(or(item.Status, "Todo")) == "todo" {
+			items = append(items, item)
+		}
+	}
+	return items
+}
+
+// Hold returns the label that holds an item back from the lanes, or "". With several, the first of holds.
+func Hold(item board.Item) string {
+	for _, hold := range holds {
+		if labelled(item, hold) {
+			return hold
+		}
+	}
+	return ""
 }
 
 func labelled(item board.Item, label string) bool {
@@ -41,8 +63,7 @@ func labelled(item board.Item, label string) bool {
 
 // Order puts items in the order that lanes take them: those that a train sent back, the queue, those
 // labelled ready-for-claude, and the rest; by place in the queue, priority and the board's order in each.
-// lane_order in lib/hopper/cmd_lane.sh is the same for the map, but without comments, and
-// test/integration/lane_order.bats compares them.
+// The map uses it without comments.
 func Order(repo string, items []board.Item, about map[string]gh.LaneItem) []Item {
 	var order []Item
 	for _, item := range board.ByPriority(items) {

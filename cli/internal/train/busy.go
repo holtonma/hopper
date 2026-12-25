@@ -10,7 +10,6 @@ import (
 	"github.com/holtonma/hopper/cli/internal/events"
 	"github.com/holtonma/hopper/cli/internal/files"
 	"github.com/holtonma/hopper/cli/internal/jsontext"
-	"github.com/holtonma/hopper/cli/internal/lock"
 	"github.com/holtonma/hopper/cli/internal/run"
 	"github.com/holtonma/hopper/cli/internal/trainstate"
 )
@@ -33,16 +32,10 @@ type busy struct {
 // stamp is a time as the state files have it.
 func stamp(env run.Env) string { return env.Clock.Now().UTC().Format("2006-01-02T15:04:05Z") }
 
-// alive says whether the process of a busy record still runs: the same one, not another with its pid.
+// alive says whether the process of the busy record in file still runs: the same one, not another with its pid.
 func alive(ctx context.Context, file string) bool {
 	record := trainstate.ReadObject(file)
-	if record == nil {
-		return false
-	}
-	pid, ok := record.Get("pid").(json.Number)
-	started, _ := record.Get("started").(string)
-	return ok && trainstate.WholePid.MatchString(pid.String()) && lock.Alive(pid.String()) && started != "" &&
-		started == trainstate.ProcessStarted(ctx, pid.String())
+	return record != nil && trainstate.Running(ctx, record)
 }
 
 // say says what this process does for a train, from now until it ends. testing has the numbers of the PRs whose
