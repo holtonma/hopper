@@ -214,7 +214,7 @@ func (c *Client) laneNodes(ctx context.Context, query string, ids []string) ([]j
 			return nil, err
 		}
 		send := func(ctx context.Context, limit time.Duration, stderr io.Writer, args ...string) (string, error) {
-			out, err := proc.Run(ctx, proc.Cmd{Name: c.program, Args: args, Stdin: bytes.NewReader(body), Stderr: stderr, Timeout: limit})
+			out, err := proc.Run(ctx, proc.Cmd{Name: c.program, Args: args, Stdin: bytes.NewReader(body), Stderr: stderr, Unset: proc.HopperOnly, Timeout: limit})
 			c.slow(limit, err)
 			return string(out), err
 		}

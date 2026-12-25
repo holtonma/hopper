@@ -1,0 +1,14 @@
+# Train 20270106-5 of o/app: open
+
+- Release PR: u
+- Assembled: c
+- Not tested again: the checks of its PR; reused the car's checks: same tree as p at h
+
+## Deploy retry
+
+- Deploying s failed (w), and production still showed null, from before the train.
+- Failed jobs: not known (x/attempts/1)
+- A re-run of the failed jobs was asked for once; whether it started and how it ended isn't known.
+
+## Cars
+

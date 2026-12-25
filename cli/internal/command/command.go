@@ -71,6 +71,7 @@ var commands = map[string]func(context.Context, []string, Env) int{
 	"train-session-mark":    train.RunSessionMark,
 	"train-settings-errors": train.RunErrors,
 	"train-status":          train.RunStatus,
+	"train-write-report":    train.RunWriteReport,
 	"wake":                  wake.Run,
 }
 
@@ -95,7 +96,7 @@ func lane(ctx context.Context, args []string, env Env) int {
 // Run runs the command that args name and returns its exit code.
 func Run(ctx context.Context, args []string, env Env) int {
 	// A train bumps and parks items on the board, which is internal/queue's.
-	train.SetBoard(queue.RunStatusCar, queue.RunQueueAddQuiet)
+	train.SetBoard(queue.RunStatusCar, queue.RunQueueAddQuiet, queue.RunAddQuiet, queue.RunQueue)
 	if len(args) > 0 {
 		if command, ok := commands[args[0]]; ok {
 			return command(ctx, args[1:], env)

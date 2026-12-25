@@ -142,7 +142,7 @@ func RunExec(_ context.Context, args []string, env run.Env) int {
 		return 127
 	}
 	// HOPPER_HOME is for hopper's own program alone (cli_exec in lib/hopper/go.sh).
-	err = proc.Exec(file, words, proc.Without(os.Environ(), "HOPPER_HOME"))
+	err = proc.Exec(file, words, proc.Without(os.Environ(), proc.HopperOnly...))
 	_, _ = fmt.Fprintf(env.Stderr, "hopper: %s: %v\n", words[0], err)
 	if errors.Is(err, syscall.ENOENT) { // a path with a / that isn't there, as bash says
 		return 127

@@ -1,0 +1,19 @@
+# Train 20270106-7 of o/app: open
+
+- Release PR: u
+- Assembled: c
+- Shipped: 2027-01-06T13:05:00Z
+- Reverted in: rm12345678
+
+## Stops
+
+- a: 2m 5s (from 2027-01-06T10:00:00Z)
+- b: 3h 2m (from 2027-01-06T10:02:05Z)
+
+## Deploy retry
+
+- Deploying s failed (w), and production still showed null, from before the train.
+- The deploy command was run once more; how that ended isn't known.
+
+## Cars
+

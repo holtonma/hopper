@@ -120,7 +120,7 @@ func (c *Client) CreatePull(ctx context.Context, repo, base, head, title, body s
 	}
 	out, err := proc.Run(context.WithoutCancel(ctx), proc.Cmd{
 		Name: c.program, Args: []string{"pr", "create", "-R", repo, "--base", base, "--head", head, "--title", title, "--body-file", "-"},
-		Stdin: strings.NewReader(body + "\n"), Stderr: c.env.Stderr, Timeout: c.one,
+		Stdin: strings.NewReader(body + "\n"), Stderr: c.env.Stderr, Unset: proc.HopperOnly, Timeout: c.one,
 	})
 	c.slow(c.one, err)
 	return strings.TrimRight(string(out), "\n"), err

@@ -1,0 +1,12 @@
+# Train 20270106-10 of o/app: shipped
+
+- Release PR: u
+- Assembled: c
+- Not tested again: the checks of its PR; reused the car's checks: same tree as p at h
+
+## CI re-runs
+
+- x failed on null (r/attempts/1). The failed jobs were re-run once and passed. The same code passed CI on the car's PR, so the check is probably unreliable: fix it.
+
+## Cars
+

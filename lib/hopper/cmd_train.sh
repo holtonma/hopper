@@ -1,7 +1,7 @@
 # shellcheck shell=bash disable=SC2016 # jq programs are single-quoted on purpose
 # Sourced by bin/hopper. Release trains: what depart (cmd_depart.sh) still needs in shell until #100,
 # and the kill switch for when the Go program can't run. The guard is in cli/internal/guard, and the gate and
-# every other train command but depart, followups, abandon and bump in cli/internal/train.
+# every other train command but depart in cli/internal/train.
 # Nothing here merges or deploys. See docs/conductor.md.
 
 # shellcheck source=go.sh
@@ -26,9 +26,9 @@ cmd_train() {
   [ $# -eq 0 ] || shift
   case "$sub" in
     stop) cmd_train_stop "$@" ;; # only when the Go program couldn't do it; needs neither gh nor jq
-    depart | followups | abandon | bump)
+    depart)
       need_basics
-      "cmd_train_$sub" "$@"
+      cmd_train_depart "$@"
       ;;
     '' | --help | -h) cmd_help train ;;
     *) usage_error "unknown train command: $sub (see hopper train --help)" ;;
