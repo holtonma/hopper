@@ -21,31 +21,36 @@ env:
   GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
 
 jobs:
-  repeat:
-    # GitHub has few Mac runners, so a push to main skips the Mac jobs when it is a train's merge and
-    # they passed on the same files in the release PR. Linux still runs. On a pull request this job is
-    # skipped, its output is empty, and every job runs.
+  plan:
+    # What this run's Mac jobs do (#362), from cmd/ci plan. A train's release PR gets the full Mac suite in 4 parts, as
+    # does a pull request that changes CI, the test runner or test/macos-tests, or has the label full-mac-tests (add
+    # it, then "Re-run all jobs"). Any other pull request gets the short Mac run: the Go tests, /bin/bash -n of every
+    # script, and the tests in test/macos-tests. A push to main gets the full run, unless a full run passed on the
+    # same files in their pull request (tested, #247). When unsure, or when this job fails, the full run happens.
     # A merge-only train (deploy.none) and deploy.rerun_failed_ci need every required check on main:
-    # remove this job before turning on either in .hopper/conductor.json.
-    if: github.event_name == 'push'
+    # remove the tested shortcut before turning on either in .hopper/conductor.json.
     runs-on: ubuntu-latest
     permissions:
       contents: read
       actions: read
+      pull-requests: read
     outputs:
-      tested: ${{ steps.repeat.outputs.tested }}
+      tested: ${{ steps.plan.outputs.tested }}
+      full: ${{ steps.plan.outputs.full }}
+      why: ${{ steps.plan.outputs.why }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - id: repeat
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: cli/go.mod
+          cache: false
+      - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          tested="$(scripts/ci-repeats "$GITHUB_SHA")"
-          echo "Mac tests already passed on these files: $tested"
-          echo "tested=$tested" >>"$GITHUB_OUTPUT"
+        run: go run -C cli ./cmd/ci plan >>"$GITHUB_OUTPUT"
 
   lint:
     runs-on: ubuntu-latest
@@ -76,10 +81,10 @@ jobs:
       - run: make test
 
   test-macos-parts:
-    # The Mac tests take too long on one machine, so each part runs its share of them.
+    # The full Mac run. The tests take too long on one machine, so each part runs its share of them.
     name: test (macos-latest) part ${{ matrix.part }}
-    needs: repeat
-    if: ${{ !cancelled() && needs.repeat.outputs.tested != 'true' }}
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' && needs.plan.outputs.full != 'false' }}
     strategy:
       fail-fast: false
       matrix:
@@ -106,28 +111,73 @@ jobs:
           overwrite: true # for "Re-run failed jobs"
           retention-days: 7
 
-  test-macos:
-    # The required check: every part passed, and together they ran every group of tests once.
-    name: test (macos-latest)
-    needs: [repeat, test-macos-parts]
-    # Without always(), a failed part would skip this job, and GitHub counts a skipped check as passed.
-    # tested is only ever set on a push, so on a pull request this job always runs.
-    if: ${{ always() && needs.repeat.outputs.tested != 'true' }}
-    runs-on: ubuntu-latest # it only reads the parts' results
+  test-macos-short:
+    # The short Mac run of an ordinary pull request: what is about Macs, while Linux runs everything.
+    name: test (macos-latest) short
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' && needs.plan.outputs.full == 'false' }}
+    runs-on: macos-latest
     steps:
-      - name: Every part passed
-        env:
-          PARTS: ${{ needs.test-macos-parts.result }}
-        run: '[ "$PARTS" = success ] || { echo "The Mac test parts ended with: $PARTS. See the jobs named test (macos-latest) part N."; exit 1; }'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install jq
+        run: command -v jq || brew install jq
+      - run: /bin/bash --version | head -n 1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: cli/go.mod
+          cache: false
+      - run: make deps
+      - name: Every script parses with the Mac's /bin/bash
+        run: go run -C cli ./cmd/ci bash-parse
+      - name: The tests in test/macos-tests
+        run: |
+          go run -C cli ./cmd/ci macos-tests "$RUNNER_TEMP/macos.list"
+          HOPPER_RETRY_TESTS="$RUNNER_TEMP/macos.list" make test
+
+  test-macos:
+    # The required check: on a full run, every part passed and together they ran every group of tests once; on a
+    # short run, the short job passed.
+    name: test (macos-latest)
+    needs: [plan, test-macos-parts, test-macos-short]
+    # Without always(), a failed part would skip this job, and GitHub counts a skipped check as passed.
+    # tested is only ever set on a push, so on a pull request this job always runs.
+    if: ${{ always() && needs.plan.outputs.tested != 'true' }}
+    runs-on: ubuntu-latest # it only reads the other jobs' results
+    env:
+      WHY: ${{ needs.plan.outputs.why }}
+    steps:
+      - name: The short Mac run passed
+        if: ${{ needs.plan.outputs.full == 'false' }}
+        env:
+          SHORT: ${{ needs.test-macos-short.result }}
+        run: |
+          {
+            echo "Short Mac run: the Go tests, the parse of every script with the Mac's /bin/bash, and the tests in test/macos-tests."
+            echo "The full Mac run comes on the train's release PR; for it here, add the label full-mac-tests and re-run all jobs."
+            echo "Why: $WHY"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$SHORT" = success ] || { echo "The short Mac run ended with: $SHORT. See the job named test (macos-latest) short."; exit 1; }
+      - name: Every part passed
+        if: ${{ needs.plan.outputs.full != 'false' }}
+        env:
+          PARTS: ${{ needs.test-macos-parts.result }}
+        run: |
+          echo "Full Mac run. Why: $WHY" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$PARTS" = success ] || { echo "The Mac test parts ended with: $PARTS. See the jobs named test (macos-latest) part N."; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ needs.plan.outputs.full != 'false' }}
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ needs.plan.outputs.full != 'false' }}
         with:
           pattern: test-macos-part-*
           path: ${{ runner.temp }}/parts
           merge-multiple: true
       - name: Every group of tests ran in exactly one part, and the slowest files
+        if: ${{ needs.plan.outputs.full != 'false' }}
         run: |
           rc=0
           scripts/test-parts test "$RUNNER_TEMP"/parts/*.tsv >"$RUNNER_TEMP/report" 2>&1 || rc=$?
@@ -137,12 +187,12 @@ jobs:
 
   go:
     name: go (${{ matrix.os }})
-    needs: repeat
+    needs: plan
     if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(needs.repeat.outputs.tested == 'true' && '["ubuntu-latest"]' || '["macos-latest", "ubuntu-latest"]') }}
+        os: ${{ fromJSON(needs.plan.outputs.tested == 'true' && '["ubuntu-latest"]' || '["macos-latest", "ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

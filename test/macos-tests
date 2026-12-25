@@ -1,0 +1,30 @@
+# The shell tests that are about Macs (#362). An ordinary pull request runs these on a Mac, with the Go tests and
+# /bin/bash -n of every script; a train's release PR, and main after a merge without one, run the whole suite there.
+#
+# A line is a bats file, for all of its tests, or the file, a tab and one test's name. cmd/ci checks that each
+# name is in its file exactly once. A test here must not skip on a Mac: scripts/test counts that as a problem.
+# When unsure whether a test is about Macs, add it. A pull request that changes this list gets the full run.
+
+# launchd, and what install writes and where.
+test/unit/map_install.bats
+test/integration/install.bats
+test/integration/setup.bats
+test/unit/wake.bats	install --dry-run: a plist running wake run every 5 minutes, with jq's and rex's folders on PATH
+test/unit/wake.bats	install: relative folders in PATH are absolute in what it writes
+test/integration/worktree_prune.bats	--install --dry-run: a daily, list-only run; --uninstall without one
+
+# The system bash, 3.2.
+test/unit/followups.bats	no train state edit is given a process substitution: bash 3.2 closes it before the jq runs (#110)
+
+# BSD tools and processes: ps on a Mac where Linux has /proc, date -r, stat, pmset and caffeinate, scutil, open.
+test/unit/locks.bats
+test/unit/common.bats
+test/integration/train_depart.bats	lock: let go after success, a refusal and nothing to do; a killed holder's is taken over (#106)
+test/integration/train_depart.bats	lock: a mark whose pid another program has now is cleared at once; the holder's own is kept (#106)
+test/integration/train_depart.bats	next and depart: on battery or with the lid closed, the train waits and says why (#36)
+test/integration/train_depart.bats	depart: a merged train goes on even on battery power (#36)
+test/integration/map.bats	hopper map opens the browser once the server answers, on macOS and Linux (#39)
+test/integration/map.bats	hopper map --lan shows the link only on a terminal (#40)
+
+# Go on GitHub's Macs, where scripts/test finds it in RUNNER_TOOL_CACHE.
+test/unit/cli_build.bats
