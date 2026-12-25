@@ -166,7 +166,12 @@ func (r *releaseFolder) migrate(ctx context.Context, wt string) error {
 	if err != nil {
 		return lanes.Fail(run.Error, "can't make a temp folder beside "+wt+".")
 	}
-	defer os.RemoveAll(tmp)
+	keep := false // when the old .git is in there
+	defer func() {
+		if !keep {
+			_ = os.RemoveAll(tmp)
+		}
+	}()
 	clone := tmp + "/clone"
 	if err := r.clone(ctx, clone, "--no-checkout"); err != nil {
 		why := err.Error()
@@ -221,7 +226,8 @@ func (r *releaseFolder) migrate(ctx context.Context, wt string) error {
 	}
 	if os.Rename(clone+"/.git", wt+"/.git") != nil {
 		if os.Rename(old+"/.git", wt+"/.git") != nil {
-			os.Exit(lanes.Exit(ctx, r.env, lanes.Fail(run.Error, "couldn't put "+wt+"/.git back; it is in "+old+".")))
+			keep = true
+			return lanes.Fail(run.Error, "couldn't put "+wt+"/.git back; it is in "+old+".")
 		}
 		return lanes.Fail(run.Error, "couldn't move the clone into "+wt+"; it is still a worktree.")
 	}

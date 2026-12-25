@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/holtonma/hopper/cli/internal/jsontext"
@@ -320,5 +321,8 @@ func RunTrainExec(ctx context.Context, args []string, env run.Env) int {
 	}
 	err = proc.Exec(file, words, settings)
 	_, _ = fmt.Fprintf(env.Stderr, "hopper: %s: %v\n", words[0], err)
+	if errors.Is(err, syscall.ENOENT) { // a path with a / that isn't there, as bash says
+		return 127
+	}
 	return 126
 }

@@ -2,8 +2,11 @@ package train
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +22,9 @@ import (
 // tests.
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "train-exec" {
+		if name := os.Getenv("HOPPER_TEST_SYSTEM"); name != "" { // the tests' own: what macOS does, on any machine
+			system = name
+		}
 		os.Exit(RunTrainExec(context.Background(), os.Args[2:], run.Env{Getenv: os.Getenv, Stdout: os.Stdout, Stderr: os.Stderr}))
 	}
 	os.Exit(m.Run())
@@ -672,6 +678,40 @@ func TestTrainExec(t *testing.T) {
 	if note == nil || note.Get("command") != true || note.Get("train") != "20270106-1" {
 		t.Errorf("its note %v", note)
 	}
+	// A path with a / that isn't there: 127, as bash says.
+	e, said = env()
+	if code := RunTrainExec(t.Context(), []string{lock, self, "--", "./bin/missing"}, e); code != 127 ||
+		said.String() != "hopper: ./bin/missing: no such file or directory\n" {
+		t.Errorf("a missing path: %d, %s", code, said)
+	}
+	// One that is there but isn't a program: 126.
+	e, said = env()
+	if code := RunTrainExec(t.Context(), []string{lock, self, "--", dir}, e); code != 126 {
+		t.Errorf("a folder: %d, %s", code, said)
+	}
+}
+
+// A file with the x bit that isn't text goes to bash, as a script without #! does, and bash refuses it: 126. It is
+// run by a process of its own, which the exec replaces.
+func TestTrainExecBinaryFile(t *testing.T) {
+	dir := t.TempDir()
+	lock := dir + "/train.lock"
+	if err := os.Mkdir(lock, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	self := strconv.Itoa(os.Getpid())
+	if err := os.WriteFile(lock+"/pid."+self, []byte(`{"pid": 1, "doing": "assemble", "train": null, "proc": "x"}`), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir+"/binary", []byte{0x7f, 0, 1, 2, 0, 3}, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "train-exec", lock, self, "--", dir+"/binary")
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 126 || !strings.Contains(string(out), "cannot execute binary file") {
+		t.Errorf("got %v: %s", err, out)
+	}
 }
 
 func TestTestCommandsRunInTheTrainsEnvironment(t *testing.T) {
@@ -694,5 +734,55 @@ func TestTestCommandsRunInTheTrainsEnvironment(t *testing.T) {
 	}
 	if _, err := os.Stat(b.dir + "/shadowed"); err == nil {
 		t.Error("hopper ran the git on path_prepend")
+	}
+}
+
+// On macOS a mark's proc comes from ps: the one on hopper's PATH, never one on path_prepend, which could give the
+// command another identity and its mark cleared. And a command on both PATHs is path_prepend's.
+func TestTestCommandsMarkTheirLockAsOnMacOS(t *testing.T) {
+	b := newAssemble(t)
+	b.car(301, "a.txt", "a\n")
+	lock := b.dir + "/" + app + "/train.lock"
+	b.write("tools/probe", "#!/bin/sh\ncp "+lock+"/pid.$$ "+b.dir+"/note.out\n")
+	b.write("tools/ps", "#!/bin/sh\necho 'Thu Jan  1 00:00:00 1970'\n")
+	b.write("bin/ps", "#!/bin/sh\necho 'Wed Jan  6 10:00:00 2027'\n")
+	b.write("bin/probe", "#!/bin/sh\ntouch "+b.dir+"/hoppers-probe\n")
+	b.write("settings", strings.Replace(b.read("settings"), `"tests": [["true"]]`,
+		`"tests": [["probe"]], "env": {"path_prepend": ["~/tools"]}`, 1))
+	b.vars["PATH"] = b.dir + "/bin:" + os.Getenv("PATH")
+	t.Setenv("PATH", b.vars["PATH"])
+	t.Setenv("HOPPER_TEST_SYSTEM", "darwin")
+	b.assemble(run.OK)
+	note := trainstate.ReadObject(b.dir + "/note.out")
+	if note == nil || note.Get("proc") != "ps Wed Jan 6 10:00:00 2027" || note.Get("command") != true {
+		t.Errorf("the mark's note is %v", note)
+	}
+	if _, err := os.Stat(b.dir + "/hoppers-probe"); err == nil {
+		t.Error("the probe on hopper's PATH ran")
+	}
+}
+
+// A test command the car removes isn't there: 127, as bash says, so the tests fail with it, and the car is bumped.
+func TestAssembleCommandNotFound(t *testing.T) {
+	b := newAssemble(t)
+	b.onMain("tools/check", "#!/bin/sh\nexit 0\n")
+	b.car(301, "a.txt", "a\n")
+	b.git("git/app", "switch", "-q", "-c", "car-303", "main")
+	b.git("git/app", "rm", "-q", "tools/check")
+	b.git("git/app", "commit", "-q", "-m", "gone")
+	head := b.git("git/app", "rev-parse", "HEAD")
+	b.git("git/app", "push", "-q", "origin", "car-303")
+	b.git("git/app", "switch", "-q", "main")
+	b.pull(303, fields{"headRefOid": head, "headRefName": "car-303", "files": filesOf("tools/check"), "commits": ciOf(head, ran("test", "SUCCESS"))})
+	b.item(304, "In review")
+	b.review("hopper-app-304", head)
+	b.answers()
+	b.write("settings", strings.Replace(b.read("settings"), `"tests": [["true"]]`, `"tests": [["./tools/check"]]`, 1))
+	o := b.assemble(run.OK)
+	if field(o, "cars") != `["o/app#301"]` || field(o, "bumped") != `[{"pr":"o/app#303","reason":"The train's tests failed with it."}]` {
+		t.Errorf("%s: %s", jsontext.Compact(o), &b.stderr)
+	}
+	if !strings.Contains(b.board[0], "hopper: ./tools/check: no such file or directory") {
+		t.Errorf("the bump is %s", b.board[0])
 	}
 }

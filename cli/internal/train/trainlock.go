@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"strconv"
 	"time"
 
@@ -86,11 +87,14 @@ func (l *trainLock) note(ctx context.Context, train string, pid int) {
 	writeNote(ctx, l.dir, mark, l.doing, train, pid, pid != os.Getpid())
 }
 
+// system is the machine's, for a mark's proc. Tests replace it, to try what macOS does.
+var system = runtime.GOOS
+
 // writeNote writes a note onto a mark that is there.
 func writeNote(ctx context.Context, dir, mark, doing, train string, pid int, command bool) {
 	var o jsontext.Object
 	o.Set("pid", json.Number(strconv.Itoa(pid)))
-	o.Set("proc", trainstate.ProcID(ctx, strconv.Itoa(pid)))
+	o.Set("proc", trainstate.ProcIDOn(ctx, system, strconv.Itoa(pid)))
 	o.Set("doing", doing)
 	o.Set("train", orNull(train))
 	o.Set("command", command)

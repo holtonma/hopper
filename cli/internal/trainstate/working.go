@@ -148,7 +148,10 @@ func linuxID(boot, stat string) string {
 }
 
 // ProcID says which process has this pid now, as proc_id in lib/hopper/cmd_depart.sh does, or "" when it can't tell.
-func ProcID(ctx context.Context, pid string) string { return procID(ctx, runtime.GOOS, pid) }
+func ProcID(ctx context.Context, pid string) string { return ProcIDOn(ctx, runtime.GOOS, pid) }
+
+// ProcIDOn is ProcID as on system, a GOOS: "darwin" asks ps.
+func ProcIDOn(ctx context.Context, system, pid string) string { return procID(ctx, system, pid) }
 
 // Holder returns the note of the live process that has the train lock in folder, other than self (a pid), or nil:
 // nobody has it, or it can't be told who. It is train_holder in lib/hopper/cmd_depart.sh: a mark whose note's process

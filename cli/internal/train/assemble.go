@@ -80,6 +80,9 @@ var skipList = regexp.MustCompile(`^[0-9]+(,[0-9]+)*$`)
 
 // assemble is the command.
 func assemble(ctx context.Context, args []string, env run.Env) int {
+	if !gh.Installed() { // first, as need_basics was
+		return env.Fail(run.Error, noGH)
+	}
 	repo, skip := "", ""
 	for len(args) > 0 {
 		switch arg := args[0]; {
@@ -159,9 +162,6 @@ func (a *assembly) run(skip string) error {
 		if err := a.replaceable(open); err != nil {
 			return err
 		}
-	}
-	if !gh.Installed() {
-		return a.fail(noGH)
 	}
 	g, err := runGate(a.ctx, a.env, a.repo)
 	if err != nil {

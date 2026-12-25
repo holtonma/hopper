@@ -174,8 +174,11 @@ func TestProcID(t *testing.T) {
 	}
 	t.Setenv("PATH", here+"/bin:"+os.Getenv("PATH"))
 	b.write("bin/ps", "#!/bin/sh\n[ \"$*\" = '-o lstart= -p 7' ] && [ \"$LC_ALL$TZ\" = CUTC ] || exit 1\nprintf 'Wed Jan  6 10:00:00 2027    \\n'\n")
-	if got, want := procID(t.Context(), "darwin", "7"), "ps Wed Jan 6 10:00:00 2027 "; got != want {
+	if got, want := ProcIDOn(t.Context(), "darwin", "7"), "ps Wed Jan 6 10:00:00 2027 "; got != want {
 		t.Errorf("got %q, want %q", got, want)
+	}
+	if got := ProcID(t.Context(), strconv.Itoa(os.Getpid())); got != procID(t.Context(), runtime.GOOS, strconv.Itoa(os.Getpid())) || got == "" {
+		t.Errorf("this process is %q", got)
 	}
 	if got := procID(t.Context(), "darwin", "8"); got != "" {
 		t.Errorf("a process that is gone has %q", got)

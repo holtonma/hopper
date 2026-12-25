@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/holtonma/hopper/cli/internal/jsontext"
 	"github.com/holtonma/hopper/cli/internal/run"
@@ -404,5 +405,94 @@ func TestTrainReviewID(t *testing.T) {
 	}
 	if got := trainReviewID("-/-", "20261210-1"); got != "train-repo-20261210-1" {
 		t.Errorf("got %q", got)
+	}
+}
+
+// A number that comes back after a train that wasn't made gets new log names: each assembly keeps its own log, and
+// its bump names it (review round 2).
+func TestAssembleLogsOfANumberThatCameBack(t *testing.T) {
+	b := newAssemble(t)
+	b.car(301, "x301.txt", "a\n")
+	b.write("bin/check", "#!/bin/sh\nif [ -e x301.txt ] || [ -e x303.txt ]; then exit 1; fi\n")
+	b.tests(`[["check"]]`)
+	b.vars["PATH"] = b.dir + "/bin:" + os.Getenv("PATH")
+	t.Setenv("PATH", b.vars["PATH"])
+	b.assemble(run.Nothing) // every car bumped: no train, and its number is free again
+	b.car(303, "x303.txt", "b\n")
+	b.stdout.Reset()
+	b.stderr.Reset()
+	b.assemble(run.Nothing)
+	logs, err := os.ReadDir(app + "/test-logs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	marks := map[string]bool{}
+	for _, l := range logs {
+		parts := strings.Split(strings.TrimPrefix(l.Name(), "20270106-1-"), "-")
+		if len(parts) != 2 || len(parts[0]) != 16 {
+			t.Errorf("a log is named %s", l.Name())
+			continue
+		}
+		marks[parts[0]] = true
+	}
+	if len(marks) != 2 {
+		t.Errorf("the logs are %v", logs)
+	}
+	named := 0
+	for _, call := range b.board {
+		_, rest, found := strings.Cut(call, "as test-logs/")
+		if !found {
+			continue
+		}
+		named++
+		name, _, _ := strings.Cut(rest, " ")
+		if _, err := os.Stat(app + "/test-logs/" + name); err != nil {
+			t.Errorf("a bump names %s, which isn't kept", name)
+		}
+	}
+	if named < 2 {
+		t.Errorf("the bumps named %d logs: %q\n%s", named, b.board, &b.stderr)
+	}
+}
+
+// Only the newest logs are kept, and nothing else in the folder is touched.
+func TestPruneLogs(t *testing.T) {
+	dir := t.TempDir()
+	start := time.Date(2027, 1, 6, 10, 0, 0, 0, time.UTC)
+	for i := range keptLogs + 2 {
+		name := fmt.Sprintf("%s/%02d.log", dir, i)
+		if err := os.WriteFile(name, nil, 0o666); err != nil {
+			t.Fatal(err)
+		}
+		at := start.Add(time.Duration(i) * time.Minute)
+		if err := os.Chtimes(name, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(dir+"/notes.txt", nil, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	pruneLogs(dir)
+	pruneLogs(dir + "/none") // no folder: nothing to do
+	for _, name := range []string{"00.log", "01.log"} {
+		if _, err := os.Stat(dir + "/" + name); err == nil {
+			t.Errorf("%s is kept", name)
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != keptLogs+1 {
+		t.Errorf("%d entries, %v", len(entries), err)
+	}
+}
+
+// Without gh, assemble says so before anything else, also before its arguments, as need_basics did.
+func TestAssembleNeedsGHFirst(t *testing.T) {
+	b := newAssemble(t)
+	t.Setenv("PATH", "")
+	for _, args := range [][]string{{"assemble"}, {"assemble", "o/app"}, {"assemble", "--x"}} {
+		b.stderr.Reset()
+		if code := Run(t.Context(), args, b.assembleEnv()); code != run.Error || b.stderr.String() != "hopper: "+noGH+"\n" {
+			t.Errorf("%q = %d, %s", args, code, &b.stderr)
+		}
 	}
 }
