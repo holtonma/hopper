@@ -12,6 +12,7 @@ import (
 	"github.com/holtonma/hopper/cli/internal/queue"
 	"github.com/holtonma/hopper/cli/internal/run"
 	"github.com/holtonma/hopper/cli/internal/setup"
+	"github.com/holtonma/hopper/cli/internal/slotrun"
 	"github.com/holtonma/hopper/cli/internal/train"
 	"github.com/holtonma/hopper/cli/internal/wake"
 	"github.com/holtonma/hopper/cli/internal/worktree"
@@ -33,6 +34,8 @@ var commands = map[string]func(context.Context, []string, Env) int{
 	"next":           queue.RunNext,
 	"queue":          queue.RunQueue,
 	"report":         events.RunReport,
+	"slot":           slotrun.Run,
+	"slot-exec":      slotrun.RunExec, // hopper slot run starts each command with it
 	"brief":          queue.RunBrief,
 	"name":           queue.RunName,
 	"where":          queue.RunWhere,

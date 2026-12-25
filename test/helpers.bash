@@ -22,6 +22,7 @@ use_temp_home() {
   export XDG_STATE_HOME="$HOME/.local/state"
   unset CLAUDE_CONFIG_DIR HOPPER_OWNER HOPPER_PROJECT
   unset REX_BLOCK REX_PAIR_LANE HOPPER_LANE # set when the tests run in a lane's own pane
+  unset HOPPER_BUILD_SLOT                   # set when they run in a build slot (hopper slot run)
   mkdir -p "$HOME"
 }
 

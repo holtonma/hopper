@@ -208,6 +208,9 @@ In a repo the owner made a conductor repo, finished PRs ship in trains (see
   repo). Any session may stop them.
 - "What would a lane take next": `hopper lane next owner/repo --json` (read-only). Lanes
   themselves claim with `--claim`; don't claim for a lane by hand.
+- Heavy runs (a whole test suite, a release build, `just verify`, `cargo test`) go through
+  `hopper slot run -- COMMAND`, which waits for one of the machine's build slots. "Who is
+  using the slots": `hopper slot status`.
 - Never run `hopper train start`, `enable` or `disable`, and never touch hopper's trains
   folder or rex-pair's review records: tell the owner to run the command themselves (in a
   terminal, or with `!`). A merge, a push to the default branch or a deploy in such a repo

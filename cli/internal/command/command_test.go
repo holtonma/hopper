@@ -42,6 +42,7 @@ func TestRun(t *testing.T) {
 		{"no lane command", []string{"lane"}, run.Usage, "", "unknown lane command"},
 		{"events", []string{"events", "--end"}, run.OK, "1\n\n", ""},
 		{"doctor", []string{"doctor", "x"}, run.Usage, "", "doctor takes no arguments."},
+		{"slot", []string{"slot"}, run.Usage, "", "usage: hopper slot run"},
 	}
 	for _, tt := range tests { // in this order: the last reads what the one before wrote
 		var stdout, stderr strings.Builder

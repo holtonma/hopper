@@ -18,6 +18,7 @@ import (
 	"github.com/holtonma/hopper/cli/internal/lock"
 	"github.com/holtonma/hopper/cli/internal/proc"
 	"github.com/holtonma/hopper/cli/internal/run"
+	"github.com/holtonma/hopper/cli/internal/slots"
 	"github.com/holtonma/hopper/cli/internal/trainstate"
 )
 
@@ -57,6 +58,9 @@ func (a *assembly) runCommand(out io.Writer, words []string, failed, retry strin
 	}
 	for _, name := range a.te.unset(failed, retry) {
 		args = append(args, "--unset", name)
+	}
+	if a.buildSlot > 0 { // a hopper slot run in the tests runs in the train's slot
+		args = append(args, "--set", slots.EnvName+"="+strconv.Itoa(a.buildSlot))
 	}
 	// This program starts each command (train-exec).
 	_, err := proc.Run(a.ctx, proc.Cmd{
@@ -140,6 +144,13 @@ func wholePath(folder string) *regexp.Regexp {
 
 // runTests runs commands with the cars set, all they print to tlog. Only a file that can't be written is an error.
 func (a *assembly) runTests(tlog string, commands []any, set string) (testResult, error) {
+	if len(commands) > 0 {
+		release, err := a.takeSlot()
+		if err != nil {
+			return testResult{}, err
+		}
+		defer release()
+	}
 	out, err := os.Create(tlog)
 	if err != nil {
 		return testResult{}, a.fail("can't write " + tlog + "; check the disk and its permissions, then run hopper train assemble again.")
@@ -184,6 +195,29 @@ func (a *assembly) runTests(tlog string, commands []any, set string) (testResult
 	}
 	_ = os.Remove(list)
 	return testResult{ok: true}, nil
+}
+
+// takeSlot waits for one of the machine's build slots, first in line, and returns what lets go of it. A slot that
+// someone else holds is never taken from them.
+func (a *assembly) takeSlot() (func(), error) {
+	slot, err := slots.Take(a.ctx, a.env, slots.Request{Train: true, Who: "train " + a.repo + " " + a.id,
+		Command: "the train's tests", Dir: a.wt}, func(s slots.Status, ahead int) {
+		a.tell("hopper: waiting for a build slot: %d of %d in use; the train goes first (hopper slot status shows who).\n",
+			s.InUse(), s.Limit)
+	})
+	if err != nil {
+		if err := a.stopped(nil); err != nil {
+			return nil, err
+		}
+		return nil, a.fail(err.Error() + "; then run hopper train assemble again.")
+	}
+	a.buildSlot = slot.N
+	return func() {
+		a.buildSlot = 0
+		if err := slot.Release(); err != nil {
+			a.env.Note(err.Error() + ".")
+		}
+	}, nil
 }
 
 // asList is a JSON list, or none.

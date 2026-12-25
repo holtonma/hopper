@@ -61,6 +61,7 @@ type assembly struct {
 	logFile          *os.File
 	base, start      string
 	failedRuns       int              // the runs of the tests that failed, for the names of their logs
+	buildSlot        int              // the machine's build slot that the tests run in, or 0
 	reused           *jsontext.Object // how the last run of the tests reused a car's checks, or nil
 
 	cars, merged, bumped, leftOut []*jsontext.Object

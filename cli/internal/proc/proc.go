@@ -224,3 +224,16 @@ func Exec(file string, argv, settings []string) error {
 	}
 	return err
 }
+
+// ExitCode is the exit code of a program that Run ran and that failed, as a shell has it: 128 and the signal for one
+// that a signal ended. ok is false when err doesn't say how a program ended (it couldn't start, or Run stopped it).
+func ExitCode(err error) (code int, ok bool) {
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		return 0, false
+	}
+	if status, isWait := exit.Sys().(syscall.WaitStatus); isWait && status.Signaled() {
+		return 128 + int(status.Signal()), true
+	}
+	return exit.ExitCode(), true
+}

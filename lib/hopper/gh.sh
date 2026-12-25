@@ -68,23 +68,6 @@ current_repo() {
   gh_read repo view --json nameWithOwner -q .nameWithOwner 2>/dev/null
 }
 
-# 0 when gh is logged in and the token can use Projects. Prints a reason when not.
-check_auth() {
-  local out scopes
-  if ! out="$("$GH" auth status 2>&1)"; then
-    printf 'gh is not logged in. Run: gh auth login'
-    return 1
-  fi
-  scopes="$(printf '%s\n' "$out" | grep -i 'token scopes:' | head -n 1)"
-  # No scopes line (GH_TOKEN, an app token): let the API decide.
-  [ -n "$scopes" ] || return 0
-  case "$scopes" in
-    *"'project'"*) return 0 ;;
-  esac
-  printf "gh's token lacks the project scope. Run: gh auth refresh -s project"
-  return 1
-}
-
 Q_VIEWER='query HopperViewer { viewer { login } }'
 
 Q_OWNER='query HopperOwner($owner: String!) {
