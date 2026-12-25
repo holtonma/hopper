@@ -30,8 +30,8 @@ if go_command "${1:-}" "${2:-}"; then
   words=" $* "
   # A note can say --help: only `desk note --help` itself asks for it.
   case "$1 ${2:-} ${3:-}" in
-    'desk note --help' | 'desk note -h' | 'train note --help' | 'train note -h') ;;
-    'desk note '* | 'train note '*) words="" ;;
+    'desk note --help' | 'desk note -h' | 'train note --help' | 'train note -h' | 'slot run --help' | 'slot run -h') ;;
+    'desk note '* | 'train note '* | 'slot run '*) words="" ;;
   esac
   case "$words" in
     *' --help '* | *' -h '*) ;;
@@ -220,6 +220,10 @@ Usage:
                                                 how often cars went back to their lanes because
                                                 of a conflict, in which files and with which PRs,
                                                 by week (default: every repo, 28 days)
+  hopper slot run -- COMMAND [ARG...]           run a heavy COMMAND (a whole test suite, a release
+                                                build) in one of this machine's build slots, and
+                                                wait for a free one (slots=N in the config, 3)
+  hopper slot status [--json]                   who holds each build slot, for how long, who waits
   hopper map [--port N] [--no-open]             the live map in your browser, on this machine
                                                 only (needs Go; port 7811 unless --port)
   hopper map --lan [--port N]                   the same for your other devices on this network,
@@ -241,7 +245,7 @@ REF is 12 or #12 (in the current repo) or owner/repo#12: an issue or a pull requ
 Exit codes: 0 ok, 1 error, 2 usage, 3 nothing to do, 4 try again later (lane next only).
 
 Config: ~/.config/hopper/config (owner=, project=, root=DIR, checkout.OWNER/REPO=DIR,
-machine=SSH-HOST for each other machine of the desk's brief).
+machine=SSH-HOST for each other machine of the desk's brief, slots=N build slots).
 HOPPER_OWNER and HOPPER_PROJECT override owner and project.
 USAGE
 }

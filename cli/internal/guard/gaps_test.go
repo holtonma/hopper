@@ -301,7 +301,7 @@ esac
 	// In a folder that can't be told, the run may be one of the repo that deploys.
 	for _, command := range []string{
 		`cd "$X" && gh run rerun 7`, `cd "$X"; gh run rerun 7`, "cd nowhere && gh run rerun 7", "true; cd ../app; gh run rerun 7", "cd ../app & gh run rerun 7", "env -C ../app gh run rerun 7",
-		"rex send p 'cd ~/app && gh run rerun 5'",
+		"rex send p 'cd ~/app && gh run rerun 5'", "env -C ../app hopper slot run -- gh run rerun 7", "sudo -D ../app hopper slot run -- gh run rerun 7",
 	} {
 		w.refuses([]verdict{{"solo", command, sayRun}})
 	}

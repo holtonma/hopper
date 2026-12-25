@@ -178,8 +178,7 @@ func (c *Config) ExpandTilde(dir string) string {
 	return dir
 }
 
-// Set writes KEY=VALUE into the config, in place of any KEY= lines, keeping every other line: the
-// config_set of lib/hopper/common.sh.
+// Set writes KEY=VALUE into the config, in place of any KEY= lines, keeping every other line.
 func (c *Config) Set(key, value string) error {
 	return c.rewrite(func(line string) bool { return strings.HasPrefix(line, key+"=") }, key+"="+value)
 }
@@ -192,7 +191,7 @@ func (c *Config) WriteProject(owner, number string) error {
 }
 
 // rewrite writes the config whole, without the lines that drop says to leave out, and with add at its
-// end. It reads the file again first, as config_set did, so what another hopper wrote since Load stays.
+// end. It reads the file again first, so what another hopper wrote since Load stays.
 // The folder is made when it isn't there. An error is the sentence for the user.
 func (c *Config) rewrite(drop func(string) bool, add ...string) error {
 	if dir := files.Parent(c.File); os.MkdirAll(dir, 0o777) != nil {

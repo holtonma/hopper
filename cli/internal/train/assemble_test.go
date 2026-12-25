@@ -763,9 +763,9 @@ func TestTestCommandsGetTheEnvironmentOfShell(t *testing.T) {
 		slices.Sort(all)
 		return all
 	}
-	want := append(proc.Without(os.Environ(), "HOPPER_HOME", "HOPPER_RETRY_TESTS", "HOPPER_FAILED_TESTS", "HOPPER_SLOT", "PATH", "X"),
+	want := append(proc.Without(os.Environ(), "HOPPER_HOME", "HOPPER_RETRY_TESTS", "HOPPER_FAILED_TESTS", "HOPPER_SLOT", "HOPPER_BUILD_SLOT", "PATH", "X"),
 		"PATH="+b.dir+"/tools:"+os.Getenv("PATH"), "X="+b.dir+"/x",
-		"HOPPER_FAILED_TESTS="+b.dir+"/"+app+"/runs/20270106-1/failed-tests", "HOPPER_SLOT=train")
+		"HOPPER_FAILED_TESTS="+b.dir+"/"+app+"/runs/20270106-1/failed-tests", "HOPPER_SLOT=train", "HOPPER_BUILD_SLOT=1")
 	got := lines(strings.Split(strings.TrimSuffix(b.read(b.dir+"/env.out"), "\n"), "\n"))
 	if w := lines(want); !slices.Equal(got, w) {
 		t.Errorf("the tests' environment differs from shell's:\n got %q\nwant %q", got, w)

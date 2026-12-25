@@ -37,6 +37,8 @@ everyone runs. `lib/hopper/go.sh` names the moved commands, builds this program 
 | `internal/slow` | what `hopper report slow` calculates and prints, from events it is given |
 | `internal/queue` | `hopper list`, `next`, `queue`, `brief`, `name` and `where`, and what changes the board: `add`, `set`, `move`, `claim`, `status`, `done`, `shipped`, `hold`, `queue add`, `rm` and `clear`, and `lane next`, whose claim is that of `claim` |
 | `internal/worktree` | `hopper checkout-state`, `hopper worktree` and `hopper worktree prune` |
+| `internal/slots` | the machine's build slots: taking one in line (trains first), letting go of it, and who holds and waits, for `slot` and the train's tests |
+| `internal/slotrun` | `hopper slot run` and `status`, and `slot-exec`, with which `slot run` starts its command |
 | `internal/train` | `hopper train validate`, `window`, `settings`, `enable`, `disable`, `stop`, `start`, `check`, `next`, `status`, `report`, `budget`, `note`, `statusline`, `assemble`, `worktree`, `abandon`, `bump` and `followups`, the train's report (`train-write-report`, which depart uses), the gate that `check`, `next`, assemble and depart share (`train-gate`), and a repo's status for the map (`train-status`) |
 | `internal/wake` | `hopper wake` (usage limits, and a conductor's fresh context) |
 | `internal/desk` | `hopper desk brief`, `note` and `cursor`, and `desk machine`, which a brief runs on the other machines over ssh |
@@ -106,9 +108,10 @@ program isn't built, must be built again, or breaks off. `test/unit/cli_build.ba
   that only `hopper map` hands its server, which shows the log.
 - Only `internal/proc` starts a process. Others give it the program's name, written out, and only
   `internal/gh` runs `gh`. `rules_test.go` checks both. hopper runs its own program with `Self` in `proc.Cmd`, and
-  `proc.Exec` (the one `syscall.Exec`) is for `train-exec`, which becomes the train's test command, and for
-  `proc.Become`, with which `hopper map` becomes its server. `proc.Start` starts a program that goes on alone (the
-  map's browser opener). Only `internal/livemap` gives a `proc.Cmd` a `Path`, for its server, which isn't on PATH.
+  `proc.Exec` (the one `syscall.Exec`) is for `train-exec`, which becomes the train's test command, for `slot-exec`,
+  which becomes the command that `hopper slot run` runs in a build slot, and for `proc.Become`, with which `hopper map`
+  becomes its server. `proc.Start` starts a program that goes on alone (the map's browser opener). Only
+  `internal/livemap` gives a `proc.Cmd` a `Path`, for its server, which isn't on PATH.
 - Standard library only, but for `mvdan.cc/sh/v3` in `internal/guard`, which the owner allowed there alone.
   `rules_test.go` pins its version. To raise it, change `go.mod`, run `go mod tidy`, and keep only its own
   two lines in `go.sum`.

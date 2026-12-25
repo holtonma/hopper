@@ -170,20 +170,6 @@ config_get() { # KEY
   [ "$found" -eq 0 ] && printf '%s' "$val"
 }
 
-# Set KEY=VALUE in the config, replacing any KEY= lines and keeping the rest.
-config_set() { # KEY VALUE
-  local f dir line out=""
-  f="$(config_file)"
-  dir="$(dirname "$f")"
-  mkdir -p "$dir" || return 1
-  if [ -f "$f" ]; then
-    while IFS= read -r line || [ -n "$line" ]; do
-      case "$line" in "$1="*) ;; *) out="$out$line"$'\n' ;; esac
-    done <"$f"
-  fi
-  printf '%s%s=%s\n' "$out" "$1" "$2" | publish "$f"
-}
-
 # Sets CFG_OWNER and CFG_PROJECT, or dies saying to run init.
 load_project_config() {
   [ -n "${CFG_OWNER:-}" ] && [ -n "${CFG_PROJECT:-}" ] && return 0 # set by init
