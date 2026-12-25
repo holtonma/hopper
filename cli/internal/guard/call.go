@@ -233,7 +233,11 @@ func programCalls(words []word, env []assign, moved bool) []call {
 	}
 	found := []call{one}
 	if rest, ok := slotCommand(name, words[1:]); ok {
-		return append(found, resolveCalls(rest, env)...)
+		inner := resolveCalls(rest, env)
+		for i := range inner { // in the folder that hopper was moved to
+			inner[i].moved = inner[i].moved || moved
+		}
+		return append(found, inner...)
 	}
 	if name != "find" {
 		return found

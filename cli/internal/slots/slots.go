@@ -231,7 +231,7 @@ func join(env run.Env, dir string, r Request) (*waiter, error) {
 	pid := os.Getpid()
 	line := dir + "/waiting/"
 	fresh := fmt.Sprintf("%s.new-%d-%d", line, pid, n)
-	cant := fmt.Errorf("can't write in %swhere the build slots' line is; check its permissions", line)
+	cant := fmt.Errorf("can't write in %s, where the build slots' line is; check its permissions", line)
 	f, err := os.OpenFile(fresh, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o666)
 	if err != nil {
 		return nil, cant
