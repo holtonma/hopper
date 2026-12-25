@@ -11,7 +11,9 @@ pushed commit is published.
 - `make check`: lint plus all tests. It must pass before every commit and PR.
 - `make test`: the bats tests, as many at a time as the machine has cores (16 at most).
   `make JOBS=4 test` sets how many, and `JOBS=1` runs them one by one.
-  `make PART=2/4 test` runs one of 4 parts; CI does that on macOS, in 4 jobs. `RESULTS=FILE` writes what ran
+  `make PART=2/4 test` runs one of 4 parts; CI does that on macOS, in 4 jobs, for a train's release PR and for `main`.
+  An ordinary pull request gets a short Mac run instead: the Go tests, `/bin/bash -n` of every script, and the tests
+  in `test/macos-tests` (#362); the label `full-mac-tests` asks for the full one. `RESULTS=FILE` writes what ran
   and how long it took, and `scripts/test-parts test FILE...` checks that the parts ran everything exactly once
   and lists the 10 slowest files. When a train's tests fail, `scripts/test` runs only the failed ones once more
   (`docs/conductor.md`, "Failed tests run once more").
