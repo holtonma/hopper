@@ -110,7 +110,7 @@ func TestOneLibraryForTheGuard(t *testing.T) {
 // insists on a time limit. Elsewhere the program's name must be written out, so it is easy to see
 // what hopper runs, and gh is for internal/gh alone.
 func TestWhoStartsAProcess(t *testing.T) {
-	const starter, github = "internal/proc/", "internal/gh/"
+	const starter, github, pather = "internal/proc/", "internal/gh/", "internal/livemap/"
 	started, asked := false, false
 	sources(t, func(name string, file *ast.File) {
 		for _, spec := range file.Imports {
@@ -125,8 +125,10 @@ func TestWhoStartsAProcess(t *testing.T) {
 			}
 		}
 		for _, used := range selectors(file) {
+			// proc.Exec becomes another program, and nothing else may: train-exec becomes the train's command, so the
+			// train lock's mark is its own (#343), and hopper map becomes its server (proc.Become, #347).
 			if used == "syscall.Exec" && strings.HasPrefix(name, starter) {
-				continue // proc.Exec: train-exec becomes the command, so the train lock's mark is its own (#343)
+				continue
 			}
 			if used == "os.StartProcess" || used == "syscall.Exec" || used == "syscall.ForkExec" || used == "syscall.StartProcess" {
 				t.Errorf("%s uses %s; only %s may start a process, with os/exec (or replace this one with proc.Exec)", name, used, starter)
@@ -147,6 +149,10 @@ func TestWhoStartsAProcess(t *testing.T) {
 						t.Errorf("%s runs %q; write the program's name out in proc.Cmd{Name: ...}, and leave gh to %s", name, program, github)
 					}
 				}
+				// A program that isn't on PATH: only the map runs those, its server and hopper's own program.
+				if sel, ok := n.Type.(*ast.SelectorExpr); ok && sel.Sel.Name == "Cmd" && hasKey(n, "Path") && !strings.HasPrefix(name, pather) {
+					t.Errorf("%s gives a proc.Cmd a Path; only %s may", name, pather)
+				}
 			}
 			return true
 		})
@@ -154,6 +160,18 @@ func TestWhoStartsAProcess(t *testing.T) {
 	if !started || !asked {
 		t.Errorf("no file imports os/exec or names HOPPER_GH, so this test checks nothing; update it")
 	}
+}
+
+// hasKey says whether a composite literal sets the field key.
+func hasKey(lit *ast.CompositeLit, key string) bool {
+	for _, element := range lit.Elts {
+		if pair, ok := element.(*ast.KeyValueExpr); ok {
+			if k, ok := pair.Key.(*ast.Ident); ok && k.Name == key {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // programName is the Name of a proc.Cmd, or "" when it isn't written out.
@@ -175,10 +193,11 @@ func programName(cmd *ast.CompositeLit) string {
 // it, and what other packages can use of that package is the command and the writer.
 func TestOnlyEventsReadsTheLog(t *testing.T) {
 	const home = "internal/events/"
-	allowed := []string{"events.Run", "events.RunAppend", "events.RunReport", "events.RunCollisions", "events.Append", "events.Event", "events.InReview"}
-	// What is only to be shown may be read by what shows it, and by nothing else.
-	const shown, shows = "events.InReview", "internal/train/statusline.go"
-	used := false
+	allowed := []string{"events.Run", "events.RunAppend", "events.RunReport", "events.RunCollisions", "events.Append", "events.Event", "events.InReview", "events.DisplayPath"}
+	// What is only to be shown may be read by what shows it, and by nothing else: the count by the status
+	// line, and the log itself by the map's server, which hopper map hands its path.
+	only := map[string]string{"events.InReview": "internal/train/statusline.go", "events.DisplayPath": "internal/livemap/serve.go"}
+	usedBy := map[string]bool{}
 	named := false
 	sources(t, func(name string, file *ast.File) {
 		if strings.HasPrefix(name, home) {
@@ -190,10 +209,12 @@ func TestOnlyEventsReadsTheLog(t *testing.T) {
 				}
 			}
 		}
-		if slices.Contains(selectors(file), shown) {
-			used = true
-			if name != shows {
-				t.Errorf("%s uses %s; only %s may, to show it", name, shown, shows)
+		for shown, shows := range only {
+			if slices.Contains(selectors(file), shown) {
+				usedBy[shown] = true
+				if name != shows {
+					t.Errorf("%s uses %s; only %s may, to show it", name, shown, shows)
+				}
 			}
 		}
 		ast.Inspect(file, func(n ast.Node) bool {
@@ -211,8 +232,10 @@ func TestOnlyEventsReadsTheLog(t *testing.T) {
 			}
 		}
 	})
-	if !used {
-		t.Errorf("nothing uses %s; delete it, and its exception here", shown)
+	for shown := range only {
+		if !usedBy[shown] {
+			t.Errorf("nothing uses %s; delete it, and its exception here", shown)
+		}
 	}
 	if !named {
 		t.Errorf("no file names events.jsonl, so this test checks nothing; update it")

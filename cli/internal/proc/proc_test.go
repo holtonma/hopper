@@ -129,6 +129,77 @@ func TestTimeToCleanUp(t *testing.T) {
 	}
 }
 
+func TestStart(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(dir+"/mark", []byte("#!/bin/sh\necho \"$1 $HOPPER_X\" >\"$0.out\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := Start(Cmd{Name: "mark", Path: dir + "/mark", Args: []string{"ran"}, Env: []string{"HOPPER_X=set"}}); err != nil {
+		t.Fatal(err)
+	}
+	for range 600 { // it goes on by itself; nobody waits for it
+		if text, _ := os.ReadFile(dir + "/mark.out"); string(text) == "ran set\n" {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if text, _ := os.ReadFile(dir + "/mark.out"); string(text) != "ran set\n" {
+		t.Errorf("it wrote %q", text)
+	}
+	for _, c := range []Cmd{
+		{Name: "mark", Path: "mark"},         // not absolute
+		{Name: "mark", Path: dir + "/other"}, // not the file the name says
+		{Name: "no-such-program-here"},       // not on PATH
+		{Name: "mark", Self: true, Path: dir + "/mark"},
+	} {
+		if Start(c) == nil || Become(c) == nil {
+			t.Errorf("%+v must be refused", c)
+		}
+	}
+	if err := os.WriteFile(dir+"/broken", []byte("not a program"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Start(Cmd{Name: "broken", Path: dir + "/broken"}); err == nil {
+		t.Error("a file that can't run must fail")
+	}
+	if _, err := Run(t.Context(), Cmd{Name: "mark", Path: dir + "/mark", Timeout: long}); err == nil {
+		t.Error("Run must refuse a Path")
+	}
+}
+
+// TestBecome runs this test binary again, which then becomes sh through Exec.
+func TestBecome(t *testing.T) {
+	if os.Getenv("HOPPER_EXEC_TEST") == "1" {
+		err := Become(Cmd{Name: "sh", Args: []string{"-c", `echo "became $HOPPER_Y"`}, Env: []string{"HOPPER_Y=sh"}})
+		t.Fatalf("Exec returned: %v", err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Dir(self)+":"+os.Getenv("PATH"))
+	out, err := Run(t.Context(), Cmd{Name: filepath.Base(self), Args: []string{"-test.run=^TestBecome$"},
+		Env: []string{"HOPPER_EXEC_TEST=1"}, Timeout: long})
+	if err != nil || string(out) != "became sh\n" {
+		t.Errorf("got %q, %v", out, err)
+	}
+}
+
+// Self starts this program again, here the test binary, which runs no test with -test.run=^$; and when it
+// can't be found, neither Start nor Become runs anything.
+func TestStartSelf(t *testing.T) {
+	if err := Start(Cmd{Name: "hopper", Self: true, Args: []string{"-test.run=^$"}}); err != nil {
+		t.Errorf("Start = %v", err)
+	}
+	executable = func() (string, error) { return "", errors.New("gone") }
+	t.Cleanup(func() { executable = os.Executable })
+	for _, err := range []error{Start(Cmd{Name: "hopper", Self: true}), Become(Cmd{Name: "hopper", Self: true})} {
+		if err == nil || err.Error() != "couldn't find this program to run hopper: gone" {
+			t.Errorf("got %v", err)
+		}
+	}
+}
+
 func TestFolderOutputAndUnset(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PROC_GONE", "x")

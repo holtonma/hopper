@@ -205,3 +205,30 @@ func TestUninstall(t *testing.T) {
 		t.Errorf("the file is still there: %v", err)
 	}
 }
+
+func TestPlistWithEnv(t *testing.T) {
+	a := Agent{Label: "a.b", Path: "/bin", Log: "/l", Args: []string{"x"}, Env: []Var{{"A", "1&2"}, {"B_C", "<d>"}}}
+	if want := "<dict><key>PATH</key><string>/bin</string><key>A</key><string>1&amp;2</string><key>B_C</key><string>&lt;d&gt;</string></dict>"; !strings.Contains(a.Plist(), want) {
+		t.Errorf("got %s", a.Plist())
+	}
+	if f := a.File(run.Env{Getenv: func(string) string { return "/h" }}); f != "/h/Library/LaunchAgents/a.b.plist" {
+		t.Errorf("File = %q", f)
+	}
+}
+
+func TestPid(t *testing.T) {
+	b := newBox(t)
+	b.program("launchctl", `[ -e "$HOME/loaded" ] || exit 113
+printf 'gui/1/a.b = {\n\tstate = running\n\tpid = %s\n}\n' "$(cat "$HOME/loaded")"`)
+	if pid := b.agent().Pid(t.Context()); pid != "" {
+		t.Errorf("not loaded, pid %q", pid)
+	}
+	b.write("loaded", "4242")
+	if pid := b.agent().Pid(t.Context()); pid != "4242" {
+		t.Errorf("pid %q", pid)
+	}
+	b.write("loaded", "x1")
+	if pid := b.agent().Pid(t.Context()); pid != "" {
+		t.Errorf("a pid that isn't one: %q", pid)
+	}
+}

@@ -82,8 +82,8 @@ func (g *gate) checkText(warnings []string) string {
 }
 
 // RunDoctor prints the lines of hopper doctor about a repo with release trains: does GitHub itself require its CI
-// checks, and is perl here when its settings need it? It never fails for what it finds (doctor_trains in
-// lib/hopper/cmd_setup.sh).
+// checks, and is perl here when its settings need it? It never fails for what it finds. hopper doctor
+// (internal/setup) runs it for each repo with trains.
 func RunDoctor(ctx context.Context, args []string, env run.Env) int {
 	if len(args) != 1 || !refs.ValidRepo(args[0]) {
 		return env.Fail(run.Usage, "train-doctor takes one owner/repo.")

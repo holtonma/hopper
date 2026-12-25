@@ -1,5 +1,5 @@
-// Package launchd has programs that macOS's launchd starts on a schedule: their plist, loading and unloading
-// them. hopper map still uses the shell's version, lib/hopper/agent.sh.
+// Package launchd has programs that macOS's launchd starts on a schedule or keeps running: their plist,
+// loading and unloading them, for hopper wake, worktree prune and map.
 package launchd
 
 import (
@@ -27,10 +27,15 @@ type Agent struct {
 	Log      string
 	Args     []string // the program and its arguments
 	Schedule string   // the plist's XML that says when it runs
+	// Env are more variables it gets, after PATH: launchd passes on none of the shell's.
+	Env []Var
 	// Wait says to wait until a stopped agent has gone: launchd doesn't load one whose old process is
 	// still stopping.
 	Wait bool
 }
+
+// Var is a variable of an agent's environment.
+type Var struct{ Name, Value string }
 
 // sentence is an error that the user reads as it is.
 type sentence string
@@ -63,9 +68,12 @@ var forXML = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 
 // Plist is the agent's file.
 func (a Agent) Plist() string {
-	var args strings.Builder
+	var args, env strings.Builder
 	for _, arg := range a.Args {
 		args.WriteString("<string>" + forXML.Replace(arg) + "</string>")
+	}
+	for _, v := range a.Env {
+		env.WriteString("<key>" + v.Name + "</key><string>" + forXML.Replace(v.Value) + "</string>")
 	}
 	return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -76,7 +84,7 @@ func (a Agent) Plist() string {
   <array>` + args.String() + `</array>
   ` + a.Schedule + `
   <key>EnvironmentVariables</key>
-  <dict><key>PATH</key><string>` + forXML.Replace(a.Path) + `</string></dict>
+  <dict><key>PATH</key><string>` + forXML.Replace(a.Path) + `</string>` + env.String() + `</dict>
   <key>StandardOutPath</key><string>` + forXML.Replace(a.Log) + `</string>
   <key>StandardErrorPath</key><string>` + forXML.Replace(a.Log) + `</string>
 </dict>
@@ -154,3 +162,24 @@ func (a Agent) Uninstall(ctx context.Context, env run.Env) (string, error) {
 	}
 	return file, nil
 }
+
+// Pid returns the agent's process now, or "" when it has none or isn't loaded.
+func (a Agent) Pid(ctx context.Context) string {
+	out, err := launchctl(ctx, nil, "print", domain()+"/"+a.Label)
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if pid, ok := strings.CutPrefix(line, "\tpid = "); ok && digits(pid) {
+			return pid
+		}
+	}
+	return ""
+}
+
+func digits(s string) bool {
+	return s != "" && strings.Trim(s, "0123456789") == ""
+}
+
+// File is where the agent's plist is.
+func (a Agent) File(env run.Env) string { return a.file(env) }

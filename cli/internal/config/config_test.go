@@ -163,3 +163,94 @@ func TestMachines(t *testing.T) {
 		}
 	}
 }
+
+func TestSet(t *testing.T) {
+	c := load(t, "# mine\nbin=/old\n\nowner=o\nbin=/older", nil)
+	if err := c.Set("bin", "/new"); err != nil {
+		t.Fatal(err)
+	}
+	if text, _ := os.ReadFile(c.File); string(text) != "# mine\n\nowner=o\nbin=/new\n" {
+		t.Errorf("after Set: %q", text)
+	}
+	if err := c.WriteProject("p", "7"); err != nil {
+		t.Fatal(err)
+	}
+	if text, _ := os.ReadFile(c.File); string(text) != "# mine\n\nbin=/new\nowner=p\nproject=7\n" {
+		t.Errorf("after WriteProject: %q", text)
+	}
+	if v, _ := c.Get("project"); v != "7" {
+		t.Errorf("project = %q", v)
+	}
+	// A config folder that can't be made, and a config that can't be written.
+	dir := t.TempDir()
+	if err := os.WriteFile(dir+"/file", nil, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	c = &Config{File: dir + "/file/hopper/config"}
+	if err := c.Set("a", "b"); err == nil || err.Error() != "can't create "+dir+"/file/hopper" {
+		t.Errorf("under a file: %v", err)
+	}
+	if err := os.MkdirAll(dir+"/hopper/config", 0o777); err != nil {
+		t.Fatal(err)
+	}
+	c = &Config{File: dir + "/hopper/config"}
+	if err := c.WriteProject("o", "1"); err == nil || err.Error() != "can't write "+dir+"/hopper/config" {
+		t.Errorf("a folder in its place: %v", err)
+	}
+}
+
+func TestPath(t *testing.T) {
+	if _, err := Path(run.Env{Getenv: func(string) string { return "" }}); err == nil {
+		t.Error("without HOME there is no config")
+	}
+	if p, err := Path(run.Env{Getenv: func(k string) string { return map[string]string{"HOME": "/h"}[k] }}); p != "/h/.config/hopper/config" || err != nil {
+		t.Errorf("Path = %q, %v", p, err)
+	}
+}
+
+func TestSetKeepsWhatWasWrittenSinceLoad(t *testing.T) {
+	c := load(t, "owner=x\n", nil)
+	// Another hopper writes while this one asks GitHub.
+	if err := os.WriteFile(c.File, []byte("owner=x\nbin=/b\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.WriteProject("o", "3"); err != nil {
+		t.Fatal(err)
+	}
+	if text, _ := os.ReadFile(c.File); string(text) != "bin=/b\nowner=o\nproject=3\n" {
+		t.Errorf("after WriteProject: %q", text)
+	}
+	if err := os.Remove(c.File); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Set("bin", "/c"); err != nil {
+		t.Fatal(err)
+	}
+	if text, _ := os.ReadFile(c.File); string(text) != "bin=/c\n" {
+		t.Errorf("a config removed since Load: %q", text)
+	}
+}
+
+// Written where it is read: a .. after a link is the link's parent (#347 audit).
+func TestSetThroughALink(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(dir+"/far/in", 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dir+"/far/in", dir+"/link"); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(run.Env{Getenv: func(v string) string { return map[string]string{"XDG_CONFIG_HOME": dir + "/link/.."}[v] }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.WriteProject("o", "1"); err != nil {
+		t.Fatal(err)
+	}
+	if text, _ := os.ReadFile(dir + "/far/hopper/config"); string(text) != "owner=o\nproject=1\n" {
+		t.Errorf("far/hopper/config has %q", text)
+	}
+	if _, err := os.Stat(dir + "/hopper"); err == nil {
+		t.Error("a folder was made beside the link")
+	}
+}

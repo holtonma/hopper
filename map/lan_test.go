@@ -33,6 +33,17 @@ func newToken(t *testing.T, state string) string {
 			t.Fatal(err)
 		}
 	}
+	// hopper map runs in hopper's Go program (#347). It is built first, with Go's own caches: in the empty HOME
+	// below, Go would download its modules there, read-only, and the folder couldn't be removed.
+	checkout, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	build := exec.CommandContext(t.Context(), "/bin/bash", "-c", `. "$HOPPER_HOME/lib/hopper/go.sh" && cli_ready`)
+	build.Env = append(os.Environ(), "HOPPER_HOME="+checkout)
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
 	cmd := exec.CommandContext(t.Context(), "/bin/bash", "../bin/hopper", "map", "--new-token")
 	cmd.Env = append(os.Environ(), "HOME="+state, "XDG_STATE_HOME="+state, "XDG_CONFIG_HOME="+state, "PATH="+tools+":"+os.Getenv("PATH"))
 	if out, err := cmd.CombinedOutput(); err != nil {

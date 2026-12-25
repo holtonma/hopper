@@ -292,3 +292,26 @@ func TestHolder(t *testing.T) {
 		t.Errorf("the mark of another kind went: %v", err)
 	}
 }
+
+// Running: the record's pid lives and started when the record says; anything else is a record of a process that is gone.
+func TestRunning(t *testing.T) {
+	parent := strconv.Itoa(os.Getppid())
+	started := ProcessStarted(t.Context(), parent)
+	for text, want := range map[string]bool{
+		`{}`:                                 false,
+		`{"pid": "5"}`:                       false,
+		`{"pid": 0, "started": "s"}`:         false,
+		`{"pid": 999999999, "started": "s"}`: false,
+		`{"pid": ` + parent + `}`:            false,
+		`{"pid": ` + parent + `, "started": "not then"}`:        false,
+		`{"pid": ` + parent + `, "started": "` + started + `"}`: started != "",
+	} {
+		record := jsontext.ParseObject([]byte(text))
+		if record == nil {
+			t.Fatalf("%s doesn't parse", text)
+		}
+		if got := Running(t.Context(), record); got != want {
+			t.Errorf("%s: %v", text, got)
+		}
+	}
+}
