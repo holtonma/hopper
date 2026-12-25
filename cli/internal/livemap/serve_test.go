@@ -72,7 +72,7 @@ func TestServe(t *testing.T) {
 	}
 	b.write(b.home+"/.config/hopper/config", "owner=o\nproject=1\n")
 	b.write(b.checkout+"/map/new.go", "package main\n")
-	t.Setenv("PATH", b.root+"/bin:/usr/bin:/bin")
+	b.withoutGo()
 	if _, err := proc.Path("go"); err == nil {
 		t.Skip("go is in /usr/bin")
 	}
@@ -167,7 +167,7 @@ func TestInstallOnLinux(t *testing.T) {
 		}
 	}
 	b.want(3, b.run("uninstall"), "", "hopper: hopper didn't install the systemd unit, so remove it yourself: systemctl --user disable --now hopper-map.service, then delete ~/.config/systemd/user/hopper-map.service.\n")
-	t.Setenv("PATH", b.root+"/bin:"+strings.SplitN(os.Getenv("PATH"), ":", 3)[1]+":/usr/bin:/bin")
+	b.withoutGo()
 	if _, err := proc.Path("go"); err == nil {
 		t.Skip("go is in /usr/bin")
 	}

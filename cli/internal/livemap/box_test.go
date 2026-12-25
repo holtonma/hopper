@@ -23,6 +23,7 @@ type box struct {
 	t                    *testing.T
 	root, home, checkout string
 	state, mock          string
+	fixtures             string
 	vars                 map[string]string
 	stdout, stderr       strings.Builder
 	now                  time.Time
@@ -42,7 +43,7 @@ func newBox(t *testing.T) *box {
 		t.Fatal(err)
 	}
 	b := &box{t: t, root: root, home: root + "/home", checkout: root + "/checkout", state: root + "/state", mock: root + "/gh",
-		now: time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)}
+		fixtures: fixtures, now: time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)}
 	b.vars = map[string]string{"HOME": b.home, "XDG_STATE_HOME": b.state, "HOPPER_HOME": b.checkout}
 	t.Setenv("MOCK_GH_DIR", b.mock)
 	t.Setenv("MOCK_GH_LOG", root+"/gh.log")
@@ -75,6 +76,20 @@ esac`)
 	start = func(c proc.Cmd) error { b.started = append(b.started, c); return nil }
 	t.Cleanup(func() { become, start = proc.Exec, proc.Start })
 	return b
+}
+
+// withoutGo leaves PATH with the box's programs, the mock gh, the real jq and the system's folders, where Go
+// usually isn't. A runner may keep jq and gh elsewhere (macOS has gh in Homebrew's folder), so both are kept.
+func (b *box) withoutGo() {
+	b.t.Helper()
+	jq, err := proc.Path("jq")
+	if err != nil {
+		b.t.Skip("jq isn't on PATH")
+	}
+	if err := os.Symlink(jq, b.root+"/bin/jq"); err != nil {
+		b.t.Fatal(err)
+	}
+	b.t.Setenv("PATH", b.root+"/bin:"+b.fixtures+":/usr/bin:/bin")
 }
 
 func (b *box) program(name, script string) {
