@@ -242,3 +242,44 @@ func TestCommitChecks(t *testing.T) {
 		}
 	}
 }
+
+func TestOwnIssues(t *testing.T) {
+	f := says(t, `{"ref":"o/app#1"}`)
+	if got, err := f.OwnIssues(t.Context(), "o/app", "me", "2027-01-06T09:00:00Z"); err != nil || got != `{"ref":"o/app#1"}` {
+		t.Errorf("got %q, %v", got, err)
+	}
+	f.want([]string{"api", "--paginate", "-X", "GET", "repos/o/app/issues", "-f", "state=all", "-f", "creator=me",
+		"-f", "since=2027-01-06T09:00:00Z", "-f", "per_page=100", "--jq", `.[] | select(.pull_request == null)
+      | {ref: "\(.html_url | split("/") | .[-4:-2] | join("/"))#\(.number)", author: .user.login, body} | tojson`})
+}
+
+func TestCreateIssue(t *testing.T) {
+	f := says(t, "https://github.com/o/app/issues/5")
+	if got, err := f.CreateIssue(t.Context(), "o/app", "T", "B\nC"); err != nil || got != "https://github.com/o/app/issues/5" {
+		t.Errorf("got %q, %v", got, err)
+	}
+	f.want([]string{"issue", "create", "-R", "o/app", "--title", "T", "--body", "B\nC"})
+	f = newFake(t, "echo why >&2; exit 1")
+	if _, err := f.CreateIssue(t.Context(), "o/app", "T", "B"); err == nil || f.stderr.String() != "why\n" || len(f.calls()) != 1 {
+		t.Errorf("a failure is sent once and said: %v, %q", err, &f.stderr)
+	}
+}
+
+// gh never gets the HOPPER_HOME that hopper gives its own program alone: shell never exported it (#355).
+func TestGHGetsNoHopperHome(t *testing.T) {
+	t.Setenv("HOPPER_HOME", "/somewhere")
+	t.Setenv("KEPT", "yes")
+	f := newFake(t, `env | grep -E '^(HOPPER_HOME|KEPT)=' | sort | tr '\n' ' '`)
+	answers := map[string]func() (string, error){
+		"read":  func() (string, error) { return f.CurrentRepo(t.Context()) },
+		"write": func() (string, error) { return f.CreateIssue(t.Context(), "o/app", "T", "B") },
+		"pull": func() (string, error) {
+			return f.CreatePull(t.Context(), "o/app", "main", "x", "T", "B")
+		},
+	}
+	for name, answer := range answers {
+		if got, err := answer(); err != nil || got != "KEPT=yes " {
+			t.Errorf("%s: gh's environment is %q, %v", name, got, err)
+		}
+	}
+}
