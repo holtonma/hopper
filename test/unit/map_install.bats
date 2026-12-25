@@ -82,10 +82,9 @@ no_waiting() {
 hop() { run --separate-stderr "$HOPPER" map "$@"; }
 # Run COMMAND as if this machine had no TOOL, wherever it is on PATH.
 without() { # TOOL COMMAND...
-  # shellcheck disable=SC2016 # for the inner shell to expand
-  MISSING="$1" run --separate-stderr bash -c 'export MISSING
-    command() { if [ "${2:-}" = "$MISSING" ]; then return 1; fi; builtin command "$@"; }
-    export -f command; exec "$@"' _ "${@:2}"
+  local path
+  path="$(path_without "$1")"
+  run --separate-stderr env PATH="$path" "${@:2}"
 }
 # Something that isn't the agent listens on PORT.
 take_port() {
@@ -142,6 +141,7 @@ folder_of() { (cd "$(dirname "$(command -v "$1")")" && pwd); }
   base="$(cd "$BATS_TEST_TMPDIR" && pwd -P)"
   mkdir -p "$base/a&b<c 50%\"d"
   cp -R "$REPO_ROOT/bin" "$REPO_ROOT/lib" "$base/a&b<c 50%\"d/"
+  copy_cli "$base/a&b<c 50%\"d"
   run "$base/a&b<c 50%\"d/bin/hopper" map install --dry-run
   assert_success
   assert_output --partial "<string>$base/a&amp;b&lt;c 50%\"d/bin/hopper</string>"

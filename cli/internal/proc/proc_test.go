@@ -128,3 +128,58 @@ func TestTimeToCleanUp(t *testing.T) {
 		t.Errorf("both took %s", took)
 	}
 }
+
+func TestStart(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(dir+"/mark", []byte("#!/bin/sh\necho \"$1 $HOPPER_X\" >\"$0.out\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := Start(Cmd{Name: "mark", Path: dir + "/mark", Args: []string{"ran"}, Env: []string{"HOPPER_X=set"}}); err != nil {
+		t.Fatal(err)
+	}
+	for range 600 { // it goes on by itself; nobody waits for it
+		if text, _ := os.ReadFile(dir + "/mark.out"); string(text) == "ran set\n" {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if text, _ := os.ReadFile(dir + "/mark.out"); string(text) != "ran set\n" {
+		t.Errorf("it wrote %q", text)
+	}
+	for _, c := range []Cmd{
+		{Name: "mark", Path: "mark"},         // not absolute
+		{Name: "mark", Path: dir + "/other"}, // not the file the name says
+		{Name: "no-such-program-here"},       // not on PATH
+	} {
+		if Start(c) == nil || Exec(c) == nil {
+			t.Errorf("%+v must be refused", c)
+		}
+	}
+	if err := os.WriteFile(dir+"/broken", []byte("not a program"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Start(Cmd{Name: "broken", Path: dir + "/broken"}); err == nil {
+		t.Error("a file that can't run must fail")
+	}
+	if _, err := Run(t.Context(), Cmd{Name: "mark", Path: dir + "/mark", Timeout: long}); err == nil {
+		t.Error("Run must refuse a Path")
+	}
+}
+
+// TestExec runs this test binary again, which then becomes sh.
+func TestExec(t *testing.T) {
+	if os.Getenv("HOPPER_EXEC_TEST") == "1" {
+		err := Exec(Cmd{Name: "sh", Args: []string{"-c", `echo "became $HOPPER_Y"`}, Env: []string{"HOPPER_Y=sh"}})
+		t.Fatalf("Exec returned: %v", err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Dir(self)+":"+os.Getenv("PATH"))
+	out, err := Run(t.Context(), Cmd{Name: filepath.Base(self), Args: []string{"-test.run=^TestExec$"},
+		Env: []string{"HOPPER_EXEC_TEST=1"}, Timeout: long})
+	if err != nil || string(out) != "became sh\n" {
+		t.Errorf("got %q, %v", out, err)
+	}
+}

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/holtonma/hopper/cli/internal/files"
 	"github.com/holtonma/hopper/cli/internal/run"
 )
 
@@ -36,22 +37,31 @@ var digits = regexp.MustCompile(`^[0-9]+$`)
 
 // Load reads the config. One that isn't there is empty.
 func Load(env run.Env) (*Config, error) {
-	base := env.Getenv("XDG_CONFIG_HOME")
-	if base == "" {
-		home := env.Getenv("HOME")
-		if home == "" {
-			return nil, errors.New("neither XDG_CONFIG_HOME nor HOME is set, so there is no place for hopper's config; set HOME")
-		}
-		base = home + "/.config"
+	file, err := Path(env)
+	if err != nil {
+		return nil, err
 	}
-	// Not filepath.Join, which takes a .. after a link for the wrong folder.
-	c := &Config{File: base + "/hopper/config", getenv: env.Getenv}
+	c := &Config{File: file, getenv: env.Getenv}
 	text, err := os.ReadFile(c.File)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("can't read hopper's config; check the file: %w", err)
 	}
 	c.lines = strings.Split(string(text), "\n")
 	return c, nil
+}
+
+// Path is where the config file is, there or not.
+func Path(env run.Env) (string, error) {
+	base := env.Getenv("XDG_CONFIG_HOME")
+	if base == "" {
+		home := env.Getenv("HOME")
+		if home == "" {
+			return "", errors.New("neither XDG_CONFIG_HOME nor HOME is set, so there is no place for hopper's config; set HOME")
+		}
+		base = home + "/.config"
+	}
+	// Not filepath.Join, which takes a .. after a link for the wrong folder.
+	return base + "/hopper/config", nil
 }
 
 // Get returns the value of a key, the last one when it is there more than once.
@@ -166,4 +176,50 @@ func (c *Config) ExpandTilde(dir string) string {
 		return c.getenv("HOME") + rest
 	}
 	return dir
+}
+
+// Set writes KEY=VALUE into the config, in place of any KEY= lines, keeping every other line: the
+// config_set of lib/hopper/common.sh.
+func (c *Config) Set(key, value string) error {
+	return c.rewrite(func(line string) bool { return strings.HasPrefix(line, key+"=") }, key+"="+value)
+}
+
+// WriteProject writes owner= and project= into the config, keeping every other line.
+func (c *Config) WriteProject(owner, number string) error {
+	return c.rewrite(func(line string) bool {
+		return strings.HasPrefix(line, "owner=") || strings.HasPrefix(line, "project=")
+	}, "owner="+owner, "project="+number)
+}
+
+// rewrite writes the config whole, without the lines that drop says to leave out, and with add at its
+// end. It reads the file again first, as config_set did, so what another hopper wrote since Load stays.
+// The folder is made when it isn't there. An error is the sentence for the user.
+func (c *Config) rewrite(drop func(string) bool, add ...string) error {
+	if dir := files.Parent(c.File); os.MkdirAll(dir, 0o777) != nil {
+		return errors.New("can't create " + dir)
+	}
+	now, err := os.ReadFile(c.File)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return errors.New("can't write " + c.File)
+	}
+	lines := strings.Split(string(now), "\n")
+	if n := len(lines); n > 0 && lines[n-1] == "" { // the line end of the last line
+		lines = lines[:n-1]
+	}
+	var text strings.Builder
+	var kept []string
+	for _, line := range lines {
+		if !drop(line) {
+			text.WriteString(line + "\n")
+			kept = append(kept, line)
+		}
+	}
+	for _, line := range add {
+		text.WriteString(line + "\n")
+	}
+	if files.Publish(c.File, text.String()) != nil {
+		return errors.New("can't write " + c.File)
+	}
+	c.lines = append(append(kept, add...), "")
+	return nil
 }

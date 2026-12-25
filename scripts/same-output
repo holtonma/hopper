@@ -135,14 +135,15 @@ run_case() { # KEEP IMPL TREE FILE CASE
     die "$5 in $4 broke off with the $2 version (above); fix the case."
   fi
   chmod -R u+rwX "$run"
-  # Only the time differs between two good runs, and the version's own folder, which wake install prints.
+  # Only the time differs between two good runs, and the version's own folder, which wake install and install-skill
+  # print.
   # The epochs come first, as they are compared with when the file was written.
   (cd "$run" && find . -name .git -prune -o -type f -print | LC_ALL=C sort) | while IFS= read -r f; do
     near_epochs "$run" "$f"
   done >"$work/$1.epochs"
   find "$run" -name .git -prune -o -type f -print | while IFS= read -r f; do
     LC_ALL=C sed -E -e 's/20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z/TIME/g' \
-      -e "s|$tree/bin/hopper|HOPPER|g" -e "s|$tree/bin:|HOPPER-BIN:|g" "$f" >"$work/plain" &&
+      -e "s|$tree/bin/hopper|HOPPER|g" -e "s|$tree/bin:|HOPPER-BIN:|g" -e "s|$tree/skill/|HOPPER-SKILL/|g" "$f" >"$work/plain" &&
       cat "$work/plain" >"$f"
   done
   mv "$run" "$work/$1"

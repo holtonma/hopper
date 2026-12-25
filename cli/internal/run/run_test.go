@@ -79,3 +79,17 @@ func TestOneLine(t *testing.T) {
 		}
 	}
 }
+
+func TestBasics(t *testing.T) {
+	for have, want := range map[string]string{
+		"jq gh": "",
+		"gh":    "jq is needed (brew install jq, or apt install jq).",
+		"jq":    "gh is needed (https://cli.github.com).",
+		"":      "jq is needed (brew install jq, or apt install jq).",
+	} {
+		find := func(tool string) bool { return strings.Contains(" "+have+" ", " "+tool+" ") }
+		if got := Basics(find); got != want {
+			t.Errorf("with %q: %q, want %q", have, got, want)
+		}
+	}
+}

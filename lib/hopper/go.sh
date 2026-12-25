@@ -13,6 +13,7 @@ go_command() { # NAME [SUBCOMMAND]
     'lane collisions') return 0 ;;
     'desk brief' | 'desk note' | 'desk cursor' | 'desk machine') return 0 ;;
     'report slow') return 0 ;;
+    'init '* | 'doctor '* | 'install-skill '* | 'map '*) return 0 ;;
     'train guard' | 'train validate' | 'train window' | 'train settings') return 0 ;;
     'train enable' | 'train disable' | 'train stop' | 'train start') return 0 ;;
     'train check' | 'train next' | 'train status' | 'train report' | 'train budget' | 'train statusline' | 'train note') return 0 ;;

@@ -30,6 +30,7 @@ everyone runs. `lib/hopper/go.sh` names the moved commands, builds this program 
 | `internal/notes` | a file of numbered notes, for `hopper desk note` and `hopper train note` |
 | `internal/growth` | no command of hopper's: the check that its shell code doesn't grow, run by `cmd/shell-growth` |
 | `internal/launchd` | installing and removing a launchd agent on macOS |
+| `internal/mapserver` | the live map's server, built from `map/` into the state folder: where it is, and building it when it must be, for `map` and `doctor` |
 | `internal/settings` | a repo's `.hopper/conductor.json`: the rules for it, and the deploy window |
 | `internal/guard` | `hopper train guard`: which commands an agent may run. The only one that uses a library from outside, `mvdan.cc/sh`, to parse shell commands |
 | `internal/events` | the events log: `hopper events`, `hopper lane collisions` and `hopper report slow` (with the issues made from a report, from `internal/gh`), `Append` for everything that writes to it, and a count for the status line |
@@ -39,10 +40,12 @@ everyone runs. `lib/hopper/go.sh` names the moved commands, builds this program 
 | `internal/train` | `hopper train validate`, `window`, `settings`, `enable`, `disable`, `stop`, `start`, `check`, `next`, `status`, `report`, `budget`, `note` and `statusline`, the gate that `check`, `next`, assemble and depart share (`train-gate`), and a repo's status for the map (`train-status`) |
 | `internal/wake` | `hopper wake` (usage limits, and a conductor's fresh context) |
 | `internal/desk` | `hopper desk brief`, `note` and `cursor`, and `desk machine`, which a brief runs on the other machines over ssh |
+| `internal/setup` | `hopper init`, `doctor` (which asks `internal/train` about each repo with trains, through the command table) and `install-skill` |
+| `internal/livemap` | `hopper map`: its server, `--lan`, `--link` and `--new-token`, `map install` and `uninstall`, and `map --json`, the snapshot it draws |
 
 There are three layers, and a package imports only from the ones below its own: `command`, then one
 package per command group (such as `events`), then the shared ones. Command groups don't import each other, except
-`events`: for `events.Append`, and `desk` runs `hopper events --end` with `events.Run`, only to check and save its cursor. That way steps that move different groups touch different folders.
+`events`: for `events.Append`, `desk` runs `hopper events --end` with `events.Run`, only to check and save its cursor, and `livemap` hands the map's server the log's path (`events.DisplayPath`). That way steps that move different groups touch different folders.
 What the next steps are expected to add, each in its own package:
 
 | Step | Packages |
@@ -76,15 +79,16 @@ A moved subcommand is named with its command, as `train validate` is.
 
 Shell code that still needs a moved part gets a command of its own in the table that `go_command`
 doesn't name, like `events-append`, `train-settings-errors`, and what trains use to change the board
-(`status-car`, `shipped-car`, `queue-add-quiet` and `add-quiet`), and `train-status` for the map. Assemble and depart use `train-gate` (what the gate found, with the
-board it read), `train-review-problem` and `train-session-mark`, and `hopper doctor` uses `train-doctor`. The shell's
+(`status-car`, `shipped-car`, `queue-add-quiet` and `add-quiet`), and `train-status`, which only the shell's unused
+`repo_status_json` still names. Assemble and depart use `train-gate` (what the gate found, with the
+board it read), `train-review-problem` and `train-session-mark`. The shell's
 `budget_today` and `train_holder` stay until #100 has moved what uses them. The merge rules are in both languages until
 then: the gate asks whether they would solve a conflict (`internal/train/mergerules.go`), and assemble merges with them
 (`lib/hopper/merge_rules.sh`). `test/unit/merge_rules.bats` runs the same conflicts through both, with
 `train-rules-solve`, a command that only the tests use.
 `train statusline` never waits for a build (`cli_as_is` in `lib/hopper/go.sh`), and neither does `train status` with
-`HOPPER_NO_BUILD=1`, which the plugin's session-start hook sets: they run the program that is there. `lane_order` in `lib/hopper/cmd_lane.sh` stays until the map moves (#101): it puts
-the items it shows in the order of `lane next`, and `test/integration/lane_order.bats` compares the two.
+`HOPPER_NO_BUILD=1`, which the plugin's session-start hook sets: they run the program that is there. `map-open` is for `hopper map` alone: started before
+the map becomes its server, it opens the browser once the server answers.
 
 `train stop` is the kill switch, so it is in shell too (`cmd_train_stop` in `lib/hopper/cmd_train.sh`), for when the
 program isn't built, must be built again, or breaks off. `test/unit/cli_build.bats` compares the two. depart uses its
@@ -94,7 +98,8 @@ program isn't built, must be built again, or breaks off. `test/unit/cli_build.ba
 
 - The command line, JSON, exit codes, the events log, state files and locks don't change.
 - The events log is never the basis for a decision, and neither is `hopper report slow`. `rules_test.go` fails when a package other than
-  `internal/events` names it, or when that package offers others a way to read it, but for the count that only the status line may use.
+  `internal/events` names it, or when that package offers others a way to read it, but for the count that only the status line may use and the path
+  that only `hopper map` hands its server, which shows the log.
 - Only `internal/proc` starts a process. Others give it the program's name, written out, and only
   `internal/gh` runs `gh`. `rules_test.go` checks both.
 - Standard library only, but for `mvdan.cc/sh/v3` in `internal/guard`, which the owner allowed there alone.

@@ -1,5 +1,6 @@
 // Package proc starts other programs. It is the only package that may: always with an argument
-// list, never a shell's text, and always with a time limit.
+// list, never a shell's text, and always with a time limit, but for Exec, which ends this process, and
+// Start, whose program goes on alone.
 package proc
 
 import (
@@ -18,6 +19,9 @@ import (
 // Cmd is a program to run.
 type Cmd struct {
 	Name string
+	// Path is where the program is, for one that isn't found on PATH by its Name: only for Start and
+	// Exec. It is absolute and ends in /Name, so the Name that a reader sees is the file that runs.
+	Path string
 	Args []string
 	// Stdin is what the program reads; nothing when nil.
 	Stdin io.Reader
@@ -61,6 +65,9 @@ func Run(ctx context.Context, c Cmd) ([]byte, error) {
 	if c.Timeout <= 0 {
 		return nil, fmt.Errorf("%s was given no time limit", c.Name)
 	}
+	if c.Path != "" {
+		return nil, fmt.Errorf("%s was given a path, which only Start and Exec take", c.Name)
+	}
 	ctx, cancel := context.WithTimeoutCause(ctx, c.Timeout, ErrTimeout)
 	defer cancel()
 	var stdout bytes.Buffer
@@ -91,4 +98,43 @@ func Run(ctx context.Context, c Cmd) ([]byte, error) {
 		return stdout.Bytes(), fmt.Errorf("%s: %w", c.Name, err)
 	}
 	return stdout.Bytes(), nil
+}
+
+// program returns the file that a Cmd for Start or Exec runs.
+func (c Cmd) program() (string, error) {
+	if c.Path == "" {
+		return Path(c.Name)
+	}
+	if !filepath.IsAbs(c.Path) || filepath.Base(c.Path) != c.Name {
+		return "", fmt.Errorf("%s isn't the absolute path of %s", c.Path, c.Name)
+	}
+	return c.Path, nil
+}
+
+// environ is this process's environment with the Cmd's settings on top.
+func (c Cmd) environ() []string { return append(os.Environ(), c.Env...) }
+
+// Start starts a program that goes on by itself: it reads nothing, its output goes nowhere, and nobody
+// waits for it. It isn't stopped with this process.
+func Start(c Cmd) error {
+	program, err := c.program()
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(program, c.Args...)
+	cmd.Env = c.environ()
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("%s: %w", c.Name, err)
+	}
+	return cmd.Process.Release()
+}
+
+// Exec becomes the program: this process runs it in its own place, with the same pid, stdin, stdout and
+// stderr, so whoever started us sees the program and how it ends. It returns only when that fails.
+func Exec(c Cmd) error {
+	program, err := c.program()
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("%s: %w", c.Name, syscall.Exec(program, append([]string{program}, c.Args...), c.environ()))
 }

@@ -1,6 +1,5 @@
 # shellcheck shell=bash
-# The lines of hopper doctor about repos with release trains, for scripts/same-output. doctor itself is shell; it
-# asks the Go program for them (#99).
+# hopper doctor, for scripts/same-output: its checks, and the lines about repos with release trains (#99, #347).
 # shellcheck disable=SC2034,SC2154 # read by scripts/same-output; the rest is in gate.bash
 COMMAND="doctor"
 # shellcheck source=gate.bash
@@ -26,4 +25,25 @@ case_trains() {
   repo_folder o/web
   hopper_run doctor
   no_git
+}
+
+case_setup() {
+  use_mock_gh
+  hopper_run doctor
+  hopper_run doctor x
+  write_config owner=o project=1
+  answer_exit HopperProject 1 'gh: no'
+  hopper_run doctor
+  answer_exit HopperProject 0
+  with_project '[{"id": "I1", "ref": "o/app#1"}]'
+  hopper_run doctor
+  with_project '[]' "$(jq 'map(select(.name != "Queue"))' <<<"$STD_FIELDS")"
+  hopper_run doctor
+  with_project '[]' "$(jq 'map(if .name == "Queue" then .dataType = "TEXT" else . end)' <<<"$STD_FIELDS")"
+  hopper_run doctor
+  write_config owner=o project=x
+  hopper_run doctor
+  write_config owner=o project=1
+  answer auth-status "  - Token scopes: 'gist', 'repo'"
+  hopper_run doctor
 }

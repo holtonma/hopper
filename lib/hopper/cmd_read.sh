@@ -62,11 +62,6 @@ look_for_checkout() { # owner/repo
   esac
 }
 
-project_configured() {
-  [ -n "${HOPPER_OWNER:-$(config_get owner || true)}" ] &&
-    [ -n "${HOPPER_PROJECT:-$(config_get project || true)}" ]
-}
-
 # owner/repo from a git remote URL on github.com, or nothing. The same as origin in
 # cli/internal/checkout, until the guard and the trains have moved; test/unit/where.bats
 # compares the two.

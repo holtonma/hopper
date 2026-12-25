@@ -547,7 +547,7 @@ with_train_settings() {
   assert_equal "$(builds)" 1
 }
 
-@test "train status and map --json build the program, and say what to install without Go (#307)" {
+@test "train status and map --json build the program, and say what to install without Go (#307, #347)" {
   local needs='hopper: hopper needs Go for this: install it (brew install go, or https://go.dev/dl) and run the command again.'
   write_config owner=o project=1
   use_mock_gh
@@ -559,39 +559,44 @@ with_train_settings() {
   assert_failure 1
   assert_output ''
   assert_equal "$stderr" "$needs"
-  # The map asks the program for each repo, and shows what it says.
-  run --separate-stderr "$COPY/bin/hopper" map --json
-  assert_failure 1 # the fake program's answer is no JSON
+  # The map is in the program now, and gets its arguments.
+  run --separate-stderr "$COPY/bin/hopper" map --json --repo o/app
+  assert_success
+  assert_output 'built: map --json --repo o/app'
   assert_equal "$(builds)" 1
-  # shellcheck disable=SC2016 # for the program to expand
-  printf '#!/bin/bash\n[ "$*" = "train-status o/app" ] && echo "{\\"enabled\\": true, \\"window\\": {\\"open\\": true}, \\"today\\": 1, \\"budget\\": 2}"\n' >"$BUILD/hopper-cli"
-  run --separate-stderr "$COPY/bin/hopper" map --json
-  assert_success
-  assert_equal "$(jq -c '.repos[0] | [.signal, .budget]' <<<"$output")" '["go",{"today":1,"per_day":2}]'
 }
 
-@test "doctor says whether events and trains can run, and never fails for it (#92)" {
-  write_config owner=o project=1
-  use_mock_gh
-  with_project '[]'
-  run "$COPY/bin/hopper" doctor
+@test "init, doctor, install-skill and map are handed over, and say what to install without Go (#92, #347)" {
+  local args all=('init --owner o' 'doctor' 'install-skill --copy' 'map' 'map --lan --port 9' 'map install --dry-run'
+    'map uninstall')
+  for args in "${all[@]}"; do
+    # shellcheck disable=SC2086 # one word per argument
+    without_go "$COPY/bin/hopper" $args
+    assert_failure 1
+    assert_output ''
+    assert_equal "$stderr" 'hopper: hopper needs Go for this: install it (brew install go, or https://go.dev/dl) and run the command again.'
+  done
+  for args in "${all[@]}"; do
+    # shellcheck disable=SC2086 # one word per argument
+    run --separate-stderr "$COPY/bin/hopper" $args
+    assert_success
+    assert_output "built: $args"
+  done
+  # Their help stays in the shell.
+  rm -r "$BUILD"
+  run "$COPY/bin/hopper" doctor --help
   assert_success
-  assert_line 'ok       events and trains (built on first use)'
-  without_go "$COPY/bin/hopper" doctor
+  assert_output --partial 'hopper doctor '
+  run "$COPY/bin/hopper" map install --help
   assert_success
-  assert_line 'note     hopper list, next, queue, brief, name, where, add, set, move, claim, status, done, shipped, hold, lane next, checkout-state, worktree, desk, events, notifications and release trains need Go (brew install go, or https://go.dev/dl)'
-  assert_line 'note     the train guard needs Go too: where its hook is installed, it blocks every command until then'
-  events
-  run "$COPY/bin/hopper" doctor
-  assert_line 'ok       events and trains (built)'
+  assert_output --partial 'hopper map install '
 }
 
-@test "in shell, only the map's display reads the events log (#92)" {
-  # The log is a record: a command that decides something must ask GitHub (#56). The rest of
-  # the proof is cli/rules_test.go.
-  run bash -c 'cd "$1" && grep -rnE "events_file|events\.jsonl" bin lib | grep -vE "^lib/hopper/events\.sh:"' _ "$REPO_ROOT"
-  assert_equal "${#lines[@]}" 1
-  assert_line --regexp '^lib/hopper/cmd_map\.sh:.* --events "\$\(events_file\)" '
+@test "no shell names the events log: only the map's server reads it, and cli/rules_test.go keeps that (#92, #347)" {
+  # The log is a record: a command that decides something must ask GitHub (#56).
+  run bash -c 'cd "$1" && grep -rnE "events_file|events\.jsonl" bin lib' _ "$REPO_ROOT"
+  assert_failure 1
+  assert_output ''
 }
 
 # The kill switch (#243).
