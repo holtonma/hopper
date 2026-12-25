@@ -1,9 +1,8 @@
 # shellcheck shell=bash disable=SC2016 # jq programs are single-quoted on purpose
 # Sourced by bin/hopper. Release trains, departures (holtonma/hopper#17):
 #   depart    gate, review, CI, merge, deploy, verify (or roll back and revert), ship
-#   next      what the /conductor session should do now
-#   abandon, bump
-# train assemble, worktree, status, report, budget and statusline are in cli/internal/train.
+# train assemble, worktree, next, status, report, budget, statusline, abandon, bump and followups, and the
+# train's report, are in cli/internal/train.
 # depart is the only command that merges or deploys. The guard lets it run only as exactly
 # `hopper train depart [flags]`, so everything it does happens inside this one process.
 # Train state lives in the trains folder: <owner>/<repo>/runs/<id>/state.json.
@@ -246,7 +245,7 @@ train_lock() { # owner/repo assemble|depart|abandon|bump
   train_lock_note
 }
 
-# The exit trap of assemble, depart, abandon and bump. It keeps the exit status. The lock goes last, so that
+# The exit trap of depart. It keeps the exit status. The lock goes last, so that
 # the next holder's busy event comes after our idle one.
 train_exit() {
   [ -z "$BUSY_FILE" ] || busy_end
@@ -573,7 +572,7 @@ train_shipped() { # REF [OPTIONS]
 
 # A car back to its lane: comment, Todo, front of the queue, event. Never fails the caller.
 # CODE is why, and CONFLICT the conflict for the event (conflictJSON in cli/internal/train/bump.go).
-# assemble has the Go one (bumpFrom in cli/internal/train/bump.go), until #344 and #345.
+# assemble, train bump and abandon have the Go one (bumpFrom in cli/internal/train/bump.go), until #345.
 bump_car() { # owner/repo TRAIN CAR-JSON REASON NOTIFY CODE [CONFLICT]
   local repo="$1" train="$2" car="$3" reason="$4" item pr rc=0 more
   item="$(jq -r .item <<<"$car")"
@@ -2875,201 +2874,14 @@ abandon_train() { # owner/repo ID WHY CAUSE
   events_append abandoned "$1" "$1#$(jq -r .release.pr <<<"$st")" "train $2 abandoned: $3" "$2" "$notify" "$(event_reason "$4")"
 }
 
-# The report: what shipped (or failed), the PRs, and each car PR's verification steps.
+# The report: what shipped (or failed), the PRs, each car PR's verification steps, and the follow-ups. The Go
+# program writes it (cli/internal/train/trainreport.go), for train followups too. Never fails a departure.
 write_report() { # owner/repo ID
-  local repo="$1" id="$2" st f car body
-  st="$(state_read "$repo" "$id")"
-  f="$(runs_dir "$repo")/$id/report.md"
-  {
-    report_head <<<"$st"
-    printf '\n## Your verification steps\n'
-    while IFS= read -r car; do
-      body="$(gh_pull_state "$repo" "$(jq -r .number <<<"$car")" 2>/dev/null | jq -r '.body // ""' 2>/dev/null)" || body=""
-      printf '\n### %s\n\n' "$(jq -r .pr <<<"$car")"
-      printf '%s\n' "$body" | awk '
-        /^#+ / { if (on) exit; if (tolower($0) ~ /verif/) { on = 1; next } }
-        on { print }' | sed '/./,$!d'
-    done < <(jq -c '.cars[]' <<<"$st")
-    followups_section "$st"
-  } | publish "$f" 2>/dev/null || printf "hopper: couldn't write the report %s.\n" "$f" >&2
+  cli_answer train-write-report "$1" "$2" || true
 }
 
 # The report again after the train's state changed, without asking GitHub: the verification steps and
 # what follows them stay as they are. Nothing when there is no report.
 refresh_report() { # owner/repo ID
-  local f
-  f="$(runs_dir "$1")/$2/report.md"
-  grep -qx '## Your verification steps' "$f" 2>/dev/null || return 0
-  {
-    state_read "$1" "$2" | report_head
-    printf '\n'
-    sed -n '/^## Your verification steps$/,$p' "$f"
-  } | publish "$f" 2>/dev/null || printf "hopper: couldn't write the report %s.\n" "$f" >&2
-}
-
-# The report up to the verification steps, from the train's state on stdin.
-report_head() {
-  jq -r "$JQ_REUSED"'
-      def took: if . < 60 then "\(.)s" elif . < 3600 then "\(. / 60 | floor)m \(. % 60)s"
-        else "\(. / 3600 | floor)h \(. % 3600 / 60 | floor)m" end;
-      # Stops are in the order the train came to them. Each lasts until the next one, the last
-      # until the train ended, and merge until it merged: a redeploy may be days later.
-      def stop_lines: . as $st | (.stops // {} | to_entries) as $s | range($s | length)
-        | $s[.] as $stop
-        | ((if $stop.key == "merge" then $st.merged_at else null end)
-           // $s[. + 1].value // $st.shipped_at // $st.failed_at) as $end
-        | "- \($stop.key): " + (if $end then
-            "\([($end | fromdateiso8601) - ($stop.value | fromdateiso8601), 0] | max | took) (from \($stop.value))"
-          else "from \($stop.value)" end);
-      (.settings.deploy.none == true) as $only | (.unreturned // []) as $owed | .repo as $repo | . as $st
-      | "# Train \(.id) of \(.repo): \(.status)", "",
-      (if $only then "- Merge-only: nothing is deployed. Shipped means merged, with green checks on \(.default_branch)" else empty end),
-      "- Release PR: \(.release.url)",
-      (if .merge then "- Merge commit: \(.merge)" else empty end),
-      (if .live != null and .live != .merge then "- Live commit: \(.live) (newer, and contains the merge)" else empty end),
-      (if .checked != null and .checked != .merge then "- Checked commit: \(.checked) (newer, and contains the merge)" else empty end),
-      "- Assembled: \(.created)",
-      (if .merged_at then "- Merged: \(.merged_at)" else empty end),
-      (if .shipped_at then "- Shipped: \(.shipped_at)" else empty end),
-      (if .failure then "- Failure: \(.failure)" else empty end),
-      (.checks_reused // {} | if .tests or .ci then "- Not tested again: " + ([(if .tests then "the train\u0027s tests" else empty end),
-        (if .ci then "the checks of its PR" else empty end)] | join(" and ")) + "; \(reused)" else empty end),
-      (if .revert_pr then "- Revert PR: #\(.revert_pr)\(if .revert_merge then " (merged \(.revert_merge[:7]))" else " (not merged)" end)"
-       elif .revert_merge then "- Reverted in: \(.revert_merge)" else empty end),
-      ((.reverted_cars // [])[] as $r | .cars[] | select(.number == $r.number)
-        | "- Reverted by hand: \(.pr), in \($r.by[:7]); "
-          + (if .kind != "issue" then "a new PR has to bring it back"
-             elif any($owed[]; .number == $r.number) then "it goes back to its lane"
-             elif any(($st.returned // [])[]; . == $r.number) then "it is back in its lane"
-             else "a later train shipped its item" end)),
-      ($owed[] as $o | .cars[] | select(.number == $o.number)
-        | "- Not back in its lane yet: \(.item) (\(.pr)). `hopper train depart \($repo)` tries again"),
-      (if .unchecked then "- Checks: \(.unchecked)", "", "## What next", "",
-        "The train is merged, and its checks on \(.default_branch) prove nothing. Either:", "",
-        "- \(.unchecked_fix), then `hopper train start \(.repo)` and `hopper train depart \(.repo)`, or",
-        "- revert it: `hopper train depart \(.repo) --train \(.id) --revert`" else empty end),
-      (if $only and .status == "revert-failed" and .revert_merge == null then
-        "", "## What next", "", "\(.default_branch) still holds the train. Either:", "",
-        "- fix the revert PR and try again: `hopper train depart \(.repo) --train \(.id) --revert`, or",
-        "- if you reverted it by hand, record that: `hopper train depart \(.repo) --train \(.id)`" else empty end),
-      (if ($only | not) and (.status == "reverted" or .status == "revert-failed") and .revert_merge == null then
-        "", "## What next", "",
-        (if .status == "revert-failed" then
-          "Production could not be shown back on a good commit. When nothing is deploying any more, check it again: `hopper train depart \(.repo) --train \(.id)`.", "" else empty end),
-        "\(.default_branch) still holds the train. Either:", "",
-        "- revert it: `hopper train depart \(.repo) --train \(.id) --revert`, or",
-        "- put it back: `hopper train start \(.repo)`, then `hopper train depart \(.repo) --train \(.id) --redeploy`"
-       else empty end),
-      (if (.stops // {} | length) > 0 then "", "## Stops", "", stop_lines else empty end),
-      (if (.ci_reruns // [] | length) > 0 then "", "## CI re-runs", "", (.merge as $m | .ci_reruns[]
-        | "- \(.checks | join(", ")) failed on \(.sha[:7]) (\(.url)/attempts/1). "
-          + (if .started | not then
-               if .refused > 0 and (.pending | not) then "GitHub refused to re-run the failed jobs."
-               else "It isn'"'"'t known whether the failed jobs were re-run." end
-             elif .result == null then "The failed jobs were re-run once, and hadn'"'"'t finished when the deploy ended."
-             elif .result == "success" then "The failed jobs were re-run once and passed."
-             elif .result == "failure" then "The failed jobs were re-run once and failed again"
-               + (if (.failed_again // []) != [] then ": \(.failed_again | join(", "))." else "." end)
-             else "The failed jobs were re-run once, and that ended as \(.result)." end)
-          + (if .deploy_cancel == "yes" then " The deploy gave up while its run still waited, so depart cancelled that run: a re-run that passed later couldn'"'"'t deploy the train after its rollback."
-             elif .deploy_cancel == "finished" then " The deploy gave up while its run still waited, but that run ended by itself or before the cancel took effect."
-             elif .deploy_cancel == "unconfirmed" then " The deploy gave up while its run still waited, and depart asked GitHub to cancel that run but didn'"'"'t see it stop: check that it didn'"'"'t deploy the train after its rollback."
-             elif .deploy_cancel == "failed" then " The deploy gave up while its run still waited, and depart couldn'"'"'t cancel that run: check that it didn'"'"'t deploy the train after its rollback."
-             else "" end)
-          + (if .sha == $m then " The same code passed CI on the \(if $st.checks_reused.ci then "car\u0027s" else "release" end) PR, so the check is probably unreliable: fix it." else "" end))
-       else empty end),
-      (.before as $before | .deploy_retry // empty | "", "## Deploy retry", "",
-        "- Deploying \(.sha[:7]) failed (\(.why)), and production still showed \($before[:7]), from before the train.",
-        (if .run then "- Failed jobs: \(if (.jobs // []) == [] then "not known" else .jobs | join(", ") end) (\(.url)/attempts/1)" else empty end),
-        "- " + (if .result == "not-started" then "The failed jobs couldn\u0027t be re-run."
-          elif .run and .result != "success" and .result != "failure" then
-            "A re-run of the failed jobs was asked for once; whether it started and how it ended isn\u0027t known."
-          else (if .run then "The failed jobs were re-run once" else "The deploy command was run once more" end)
-          + (if .result == "success" then " and that worked."
-             elif .result == "failure" then ", and the deploy failed again."
-             else "; how that ended isn\u0027t known." end) end)),
-      (if (.flaky_tests // [] | length) > 0 then "", "## Flaky tests", "",
-        "These failed once in the train\u0027s tests and passed when they ran again on their own. Fix them.", "",
-        (.flaky_tests[] | .with as $w | .tests[] | "- \(.) (with \($w))") else empty end),
-      "", "## Cars", "",
-      (.cars[] | "- \(.pr) (item \(.item)): \(.title)"),
-      (if (.bumped | length) > 0 then "", "## Bumped", "", (.bumped[] | "- \(.pr): \(.reason | split("\n")[0])") else empty end)'
-}
-
-# ---- abandon, bump, and the status for the map --------------------------------------------
-
-# The enabled repos (owner/repo, lower-case), one per line.
-enabled_repos() {
-  local f
-  for f in "$(trains_dir)"/*/*/enabled; do
-    [ -f "$f" ] || continue
-    f="${f%/enabled}"
-    printf '%s\n' "${f#"$(trains_dir)/"}"
-  done
-}
-
-# One repo's status as JSON, from local state only (never gh), for the map. The Go program
-# has it, for train status too. 1 when it can't be read; stderr says why.
-repo_status_json() { # owner/repo
-  local CLI=""
-  cli_ready && "$CLI" train-status "$1" </dev/null
-}
-
-cmd_train_abandon() {
-  local repo="${1:-}" id="${2:-}" st cause
-  [ $# -eq 2 ] || usage_error "usage: hopper train abandon OWNER/REPO ID"
-  valid_repo "$repo" || usage_error "train abandon takes owner/repo: $repo"
-  [[ "$id" =~ ^[0-9]{8}-[0-9]+$ ]] || usage_error "a train ID looks like 20261210-1: $id"
-  repo="$(lower "$repo")"
-  train_lock "$repo" abandon
-  train_lock_note "$id"
-  st="$(state_read "$repo" "$id")" || die "no train $id for $repo."
-  [ "$(jq -r .status <<<"$st")" = open ] || nothing "train $id of $repo is already $(jq -r .status <<<"$st")."
-  [ -z "$(jq -r '.merge // empty' <<<"$st")" ] && [ "$(jq -r .phase <<<"$st")" != merge ] ||
-    die "train $id has merged (or is merging); only hopper train depart $repo can finish it."
-  # The review sent it back when one of its own cars was bumped before CI. Those bumped while it was
-  # assembled never were its cars.
-  cause="$(jq -r '[.cars[].pr] as $cars
-    | if (.phase as $p | ["assembled", "gate", "review"] | index($p) != null)
-        and any(.bumped[]?; .pr as $b | $cars | index($b) != null)
-      then "review" else "conductor" end' <<<"$st")" || die "can't read the cars of train $id of $repo."
-  abandon_train "$repo" "$id" "abandoned by the conductor" "$cause"
-  say "abandoned train $id of $repo"
-}
-
-cmd_train_bump() {
-  local repo="" pr="" id="" reason="" st car notify
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --train | --reason)
-        [ $# -ge 2 ] || usage_error "$1 needs a value."
-        if [ "$1" = --train ]; then id="$2"; else reason="$2"; fi
-        shift 2
-        ;;
-      -*) usage_error "unknown option for train bump: $1" ;;
-      *)
-        if [ -z "$repo" ]; then
-          repo="$1"
-        elif [ -z "$pr" ]; then
-          pr="$1"
-        else usage_error "usage: hopper train bump OWNER/REPO PR --train ID --reason TEXT"; fi
-        shift
-        ;;
-    esac
-  done
-  valid_repo "$repo" && [ -n "$pr" ] && [ -n "$id" ] && [ -n "$reason" ] ||
-    usage_error "usage: hopper train bump OWNER/REPO PR --train ID --reason TEXT"
-  [[ "$pr" =~ ^[0-9]+$ ]] || usage_error "PR is a number: $pr"
-  [[ "$id" =~ ^[0-9]{8}-[0-9]+$ ]] || usage_error "a train ID looks like 20261210-1: $id"
-  repo="$(lower "$repo")"
-  train_lock "$repo" bump
-  train_lock_note "$id"
-  st="$(state_read "$repo" "$id")" || die "no train $id for $repo."
-  car="$(jq -c --argjson n "$pr" '.cars[] | select(.number == $n)' <<<"$st")"
-  [ -n "$car" ] || die "$repo#$pr isn't a car of train $id."
-  notify="$(jq -r '.settings.notify.push != false' <<<"$st")"
-  bump_car "$repo" "$id" "$car" "$reason" "$notify" \
-    "$(jq -r 'if .phase as $p | ["assembled", "gate", "review"] | index($p) != null then "review" else "conductor" end' <<<"$st")"
-  state_edit "$repo" "$id" '.bumped += [{pr: $c.pr, item: $c.item, reason: $r}]' --argjson c "$car" --arg r "$reason"
-  say "bumped $repo#$pr from train $id"
+  cli_answer train-write-report "$1" "$2" --refresh || true
 }

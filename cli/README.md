@@ -37,7 +37,7 @@ everyone runs. `lib/hopper/go.sh` names the moved commands, builds this program 
 | `internal/slow` | what `hopper report slow` calculates and prints, from events it is given |
 | `internal/queue` | `hopper list`, `next`, `queue`, `brief`, `name` and `where`, and what changes the board: `add`, `set`, `move`, `claim`, `status`, `done`, `shipped`, `hold`, `queue add`, `rm` and `clear`, and `lane next`, whose claim is that of `claim` |
 | `internal/worktree` | `hopper checkout-state`, `hopper worktree` and `hopper worktree prune` |
-| `internal/train` | `hopper train validate`, `window`, `settings`, `enable`, `disable`, `stop`, `start`, `check`, `next`, `status`, `report`, `budget`, `note`, `statusline`, `assemble` and `worktree`, the gate that `check`, `next`, assemble and depart share (`train-gate`), and a repo's status for the map (`train-status`) |
+| `internal/train` | `hopper train validate`, `window`, `settings`, `enable`, `disable`, `stop`, `start`, `check`, `next`, `status`, `report`, `budget`, `note`, `statusline`, `assemble`, `worktree`, `abandon`, `bump` and `followups`, the train's report (`train-write-report`, which depart uses), the gate that `check`, `next`, assemble and depart share (`train-gate`), and a repo's status for the map (`train-status`) |
 | `internal/wake` | `hopper wake` (usage limits, and a conductor's fresh context) |
 | `internal/desk` | `hopper desk brief`, `note` and `cursor`, and `desk machine`, which a brief runs on the other machines over ssh |
 | `internal/setup` | `hopper init`, `doctor` (which asks `internal/train` about each repo with trains, through the command table) and `install-skill` |
@@ -50,7 +50,7 @@ What the next steps are expected to add, each in its own package:
 
 | Step | Packages |
 |---|---|
-| #100 | the rest of `internal/train`: depart, abandon, bump and follow-ups (#344, #345, #346) |
+| #100 | the rest of `internal/train`: depart (#345, #346) |
 
 ## Reading GitHub
 
@@ -79,16 +79,16 @@ A moved subcommand is named with its command, as `train validate` is.
 
 Shell code that still needs a moved part gets a command of its own in the table that `go_command`
 doesn't name, like `events-append`, `train-settings-errors`, and what trains use to change the board
-(`status-car`, `shipped-car`, `queue-add-quiet` and `add-quiet`), and `train-status`, which only the shell's unused
-`repo_status_json` still names. Assemble and depart use `train-gate` (what the gate found, with the
+(`status-car`, `shipped-car`, `queue-add-quiet` and `add-quiet`), and `train-status`, which no shell names any more. Assemble and depart use `train-gate` (what the gate found, with the
 board it read), `train-review-problem` and `train-session-mark`. The shell's
 `budget_today` and `train_holder` stay until #100 has moved what uses them. The merge rules are only in Go
 (`internal/train/mergerules.go` and `mergecar.go`): the gate asks whether they would solve a conflict, and assemble
 merges with them, through the same code. `test/unit/merge_rules.bats` runs its conflicts through `train-rules-solve` and
 `train-rules-finish`, and `test/unit/plugin.bats` reads the train's plan rule through `train-hold-rule`: commands that
-only the tests use. Assemble (#343) has its own Go copy of what depart, bump and abandon still share in shell (the
-train lock and its notes, the busy records, the train's environment, a bump, an abandon): the shell copies go with the
-steps that move their last users (#344, #345, #346). A command of the settings runs through `train-exec`, which marks
+only the tests use. Assemble, abandon and bump have their own Go copy of what depart still has in shell (the train lock and its notes,
+the busy records, the train's environment, a bump, an abandon): the shell copies go with depart (#345, #346). The
+train's report is only in Go: depart writes it with `train-write-report`, and `train followups` writes it again. What
+depart keeps of a review's findings (`keep_findings`) stays in shell until #345. A command of the settings runs through `train-exec`, which marks
 the train lock as its own and then becomes the command, as the shell's subshell did.
 `train statusline` never waits for a build (`cli_as_is` in `lib/hopper/go.sh`), and neither does `train status` with
 `HOPPER_NO_BUILD=1`, which the plugin's session-start hook sets: they run the program that is there. `map-open` is for `hopper map` alone: started before

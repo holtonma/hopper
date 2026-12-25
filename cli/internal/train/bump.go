@@ -15,6 +15,7 @@ import (
 	"github.com/holtonma/hopper/cli/internal/checkout"
 	"github.com/holtonma/hopper/cli/internal/events"
 	"github.com/holtonma/hopper/cli/internal/files"
+	"github.com/holtonma/hopper/cli/internal/gh"
 	"github.com/holtonma/hopper/cli/internal/jsontext"
 	"github.com/holtonma/hopper/cli/internal/lanes"
 	"github.com/holtonma/hopper/cli/internal/lock"
@@ -23,30 +24,61 @@ import (
 )
 
 // Cars back to their lanes, and items parked for the owner. bump_car, bump_send_back and park_excluded in
-// lib/hopper/cmd_depart.sh are the same, for depart and train bump until #344 and #345.
+// lib/hopper/cmd_depart.sh are the same, for depart until #345.
 
 // boardCommand is a command of internal/queue, which internal/command hands over: command groups don't import each
 // other.
 type boardCommand func(ctx context.Context, args []string, env run.Env) int
 
-var statusCar, queueFront boardCommand
+var statusCar, queueFront, addQuiet, queueCommand boardCommand
 
-// SetBoard gives this package the board's commands that a train needs: status-car and queue-add-quiet.
-func SetBoard(status, front boardCommand) { statusCar, queueFront = status, front }
+// SetBoard gives this package the board's commands that a train needs: status-car and queue-add-quiet, and for its
+// follow-ups add-quiet and queue.
+func SetBoard(status, front, add, queue boardCommand) {
+	statusCar, queueFront, addQuiet, queueCommand = status, front, add, queue
+}
+
+// trainOps is what changes one train of a repo, for assemble and for train abandon and bump: a car bumped, the train
+// abandoned, its state edited.
+type trainOps struct {
+	ctx    context.Context
+	env    run.Env
+	client *gh.Client
+	repo   string
+	dir    string // the repo's folder in the trains folder
+	notify bool   // for the bump's event
+}
+
+// ops is the assembly's trainOps.
+func (a *assembly) ops() *trainOps {
+	return &trainOps{ctx: a.ctx, env: a.env, client: a.client, repo: a.repo, dir: a.dir, notify: a.notify}
+}
+
+// stopped is the failure of Ctrl-C when it came, else err.
+func (o *trainOps) stopped(err error) error {
+	if stopped := lanes.Stopped(o.ctx); stopped != nil {
+		return stopped
+	}
+	return err
+}
 
 // board runs one of them: its answer, and an error when Ctrl-C stopped it, which stops the train too.
 func (a *assembly) board(command boardCommand, args ...string) (string, int, error) {
+	return a.ops().board(command, args...)
+}
+
+func (o *trainOps) board(command boardCommand, args ...string) (string, int, error) {
 	if command == nil {
 		return "", run.Error, nil
 	}
 	var answer bytes.Buffer
-	env := a.env
+	env := o.env
 	env.Stdin, env.Stdout = strings.NewReader(""), &answer
-	code := command(a.ctx, args, env)
+	code := command(o.ctx, args, env)
 	if code == 130 || code == 143 {
 		return answer.String(), code, &lanes.Failure{Code: code}
 	}
-	return answer.String(), code, a.stopped(nil)
+	return answer.String(), code, o.stopped(nil)
 }
 
 // bump sends a car back to its lane: comment, Todo, front of the queue, event. Only Ctrl-C fails it. code is why,
@@ -58,19 +90,23 @@ func (a *assembly) bump(c *jsontext.Object, reason, code string, conflict *jsont
 // bumpFrom bumps car c from a train: the item's comment says why, and so does the event, whose text can be shorter
 // (it stays as it was before #343 for failed tests).
 func (a *assembly) bumpFrom(train string, c *jsontext.Object, comment, reason, code string, conflict *jsontext.Object) error {
+	return a.ops().bumpFrom(train, c, comment, reason, code, conflict)
+}
+
+func (o *trainOps) bumpFrom(train string, c *jsontext.Object, comment, reason, code string, conflict *jsontext.Object) error {
 	item, pr := text(c, "item"), text(c, "pr")
-	_, rc, err := a.board(statusCar, item, "todo", "--comment", "Train bump: "+train+"\n"+comment)
+	_, rc, err := o.board(statusCar, item, "todo", "--comment", "Train bump: "+train+"\n"+comment)
 	if err != nil {
 		return err
 	}
 	if rc != 0 {
-		a.env.Note("couldn't send " + item + " back to Todo; do it by hand.")
+		o.env.Note("couldn't send " + item + " back to Todo; do it by hand.")
 	}
-	if _, rc, err = a.board(queueFront, "--front", item); err != nil {
+	if _, rc, err = o.board(queueFront, "--front", item); err != nil {
 		return err
 	}
 	if rc != 0 {
-		a.env.Note("couldn't put " + item + " first in the queue.")
+		o.env.Note("couldn't put " + item + " first in the queue.")
 	}
 	var more jsontext.Object
 	more.Set("reason", code)
@@ -78,8 +114,8 @@ func (a *assembly) bumpFrom(train string, c *jsontext.Object, comment, reason, c
 	if conflict != nil {
 		more.Set("conflict", conflict)
 	}
-	events.Append(a.ctx, a.env, events.Event{Kind: "bumped", Repo: a.repo, Ref: item, Text: pr + " bumped from train " + train + ": " + reason,
-		Train: train, Notify: &a.notify, More: &more})
+	events.Append(o.ctx, o.env, events.Event{Kind: "bumped", Repo: o.repo, Ref: item, Text: pr + " bumped from train " + train + ": " + reason,
+		Train: train, Notify: &o.notify, More: &more})
 	return nil
 }
 
@@ -345,56 +381,61 @@ func (a *assembly) parkExcluded() ([]any, error) {
 
 // abandon is abandon_train, for the open train that is out of date: its PR closed, its state abandoned, its branch
 // gone from the release folder, and the event.
-func (a *assembly) abandon(id, why, cause string) error {
-	file := a.dir + "/runs/" + id + "/state.json"
+func (a *assembly) abandon(id, why, cause string) error { return a.ops().abandon(id, why, cause) }
+
+// abandon is abandon_train: the train's PR closed, its state abandoned, its branch gone from the release folder, and
+// the event. Its git runs in the train's environment, without what hopper gives its own program alone (#355).
+func (o *trainOps) abandon(id, why, cause string) error {
+	file := o.dir + "/runs/" + id + "/state.json"
 	state := trainstate.ReadObject(file)
 	if state == nil {
 		state = &jsontext.Object{}
 	}
 	saved := jsontext.Child(state, "settings")
-	te := newTrainEnv(a.env, saved)
+	te := newTrainEnv(o.env, saved)
 	notify := jsontext.Child(saved, "notify").Get("push") != false
 	release := jsontext.Child(state, "release")
 	pr := jsontext.Text(release.Get("pr"))
 	number, err := strconv.Atoi(pr)
-	if err != nil || a.client.ClosePull(a.ctx, a.repo, number, "Train "+id+" abandoned: "+why, nil) != nil {
-		a.env.Note(fmt.Sprintf("couldn't close train %s's PR #%s; close it by hand.", id, pr))
+	if err != nil || o.client.ClosePull(o.ctx, o.repo, number, "Train "+id+" abandoned: "+why, nil) != nil {
+		o.env.Note(fmt.Sprintf("couldn't close train %s's PR #%s; close it by hand.", id, pr))
 	}
-	if err := a.editState(file, func(now *jsontext.Object) {
+	if err := o.editState(file, func(now *jsontext.Object) {
 		now.Set("status", "abandoned")
 		now.Set("abandoned", why)
 		now.Set("abandoned_for", cause)
-		now.Set("updated", stamp(a.env))
+		now.Set("updated", stamp(o.env))
 	}); err != nil {
 		return err
 	}
 	wt := text(state, "worktree")
-	_ = te.gitIn(a.ctx, wt, nil, "checkout", "-q", "--detach")
-	_ = te.gitIn(a.ctx, wt, nil, "branch", "-q", "-D", text(release, "branch"))
-	events.Append(a.ctx, a.env, events.Event{Kind: "abandoned", Repo: a.repo, Ref: a.repo + "#" + pr, Text: "train " + id + " abandoned: " + why,
+	_ = te.gitIn(o.ctx, wt, nil, "checkout", "-q", "--detach")
+	_ = te.gitIn(o.ctx, wt, nil, "branch", "-q", "-D", text(release, "branch"))
+	events.Append(o.ctx, o.env, events.Event{Kind: "abandoned", Repo: o.repo, Ref: o.repo + "#" + pr, Text: "train " + id + " abandoned: " + why,
 		Train: id, Notify: &notify, More: reasonOf(cause)})
 	return nil
 }
 
 // editState is state_edit: it changes a train's state while it holds the state's lock, so that another command
 // can't write back what it read before.
-func (a *assembly) editState(file string, change func(*jsontext.Object)) error {
-	held, err := lock.Take(a.ctx, a.env.Clock, file+".lock", 30*time.Second)
+func (o *trainOps) editState(file string, change func(*jsontext.Object)) error {
+	fail := func(message string) error { return lanes.Fail(run.Error, message) }
+	held, err := lock.Take(o.ctx, o.env.Clock, file+".lock", 30*time.Second)
 	switch {
 	case errors.Is(err, lock.ErrUnwritable):
-		return a.fail("couldn't write " + file + ".")
+		return fail("couldn't write " + file + ".")
 	case err != nil:
-		return a.stopped(a.fail("another hopper command has held " + file + ".lock for 30 seconds; wait until it is done, then try again."))
+		return o.stopped(fail("another hopper command has held " + file + ".lock for 30 seconds; wait until it is done, then try again."))
 	}
 	defer func() { _ = held.Drop() }()
 	text, err := os.ReadFile(file)
 	state := jsontext.ParseObject(text)
 	if err != nil || state == nil {
-		return a.fail("couldn't update the train's state in " + file + ".")
+		return fail("couldn't update the train's state in " + file + ".")
 	}
 	change(state)
 	if files.Publish(file, jsontext.Compact(state)+"\n") != nil {
-		return a.fail("couldn't write " + file + ".")
+		return fail("couldn't write " + file + ".")
 	}
 	return nil
 }

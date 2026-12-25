@@ -174,6 +174,10 @@ func Become(c Cmd) error {
 	return nil
 }
 
+// HopperOnly are the settings hopper gives its own program alone (cli_exec in lib/hopper/go.sh). Shell never
+// exported them, so no program that hopper ran saw them: not gh, nor a train's tests, nor a git hook or filter (#355).
+var HopperOnly = []string{"HOPPER_HOME"}
+
 // Without returns settings (NAME=value) without those of the names given.
 func Without(settings []string, names ...string) []string {
 	kept := make([]string, 0, len(settings))

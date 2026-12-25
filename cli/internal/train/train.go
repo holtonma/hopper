@@ -1,6 +1,7 @@
 // Package train has the release-train commands that have moved from shell: hopper train validate,
-// window and settings, the registry and the kill switch (enable, disable, stop and start), and what
-// shows a repo's trains: status, report, budget and statusline. The others are still in lib/hopper/cmd_train.sh and cmd_depart.sh.
+// window and settings, the registry and the kill switch (enable, disable, stop and start), what
+// shows a repo's trains (status, report, budget and statusline), assemble, abandon, bump and followups. Depart is still
+// in lib/hopper/cmd_depart.sh.
 package train
 
 import (
@@ -53,6 +54,12 @@ func Run(ctx context.Context, args []string, env run.Env) int {
 			return assemble(ctx, args[1:], env)
 		case "worktree":
 			return trainWorktree(ctx, args[1:], env)
+		case "abandon":
+			return abandonCommand(ctx, args[1:], env)
+		case "bump":
+			return bumpCommand(ctx, args[1:], env)
+		case "followups":
+			return followupsCommand(ctx, args[1:], env)
 		}
 	}
 	return env.Fail(run.Usage, fmt.Sprintf("this program has no such train command: %q. Use hopper itself (see hopper train --help).", args))

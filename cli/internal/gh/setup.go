@@ -174,7 +174,7 @@ func (c *Client) writeBody(ctx context.Context, body any) error {
 		return context.Cause(ctx)
 	}
 	_, err = proc.Run(context.WithoutCancel(ctx), proc.Cmd{Name: c.program, Args: []string{"api", "graphql", "--input", "-"},
-		Stdin: bytes.NewReader(text), Stderr: c.env.Stderr, Timeout: c.one})
+		Stdin: bytes.NewReader(text), Stderr: c.env.Stderr, Unset: proc.HopperOnly, Timeout: c.one})
 	c.slow(c.one, err)
 	return err
 }
