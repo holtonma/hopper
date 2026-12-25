@@ -338,7 +338,7 @@ func RunTrainExec(ctx context.Context, args []string, env run.Env) int {
 	}
 	writeNote(ctx, dir, mark, doing, train, pid, true)
 	// The train's environment: path_prepend before PATH, its settings, and the slot last.
-	settings := proc.Without(os.Environ(), unset...)
+	settings := proc.Without(os.Environ(), append(unset, hopperOnly...)...) // also when started without --unset
 	trainPath := env.Getenv("PATH")
 	if len(path) > 0 {
 		trainPath = strings.Join(path, ":") + ":" + trainPath

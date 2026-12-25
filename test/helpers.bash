@@ -4,6 +4,8 @@
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 export REPO_ROOT
+# Set by a running hopper for its own program alone (cli_exec in lib/hopper/go.sh): a train's tests may get it (#355).
+unset HOPPER_HOME
 
 load "$REPO_ROOT/.deps/bats-support/load"
 load "$REPO_ROOT/.deps/bats-assert/load"
