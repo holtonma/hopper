@@ -496,3 +496,107 @@ func TestAssembleNeedsGHFirst(t *testing.T) {
 		}
 	}
 }
+
+// Names of failed tests are published, so the local paths in them are taken out (train 20261225-2's review).
+func TestRedactPaths(t *testing.T) {
+	roots := []string{"/build/box/trains/o/app/release", "/build/real/release"}
+	const home = "/build/box"
+	for in, want := range map[string]string{
+		"/build/box/trains/o/app/release/t/one.bats: breaks": "t/one.bats: breaks",
+		"/build/real/release/t/one.bats":                     "t/one.bats",
+		"in /build/box/trains/o/app/release: a test":         "in .: a test",
+		"/build/box/trains/o/app/release2/t/x.bats":          ".../x.bats",
+		"/build/box/notes/t/two.bats: x":                     ".../two.bats: x",
+		"/build/box: home itself":                            "~: home itself",
+		"/build/boxes/t.bats":                                ".../t.bats",
+		"~/work/t.bats and ~/x":                              ".../t.bats and .../x",
+		"file:///srv/ci/t/three.go:12 fails":                 "file://.../three.go:12 fails",
+		"(/srv/ci/a.py), '/srv/ci/b.py'":                     "(.../a.py), '.../b.py'",
+		"t/four.bats: GET /api is 404":                       "t/four.bats: GET /api is 404",
+		"https://example.com/a/b stays":                      "https://example.com/a/b stays",
+		"a/b/c/d.bats: relative":                             "a/b/c/d.bats: relative",
+	} {
+		if got := redactPaths(in, roots, home); got != want {
+			t.Errorf("redactPaths(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got := redactPaths("/srv/ci/x", []string{"", "/"}, "/"); got != ".../x" {
+		t.Errorf("no roots: %q", got)
+	}
+}
+
+// A runner that names its failed tests by their paths on this machine publishes none of them: not in the bump's
+// comment, and not in the flaky tests of the release PR (train 20261225-2's review).
+func TestAssembleFailedNamesHaveNoLocalPaths(t *testing.T) {
+	b := newAssemble(t)
+	b.car(301, "x301.txt", "a\n")
+	b.car(303, "x303.txt", "b\n")
+	b.write("bin/check", "#!/bin/sh\n[ -n \"$HOPPER_RETRY_TESTS\" ] && { [ -e x303.txt ] && exit 1; exit 0; }\n"+
+		"if [ -e x303.txt ]; then printf '%s/t/one.bats\\tbreaks\\n%s/side/t/two.bats\\tx\\n/srv/ci/t/three.bats\\ty\\n' \"$(pwd -P)\" '"+b.dir+"' >\"$HOPPER_FAILED_TESTS\"; exit 1; fi\n"+
+		"printf '%s/t/a.bats\\tslow\\n' \"$(pwd -P)\" >\"$HOPPER_FAILED_TESTS\"\nexit 1\n")
+	b.tests(`[["check"]]`)
+	b.vars["PATH"] = b.dir + "/bin:" + os.Getenv("PATH")
+	t.Setenv("PATH", b.vars["PATH"])
+	o := b.assemble(run.OK)
+	if got := field(o, "flaky_tests"); !strings.Contains(got, `"with":"o/app#301","tests":["t/a.bats: slow"]}`) || strings.Contains(got, b.dir) {
+		t.Errorf("flaky %s", got)
+	}
+	comment := b.board[0]
+	if want := "\nThe tests that failed:\n- t/one.bats: breaks\n- .../two.bats: x\n- .../three.bats: y\n"; !strings.Contains(comment, want) {
+		t.Errorf("the bump has no %q: %s", want, comment)
+	}
+	if strings.Contains(comment, b.dir) || strings.Contains(comment, "/srv/ci") {
+		t.Errorf("the bump names a path: %s", comment)
+	}
+}
+
+// A log that can't be copied into test-logs stops assemble with an error, before the bump, and the log itself is
+// still there; also when the tests fail without any car (train 20261225-2's review).
+func TestAssembleKeepsTheLogItCantCopy(t *testing.T) {
+	b := newAssemble(t)
+	b.car(301, "a.txt", "a\n")
+	b.write("bin/check", "#!/bin/sh\necho all of it\nexit 1\n")
+	b.tests(`[["check"]]`)
+	b.vars["PATH"] = b.dir + "/bin:" + os.Getenv("PATH")
+	t.Setenv("PATH", b.vars["PATH"])
+	b.write(app+"/test-logs", "a file, not a folder\n")
+	b.assemble(run.Error)
+	tlog := b.dir + "/" + app + "/runs/20270106-1/tests.log"
+	if !strings.Contains(b.stderr.String(), "couldn't copy the tests' log "+tlog+" into "+b.dir+"/"+app+"/test-logs;") {
+		t.Errorf("stderr %s", &b.stderr)
+	}
+	if got := b.read(tlog); !strings.Contains(got, "all of it") {
+		t.Errorf("the log is %q", got)
+	}
+	for _, call := range b.board {
+		if strings.Contains(call, "Train bump") {
+			t.Errorf("a bump: %s", call)
+		}
+	}
+}
+
+func TestAssembleKeepsTheLogWithoutCarsItCantCopy(t *testing.T) {
+	b := newAssemble(t)
+	b.car(301, "x301.txt", "a\n")
+	// The run with the car fails and its log is kept; then, without the car, test-logs can't be written.
+	b.write("bin/check", "#!/bin/sh\nif [ -e x301.txt ]; then echo with the car; exit 1; fi\nrm -r '"+b.dir+"/"+app+"/test-logs' && echo x >'"+b.dir+"/"+app+"/test-logs'\necho without any car\nexit 1\n")
+	b.tests(`[["check"]]`)
+	b.vars["PATH"] = b.dir + "/bin:" + os.Getenv("PATH")
+	t.Setenv("PATH", b.vars["PATH"])
+	b.assemble(run.Error)
+	tlog := b.dir + "/" + app + "/runs/20270106-1/tests.log"
+	if !strings.Contains(b.stderr.String(), "couldn't copy the tests' log "+tlog) || strings.Contains(b.stderr.String(), "no train for") {
+		t.Errorf("stderr %s", &b.stderr)
+	}
+	if got := b.read(tlog); !strings.Contains(got, "without any car") {
+		t.Errorf("the log is %q", got)
+	}
+}
+
+// The log to copy must be there.
+func TestKeepLogWithoutTheLog(t *testing.T) {
+	a := &assembly{dir: t.TempDir(), id: "20270106-1", mark: "0123456789abcdef"}
+	if name, err := a.keepLog(a.dir + "/none.log"); name != "" || err == nil {
+		t.Errorf("%q, %v", name, err)
+	}
+}

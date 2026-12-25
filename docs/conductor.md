@@ -359,7 +359,11 @@ When the tests fail, hopper keeps their whole log, in `test-logs/` in the repo's
 says where on stderr. The bump's comment names the tests that failed, from the first run's list (up to 30 of them),
 then the log's last 40 lines, and says which file in `test-logs/` has the whole log: the comment is public, so it
 gives no path of the conductor's machine. Without a list, it is the same without the names. When the tests fail
-on the default branch without any car, stderr names them too.
+on the default branch without any car, stderr names them too. The names are published (the bump, and the flaky
+tests in the release PR), so their local paths are taken out first: a path in the release folder becomes relative
+to it, the home folder becomes `~`, and any other absolute path keeps only its last part (`.../one.bats`). When the
+log can't be copied into `test-logs/`, assemble stops with exit 1 before it bumps anything, and the log stays in the
+train's run folder.
 
 ## Lanes: which item next
 

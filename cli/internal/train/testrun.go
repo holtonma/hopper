@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -84,18 +85,57 @@ func listed(file string) ([]string, error) {
 
 var controlChars = regexp.MustCompile(`[\x00-\x1f\x7f]`)
 
-// cleanNames are the names of tests as a report has them: tabs as ": ", no control characters, at most 300
-// characters each.
-func cleanNames(names []string) []string {
+// localPath is a path of this machine in a test's name: absolute, or in the home folder, with at least two parts. It
+// starts at the start, after a character that can't be part of a word or path, or after the // of file:///.
+var localPath = regexp.MustCompile(`(^|[^\w.~/-]|//)((?:~|/[^\s/"'<>()\[\]{},;:]+)(?:/[^\s/"'<>()\[\]{},;:]+)+)`)
+
+// cleanNames are the names of tests as a report has them: tabs as ": ", no control characters, no local paths, at
+// most 300 characters each. The names are published (the bump's comment, the release PR), and a runner may name
+// a test by its file's path on this machine.
+func (a *assembly) cleanNames(names []string) []string {
+	roots := []string{a.wt}
+	if real, err := filepath.EvalSymlinks(a.wt); err == nil && real != a.wt {
+		roots = append(roots, real)
+	}
 	clean := []string{}
 	for _, name := range names {
 		r := []rune(name)
 		name = string(r[:min(1000, len(r))])
 		name = controlChars.ReplaceAllString(strings.ReplaceAll(name, "\t", ": "), "")
-		r = []rune(name)
+		r = []rune(redactPaths(name, roots, a.env.Getenv("HOME")))
 		clean = append(clean, string(r[:min(300, len(r))]))
 	}
 	return clean
+}
+
+// redactPaths takes the local paths out of text: a path in one of the release folders becomes relative to it, the
+// home folder becomes ~, and every other local path keeps only its last part, as .../name. A folder counts only as a
+// whole path or its start: /a/b is no part of /a/bc.
+func redactPaths(text string, roots []string, home string) string {
+	for _, root := range roots {
+		if root = strings.TrimRight(root, "/"); root != "" {
+			text = strings.ReplaceAll(text, root+"/", "")
+			text = wholePath(root).ReplaceAllString(text, ".$1")
+		}
+	}
+	if home = strings.TrimRight(home, "/"); home != "" {
+		text = wholePath(home).ReplaceAllString(text, "~$1")
+	}
+	var b strings.Builder
+	last := 0
+	for _, m := range localPath.FindAllStringSubmatchIndex(text, -1) {
+		path := text[m[4]:m[5]]
+		b.WriteString(text[last:m[4]])
+		b.WriteString(".../" + path[strings.LastIndex(path, "/")+1:])
+		last = m[5]
+	}
+	b.WriteString(text[last:])
+	return b.String()
+}
+
+// wholePath matches folder as a whole path, or as the start of one, followed by what comes after it.
+func wholePath(folder string) *regexp.Regexp {
+	return regexp.MustCompile(regexp.QuoteMeta(folder) + `($|[^\w.~-])`)
 }
 
 // runTests runs commands with the cars set, all they print to tlog. Only a file that can't be written is an error.
@@ -124,7 +164,7 @@ func (a *assembly) runTests(tlog string, commands []any, set string) (testResult
 		if err != nil {
 			return testResult{}, nil
 		}
-		failed := cleanNames(names)
+		failed := a.cleanNames(names)
 		if len(names) < 1 || len(names) > retryMax {
 			return testResult{failed: failed}, nil
 		}
@@ -153,15 +193,14 @@ func asList(v any) []any {
 }
 
 // keepLog keeps the whole log of tests that failed in the repo's test-logs folder, which no train's end removes,
-// and returns its name there, or "" when it couldn't be kept. Only the newest are kept.
-func (a *assembly) keepLog(tlog string) string {
-	text, err := os.ReadFile(tlog)
-	if err != nil {
-		return ""
-	}
+// and returns its name there. Only the newest are kept. A log it can't copy is an error, and tlog is then left
+// as it is: the caller stops before anything removes it or runs the tests again into it.
+func (a *assembly) keepLog(tlog string) (string, error) {
 	folder := a.dir + "/test-logs"
-	if os.MkdirAll(folder, 0o777) != nil {
-		return ""
+	cant := a.fail("couldn't copy the tests' log " + tlog + " into " + folder + "; check the disk and its permissions, then run hopper train assemble again.")
+	text, err := os.ReadFile(tlog)
+	if err != nil || os.MkdirAll(folder, 0o777) != nil {
+		return "", cant
 	}
 	for {
 		a.failedRuns++
@@ -171,16 +210,16 @@ func (a *assembly) keepLog(tlog string) string {
 			continue
 		}
 		if err != nil {
-			return ""
+			return "", cant
 		}
 		_, err = f.Write(text)
 		if closed := f.Close(); err != nil || closed != nil {
 			_ = os.Remove(folder + "/" + name)
-			return ""
+			return "", cant
 		}
 		pruneLogs(folder)
 		a.env.Note("the whole log of the tests that failed is kept in " + folder + "/" + name + ".")
-		return name
+		return name, nil
 	}
 }
 

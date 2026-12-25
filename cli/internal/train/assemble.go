@@ -743,7 +743,10 @@ func (a *assembly) build(ready []any) error {
 		}
 		failed = true
 		tail := lastLines(tlog, 40)
-		kept := a.keepLog(tlog)
+		kept, err := a.keepLog(tlog) // before anything removes tlog or tests again into it
+		if err != nil {
+			return err
+		}
 		if !baseOK {
 			if err := a.withoutCars(tlog, ready); err != nil {
 				return err
@@ -808,7 +811,9 @@ func (a *assembly) withoutCars(tlog string, ready []any) error {
 	if files.Publish(a.dir+"/broken-base", jsontext.Compact(&o)+"\n") != nil {
 		return a.fail("can't write " + a.dir + "/broken-base.")
 	}
-	a.keepLog(tlog)
+	if _, err := a.keepLog(tlog); err != nil { // before noTrain removes it
+		return err
+	}
 	fmt.Fprintf(a.env.Stderr, "hopper: the tests' last lines on %s without any car:\n", a.def)
 	for _, line := range strings.Split(lastLines(tlog, 20), "\n") {
 		fmt.Fprintf(a.env.Stderr, "  %s\n", line)
