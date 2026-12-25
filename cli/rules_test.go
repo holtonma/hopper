@@ -125,12 +125,13 @@ func TestWhoStartsAProcess(t *testing.T) {
 			}
 		}
 		for _, used := range selectors(file) {
-			// proc.Exec becomes another program; nothing else may.
+			// proc.Exec becomes another program, and nothing else may: train-exec becomes the train's command, so the
+			// train lock's mark is its own (#343), and hopper map becomes its server (proc.Become, #347).
 			if used == "syscall.Exec" && strings.HasPrefix(name, starter) {
 				continue
 			}
 			if used == "os.StartProcess" || used == "syscall.Exec" || used == "syscall.ForkExec" || used == "syscall.StartProcess" {
-				t.Errorf("%s uses %s; only %s may start a process, with os/exec", name, used, starter)
+				t.Errorf("%s uses %s; only %s may start a process, with os/exec (or replace this one with proc.Exec)", name, used, starter)
 			}
 		}
 		ast.Inspect(file, func(n ast.Node) bool {

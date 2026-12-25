@@ -20,7 +20,6 @@ import (
 	"github.com/holtonma/hopper/cli/internal/gh"
 	"github.com/holtonma/hopper/cli/internal/jsontext"
 	"github.com/holtonma/hopper/cli/internal/lanes"
-	"github.com/holtonma/hopper/cli/internal/lock"
 	"github.com/holtonma/hopper/cli/internal/mapserver"
 	"github.com/holtonma/hopper/cli/internal/run"
 	"github.com/holtonma/hopper/cli/internal/trainstate"
@@ -647,7 +646,7 @@ func busyRecords(ctx context.Context, dir string) []*jsontext.Object {
 			continue
 		}
 		record := trainstate.ReadObject(dir + "/" + name)
-		if record == nil || !alive(ctx, record) {
+		if record == nil || !trainstate.Running(ctx, record) {
 			continue
 		}
 		train, _ := record.Get("train").(string)
@@ -669,17 +668,6 @@ func busyRecords(ctx context.Context, dir string) []*jsontext.Object {
 		return strings.Compare(a.Get("since").(string), b.Get("since").(string))
 	})
 	return found
-}
-
-// alive says whether a busy record's process still runs: the same pid, started at the same time.
-func alive(ctx context.Context, record *jsontext.Object) bool {
-	n, ok := record.Get("pid").(json.Number)
-	if !ok {
-		return false
-	}
-	pid := n.String()
-	started, _ := record.Get("started").(string)
-	return trainstate.WholePid.MatchString(pid) && lock.Alive(pid) && started != "" && started == trainstate.ProcessStarted(ctx, pid)
 }
 
 func isDate(s string) bool {

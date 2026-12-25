@@ -26,8 +26,7 @@ func TestServe(t *testing.T) {
 		strings.Join(b.ran[0].Args, " ") != "--hopper "+b.checkout+"/bin/hopper --events "+b.state+"/hopper/events.jsonl --port "+free {
 		t.Errorf("ran %+v", b.ran)
 	}
-	self, _ := os.Executable()
-	if len(b.started) != 1 || b.started[0].Path != self || strings.Join(b.started[0].Args, " ") !=
+	if len(b.started) != 1 || !b.started[0].Self || b.started[0].Path != "" || strings.Join(b.started[0].Args, " ") !=
 		"map-open "+strconv.Itoa(os.Getpid())+" "+free+" http://127.0.0.1:"+free+"/ xdg-open" {
 		t.Logf("started %+v (xdg-open may not be here)", b.started)
 	}

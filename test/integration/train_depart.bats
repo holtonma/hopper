@@ -586,6 +586,10 @@ train $id: hopper stopped working on it"
 if [ "\$*" = +%s ] && [ -f "$HOME/slept" ]; then echo \$((\$("$real" +%s) + 259200)); else exec "$real" "\$@"; fi
 EOF
   chmod +x "$HOME/bin/date"
+  # assemble asks HOPPER_NOW, which can't move during a run: that the cutoff isn't worked out again after the
+  # push is a Go test with a clock that moves (TestAssembleCutoffStays in cli/internal/train).
+  export HOPPER_NOW
+  HOPPER_NOW="$("$real" +%s)"
   # The first page has a PR from after the train's day, so a later cutoff would end the list there.
   prs() { # NUMBER
     jq -n --arg b "release/$day-$1" '[{headRefName: "x", createdAt: (now + 259200 | todate)},
@@ -623,6 +627,7 @@ EOF
 if [ "\$*" = +%s ]; then echo \$((\$("$real" +%s) + $((at - now)))); else exec "$real" "\$@"; fi
 EOF
   chmod +x "$HOME/bin/date"
+  export HOPPER_NOW="$at" # what assemble asks
   # -1 left at 00:01 in Kiritimati, 48h29m ago, and its branch is gone. The page before it already
   # has a PR that is more than 48 hours old.
   jq -n --argjson t "$at" --arg b "release/$day-1" '[{headRefName: "x", createdAt: ($t - 60 | todate)},
@@ -765,9 +770,10 @@ went on"
   done
 }
 
-@test "bump, revert and park: Ctrl-C while the status change waits for its lock stops the train (#179)" {
+# assemble's bumps and parks are Go: TestBoardStopsTheTrain in cli/internal/train.
+@test "bump and revert: Ctrl-C while the status change waits for its lock stops the train (#179)" {
   local rc call
-  for call in bump revert-issue revert-pr park; do
+  for call in bump revert-issue revert-pr; do
     for rc in 130 143 1; do
       # shellcheck disable=SC2016 # the code's own variables
       run env RC="$rc" CALL="$call" bash -uc '
@@ -783,11 +789,6 @@ went on"
         case "$CALL" in
           bump) bump_car o/app 20261214-1 "$(car issue)" why true ;;
           revert-*) revert_car o/app 20261214-1 "$(car "${CALL#revert-}")" true ;;
-          park)
-            GATE_CARS="[$(car issue)]"
-            GATE_EXCLUDED="[{\"item\": \"o/app#1\", \"prs\": [\"o/app#301\"], \"cars\": [{\"pr\": \"o/app#301\", \"why\": [\"x\"]}]}]"
-            parked="$(park_excluded o/app)" || exit
-            ;;
         esac
         echo went on' _ "$REPO_ROOT"
       if [ "$rc" = 1 ]; then
@@ -878,6 +879,59 @@ flaky first"
   assert_success
   run "$HOPPER" train report o/app
   refute_output --partial 'Flaky'
+}
+
+@test "assemble: a bump for failed tests names them, and the whole log is kept (#343)" {
+  cars_ab
+  tester broken 'grep -qx b b.txt || { echo "first of the whole output"; seq 1 60; printf "t/a.bats\tbreaks\nt/b.bats\ttoo\033[0m\n" >"$HOPPER_FAILED_TESTS"; exit 1; }'
+  SETTINGS="$(jq -c '.tests = [["broken"]]' <<<"$SETTINGS")"
+  settings '.'
+  assemble
+  assert_success
+  assert_equal "$(jq -c '[.cars, (.bumped | map(.pr))]' <<<"$output")" '[["o/app#301"],["o/app#302"]]'
+  local logs name
+  logs="$STATE/o/app/test-logs"
+  # One log for each run that failed: both cars, then main without any car passes, so one.
+  name="$(ls "$logs")"
+  [[ "$name" =~ ^[0-9]{8}-1-[0-9a-f]{16}-1\.log$ ]] || false
+  grep -qx 'first of the whole output' "$logs/$name"
+  grep -qx '1' "$logs/$name"
+  [[ "$stderr" == *"the whole log of the tests that failed is kept in $logs/$name."* ]] || false
+  # The comment names the tests, cleaned, then the last lines, then where the log is, without a path.
+  grep -A3 -Fx 'The tests that failed:' "$MOCK_GH_LOG" >"$HOME/named"
+  assert_equal "$(cat "$HOME/named")" "The tests that failed:
+- t/a.bats: breaks
+- t/b.bats: too[0m
+The tests' last lines:"
+  grep -Fxq "The whole log is kept on the conductor's machine as test-logs/$name in the repo's trains folder." "$MOCK_GH_LOG"
+  refute grep -qF "$STATE" "$MOCK_GH_LOG"
+  refute grep -qx 'first of the whole output' "$MOCK_GH_LOG"
+}
+
+@test "assemble: without a list from the runner, the bump still says where the whole log is (#343)" {
+  cars_ab
+  tester broken 'grep -qx b b.txt || exit 1'
+  SETTINGS="$(jq -c '.tests = [["broken"]]' <<<"$SETTINGS")"
+  settings '.'
+  assemble
+  assert_success
+  refute grep -qF 'The tests that failed:' "$MOCK_GH_LOG"
+  grep -q "In review again. The tests' last lines:$" "$MOCK_GH_LOG"
+  grep -q "^The whole log is kept on the conductor's machine as test-logs/[0-9]\{8\}-1-[0-9a-f]\{16\}-1\.log in the repo's trains folder\.$" "$MOCK_GH_LOG"
+}
+
+@test "assemble: when main's own tests fail, their log is kept and the tests are named (#343)" {
+  cars_ab
+  tester broken 'echo "all of it"; printf "t/c.bats\tfails\n" >"$HOPPER_FAILED_TESTS"; exit 1'
+  SETTINGS="$(jq -c '.tests = [["broken"]]' <<<"$SETTINGS")"
+  settings '.'
+  assemble
+  assert_failure 3
+  [[ "$stderr" == *"without any car, so no car was bumped for it"* ]] || false
+  [[ "$stderr" == *"hopper: the tests that failed:"$'\n'"  t/c.bats: fails"* ]] || false
+  # The run with the cars and the one without them.
+  assert_equal "$(find "$STATE/o/app/test-logs" -type f | wc -l | tr -d ' ')" 2
+  refute grep -q '^arg=Train bump: ' "$MOCK_GH_LOG"
 }
 
 @test "assemble: without a list of failed tests, or with over 20, the tests aren't run again (#187)" {
@@ -1044,18 +1098,8 @@ EOF
   grep -q '^#### Plan for hopper-app-1' "$plan"
 }
 
-@test "assemble: when trains.review can't be read there is no train, not one without a review (#199)" {
-  cars_ab
-  review_on
-  use_failing_jq
-  export JQ_FAILS_ON='.trains.review != false'
-  assemble
-  export JQ_FAILS_ON=""
-  assert_failure 1
-  [[ "$stderr" == *"couldn't read whether o/app reviews its trains; run hopper train assemble o/app again."* ]] || false
-  run ! grep -qx 'arg=create' "$MOCK_GH_LOG"
-  [ ! -d "$STATE/o/app/runs" ] || false
-}
+# "assemble: when trains.review can't be read there is no train" was about a jq failure, which Go doesn't have:
+# a value that isn't a boolean can't reach assemble, since the gate's rules refuse it (TestReviewMustBeBoolean).
 
 @test "assemble: the plan lists a renamed file under both names, so a finding about the old one has its car (#137)" {
   mk_rename
@@ -1281,16 +1325,8 @@ long_names() { # NUMBER COUNT LENGTH
   jq -e '.left_out[0].reason | startswith("conflicts with o/app#302 in ddd")' <<<"$output"
 }
 
-@test "assemble: the release PR's text goes to gh on stdin, and names 20 of the cars left out (audit 2, #137)" {
-  sed -n '/^train_manifest()/,/^}/p' "$REPO_ROOT/lib/hopper/cmd_depart.sh" >"$BATS_TEST_TMPDIR/manifest.sh"
-  # shellcheck source=/dev/null
-  source "$BATS_TEST_TMPDIR/manifest.sh" # not source <(...): bash 3.2 reads nothing from it
-  local left body
-  left="$(jq -nc '[range(50) | {pr: "o/app#\(.)", reason: ("é" * 1000)}]')"
-  body="$(train_manifest o/app 20261214-1 main abcdef0123 '[{"pr": "o/app#99", "item": "o/app#9", "title": "t", "head": "0123456789"}]' '[]' "$left" '')"
-  [[ "$body" == *'- o/app#19 é'*$'\n- and 30 more\n'* ]] || false
-  [[ "$body" != *'- o/app#20 '* ]] || false
-  [ "${#body}" -lt 60000 ] # GitHub takes 65,536
+# That it names only 20 of the cars left out is TestManifestNames20LeftOut in cli/internal/train.
+@test "assemble: the release PR's text goes to gh on stdin (audit 2, #137)" {
   cars_ab
   assemble
   assert_success

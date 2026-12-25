@@ -1,7 +1,7 @@
 # shellcheck shell=bash disable=SC2016 # jq programs are single-quoted on purpose
-# Sourced by bin/hopper. Release trains: what assemble and depart (cmd_depart.sh) still need in shell until #100,
+# Sourced by bin/hopper. Release trains: what depart (cmd_depart.sh) still needs in shell until #100,
 # and the kill switch for when the Go program can't run. The guard is in cli/internal/guard, and the gate and
-# every other train command but assemble, depart, followups, abandon, bump and worktree in cli/internal/train.
+# every other train command but depart, followups, abandon and bump in cli/internal/train.
 # Nothing here merges or deploys. See docs/conductor.md.
 
 # shellcheck source=go.sh
@@ -26,7 +26,7 @@ cmd_train() {
   [ $# -eq 0 ] || shift
   case "$sub" in
     stop) cmd_train_stop "$@" ;; # only when the Go program couldn't do it; needs neither gh nor jq
-    assemble | depart | followups | abandon | bump | worktree)
+    depart | followups | abandon | bump)
       need_basics
       "cmd_train_$sub" "$@"
       ;;
@@ -190,8 +190,8 @@ JQ_BRANCH_CHECKS='
 #                   settings missing or invalid, perl missing when the settings need it
 #   GATE_DEF        the default branch;  GATE_CO  the main checkout ("" when there is none)
 #   GATE_SETTINGS   the committed settings when valid, else ""
-#   GATE_SEND_BACK  the cars whose CI failed or that conflict, for bump_send_back
-#   GATE_EXCLUDED   the items that only the owner can merge, for park_excluded
+#   GATE_SEND_BACK  the cars whose CI failed or that conflict
+#   GATE_EXCLUDED   the items that only the owner can merge
 #   PROJECT         the board it read
 # Goes with them in #100.
 GATE_JSON=""

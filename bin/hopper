@@ -57,8 +57,6 @@ fi
 . "$LIB_DIR/cmd_read.sh"
 # shellcheck source=../lib/hopper/cmd_checkout.sh
 . "$LIB_DIR/cmd_checkout.sh"
-# shellcheck source=../lib/hopper/merge_rules.sh
-. "$LIB_DIR/merge_rules.sh"
 # shellcheck source=../lib/hopper/cmd_train.sh
 . "$LIB_DIR/cmd_train.sh"
 # shellcheck source=../lib/hopper/cmd_depart.sh

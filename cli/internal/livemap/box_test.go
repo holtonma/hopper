@@ -74,7 +74,7 @@ esac`)
 	b.write(b.state+"/hopper/map/hopper-map.src", b.checkout+"\n")
 	become = func(c proc.Cmd) error { b.ran = append(b.ran, c); return nil }
 	start = func(c proc.Cmd) error { b.started = append(b.started, c); return nil }
-	t.Cleanup(func() { become, start = proc.Exec, proc.Start })
+	t.Cleanup(func() { become, start = proc.Become, proc.Start })
 	return b
 }
 

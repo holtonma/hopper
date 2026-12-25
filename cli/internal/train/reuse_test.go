@@ -1,10 +1,12 @@
 package train
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/holtonma/hopper/cli/internal/jsontext"
 	"github.com/holtonma/hopper/cli/internal/run"
 )
 
@@ -33,9 +35,19 @@ func TestTrainTests(t *testing.T) {
 		t.Helper()
 		b.stdout.Reset()
 		b.stderr.Reset()
-		code := RunTests(t.Context(), []string{b.dir + "/git/app", base, cars, settings}, b.env())
-		if code != run.OK || b.stdout.String() != want+"\n" || !strings.Contains(b.stderr.String(), note) || note == "" && b.stderr.Len() > 0 {
-			t.Errorf("%s = %d, %s%s, want %s", name, code, &b.stdout, &b.stderr, want)
+		var riders []riding
+		if err := json.Unmarshal([]byte(cars), &riders); err != nil {
+			t.Fatal(err)
+		}
+		commands, reused := testsToRun(t.Context(), b.env(), b.dir+"/git/app", base, riders, jsontext.ParseObject([]byte(settings)))
+		var o jsontext.Object
+		o.Set("run", commands)
+		o.Set("reused", nil)
+		if reused != nil {
+			o.Set("reused", reused)
+		}
+		if got := jsontext.Compact(&o); got != want || !strings.Contains(b.stderr.String(), note) || note == "" && b.stderr.Len() > 0 {
+			t.Errorf("%s = %s%s, want %s", name, got, &b.stderr, want)
 		}
 	}
 	one := carsJSON(b.head)
@@ -60,12 +72,6 @@ func TestTrainTests(t *testing.T) {
 	check("a base that the car lacks", moved, one, withSetup, both, "")
 	b.commit("b.txt", "1\n")
 	check("one more file", b.base, one, withSetup, both, "")
-
-	for _, args := range [][]string{{"x"}, {".", "x", "{", withSetup}, {".", "x", "[]", "x"}, {".", "x", "[]", "{}"}} {
-		if code := RunTests(t.Context(), args, b.env()); code == run.OK {
-			t.Errorf("train-tests %q went well", args)
-		}
-	}
 }
 
 func TestReuseCI(t *testing.T) {

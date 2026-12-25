@@ -24,9 +24,9 @@ const (
 	pause = 100 * time.Millisecond
 )
 
-// These are proc.Exec and proc.Start; the tests see what would run.
+// These are proc.Become and proc.Start; the tests see what would run.
 var (
-	become = proc.Exec
+	become = proc.Become
 	start  = proc.Start
 )
 
@@ -100,11 +100,9 @@ func serve(ctx context.Context, env run.Env, port string, browser, lan bool) err
 			opener = "open"
 		}
 		if proc.Find(opener) {
-			// Once the server answers; our pid is the server's after the exec below.
-			if self, err := os.Executable(); err == nil {
-				// Without it there is no browser, as when the opener is missing.
-				_ = start(proc.Cmd{Name: "hopper-cli", Path: self, Args: []string{"map-open", fmt.Sprint(os.Getpid()), port, url, opener}})
-			}
+			// Once the server answers; our pid is the server's after the exec below. Without it there is no
+			// browser, as when the opener is missing.
+			_ = start(proc.Cmd{Name: "hopper-cli", Self: true, Args: []string{"map-open", fmt.Sprint(os.Getpid()), port, url, opener}})
 		}
 	}
 	return become(proc.Cmd{Name: "hopper-map", Path: mapserver.Binary(dir), Args: args})

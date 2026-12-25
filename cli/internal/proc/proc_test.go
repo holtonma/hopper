@@ -150,8 +150,9 @@ func TestStart(t *testing.T) {
 		{Name: "mark", Path: "mark"},         // not absolute
 		{Name: "mark", Path: dir + "/other"}, // not the file the name says
 		{Name: "no-such-program-here"},       // not on PATH
+		{Name: "mark", Self: true, Path: dir + "/mark"},
 	} {
-		if Start(c) == nil || Exec(c) == nil {
+		if Start(c) == nil || Become(c) == nil {
 			t.Errorf("%+v must be refused", c)
 		}
 	}
@@ -166,10 +167,10 @@ func TestStart(t *testing.T) {
 	}
 }
 
-// TestExec runs this test binary again, which then becomes sh.
-func TestExec(t *testing.T) {
+// TestBecome runs this test binary again, which then becomes sh through Exec.
+func TestBecome(t *testing.T) {
 	if os.Getenv("HOPPER_EXEC_TEST") == "1" {
-		err := Exec(Cmd{Name: "sh", Args: []string{"-c", `echo "became $HOPPER_Y"`}, Env: []string{"HOPPER_Y=sh"}})
+		err := Become(Cmd{Name: "sh", Args: []string{"-c", `echo "became $HOPPER_Y"`}, Env: []string{"HOPPER_Y=sh"}})
 		t.Fatalf("Exec returned: %v", err)
 	}
 	self, err := os.Executable()
@@ -177,9 +178,106 @@ func TestExec(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", filepath.Dir(self)+":"+os.Getenv("PATH"))
-	out, err := Run(t.Context(), Cmd{Name: filepath.Base(self), Args: []string{"-test.run=^TestExec$"},
+	out, err := Run(t.Context(), Cmd{Name: filepath.Base(self), Args: []string{"-test.run=^TestBecome$"},
 		Env: []string{"HOPPER_EXEC_TEST=1"}, Timeout: long})
 	if err != nil || string(out) != "became sh\n" {
 		t.Errorf("got %q, %v", out, err)
+	}
+}
+
+// Self starts this program again, here the test binary, which runs no test with -test.run=^$; and when it
+// can't be found, neither Start nor Become runs anything.
+func TestStartSelf(t *testing.T) {
+	if err := Start(Cmd{Name: "hopper", Self: true, Args: []string{"-test.run=^$"}}); err != nil {
+		t.Errorf("Start = %v", err)
+	}
+	executable = func() (string, error) { return "", errors.New("gone") }
+	t.Cleanup(func() { executable = os.Executable })
+	for _, err := range []error{Start(Cmd{Name: "hopper", Self: true}), Become(Cmd{Name: "hopper", Self: true})} {
+		if err == nil || err.Error() != "couldn't find this program to run hopper: gone" {
+			t.Errorf("got %v", err)
+		}
+	}
+}
+
+func TestFolderOutputAndUnset(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PROC_GONE", "x")
+	var out strings.Builder
+	got, err := Run(t.Context(), Cmd{Name: "sh", Args: []string{"-c", `pwd; echo "${PROC_GONE:-unset} $PROC_SET"`}, Dir: dir,
+		Stdout: &out, Unset: []string{"PROC_GONE"}, Env: []string{"PROC_SET=y"}, Timeout: time.Minute})
+	real, _ := filepath.EvalSymlinks(dir)
+	if err != nil || len(got) != 0 || out.String() != real+"\nunset y\n" {
+		t.Errorf("got %q, %q, %v", got, out.String(), err)
+	}
+}
+
+func TestWithout(t *testing.T) {
+	got := Without([]string{"A=1", "B=2", "AB=3", "C"}, "A", "C")
+	if strings.Join(got, " ") != "B=2 AB=3" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestLookIn(t *testing.T) {
+	dir := t.TempDir()
+	for _, f := range []string{"bin/run", "rel/run2", "bin/plain"} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, f)), 0o777); err != nil {
+			t.Fatal(err)
+		}
+		mode := os.FileMode(0o777)
+		if f == "bin/plain" {
+			mode = 0o666
+		}
+		if err := os.WriteFile(filepath.Join(dir, f), nil, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := dir + "/bin::rel"
+	for name, want := range map[string]string{
+		"run": dir + "/bin/run", "run2": dir + "/rel/run2", "plain": "", "nope": "", "": "", "./x/y": "./x/y",
+	} {
+		if got := LookIn(path, dir, name); got != want {
+			t.Errorf("LookIn(%q) = %q, want %q", name, got, want)
+		}
+	}
+	// An empty entry is the folder itself.
+	if got := LookIn(":", dir+"/bin", "run"); got != dir+"/bin/run" {
+		t.Errorf("an empty entry: %q", got)
+	}
+}
+
+// Self runs this program again: here the test binary, which runs no test with -test.run=^$.
+func TestSelf(t *testing.T) {
+	if _, err := Run(t.Context(), Cmd{Name: "hopper", Self: true, Args: []string{"-test.run=^$"}, Timeout: time.Minute}); err != nil {
+		t.Errorf("Run = %v", err)
+	}
+	executable = func() (string, error) { return "", errors.New("gone") }
+	t.Cleanup(func() { executable = os.Executable })
+	if _, err := Run(t.Context(), Cmd{Name: "hopper", Self: true, Timeout: time.Minute}); err == nil ||
+		err.Error() != "couldn't find this program to run hopper: gone" {
+		t.Errorf("Run = %v", err)
+	}
+}
+
+func TestExec(t *testing.T) {
+	var calls [][]string
+	execve = func(file string, argv, env []string) error {
+		calls = append(calls, append([]string{file}, argv...))
+		if file == "/bin/bash" {
+			return errors.New("no bash")
+		}
+		return syscall.ENOEXEC
+	}
+	t.Cleanup(func() { execve = syscall.Exec })
+	if err := Exec("/x/script", []string{"script", "a"}, []string{"A=1"}); err == nil || err.Error() != "no bash" {
+		t.Errorf("got %v", err)
+	}
+	if len(calls) != 2 || strings.Join(calls[0], " ") != "/x/script script a" || strings.Join(calls[1], " ") != "/bin/bash /bin/bash /x/script a" {
+		t.Errorf("calls %q", calls)
+	}
+	execve = func(string, []string, []string) error { return syscall.EACCES }
+	if err := Exec("/x/y", []string{"y"}, nil); !errors.Is(err, syscall.EACCES) {
+		t.Errorf("got %v", err)
 	}
 }
