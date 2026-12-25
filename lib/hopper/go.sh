@@ -16,6 +16,7 @@ go_command() { # NAME [SUBCOMMAND]
     'train guard' | 'train validate' | 'train window' | 'train settings') return 0 ;;
     'train enable' | 'train disable' | 'train stop' | 'train start') return 0 ;;
     'train check' | 'train next' | 'train status' | 'train report' | 'train budget' | 'train statusline' | 'train note') return 0 ;;
+    'train assemble' | 'train worktree') return 0 ;;
   esac
   return 1
 }

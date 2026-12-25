@@ -19,6 +19,9 @@
 #                                           stdout, stderr or code, and OLD and NEW are its whole
 #                                           text; a last line end is added to a text without one
 #   differs_like CHANNEL PATTERN NEW REASON the same, with a shell pattern for the old one
+#   differs_file FILE OLD NEW REASON        FILE, under HOME, is meant to differ: OLD and NEW are shell
+#                                           patterns for its whole text with each version, - for no
+#                                           such file. It is then left out of the files compared
 #
 # An epoch within two hours of the run is compared with a minute's tolerance, and every other one exactly.
 #
@@ -55,6 +58,14 @@ if [ "${1:-}" = --run-case ]; then
   }
   differs() { expected exact "$@"; }
   differs_like() { expected like "$@"; }
+  FILES=0
+  differs_file() { # FILE OLD NEW REASON
+    FILES=$((FILES + 1))
+    printf '%s' "$1" >"$SAME_OUT/file-$FILES.path"
+    printf '%s' "$2" >"$SAME_OUT/file-$FILES.old"
+    printf '%s' "$3" >"$SAME_OUT/file-$FILES.new"
+    printf '%s' "$4" >"$SAME_OUT/file-$FILES.reason"
+  }
   # shellcheck source=/dev/null
   . "$2"
   "$3"
@@ -233,12 +244,48 @@ compare() { # WHERE MOVED
     done
     calls=$((calls + 1))
   done
+  files_that_differ "$@"
   rm -rf "$a/out" "$b/out"
   # What is left: the mock gh's log, and every file under HOME.
   if ! diff -r "$a" "$b" >"$work/diff"; then
     wrong "$1" "the files or the calls to gh differ, old (<) and new (>):"
     cat "$work/diff"
   fi
+}
+
+# Each file that the case says differs must hold what it says with each version, and is then taken away from both.
+files_that_differ() { # WHERE MOVED
+  local a="$work/a" b="$work/b" decl path where
+  for decl in "$a"/out/file-*.path; do
+    [ -e "$decl" ] || return 0
+    decl="${decl%.path}"
+    path="$(cat "$decl.path")"
+    where="$1, $path"
+    if [ "$2" = true ]; then
+      wrong "$where" "the old version runs this command in Go already, so the file must be the same: drop its differs_file."
+    elif ! file_holds "$a/user/$path" "$decl.old"; then
+      wrong "$where" "the old version left something else than the case says."
+    elif ! file_holds "$b/user/$path" "${decl/#$a/$b}.new"; then
+      wrong "$where" "the new version left something else than the case says."
+    else
+      printf 'expected   %s: %s\n' "$where" "$(cat "$decl.reason")"
+      listed=$((listed + 1))
+    fi
+    rm -f "$a/user/$path" "$b/user/$path"
+    rmdir "$(dirname "$a/user/$path")" "$(dirname "$b/user/$path")" 2>/dev/null || true # when nothing else is there
+  done
+}
+file_holds() { # FILE PATTERN-FILE
+  local want got
+  want="$(cat "$2")"
+  if [ "$want" = - ]; then
+    [ ! -e "$1" ]
+    return
+  fi
+  [ -f "$1" ] || return 1
+  got="$(cat "$1")"
+  # shellcheck disable=SC2053 # a pattern
+  [[ "$got" == $want ]]
 }
 
 # The epochs near the time of the run must be equal, or as long after their own run, to the minute.

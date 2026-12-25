@@ -242,13 +242,8 @@ CASES
   assert_line 'deploy.command: the only placeholder is {sha}'
 }
 
-@test "train review IDs keep the train ID whole, shortening only the repo" {
-  run bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_train.sh"; . "$1/lib/hopper/cmd_depart.sh"
-    train_review_id "o/$(printf "r%.0s" $(seq 60))" 20261210-12' _ "$REPO_ROOT"
-  assert_success
-  [ "${#output}" -le 64 ]
-  [[ "$output" == train-o-r*r-20261210-12 ]]
-}
+# That train review IDs keep the train ID whole, shortening only the repo, is TestTrainReviewID in cli/internal/train:
+# the shell's train_review_id went with assemble (#343).
 
 @test "validate: deploy.rerun_failed_ci needs deploy.on_merge (#110)" {
   run "$HOPPER" train validate "$(variant '.deploy += {on_merge: "deploy.yml", rerun_failed_ci: true}')"
