@@ -279,6 +279,34 @@ func TestRotateLogThroughALink(t *testing.T) {
 			t.Errorf("rotated: %d, %d, %v, %q", len(b.read(log)), len(b.read(log+".1")), err, &b.stderr)
 		}
 	}
+	// The other way round: a log that is a link to log.1 isn't emptied, which would empty the copy too (diff audit 5).
+	for _, path := range []string{log, log + ".1"} {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.write(log+".1", big)
+	if err := os.Symlink(log+".1", log); err != nil {
+		t.Fatal(err)
+	}
+	rotateLog(b.env())
+	if b.read(log+".1") != big || b.read(log) != big || b.stderr.String() != "hopper: couldn't shorten "+log+"; check its permissions.\n" {
+		t.Errorf("a log that is a link to log.1: %d, %d, %q", len(b.read(log)), len(b.read(log+".1")), &b.stderr)
+	}
+}
+
+// The copy of a private log stays private: 0600, whatever the umask (diff audit 5).
+func TestRotateLogKeepsItPrivate(t *testing.T) {
+	b := newBox(t)
+	log := b.state + "/hopper/map.log"
+	b.write(log, strings.Repeat("x", logMax+1))
+	if err := os.Chmod(log, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rotateLog(b.env())
+	if info, err := os.Stat(log + ".1"); err != nil || info.Mode().Perm() != 0o600 || b.read(log) != "" {
+		t.Errorf("log.1: %v, %v", info, err)
+	}
 }
 
 // Without HOME and XDG_STATE_HOME there is no log: nothing is rotated, and install and uninstall say what to set,

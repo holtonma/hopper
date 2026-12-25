@@ -29,6 +29,22 @@ var passed = []string{"XDG_STATE_HOME", "XDG_CONFIG_HOME", "GH_CONFIG_DIR", "HOP
 
 // logFile is the always-on map's log. Without a folder for hopper's state there is none: the error says
 // what to set.
+// distinct fails when two paths lead to the same file.
+func distinct(a, b string) error {
+	first, err := os.Stat(a)
+	if err != nil {
+		return err
+	}
+	second, err := os.Stat(b)
+	if err != nil {
+		return err
+	}
+	if os.SameFile(first, second) {
+		return errors.New(a + " and " + b + " are the same file")
+	}
+	return nil
+}
+
 func logFile(env run.Env) (string, error) {
 	state, err := env.StateDir()
 	if err != nil {
@@ -229,8 +245,9 @@ Environment="PATH=` + forUnit.Replace(a.Path) + `"
 
 // rotateLog keeps one old copy of a log that got big. Not by renaming it: launchd opened it for this
 // process already, for appending, and would go on writing to the renamed one. The copy is published
-// whole, so a log.1 that is a link to the log is replaced, not written through: the log would be lost
-// with it. Without a state folder there is no log; what runs next says what to set.
+// whole and private (the log may be), so a log.1 that is a link to the log is replaced, not written
+// through. The log is emptied only when it is not that copy itself, as when it is a link to log.1: both
+// would be lost. Without a state folder there is no log; what runs next says what to set.
 func rotateLog(env run.Env) {
 	log, err := logFile(env)
 	if err != nil {
@@ -242,7 +259,10 @@ func rotateLog(env run.Env) {
 	}
 	text, err := os.ReadFile(log)
 	if err == nil {
-		err = files.Publish(log+".1", string(text))
+		err = files.PublishPrivate(log+".1", string(text))
+	}
+	if err == nil {
+		err = distinct(log, log+".1")
 	}
 	if err == nil {
 		err = os.Truncate(log, 0)
