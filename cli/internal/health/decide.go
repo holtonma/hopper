@@ -168,8 +168,7 @@ func decide(st State, s Sample, ps Processes, l Limits, host string) (State, []c
 			p.Level, p.Value, p.Limit = level, d.Free, l.DiskUrgent
 			started(p, startedText(p, host))
 		case isOpen:
-			p.Level = level // easing from urgent to warn says nothing
-			keepOpen(p)
+			keepOpen(p) // easing from urgent to warn says nothing, and it stays urgent until it ends
 		case level != "":
 			p := Problem{Key: key, Measure: "disk", Level: level, Since: s.At, Value: d.Free, Limit: l.DiskWarn, Path: d.Path}
 			if level == "urgent" {

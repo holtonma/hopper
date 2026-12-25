@@ -14,6 +14,12 @@ func TestTook(t *testing.T) {
 	}
 }
 
+func TestTookIsNeverNegative(t *testing.T) {
+	if got := Took(-12); got != "0s" {
+		t.Errorf("Took(-12) = %s", got)
+	}
+}
+
 func TestShow(t *testing.T) {
 	s := Status{Limit: 2, Now: 3700, Slots: []State{
 		{N: 1, Holder: &Record{Pid: 7, Who: "lane-2", Command: "make test", Dir: "/w", Since: 1000}},

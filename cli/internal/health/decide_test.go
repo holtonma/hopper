@@ -190,6 +190,15 @@ func TestFreeSpace(t *testing.T) {
 	if len(st.Open) != 0 {
 		t.Errorf("open: %+v", st.Open)
 	}
+	// Going back and forth across the urgent limit says it once, and it stays urgent.
+	st, all = steps(t, Defaults, disk(0, 4), disk(60, 10), disk(120, 4), disk(180, 10))
+	if got := [][]string{kinds(all[0]), kinds(all[1]), kinds(all[2]), kinds(all[3])}; !reflect.DeepEqual(got,
+		[][]string{{"health disk"}, nil, nil, nil}) {
+		t.Errorf("back and forth: %v", got)
+	}
+	if len(st.Open) != 1 || st.Open[0].Level != "urgent" || st.Open[0].Limit != 5 {
+		t.Errorf("open: %+v", st.Open)
+	}
 	// Urgent at once, then the path isn't watched any more.
 	st, all = steps(t, Defaults, disk(0, 1))
 	if all[0][0].p.Level != "urgent" || all[0][0].p.Limit != 5 {

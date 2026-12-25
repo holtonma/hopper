@@ -27,7 +27,11 @@ func agent(env run.Env) (launchd.Agent, error) {
 	if err != nil {
 		return launchd.Agent{}, err
 	}
-	hopper := env.Getenv("HOPPER_HOME") + "/bin/hopper"
+	home := env.Getenv("HOPPER_HOME") // set by lib/hopper/go.sh
+	if home == "" {
+		return launchd.Agent{}, errors.New("can't tell where hopper is installed; run this as hopper health install")
+	}
+	hopper := home + "/bin/hopper"
 	programs := []string{hopper}
 	if goTool, err := proc.Path("go"); err == nil { // after an update, hopper builds its program again
 		programs = append(programs, goTool)

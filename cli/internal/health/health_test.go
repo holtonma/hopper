@@ -157,6 +157,7 @@ func TestCheckWritesEachEventOnce(t *testing.T) {
 
 func TestCheckRunsNothingAndWritesOnlyItsOwn(t *testing.T) {
 	b := newBox(t)
+	t.Setenv("PATH", b.dir+"/bin") // what the program itself would search, not only its env
 	// Every program it could run logs that it ran.
 	for _, name := range []string{"uname", "launchctl", "systemctl", "ps", "kill", "df", "hopper", "go", "sh", "bash"} {
 		b.write(t, "bin/"+name, "#!/bin/sh\necho "+name+" >>"+b.dir+"/ran\n")
@@ -462,5 +463,9 @@ func TestInstall(t *testing.T) {
 	}
 	if code, _, errs := b.run(t, "uninstall"); code != 3 || !strings.Contains(errs, "the health agent isn't installed.") {
 		t.Errorf("uninstall on a Mac: %d %s", code, errs)
+	}
+	delete(b.set, "HOPPER_HOME")
+	if code, _, errs := b.run(t, "install"); code != 1 || errs != "hopper: can't tell where hopper is installed; run this as hopper health install.\n" {
+		t.Errorf("without HOPPER_HOME: %d %q", code, errs)
 	}
 }

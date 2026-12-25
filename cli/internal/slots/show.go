@@ -77,8 +77,9 @@ func line(r Record, now int64) string {
 	return fmt.Sprintf("%s  %s  %s  (%s)", who, Took(max(0, now-r.Since)), r.Command, r.Dir)
 }
 
-// Took is a number of seconds, as 45s, 12m or 2h05m.
+// Took is a number of seconds, as 45s, 12m or 2h05m. A clock that stepped back makes no time negative: 0s.
 func Took(seconds int64) string {
+	seconds = max(0, seconds)
 	switch {
 	case seconds < 60:
 		return fmt.Sprintf("%ds", seconds)
