@@ -294,11 +294,3 @@ func TestStatusOfFreeSlots(t *testing.T) {
 		t.Errorf("got %d, %q", code, out)
 	}
 }
-
-func TestTook(t *testing.T) {
-	for seconds, want := range map[int64]string{0: "0s", 59: "59s", 60: "1m", 3599: "59m", 3600: "1h00m", 7500: "2h05m"} {
-		if got := took(seconds); got != want {
-			t.Errorf("%d: got %q", seconds, got)
-		}
-	}
-}

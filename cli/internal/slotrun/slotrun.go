@@ -115,92 +115,14 @@ func status(args []string, env run.Env) int {
 	}
 	var out string
 	if asJSON {
-		out = jsontext.Indent(statusJSON(s)) + "\n"
+		out = jsontext.Indent(s.JSON()) + "\n"
 	} else {
-		out = statusText(s)
+		out = s.Text()
 	}
 	if _, err := fmt.Fprint(env.Stdout, out); err != nil {
 		return run.Error
 	}
 	return run.OK
-}
-
-func statusJSON(s slots.Status) *jsontext.Object {
-	var o jsontext.Object
-	o.Set("limit", s.Limit)
-	o.Set("in_use", s.InUse())
-	list := []any{}
-	for _, slot := range s.Slots {
-		var one jsontext.Object
-		one.Set("slot", slot.N)
-		one.Set("free", slot.Free)
-		if slot.Holder != nil {
-			record(&one, *slot.Holder, s.Now)
-		}
-		list = append(list, &one)
-	}
-	o.Set("slots", list)
-	waiting := []any{}
-	for i, w := range s.Waiting {
-		var one jsontext.Object
-		one.Set("place", i+1)
-		record(&one, w, s.Now)
-		waiting = append(waiting, &one)
-	}
-	o.Set("waiting", waiting)
-	return &o
-}
-
-func record(o *jsontext.Object, r slots.Record, now int64) {
-	o.Set("pid", r.Pid)
-	o.Set("who", r.Who)
-	o.Set("train", r.Train)
-	o.Set("command", r.Command)
-	o.Set("dir", r.Dir)
-	o.Set("since", r.Since)
-	o.Set("seconds", max(0, now-r.Since))
-}
-
-func statusText(s slots.Status) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "Build slots: %d of %d in use, %d waiting.\n", s.InUse(), s.Limit, len(s.Waiting))
-	for _, slot := range s.Slots {
-		switch {
-		case slot.Free:
-			fmt.Fprintf(&b, "  slot %d  free\n", slot.N)
-		case slot.Holder == nil:
-			fmt.Fprintf(&b, "  slot %d  held\n", slot.N)
-		default:
-			fmt.Fprintf(&b, "  slot %d  %s\n", slot.N, line(*slot.Holder, s.Now))
-		}
-	}
-	if len(s.Waiting) > 0 {
-		b.WriteString("Waiting:\n")
-		for i, w := range s.Waiting {
-			fmt.Fprintf(&b, "  %d. %s\n", i+1, line(w, s.Now))
-		}
-	}
-	return b.String()
-}
-
-// line is a holder or a waiter on one line: who, for how long, what, where.
-func line(r slots.Record, now int64) string {
-	who := r.Who
-	if who == "" {
-		who = "pid " + strconv.Itoa(r.Pid)
-	}
-	return fmt.Sprintf("%s  %s  %s  (%s)", who, took(max(0, now-r.Since)), r.Command, r.Dir)
-}
-
-// took is a number of seconds, as 45s, 12m or 2h05m.
-func took(seconds int64) string {
-	switch {
-	case seconds < 60:
-		return fmt.Sprintf("%ds", seconds)
-	case seconds < 3600:
-		return fmt.Sprintf("%dm", seconds/60)
-	}
-	return fmt.Sprintf("%dh%02dm", seconds/3600, seconds%3600/60)
 }
 
 // RunExec is slot-exec -- WORD...: the start of a command that hopper slot run runs in a slot. It becomes the

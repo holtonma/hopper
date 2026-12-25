@@ -359,6 +359,13 @@ func TestDeadWaitersLeaveTheLine(t *testing.T) {
 	if s := b.read(t); len(s.Waiting) != 0 {
 		t.Errorf("the line: %+v", s.Waiting)
 	}
+	// Reading changes nothing; the next Take clears up.
+	for _, name := range []string{dead, fresh, old, other} {
+		if _, err := os.Stat(name); err != nil {
+			t.Errorf("Read removed %s", name)
+		}
+	}
+	release(t, b.take(t, Request{}))
 	for name, want := range map[string]bool{dead: false, fresh: true, old: false, other: true} {
 		if _, err := os.Stat(name); (err == nil) != want {
 			t.Errorf("%s there: %v, want %v", name, err == nil, want)
@@ -526,8 +533,24 @@ func TestALineThatCantBeWritten(t *testing.T) {
 	if _, err := Take(t.Context(), b.env, Request{}, nil); err == nil || !strings.Contains(err.Error(), "can't write in") {
 		t.Errorf("Take: %v", err)
 	}
-	if _, err := Read(b.env); err == nil || !strings.Contains(err.Error(), "can't remove") {
-		t.Errorf("Read: %v", err)
+	if s, err := Read(b.env); err != nil || len(s.Waiting) != 0 { // it removes nothing, so it can read
+		t.Errorf("Read: %+v, %v", s, err)
+	}
+	if err := os.Chmod(b.line(), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(b.line()+"/.new-99999-9", nil, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	old := b.env.Clock.Now().Add(-2 * time.Minute)
+	if err := os.Chtimes(b.line()+"/.new-99999-9", old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(b.line(), 0o555); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := waiters(b.env, b.dir+"/state/hopper/slots", true); err == nil || !strings.Contains(err.Error(), "can't remove") {
+		t.Errorf("clearing up: %v", err)
 	}
 	if err := os.Chmod(b.line(), 0o333); err != nil {
 		t.Fatal(err)

@@ -351,8 +351,53 @@ hopper slot status [--json]        # who holds each slot, for how long, and who 
   lane's test database.
 - **One user.** The slots are in that user's state folder (a `slots` folder in hopper's), shared by all their
   checkouts and repos. Lanes that run as other users have slots of their own.
-- **What it can't see.** Slots count only the runs that ask for one. The machine's health check (#349) measures
-  the whole machine.
+- **What it can't see.** Slots count only the runs that ask for one. The machine's health check (below)
+  measures the whole machine.
+
+### Machine health: one event when a problem starts, one when it ends
+
+Slots limit the runs that ask for one. The health check watches the whole machine, and tells the desk when
+the lanes on it have a problem, naming the lane behind it:
+
+```sh
+hopper health [--json]              # the machine now, the problems that are open, and the build slots
+hopper health check                 # measure once; one event for each problem that started or ended
+hopper health install [--dry-run]   # run the check every minute (uninstall takes it away)
+```
+
+- **What it measures.** The load (the last minute's average) and the thread count; how much of the last
+  minute something waited on the disk, CPU or memory (Linux's `/proc/pressure`, `some`, avg60); the free
+  space of the filesystems of HOME, each `root=` folder, the temporary folder and every `health.disk=PATH`;
+  and its processes, to name who used the CPU and the disk since the last check. On macOS only free space is
+  measured.
+- **When it is a problem.** The limits are the machine's own, in its `~/.config/hopper/config`, never in a
+  repo. Without them, these:
+
+  | Problem | Starts at | Keys |
+  |---|---|---|
+  | Waiting on the disk | 40% of the time for 5 minutes | `health.io=40`, `health.io_minutes=5` |
+  | Load | 2 × the thread count for 10 minutes | `health.load=2`, `health.load_minutes=10` |
+  | Free space | warn under 15%, urgent under 5% | `health.disk_warn=15`, `health.disk_urgent=5` |
+  | A long-running job | 2 hours, while it is busy | `health.long_minutes=120` |
+
+- **For N minutes** means the checks of the last N minutes were all at or over the limit, with none missed:
+  after a gap of over 3 minutes between checks, the count starts again, and one spike is never a problem. A
+  problem ends at the first check under the limit. Free space is a problem at once, and it has one more event
+  when it turns urgent.
+- **A job** is a process that an agent session started (`claude`, `codex`, `gemini`, `agy`, `opencode`, and
+  any `health.agent=NAME`), with what it started in turn. Its lane comes from its environment. It is a
+  problem once it has run longer than the limit and still used a tenth of a CPU since the last check, so the
+  helpers that sit idle in a pane for days are not. It ends when the job does.
+- **Events.** `health` when a problem starts (or turns urgent) and `health-cleared` when it ends, never more
+  while it stays open. Each names the machine, and has `measure` (`load`, `io`, `disk` or `long`), `level`,
+  `value` and `limit`; load and io events also have `top`, the three jobs or processes that used the most,
+  with their lane, command, folder and share. The check keeps what it needs between runs in hopper's state
+  folder, never in the events log.
+- **Read-only.** It never stops a process and never deletes a file: what to do is the owner's call, and a
+  lane stops only its own work. The package that measures runs no program and changes no file, and a test
+  proves it.
+- **Installing it.** On macOS, `install` sets up a launchd agent. On Linux it prints a systemd user service and
+  timer, to save and enable as it says. The desk only hears the events of its own machine (#72).
 
 ### Failed tests run once more
 
@@ -831,6 +876,7 @@ While it runs, conductors leave the pushes to it.
 | `resumed` | `hopper wake run`, when a session it sent `continue` to is working again |
 | `ready` | any check of a repo (`train check`, `next`, `assemble`, `depart`) that finds another number of ready cars than the last one (not pushed) |
 | `prunable` | `hopper worktree prune --report`, at most about once a day, when some worktrees can be removed |
+| `health`, `health-cleared` | `hopper health check`, when a problem of the machine starts or turns urgent, and when it ends (see "Machine health") |
 
 #### Why: the reason of an event
 

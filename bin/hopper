@@ -224,6 +224,13 @@ Usage:
                                                 build) in one of this machine's build slots, and
                                                 wait for a free one (slots=N in the config, 3)
   hopper slot status [--json]                   who holds each build slot, for how long, who waits
+  hopper health [--json]                        this machine now: load, waiting on the disk, free
+                                                space, the problems open and the build slots
+  hopper health check                           measure once, and record an event when a problem
+                                                starts or ends (limits: health.* in the config)
+  hopper health install [--dry-run] | uninstall
+                                                check every minute: a launchd agent; on Linux it
+                                                prints a systemd timer to install by hand
   hopper map [--port N] [--no-open]             the live map in your browser, on this machine
                                                 only (needs Go; port 7811 unless --port)
   hopper map --lan [--port N]                   the same for your other devices on this network,
@@ -245,8 +252,8 @@ REF is 12 or #12 (in the current repo) or owner/repo#12: an issue or a pull requ
 Exit codes: 0 ok, 1 error, 2 usage, 3 nothing to do, 4 try again later (lane next only).
 
 Config: ~/.config/hopper/config (owner=, project=, root=DIR, checkout.OWNER/REPO=DIR,
-machine=SSH-HOST for each other machine of the desk's brief, slots=N build slots).
-HOPPER_OWNER and HOPPER_PROJECT override owner and project.
+machine=SSH-HOST for each other machine of the desk's brief, slots=N build slots, health.*
+limits: docs/conductor.md). HOPPER_OWNER and HOPPER_PROJECT override owner and project.
 USAGE
 }
 

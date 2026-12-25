@@ -70,14 +70,6 @@ current_repo() {
 
 Q_VIEWER='query HopperViewer { viewer { login } }'
 
-Q_OWNER='query HopperOwner($owner: String!) {
-  repositoryOwner(login: $owner) {
-    id
-    ... on User { projectsV2(first: 100) { nodes { id number title } } }
-    ... on Organization { projectsV2(first: 100) { nodes { id number title } } }
-  }
-}'
-
 Q_PROJECT='query HopperProject($owner: String!, $number: Int!, $cursor: String) {
   repositoryOwner(login: $owner) {
     ... on ProjectV2Owner {
@@ -128,16 +120,10 @@ M_CREATE_PROJECT='mutation HopperCreateProject($ownerId: ID!, $title: String!) {
   createProjectV2(input: {ownerId: $ownerId, title: $title}) { projectV2 { id number } }
 }'
 
-# These two take a list of option objects, so they are sent whole with gql_json.
+# It takes a list of option objects, so it is sent whole with gql_json.
 M_CREATE_FIELD='mutation HopperCreateField($project: ID!, $name: String!, $type: ProjectV2CustomFieldType!, $options: [ProjectV2SingleSelectFieldOptionInput!]) {
   createProjectV2Field(input: {projectId: $project, name: $name, dataType: $type,
     singleSelectOptions: $options}) { projectV2Field { ... on ProjectV2FieldCommon { id } } }
-}'
-
-M_UPDATE_OPTIONS='mutation HopperUpdateOptions($field: ID!, $options: [ProjectV2SingleSelectFieldOptionInput!]) {
-  updateProjectV2Field(input: {fieldId: $field, singleSelectOptions: $options}) {
-    projectV2Field { ... on ProjectV2FieldCommon { id } }
-  }
 }'
 
 # A GraphQL request whose variables include JSON values: built with jq, sent on stdin.
@@ -151,7 +137,6 @@ gql_json() { # QUERY VARIABLES-JSON
 }
 
 gh_viewer_login() { gql "$Q_VIEWER" --jq .data.viewer.login; }
-gh_owner() { gql "$Q_OWNER" -f owner="$1"; }
 
 # Every page of the project, as a JSON array of responses. Fails with gh_read's code.
 gh_project_pages() { # OWNER NUMBER
@@ -177,10 +162,6 @@ gh_create_project() { gql "$M_CREATE_PROJECT" -f ownerId="$1" -f title="$2"; }
 gh_create_field() { # PROJECT NAME TYPE OPTIONS-JSON|null
   gql_json "$M_CREATE_FIELD" "$(jq -n --arg p "$1" --arg n "$2" --arg t "$3" --argjson o "$4" \
     '{project: $p, name: $n, type: $t, options: $o}')" >/dev/null
-}
-
-gh_update_options() { # FIELD OPTIONS-JSON
-  gql_json "$M_UPDATE_OPTIONS" "$(jq -n --arg f "$1" --argjson o "$2" '{field: $f, options: $o}')" >/dev/null
 }
 
 # ---- release trains ----------------------------------------------------------------------
