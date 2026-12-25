@@ -16,10 +16,13 @@ import (
 	"github.com/holtonma/hopper/cli/internal/run"
 )
 
-// Would the repo's merge rules solve a conflict? The merge itself is made when a train is assembled, by
-// lib/hopper/merge_rules.sh, which has the same rules until #100; test/unit/merge_rules.bats compares the two.
+// Would the repo's merge rules solve a conflict? The gate asks, and assemble merges by the same rules (mergecar.go):
+// test/unit/merge_rules.bats runs the same conflicts through both.
 
-// plumbing runs a git command that only makes or reads objects, and returns its answer.
+// gitFn runs a git command that only makes or reads objects, and returns its answer.
+type gitFn func(ctx context.Context, dir, stdin string, args ...string) (string, error)
+
+// plumbing is a gitFn: plain git, for the gate's trial.
 func plumbing(ctx context.Context, dir, stdin string, args ...string) (string, error) {
 	out, err := proc.Run(ctx, proc.Cmd{
 		Name: "git", Args: append([]string{"-C", dir}, args...), Stdin: strings.NewReader(stdin), Timeout: time.Minute,
@@ -30,6 +33,7 @@ func plumbing(ctx context.Context, dir, stdin string, args ...string) (string, e
 // conflict is a file that both sides changed.
 type conflict struct {
 	path               string
+	mode               string
 	base, ours, theirs string // its blobs
 }
 
@@ -38,25 +42,48 @@ var stageLine = regexp.MustCompile(`(?s)^([0-9]+) ([0-9a-f]+) ([0-9])\t(.*)$`)
 // rulesSolve says whether two commits conflict, and the rules solve every conflict. Whatever can't be read is
 // a no. Without git 2.38 or newer it is always one.
 func rulesSolve(ctx context.Context, dir, ours, theirs string, rules map[string]string) bool {
+	_, _, ok := byRules(ctx, plumbing, dir, ours, theirs, rules)
+	return ok
+}
+
+// byRules merges every file that conflicts between two commits by its rule. It returns the merged texts of the
+// conflicts, in git's order, and what git merge-tree -z said; ok is false when any conflict is one that the rules
+// don't solve, or when there is none. It needs no work tree, but git 2.38 or newer: with an older one the rules solve
+// nothing.
+func byRules(ctx context.Context, git gitFn, dir, ours, theirs string, rules map[string]string) (merged []mergedFile, tree string, ok bool) {
 	if len(rules) == 0 {
-		return false
+		return nil, "", false
 	}
-	out, err := plumbing(ctx, dir, "", "merge-tree", "--write-tree", "-z", ours, theirs)
+	out, err := git(ctx, dir, "", "merge-tree", "--write-tree", "-z", ours, theirs)
 	var exit interface{ ExitCode() int }
 	if !errors.As(err, &exit) || exit.ExitCode() != 1 { // 0 is a clean merge, more is an error
-		return false
+		return nil, "", false
 	}
 	conflicts, ok := readConflicts(out, rules)
 	if !ok {
-		return false
+		return nil, "", false
 	}
-	bases, err := plumbing(ctx, dir, "", "merge-base", "--all", ours, theirs)
+	bases, err := git(ctx, dir, "", "merge-base", "--all", ours, theirs)
 	if err != nil || strings.TrimSpace(bases) == "" {
-		return false
+		return nil, "", false
 	}
-	return !slices.ContainsFunc(conflicts, func(c conflict) bool {
-		return !wasThere(ctx, dir, c, strings.Fields(bases), ours, theirs) || !schemaMerges(ctx, dir, c)
-	})
+	for _, c := range conflicts {
+		if !wasThere(ctx, git, dir, c, strings.Fields(bases), ours, theirs) {
+			return nil, "", false
+		}
+		text, ok := schemaMerge(ctx, git, dir, c)
+		if !ok {
+			return nil, "", false
+		}
+		merged = append(merged, mergedFile{conflict: c, text: text, rule: rules[c.path]})
+	}
+	return merged, out, len(merged) > 0
+}
+
+// mergedFile is a conflict that a rule merged.
+type mergedFile struct {
+	conflict
+	text, rule string
 }
 
 // readConflicts reads what git merge-tree -z says. ok is false unless the only conflicts are in the contents of
@@ -89,7 +116,7 @@ func readConflicts(out string, rules map[string]string) (conflicts []conflict, o
 			rules[path] != "rails-schema" {
 			return nil, false
 		}
-		conflicts = append(conflicts, conflict{path, f[0].blob, f[1].blob, f[2].blob})
+		conflicts = append(conflicts, conflict{path, f[0].mode, f[0].blob, f[1].blob, f[2].blob})
 	}
 	return conflicts, true
 }
@@ -117,14 +144,14 @@ func onlyContents(parts []string) bool {
 
 // wasThere says whether the file was always at its path. git can also find the conflict in a file that one side
 // renamed onto it, and then the rule isn't meant for what is in it.
-func wasThere(ctx context.Context, dir string, c conflict, bases []string, ours, theirs string) bool {
+func wasThere(ctx context.Context, git gitFn, dir string, c conflict, bases []string, ours, theirs string) bool {
 	for _, base := range bases {
-		if _, err := plumbing(ctx, dir, "", "cat-file", "-e", base+":"+c.path); err != nil {
+		if _, err := git(ctx, dir, "", "cat-file", "-e", base+":"+c.path); err != nil {
 			return false
 		}
 	}
 	for _, side := range [][2]string{{ours, c.ours}, {theirs, c.theirs}} {
-		blob, err := plumbing(ctx, dir, "", "rev-parse", "-q", "--verify", side[0]+":"+c.path)
+		blob, err := git(ctx, dir, "", "rev-parse", "-q", "--verify", side[0]+":"+c.path)
 		if err != nil || strings.TrimSpace(blob) != side[1] {
 			return false
 		}
@@ -146,25 +173,26 @@ func schemaVersion(text string) (written string, number int64, ok bool) {
 	return written, number, err == nil && len(plain) <= 18
 }
 
-// schemaMerges is the rule rails-schema, for a db/schema.rb in which both sides changed the version. The
+// schemaMerge is the rule rails-schema, for a db/schema.rb in which both sides changed the version. The
 // higher one is right, since both migrations are there after the merge. Everything else must merge cleanly, as
 // git merge would: so git's own merge takes the three files with that version. A version below the base's is a
 // migration rolled back, which needs judgment.
-func schemaMerges(ctx context.Context, dir string, c conflict) bool {
+// It returns the merged text.
+func schemaMerge(ctx context.Context, git gitFn, dir string, c conflict) (string, bool) {
 	var texts, written [3]string
 	var numbers [3]int64
 	for i, blob := range []string{c.base, c.ours, c.theirs} {
 		var err error
-		if texts[i], err = plumbing(ctx, dir, "", "cat-file", "blob", blob); err != nil {
-			return false
+		if texts[i], err = git(ctx, dir, "", "cat-file", "blob", blob); err != nil {
+			return "", false
 		}
 		var ok bool
 		if written[i], numbers[i], ok = schemaVersion(texts[i]); !ok {
-			return false
+			return "", false
 		}
 	}
 	if numbers[1] < numbers[0] || numbers[2] < numbers[0] {
-		return false
+		return "", false
 	}
 	high := written[1]
 	if numbers[2] > numbers[1] {
@@ -172,23 +200,27 @@ func schemaMerges(ctx context.Context, dir string, c conflict) bool {
 	}
 	var commits [3]string
 	for i, text := range texts {
-		commit, err := schemaCommit(ctx, dir, schemaLine.ReplaceAllString(text, "${1}"+high+"${3}"), commits[0])
+		commit, err := schemaCommit(ctx, git, dir, schemaLine.ReplaceAllString(text, "${1}"+high+"${3}"), commits[0])
 		if err != nil {
-			return false
+			return "", false
 		}
 		commits[i] = commit
 	}
-	_, err := plumbing(ctx, dir, "", "merge-tree", "--write-tree", commits[1], commits[2])
-	return err == nil
+	tree, err := git(ctx, dir, "", "merge-tree", "--write-tree", commits[1], commits[2])
+	if err != nil {
+		return "", false
+	}
+	text, err := git(ctx, dir, "", "cat-file", "blob", strings.TrimSpace(tree)+":schema.rb")
+	return text, err == nil
 }
 
 // schemaCommit makes a commit with only a schema file in it, after parent unless that is "".
-func schemaCommit(ctx context.Context, dir, text, parent string) (string, error) {
-	blob, err := plumbing(ctx, dir, text, "hash-object", "-w", "--no-filters", "--stdin")
+func schemaCommit(ctx context.Context, git gitFn, dir, text, parent string) (string, error) {
+	blob, err := git(ctx, dir, text, "hash-object", "-w", "--no-filters", "--stdin")
 	if err != nil {
 		return "", err
 	}
-	tree, err := plumbing(ctx, dir, "100644 blob "+strings.TrimSpace(blob)+"\tschema.rb\n", "mktree")
+	tree, err := git(ctx, dir, "100644 blob "+strings.TrimSpace(blob)+"\tschema.rb\n", "mktree")
 	if err != nil {
 		return "", err
 	}
@@ -197,12 +229,12 @@ func schemaCommit(ctx context.Context, dir, text, parent string) (string, error)
 	if parent != "" {
 		args = append(args, "-p", parent)
 	}
-	commit, err := plumbing(ctx, dir, "", append(args, strings.TrimSpace(tree))...)
+	commit, err := git(ctx, dir, "", append(args, strings.TrimSpace(tree))...)
 	return strings.TrimSpace(commit), err
 }
 
 // RunRulesSolve exits 0 when the rules on stdin solve every conflict between two commits, and 3 when they don't. It is
-// for test/unit/merge_rules.bats, which compares this with the merge that assemble makes, until #100.
+// for test/unit/merge_rules.bats, which compares this with the merge that assemble makes.
 func RunRulesSolve(ctx context.Context, args []string, env run.Env) int {
 	if len(args) != 3 {
 		return env.Fail(run.Usage, "train-rules-solve takes a folder and two commits, and reads the rules on stdin.")

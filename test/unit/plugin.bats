@@ -21,6 +21,9 @@ guard_in() { # COMMAND -> the hook's input for a Bash call
   jq -nc --arg c "$1" '{tool_name: "Bash", tool_input: {command: $c}, cwd: "/"}'
 }
 
+# The section of a train's plan that says when to hold the train, for these settings.
+hold_rule() { "$REPO_ROOT/.build/hopper-cli" train-hold-rule <<<"$1"; } # SETTINGS
+
 enable_app() {
   mkdir -p "$STATE/o/app"
   printf 'main\n' >"$STATE/o/app/enabled"
@@ -123,7 +126,7 @@ enable_app() {
   assert_equal "$(grep -o 'hopper train followups OWNER/REPO' <<<"$skill" | wc -l | tr -d ' ')" 3
   [[ "$skill" == *'Exit 0: the train shipped.'*'hopper train followups OWNER/REPO'*'Exit 1: it refused'* ]] || false
   # The docs have the rule as the train's plan has it, and the skill names the plan's section.
-  plan="$(bash -c '. "$1/lib/hopper/cmd_followups.sh"; train_hold_rule "{}"' _ "$REPO_ROOT" | tr -s ' \n' ' ')"
+  plan="$(hold_rule '{}' | tr -s ' \n' ' ')"
   # shellcheck disable=SC2016 # Markdown backticks, not expansions
   [[ "$plan" == *'## When to hold the train'* && "$skill" == *'`## When to hold the train`'* ]] || false
   rule="${plan#*"Say **HOLD** for: "}"
@@ -226,8 +229,8 @@ enable_app() {
   rules="$(sed -n '/^\*\*Rules\*\*/,/^## Start/p' "$REPO_ROOT/plugin/skills/conductor/SKILL.md" | tr -s ' \n' ' ')"
   docs="$(tr -s ' \n' ' ' <"$REPO_ROOT/docs/conductor.md")"
   # The skill and the docs read the marks that the train's plan asks for.
-  plan="$(bash -c '. "$1/lib/hopper/cmd_followups.sh"; train_hold_rule "{}"' _ "$REPO_ROOT")"
-  any="$(bash -c '. "$1/lib/hopper/cmd_followups.sh"; train_hold_rule "{\"trains\": {\"hold_on\": \"any\"}}"' _ "$REPO_ROOT")"
+  plan="$(hold_rule '{}')"
+  any="$(hold_rule '{"trains": {"hold_on": "any"}}')"
   [[ "$any" != *'Holds the train:'* ]] || false
   # shellcheck disable=SC2016 # Markdown backticks, not expansions
   for mark in '`Holds the train: yes`' '`Holds the train: no`'; do
@@ -300,9 +303,9 @@ enable_app() {
   [[ "$docs" == *'A car that renamed a file touched both its names'* ]] || false
   [[ "$docs" == *'The plan writes file names as JSON'* ]] || false
   # The headings the skill reads are the ones the train's plan has.
-  plan="$(sed -n '/^train_plan()/,/^}/p' "$REPO_ROOT/lib/hopper/cmd_depart.sh")"
+  plan="$(sed -n '/^func (a \*assembly) plan(/,/^}/p' "$REPO_ROOT/cli/internal/train/manifest.go")"
   [[ "$plan" == *'"## Cars"'*'"## Files each car touches"'* ]] || false
-  [[ "$plan" == *'{path, renamed_from: .previous}'* ]] || false
+  [[ "$plan" == *'o.Set("renamed_from", f.Get("previous"))'* ]] || false
 }
 
 @test "skills: a reviewer's usage limit never ends a train's review or parks an item (#218)" {
