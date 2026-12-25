@@ -82,7 +82,7 @@ func (c *Client) slow(limit time.Duration, err error) {
 
 // quiet is once without a word to the user about a gh that takes too long.
 func (c *Client) quiet(ctx context.Context, limit time.Duration, stderr io.Writer, args ...string) (string, error) {
-	out, err := proc.Run(ctx, proc.Cmd{Name: c.program, Args: args, Stderr: stderr, Timeout: limit})
+	out, err := proc.Run(ctx, proc.Cmd{Name: c.program, Args: args, Stderr: stderr, Unset: proc.HopperOnly, Timeout: limit})
 	return strings.TrimRight(string(out), "\n"), err
 }
 

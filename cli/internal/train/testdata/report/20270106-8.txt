@@ -1,0 +1,7 @@
+# Train 20270106-8 of o/app: open
+
+- Release PR: u
+- Assembled: c
+
+## Stops
+

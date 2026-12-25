@@ -538,3 +538,17 @@ func (c *Client) CommitChecks(ctx context.Context, repo, oid string) ([]CommitCh
 		after = page.PageInfo.EndCursor
 	}
 }
+
+// OwnIssues returns the issues of a repo that login opened and that changed since then (every page; pull requests
+// left out), newest first: one JSON object {ref, author, body} per line, as gh_own_issues in lib/hopper/gh.sh did.
+func (c *Client) OwnIssues(ctx context.Context, repo, login, since string) (string, error) {
+	return c.pages(ctx, "-X", "GET", "repos/"+repo+"/issues", "-f", "state=all", "-f", "creator="+login, "-f", "since="+since,
+		"-f", "per_page=100", "--jq", `.[] | select(.pull_request == null)
+      | {ref: "\(.html_url | split("/") | .[-4:-2] | join("/"))#\(.number)", author: .user.login, body} | tojson`)
+}
+
+// CreateIssue opens an issue, once, and returns what gh printed: its URL on the last line. What gh says goes to the
+// user.
+func (c *Client) CreateIssue(ctx context.Context, repo, title, body string) (string, error) {
+	return c.write(ctx, c.env.Stderr, "issue", "create", "-R", repo, "--title", title, "--body", body)
+}

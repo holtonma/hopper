@@ -1,0 +1,25 @@
+# Train 20270106-1 of o/app: shipped
+
+- Release PR: https://github.com/o/app/pull/900
+- Merge commit: abcdef1234567
+- Live commit: fedcba987 (newer, and contains the merge)
+- Assembled: 2027-01-06T10:00:00Z
+- Merged: 2027-01-06T11:00:00Z
+- Shipped: 2027-01-06T12:30:05Z
+- Not tested again: the train's tests and the checks of its PR; reused the car's checks: same tree as o/app#301 at 0123456
+
+## Stops
+
+- assembled: 30s (from 2027-01-06T10:00:00Z)
+- gate: 58m 30s (from 2027-01-06T10:00:30Z)
+- merge: 1m 0s (from 2027-01-06T10:59:00Z)
+- deploy: 1h 20m (from 2027-01-06T11:10:00Z)
+
+## Cars
+
+- o/app#301 (item o/app#3): A
+- o/app#302 (item o/app#4): B
+
+## Bumped
+
+- o/app#303: line one

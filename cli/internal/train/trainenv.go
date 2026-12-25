@@ -92,14 +92,10 @@ func (e *trainEnv) vars(failed, retry string) []string {
 	return append(vars, "HOPPER_SLOT=train") // last: also over a lane's, when assemble runs in its pane
 }
 
-// hopperOnly are the settings hopper gives its own program alone (cli_exec in lib/hopper/go.sh). In shell they
-// weren't exported, so nothing a train runs saw them: not its tests, and not a git hook or filter (#355).
-var hopperOnly = []string{"HOPPER_HOME"}
-
-// unset are the settings a command in the train's environment doesn't get: hopperOnly, and another run's lists of
+// unset are the settings a command in the train's environment doesn't get: proc.HopperOnly, and another run's lists of
 // failed tests, when hopper itself is being tested, unless this one has its own. The train's own set comes after.
 func (e *trainEnv) unset(failed, retry string) []string {
-	names := slices.Clone(hopperOnly)
+	names := slices.Clone(proc.HopperOnly)
 	if failed == "" {
 		names = append(names, testVars[0])
 	}

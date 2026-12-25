@@ -286,9 +286,9 @@ without_go() { # COMMAND...
   [ ! -e "$XDG_STATE_HOME/hopper/events.jsonl" ]
 }
 
-@test "train validate, window, settings, enable, disable, start, status, report, budget, check, next and note are handed over, and the rest isn't (#93, #243, #307, #99)" {
+@test "train validate, window, settings, enable, disable, start, status, report, budget, check, next, note, abandon, bump and followups are handed over, and depart isn't (#93, #243, #307, #99, #344)" {
   local sub
-  for sub in validate window settings enable disable start status report budget check next note; do
+  for sub in validate window settings enable disable start status report budget check next note abandon bump followups; do
     run --separate-stderr "$COPY/bin/hopper" train "$sub" 'a b' --json
     assert_success
     assert_output "built: train $sub a b --json"
@@ -298,9 +298,9 @@ without_go() { # COMMAND...
   run "$COPY/bin/hopper" train validate --help
   assert_output --partial 'hopper train validate [FILE] [--json]'
   use_mock_gh
-  run "$COPY/bin/hopper" train abandon o/app
+  run "$COPY/bin/hopper" train depart --revert --redeploy
   assert_failure 2
-  assert_output --partial 'hopper: usage: hopper train abandon'
+  assert_output 'hopper: use either --revert or --redeploy.'
   run "$COPY/bin/hopper" train nope validate
   assert_failure 2
   assert_output 'hopper: unknown train command: nope (see hopper train --help)'

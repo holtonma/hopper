@@ -1,0 +1,32 @@
+# Train 20270106-2 of o/app: revert-failed
+
+- Merge-only: nothing is deployed. Shipped means merged, with green checks on main
+- Release PR: u
+- Merge commit: abc
+- Assembled: 2027-01-06T10:00:00Z
+- Failure: verify failed
+- Revert PR: #55 (not merged)
+- Reverted by hand: o/app#1, in 1234567; it goes back to its lane
+- Reverted by hand: o/app#7, in ab; it is back in its lane
+- Reverted by hand: o/app#9, in cdefghi; a new PR has to bring it back
+- Reverted by hand: o/app#11, in x; a later train shipped its item
+- Not back in its lane yet: o/app#2 (o/app#1). `hopper train depart o/app` tries again
+
+## What next
+
+main still holds the train. Either:
+
+- fix the revert PR and try again: `hopper train depart o/app --train 20270106-2 --revert`, or
+- if you reverted it by hand, record that: `hopper train depart o/app --train 20270106-2`
+
+## Stops
+
+- assembled: 59m 0s (from 2027-01-06T10:00:00Z)
+- merge: 2h 1m (from 2027-01-06T10:59:00Z)
+
+## Cars
+
+- o/app#1 (item o/app#2): X
+- o/app#7 (item o/app#8): Y
+- o/app#9 (item o/app#10): Z
+- o/app#11 (item o/app#12): W

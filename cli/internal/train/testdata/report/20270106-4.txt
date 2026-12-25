@@ -1,0 +1,26 @@
+# Train 20270106-4 of o/app: revert-failed
+
+- Release PR: u
+- Assembled: 2027-01-06T10:00:00Z
+
+## What next
+
+Production could not be shown back on a good commit. When nothing is deploying any more, check it again: `hopper train depart o/app --train 20270106-4`.
+
+main still holds the train. Either:
+
+- revert it: `hopper train depart o/app --train 20270106-4 --revert`, or
+- put it back: `hopper train start o/app`, then `hopper train depart o/app --train 20270106-4 --redeploy`
+
+## Stops
+
+- a: from 2027-01-06T10:00:00Z
+
+## Deploy retry
+
+- Deploying s failed (w), and production still showed b, from before the train.
+- Failed jobs: not known (null/attempts/1)
+- The failed jobs couldn't be re-run.
+
+## Cars
+

@@ -1,0 +1,1 @@
+{"id":"20270106-10","repo":"o/app","status":"shipped","release":{"url":"u"},"created":"c","cars":[],"ci_reruns":[{"checks":["x"],"sha":null,"url":"r","started":true,"result":"success"}],"checks_reused":{"ci":true,"pr":"p","head":"h"},"bumped":null}
