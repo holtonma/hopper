@@ -232,6 +232,13 @@ func programCalls(words []word, env []assign, moved bool) []call {
 		one.guess = !words[0].splits()
 	}
 	found := []call{one}
+	if rest, ok := slotCommand(name, words[1:]); ok {
+		inner := resolveCalls(rest, env)
+		for i := range inner { // in the folder that hopper was moved to
+			inner[i].moved = inner[i].moved || moved
+		}
+		return append(found, inner...)
+	}
 	if name != "find" {
 		return found
 	}
@@ -246,6 +253,23 @@ func programCalls(words []word, env []assign, moved bool) []call {
 		found = append(found, resolveCalls(fromStdin(rest, "{}"), env)...)
 	}
 	return found
+}
+
+// slotCommand is the command that hopper slot run, or the slot-exec it starts, runs in a build slot.
+func slotCommand(name string, args []word) ([]word, bool) {
+	if name != "hopper" && name != "hopper-cli" {
+		return nil, false
+	}
+	switch {
+	case len(args) > 1 && args[0].text == "slot" && args[1].text == "run":
+		args = args[2:]
+	case len(args) > 0 && args[0].text == "slot-exec":
+		args = args[1:]
+	default:
+		return nil, false
+	}
+	args = afterDashes(args)
+	return args, len(args) > 0
 }
 
 // is says whether the call may be one of the programs.

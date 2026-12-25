@@ -281,3 +281,21 @@ func TestExec(t *testing.T) {
 		t.Errorf("got %v", err)
 	}
 }
+
+func TestExitCode(t *testing.T) {
+	_, err := Run(t.Context(), Cmd{Name: "sh", Args: []string{"-c", "exit 7"}, Timeout: long})
+	if code, ok := ExitCode(err); code != 7 || !ok {
+		t.Errorf("an exit: got %d, %v", code, ok)
+	}
+	_, err = Run(t.Context(), Cmd{Name: "sh", Args: []string{"-c", "kill -TERM $$"}, Timeout: long})
+	if code, ok := ExitCode(err); code != 143 || !ok {
+		t.Errorf("a signal: got %d, %v", code, ok)
+	}
+	_, err = Run(t.Context(), Cmd{Name: "hopper-no-such-program", Timeout: long})
+	if code, ok := ExitCode(err); code != 0 || ok {
+		t.Errorf("no program: got %d, %v", code, ok)
+	}
+	if code, ok := ExitCode(nil); code != 0 || ok {
+		t.Errorf("no error: got %d, %v", code, ok)
+	}
+}

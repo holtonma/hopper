@@ -324,6 +324,36 @@ esac
 
 Deploy commands see the name as well, so use it only in what the tests read.
 
+### Build slots: heavy runs on one machine
+
+Lanes and trains of every repo share the machine they run on. A few heavy runs at once (whole test suites,
+release builds, `cargo test`, `just verify`) can stall its disk and slow every lane to a crawl. Build slots
+limit how many go at once:
+
+```sh
+hopper slot run -- make check      # waits for a free slot, then runs make check in it
+hopper slot status [--json]        # who holds each slot, for how long, and who waits
+```
+
+- **What takes a slot.** A lane runs each heavy command through `hopper slot run -- COMMAND`. A short test of
+  one file doesn't need one. `slot run` ends as the command did, and passes its input and output through.
+  It stops a command that runs longer than 24 hours.
+- **How many.** `slots=N` in the machine's own `~/.config/hopper/config` (1 to 64), never in a repo. Without
+  it, 3.
+- **The line.** With every slot held, `slot run` says so once and waits. Ctrl-C leaves the line. Trains go
+  first: `train assemble` takes a slot for the train's tests, ahead of every lane that waits, but never takes
+  one from a run that holds it. Among the others, whoever came first goes first.
+- **A holder that dies frees its slot,** even after `kill -9`: a slot is a lock on a file in hopper's state
+  folder, which the system lets go of when its process ends. When `slot run` itself is killed that way, the
+  command it started may go on without a slot.
+- **Inside a slot**, a command gets the slot's number in `HOPPER_BUILD_SLOT`, and a `hopper slot run` in it
+  runs at once, in the same slot. `HOPPER_BUILD_SLOT` is not `HOPPER_SLOT` (above), which names a train's or a
+  lane's test database.
+- **One user.** The slots are in that user's state folder (a `slots` folder in hopper's), shared by all their
+  checkouts and repos. Lanes that run as other users have slots of their own.
+- **What it can't see.** Slots count only the runs that ask for one. The machine's health check (#349) measures
+  the whole machine.
+
 ### Failed tests run once more
 
 A test that depends on time can fail because the machine is busy, and then a good car gets bumped. So
