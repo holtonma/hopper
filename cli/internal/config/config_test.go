@@ -163,3 +163,47 @@ func TestMachines(t *testing.T) {
 		}
 	}
 }
+
+func TestSet(t *testing.T) {
+	c := load(t, "# mine\nbin=/old\n\nowner=o\nbin=/older", nil)
+	if err := c.Set("bin", "/new"); err != nil {
+		t.Fatal(err)
+	}
+	if text, _ := os.ReadFile(c.File); string(text) != "# mine\n\nowner=o\nbin=/new\n" {
+		t.Errorf("after Set: %q", text)
+	}
+	if err := c.WriteProject("p", "7"); err != nil {
+		t.Fatal(err)
+	}
+	if text, _ := os.ReadFile(c.File); string(text) != "# mine\n\nbin=/new\nowner=p\nproject=7\n" {
+		t.Errorf("after WriteProject: %q", text)
+	}
+	if v, _ := c.Get("project"); v != "7" {
+		t.Errorf("project = %q", v)
+	}
+	// A config folder that can't be made, and a config that can't be written.
+	dir := t.TempDir()
+	if err := os.WriteFile(dir+"/file", nil, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	c = &Config{File: dir + "/file/hopper/config"}
+	if err := c.Set("a", "b"); err == nil || err.Error() != "can't create "+dir+"/file/hopper" {
+		t.Errorf("under a file: %v", err)
+	}
+	if err := os.MkdirAll(dir+"/hopper/config", 0o777); err != nil {
+		t.Fatal(err)
+	}
+	c = &Config{File: dir + "/hopper/config"}
+	if err := c.WriteProject("o", "1"); err == nil || err.Error() != "can't write "+dir+"/hopper/config" {
+		t.Errorf("a folder in its place: %v", err)
+	}
+}
+
+func TestPath(t *testing.T) {
+	if _, err := Path(run.Env{Getenv: func(string) string { return "" }}); err == nil {
+		t.Error("without HOME there is no config")
+	}
+	if p, err := Path(run.Env{Getenv: func(k string) string { return map[string]string{"HOME": "/h"}[k] }}); p != "/h/.config/hopper/config" || err != nil {
+		t.Errorf("Path = %q, %v", p, err)
+	}
+}

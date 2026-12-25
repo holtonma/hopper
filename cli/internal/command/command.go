@@ -8,8 +8,10 @@ import (
 	"github.com/holtonma/hopper/cli/internal/desk"
 	"github.com/holtonma/hopper/cli/internal/events"
 	"github.com/holtonma/hopper/cli/internal/guard"
+	"github.com/holtonma/hopper/cli/internal/livemap"
 	"github.com/holtonma/hopper/cli/internal/queue"
 	"github.com/holtonma/hopper/cli/internal/run"
+	"github.com/holtonma/hopper/cli/internal/setup"
 	"github.com/holtonma/hopper/cli/internal/train"
 	"github.com/holtonma/hopper/cli/internal/wake"
 	"github.com/holtonma/hopper/cli/internal/worktree"
@@ -22,6 +24,9 @@ type Env = run.Env
 // lib/hopper/go.sh names; the others are for hopper's own shell code.
 var commands = map[string]func(context.Context, []string, Env) int{
 	"desk":           desk.Run,
+	"doctor":         doctor,
+	"init":           setup.RunInit,
+	"install-skill":  setup.RunSkill,
 	"events":         events.Run,
 	"events-append":  events.RunAppend,
 	"list":           queue.RunList,
@@ -40,15 +45,16 @@ var commands = map[string]func(context.Context, []string, Env) int{
 	"shipped":        queue.RunShipped,
 	"hold":           queue.RunHold,
 	"lane":           lane,
+	"map":            livemap.Run,
 	"checkout-state": worktree.RunState,
 	"worktree":       worktree.Run,
 	// The same for the trains, which are still shell: see each.
 	"add-quiet":             queue.RunAddQuiet,
+	"map-open":              livemap.RunOpen, // hopper map starts it, to open the browser
 	"queue-add-quiet":       queue.RunQueueAddQuiet,
 	"status-car":            queue.RunStatusCar,
 	"shipped-car":           queue.RunShippedCar,
 	"train":                 train.Run,
-	"train-doctor":          train.RunDoctor,
 	"train-gate":            train.RunGate,
 	"train-guard":           guard.Run,
 	"train-reuse-ci":        train.RunReuseCI,
@@ -59,6 +65,13 @@ var commands = map[string]func(context.Context, []string, Env) int{
 	"train-status":          train.RunStatus,
 	"train-tests":           train.RunTests,
 	"wake":                  wake.Run,
+}
+
+// doctor is hopper doctor, which asks the trains about each repo that has them.
+func doctor(ctx context.Context, args []string, env Env) int {
+	return setup.RunDoctor(ctx, args, env, func(ctx context.Context, repo string, env Env) int {
+		return train.RunDoctor(ctx, []string{repo}, env)
+	})
 }
 
 // lane is hopper lane: the report on collisions reads the events log, and next the board.

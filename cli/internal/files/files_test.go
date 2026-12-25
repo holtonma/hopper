@@ -43,3 +43,31 @@ func TestWhatIsLeftIsNamed(t *testing.T) {
 		t.Errorf("a file that can't be removed must be in the error: %v", err)
 	}
 }
+
+func TestPublishPrivate(t *testing.T) {
+	dir := t.TempDir()
+	// A file already in its place is replaced, by one that only its owner may read.
+	if err := os.WriteFile(dir+"/token", []byte("old\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := PublishPrivate(dir+"/token", "new\n"); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(dir + "/token")
+	if text, _ := os.ReadFile(dir + "/token"); err != nil || string(text) != "new\n" || info.Mode().Perm() != 0o600 {
+		t.Errorf("got %q, %v", text, info.Mode())
+	}
+	// When it can't be put in place, the old one stays and nothing is left behind.
+	rename = func(string, string) error { return os.ErrPermission }
+	defer func() { rename = os.Rename }()
+	if err := PublishPrivate(dir+"/token", "newer\n"); err == nil {
+		t.Error("a failed rename must fail")
+	}
+	entries, _ := os.ReadDir(dir)
+	if text, _ := os.ReadFile(dir + "/token"); string(text) != "new\n" || len(entries) != 1 {
+		t.Errorf("kept %q, left %v", text, entries)
+	}
+	if err := PublishPrivate(dir+"/none/token", "x"); err == nil {
+		t.Error("a missing folder must fail")
+	}
+}

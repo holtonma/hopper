@@ -102,3 +102,15 @@ func OneLine(text string) string {
 	}
 	return text
 }
+
+// Basics returns what is missing of what hopper needs for init, doctor and map, or "": jq, then gh, as
+// need_basics in lib/hopper/common.sh checks before the shell commands.
+func Basics(find func(string) bool) string {
+	if !find("jq") {
+		return "jq is needed (brew install jq, or apt install jq)."
+	}
+	if !find("gh") {
+		return "gh is needed (https://cli.github.com)."
+	}
+	return ""
+}

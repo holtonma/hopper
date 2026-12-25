@@ -7,9 +7,6 @@
 # shellcheck source=go.sh
 . "${BASH_SOURCE[0]%/*}/go.sh"
 
-# For the map's live display, which reads the log itself.
-events_file() { printf '%s/hopper/events.jsonl' "${XDG_STATE_HOME:-$HOME/.local/state}"; }
-
 # {"reason": CODE} for the MORE of an event, or nothing without a code. docs/conductor.md lists them.
 event_reason() { # CODE
   [ -z "$1" ] || printf '{"reason":"%s"}' "$1"
