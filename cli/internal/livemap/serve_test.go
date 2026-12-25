@@ -259,39 +259,47 @@ func TestRotateLog(t *testing.T) {
 	}
 }
 
-// A map.log.1 that is a link to map.log is replaced, not written through, which would empty both (train
-// audit of #347). The shell's cp refused to copy a file onto itself.
+// When map.log and map.log.1 are one file, a link either way, nothing is touched and the log is said to be
+// too big, as the shell's cp refused (train audit and diff audits 5 and 6 of #347). Writing the copy emptied both
+// or, with map.log a link to map.log.1, left launchd writing to a file that no name leads to any more.
 func TestRotateLogThroughALink(t *testing.T) {
-	b := newBox(t)
-	log := b.state + "/hopper/map.log"
 	big := strings.Repeat("x", logMax+1)
-	for _, link := range []func(string, string) error{os.Link, os.Symlink} {
-		b.write(log, big)
-		if err := os.Remove(log + ".1"); err != nil && !os.IsNotExist(err) {
+	for _, tt := range []struct {
+		name     string
+		link     func(string, string) error
+		reversed bool
+	}{
+		{"hard link", os.Link, false},
+		{"log.1 a link to the log", os.Symlink, false},
+		{"the log a link to log.1", os.Symlink, true},
+	} {
+		b := newBox(t)
+		log := b.state + "/hopper/map.log"
+		from, to := log, log+".1"
+		if tt.reversed {
+			from, to = to, from
+		}
+		b.write(from, big)
+		if err := tt.link(from, to); err != nil {
 			t.Fatal(err)
 		}
-		if err := link(log, log+".1"); err != nil {
+		// launchd's descriptor, opened before the map starts.
+		out, err := os.OpenFile(log, os.O_WRONLY|os.O_APPEND, 0)
+		if err != nil {
 			t.Fatal(err)
 		}
 		rotateLog(b.env())
-		info, err := os.Lstat(log + ".1")
-		if err != nil || !info.Mode().IsRegular() || b.read(log) != "" || b.read(log+".1") != big || b.stderr.Len() != 0 {
-			t.Errorf("rotated: %d, %d, %v, %q", len(b.read(log)), len(b.read(log+".1")), err, &b.stderr)
+		_, err = out.WriteString("after\n")
+		if closed := out.Close(); err == nil {
+			err = closed
 		}
-	}
-	// The other way round: a log that is a link to log.1 isn't emptied, which would empty the copy too (diff audit 5).
-	for _, path := range []string{log, log + ".1"} {
-		if err := os.Remove(path); err != nil {
+		if err != nil {
 			t.Fatal(err)
 		}
-	}
-	b.write(log+".1", big)
-	if err := os.Symlink(log+".1", log); err != nil {
-		t.Fatal(err)
-	}
-	rotateLog(b.env())
-	if b.read(log+".1") != big || b.read(log) != big || b.stderr.String() != "hopper: couldn't shorten "+log+"; check its permissions.\n" {
-		t.Errorf("a log that is a link to log.1: %d, %d, %q", len(b.read(log)), len(b.read(log+".1")), &b.stderr)
+		if b.read(log) != big+"after\n" || b.read(log+".1") != big+"after\n" ||
+			b.stderr.String() != "hopper: couldn't shorten "+log+"; check its permissions.\n" {
+			t.Errorf("%s: %d, %d, %q", tt.name, len(b.read(log)), len(b.read(log+".1")), &b.stderr)
+		}
 	}
 }
 

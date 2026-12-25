@@ -3,6 +3,7 @@ package livemap
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"regexp"
 	"strconv"
@@ -29,18 +30,17 @@ var passed = []string{"XDG_STATE_HOME", "XDG_CONFIG_HOME", "GH_CONFIG_DIR", "HOP
 
 // logFile is the always-on map's log. Without a folder for hopper's state there is none: the error says
 // what to set.
-// distinct fails when two paths lead to the same file.
-func distinct(a, b string) error {
-	first, err := os.Stat(a)
+// distinct fails when path leads to the file that info describes. A path that leads nowhere is distinct.
+func distinct(info os.FileInfo, path string) error {
+	other, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	second, err := os.Stat(b)
-	if err != nil {
-		return err
-	}
-	if os.SameFile(first, second) {
-		return errors.New(a + " and " + b + " are the same file")
+	if os.SameFile(info, other) {
+		return errors.New(path + " is the log itself")
 	}
 	return nil
 }
@@ -244,10 +244,10 @@ Environment="PATH=` + forUnit.Replace(a.Path) + `"
 }
 
 // rotateLog keeps one old copy of a log that got big. Not by renaming it: launchd opened it for this
-// process already, for appending, and would go on writing to the renamed one. The copy is published
-// whole and private (the log may be), so a log.1 that is a link to the log is replaced, not written
-// through. The log is emptied only when it is not that copy itself, as when it is a link to log.1: both
-// would be lost. Without a state folder there is no log; what runs next says what to set.
+// process already, for appending, and would go on writing to the renamed one. When log and log.1 are one
+// file (a link either way), nothing is touched, as the shell's cp refused: writing the copy would replace
+// the file that launchd writes to, or emptying the log would empty the copy. The copy is published whole
+// and private, as the log may be. Without a state folder there is no log; what runs next says what to set.
 func rotateLog(env run.Env) {
 	log, err := logFile(env)
 	if err != nil {
@@ -257,12 +257,13 @@ func rotateLog(env run.Env) {
 	if err != nil || !info.Mode().IsRegular() || info.Size() <= logMax {
 		return
 	}
-	text, err := os.ReadFile(log)
+	err = distinct(info, log+".1")
+	var text []byte
 	if err == nil {
-		err = files.PublishPrivate(log+".1", string(text))
+		text, err = os.ReadFile(log)
 	}
 	if err == nil {
-		err = distinct(log, log+".1")
+		err = files.PublishPrivate(log+".1", string(text))
 	}
 	if err == nil {
 		err = os.Truncate(log, 0)
