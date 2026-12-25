@@ -230,3 +230,27 @@ func TestSetKeepsWhatWasWrittenSinceLoad(t *testing.T) {
 		t.Errorf("a config removed since Load: %q", text)
 	}
 }
+
+// Written where it is read: a .. after a link is the link's parent (#347 audit).
+func TestSetThroughALink(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(dir+"/far/in", 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dir+"/far/in", dir+"/link"); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(run.Env{Getenv: func(v string) string { return map[string]string{"XDG_CONFIG_HOME": dir + "/link/.."}[v] }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.WriteProject("o", "1"); err != nil {
+		t.Fatal(err)
+	}
+	if text, _ := os.ReadFile(dir + "/far/hopper/config"); string(text) != "owner=o\nproject=1\n" {
+		t.Errorf("far/hopper/config has %q", text)
+	}
+	if _, err := os.Stat(dir + "/hopper"); err == nil {
+		t.Error("a folder was made beside the link")
+	}
+}

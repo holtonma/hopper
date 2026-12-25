@@ -104,7 +104,10 @@ func copyTree(src, dest string) error {
 		if err != nil {
 			return err
 		}
-		to := filepath.Join(dest, rel)
+		to := dest // not filepath.Join, which takes a .. after a link in dest for the wrong folder
+		if rel != "." {
+			to += "/" + filepath.ToSlash(rel)
+		}
 		info, err := entry.Info()
 		if err != nil {
 			return err

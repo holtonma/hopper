@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -196,7 +195,7 @@ func (c *Config) WriteProject(owner, number string) error {
 // end. It reads the file again first, as config_set did, so what another hopper wrote since Load stays.
 // The folder is made when it isn't there. An error is the sentence for the user.
 func (c *Config) rewrite(drop func(string) bool, add ...string) error {
-	if dir := filepath.Dir(c.File); os.MkdirAll(dir, 0o777) != nil {
+	if dir := files.Parent(c.File); os.MkdirAll(dir, 0o777) != nil {
 		return errors.New("can't create " + dir)
 	}
 	now, err := os.ReadFile(c.File)

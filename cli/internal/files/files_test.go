@@ -71,3 +71,33 @@ func TestPublishPrivate(t *testing.T) {
 		t.Error("a missing folder must fail")
 	}
 }
+
+func TestParent(t *testing.T) {
+	for path, want := range map[string]string{
+		"/a/link/../b": "/a/link/..", "a/b/": "a", "/b": "/", "b": ".", "/": "/", "a//b": "a/",
+	} {
+		if got := Parent(path); got != want {
+			t.Errorf("Parent(%q) = %q, want %q", path, got, want)
+		}
+	}
+}
+
+// A .. after a link is the link's parent, as the shell's dirname and mkdir -p have it (#347 audit).
+func TestPublishPrivateThroughALink(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(dir+"/far/in", 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dir+"/far/in", dir+"/link"); err != nil {
+		t.Fatal(err)
+	}
+	if err := PublishPrivate(dir+"/link/../token", "t\n"); err != nil {
+		t.Fatal(err)
+	}
+	if text, _ := os.ReadFile(dir + "/far/token"); string(text) != "t\n" {
+		t.Errorf("far/token has %q", text)
+	}
+	if _, err := os.Stat(dir + "/token"); err == nil {
+		t.Error("written beside the link instead")
+	}
+}
