@@ -259,6 +259,56 @@ func TestRotateLog(t *testing.T) {
 	}
 }
 
+// A map.log.1 that is a link to map.log is replaced, not written through, which would empty both (train
+// audit of #347). The shell's cp refused to copy a file onto itself.
+func TestRotateLogThroughALink(t *testing.T) {
+	b := newBox(t)
+	log := b.state + "/hopper/map.log"
+	big := strings.Repeat("x", logMax+1)
+	for _, link := range []func(string, string) error{os.Link, os.Symlink} {
+		b.write(log, big)
+		if err := os.Remove(log + ".1"); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		if err := link(log, log+".1"); err != nil {
+			t.Fatal(err)
+		}
+		rotateLog(b.env())
+		info, err := os.Lstat(log + ".1")
+		if err != nil || !info.Mode().IsRegular() || b.read(log) != "" || b.read(log+".1") != big || b.stderr.Len() != 0 {
+			t.Errorf("rotated: %d, %d, %v, %q", len(b.read(log)), len(b.read(log+".1")), err, &b.stderr)
+		}
+	}
+}
+
+// Without HOME and XDG_STATE_HOME there is no log: nothing is rotated, and install and uninstall say what to set,
+// instead of using /map.log (train audit of #347).
+func TestNoStateFolder(t *testing.T) {
+	b := newBox(t)
+	delete(b.vars, "HOME")
+	delete(b.vars, "XDG_STATE_HOME")
+	const why = "neither XDG_STATE_HOME nor HOME is set, so there is no place for hopper's state; set HOME"
+	if log, err := logFile(b.env()); log != "" || err == nil || err.Error() != why {
+		t.Errorf("logFile: %q, %v", log, err)
+	}
+	rotateLog(b.env())
+	if b.stderr.Len() != 0 {
+		t.Errorf("rotateLog said %q", &b.stderr)
+	}
+	if _, err := agent(b.env()); err == nil || err.Error() != why {
+		t.Errorf("agent: %v", err)
+	}
+	if agentHolds(context.Background(), b.env(), defaultPort) {
+		t.Error("no agent holds a port without a state folder")
+	}
+	free, _ := ports(t)
+	if code := b.run("install", "--port", free); code != 1 || !strings.Contains(b.stderr.String(), why) {
+		t.Errorf("install: %d %q", code, &b.stderr)
+	}
+	b.write(b.root+"/system", "Darwin\n")
+	b.want(1, b.run("uninstall"), "", "hopper: "+why+"\n")
+}
+
 func TestOpen(t *testing.T) {
 	b := newBox(t)
 	free, used := ports(t)

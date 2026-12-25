@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/holtonma/hopper/cli/internal/config"
+	"github.com/holtonma/hopper/cli/internal/files"
 	"github.com/holtonma/hopper/cli/internal/launchd"
 	"github.com/holtonma/hopper/cli/internal/proc"
 	"github.com/holtonma/hopper/cli/internal/run"
@@ -26,14 +27,23 @@ const (
 // use another login of gh.
 var passed = []string{"XDG_STATE_HOME", "XDG_CONFIG_HOME", "GH_CONFIG_DIR", "HOPPER_OWNER", "HOPPER_PROJECT"}
 
-func logFile(env run.Env) string {
-	state, _ := env.StateDir() // checked before, by everything that gets here
-	return state + "/map.log"
+// logFile is the always-on map's log. Without a folder for hopper's state there is none: the error says
+// what to set.
+func logFile(env run.Env) (string, error) {
+	state, err := env.StateDir()
+	if err != nil {
+		return "", err
+	}
+	return state + "/map.log", nil
 }
 
 // agent is the map's launchd agent, with what it runs.
-func agent(env run.Env, words ...string) launchd.Agent {
-	a := launchd.Agent{Label: label, Log: logFile(env), Wait: true,
+func agent(env run.Env, words ...string) (launchd.Agent, error) {
+	log, err := logFile(env)
+	if err != nil {
+		return launchd.Agent{}, err
+	}
+	a := launchd.Agent{Label: label, Log: log, Wait: true,
 		Args: append([]string{home(env) + "/bin/hopper"}, words...),
 		Schedule: `<key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
@@ -43,7 +53,7 @@ func agent(env run.Env, words ...string) launchd.Agent {
 			a.Env = append(a.Env, launchd.Var{Name: name, Value: value})
 		}
 	}
-	return a
+	return a, nil
 }
 
 var portArg = regexp.MustCompile(`<string>--port</string><string>([0-9]*)</string>`)
@@ -51,7 +61,10 @@ var portArg = regexp.MustCompile(`<string>--port</string><string>([0-9]*)</strin
 // agentHolds says whether the agent that hopper map install set up serves on port now. Not when it is this
 // very process, which then found something else on its port.
 func agentHolds(ctx context.Context, env run.Env, port string) bool {
-	a := agent(env)
+	a, err := agent(env)
+	if err != nil {
+		return false
+	}
 	text, err := os.ReadFile(a.File(env))
 	if err != nil || !launchd.OnMac(ctx) {
 		return false
@@ -103,7 +116,10 @@ func install(ctx context.Context, args []string, env run.Env) error {
 	if at != "" {
 		words = append(words, "--port", at)
 	}
-	a := agent(env, words...)
+	a, err := agent(env, words...)
+	if err != nil {
+		return fail(err.Error())
+	}
 	a.Path = launchd.SearchPath(programs...)
 	if !launchd.OnMac(ctx) {
 		_, err := env.Stdout.Write([]byte(unit(a)))
@@ -169,7 +185,11 @@ func uninstall(ctx context.Context, args []string, env run.Env) error {
 	if !launchd.OnMac(ctx) {
 		return failure{run.Nothing, "hopper didn't install the systemd unit, so remove it yourself: systemctl --user disable --now hopper-map.service, then delete ~/.config/systemd/user/hopper-map.service."}
 	}
-	file, err := agent(env).Uninstall(ctx, env)
+	a, err := agent(env)
+	if err != nil {
+		return fail(err.Error())
+	}
+	file, err := a.Uninstall(ctx, env)
 	if errors.Is(err, launchd.ErrNone) {
 		return failure{run.Nothing, "the map agent isn't installed."}
 	}
@@ -208,16 +228,21 @@ Environment="PATH=` + forUnit.Replace(a.Path) + `"
 }
 
 // rotateLog keeps one old copy of a log that got big. Not by renaming it: launchd opened it for this
-// process already, for appending, and would go on writing to the renamed one.
+// process already, for appending, and would go on writing to the renamed one. The copy is published
+// whole, so a log.1 that is a link to the log is replaced, not written through: the log would be lost
+// with it. Without a state folder there is no log; what runs next says what to set.
 func rotateLog(env run.Env) {
-	log := logFile(env)
+	log, err := logFile(env)
+	if err != nil {
+		return
+	}
 	info, err := os.Stat(log)
 	if err != nil || !info.Mode().IsRegular() || info.Size() <= logMax {
 		return
 	}
 	text, err := os.ReadFile(log)
 	if err == nil {
-		err = os.WriteFile(log+".1", text, 0o666)
+		err = files.Publish(log+".1", string(text))
 	}
 	if err == nil {
 		err = os.Truncate(log, 0)

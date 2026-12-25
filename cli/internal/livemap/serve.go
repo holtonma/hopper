@@ -60,8 +60,10 @@ func serve(ctx context.Context, env run.Env, port string, browser, lan bool) err
 	url := "http://127.0.0.1:" + port + "/"
 	if open(port) {
 		if agentHolds(ctx, env, port) {
-			if text, err := os.ReadFile(agent(env).File(env)); err == nil && strings.Contains(string(text), "<string>--lan</string>") {
-				url = "the link that hopper map --link --port " + port + " prints"
+			if a, err := agent(env); err == nil { // agentHolds found it, so it has none
+				if text, err := os.ReadFile(a.File(env)); err == nil && strings.Contains(string(text), "<string>--lan</string>") {
+					url = "the link that hopper map --link --port " + port + " prints"
+				}
 			}
 			return fail("the map that hopper map install set up is already running on port " + port + ": open " + url +
 				". To change its options, run hopper map install again; to stop it, hopper map uninstall.")
