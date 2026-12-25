@@ -421,6 +421,19 @@ func TestFollowupsLockAndAnIssueThatCantBeRead(t *testing.T) {
 	b.shipped(func(st *jsontext.Object) { st.Set("created", "then") })
 	b.does(b.env(), 1, "", "hopper: can't list your issues in o/app, so nothing was filed; run hopper train followups o/app "+opsID+" again.\n",
 		"followups", "o/app")
+	// An issue it adopts, while another command holds the state's lock: the lock's own message.
+	b.write("issues", `{"ref": "o/app#40", "author": "me", "body": "<!-- hopper follow-up: o/app `+opsID+` diff-1.1 -->"}`+"\n")
+	b.shipped(nil)
+	sleeper2 := exec.Command("sleep", "60")
+	if err := sleeper2.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sleeper2.Process.Kill(); _ = sleeper2.Wait() })
+	b.write(b.runs()+"/state.json.lock/pid."+strconv.Itoa(sleeper2.Process.Pid), "")
+	b.does(b.env(), 1, "", "hopper: another hopper command has held "+b.dir+"/"+b.runs()+"/state.json.lock for 30 seconds; wait until it is done, then try again.\n",
+		"followups", "o/app")
+	_ = os.RemoveAll(b.runs() + "/state.json.lock")
+	b.write("issues", "")
 	b.shipped(func(st *jsontext.Object) { objectOf(listOf(st, "findings")[0]).Set("text", nil) })
 	b.does(b.env(), 1, "", "hopper: couldn't file a follow-up of train "+opsID+" in o/app; run hopper train followups o/app "+opsID+" again.\n",
 		"followups", "o/app")

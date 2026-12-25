@@ -1,0 +1,15 @@
+# Train 20270106-11 of o/app: shipped
+
+- Release PR: u
+- Merge commit: m
+- Checked commit: newer (newer, and contains the merge)
+- Assembled: c
+
+## Deploy retry
+
+- Deploying s failed (w), and production still showed b, from before the train.
+- Failed jobs: a, b (x/attempts/1)
+- The failed jobs were re-run once and that worked.
+
+## Cars
+

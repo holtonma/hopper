@@ -1,0 +1,47 @@
+# Train 20270106-3 of o/app: reverted
+
+- Release PR: u
+- Merge commit: m1
+- Assembled: 2027-01-06T10:00:00Z
+- Revert PR: #56 (not merged)
+- Checks: no checks ran
+
+## What next
+
+The train is merged, and its checks on trunk prove nothing. Either:
+
+- add a check, then `hopper train start o/app` and `hopper train depart o/app`, or
+- revert it: `hopper train depart o/app --train 20270106-3 --revert`
+
+## What next
+
+trunk still holds the train. Either:
+
+- revert it: `hopper train depart o/app --train 20270106-3 --revert`, or
+- put it back: `hopper train start o/app`, then `hopper train depart o/app --train 20270106-3 --redeploy`
+
+## CI re-runs
+
+- test, lint failed on m1 (https://r/1/attempts/1). GitHub refused to re-run the failed jobs. The deploy gave up while its run still waited, so depart cancelled that run: a re-run that passed later couldn't deploy the train after its rollback. The same code passed CI on the release PR, so the check is probably unreliable: fix it.
+- a failed on zz12345 (https://r/2/attempts/1). It isn't known whether the failed jobs were re-run.
+- b failed on q (r/attempts/1). The failed jobs were re-run once, and hadn't finished when the deploy ended. The deploy gave up while its run still waited, but that run ended by itself or before the cancel took effect.
+- c failed on q (r/attempts/1). The failed jobs were re-run once and passed. The deploy gave up while its run still waited, and depart asked GitHub to cancel that run but didn't see it stop: check that it didn't deploy the train after its rollback.
+- d failed on q (r/attempts/1). The failed jobs were re-run once and failed again: d1, d2. The deploy gave up while its run still waited, and depart couldn't cancel that run: check that it didn't deploy the train after its rollback.
+- e failed on q (r/attempts/1). The failed jobs were re-run once and failed again.
+- f failed on q (r/attempts/1). The failed jobs were re-run once, and that ended as cancelled.
+
+## Deploy retry
+
+- Deploying s123456 failed (timeout), and production still showed before1, from before the train.
+- Failed jobs: j1 (https://run/5/attempts/1)
+- The failed jobs were re-run once, and the deploy failed again.
+
+## Flaky tests
+
+These failed once in the train's tests and passed when they ran again on their own. Fix them.
+
+- t1 (with o/app#1)
+- t2 (with o/app#1)
+
+## Cars
+

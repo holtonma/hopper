@@ -155,7 +155,10 @@ func (f *followups) file(id string) error {
 		return f.say("train " + id + ": its follow-ups are filed already")
 	}
 	if unfiled(st) != nil {
-		if f.adopt(id, st) != nil {
+		if err := f.adopt(id, st); err != nil {
+			if failure, ok := errors.AsType[*lanes.Failure](err); ok && (signalled(err) || failure.Message != "") {
+				return err // the state's own message, as shell's die in state_edit
+			}
 			return lanes.Fail(run.Error, "can't list your issues in "+f.repo+", so nothing was filed; "+again)
 		}
 		st = trainstate.ReadObject(f.stateFile(id))
