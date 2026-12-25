@@ -256,7 +256,7 @@ func (w *waiter) leave() {
 
 // try takes a free slot, when every waiter ahead of us can have one too. It returns how many wait ahead.
 func (w *waiter) try(env run.Env, dir string, limit int) (*Slot, int, error) {
-	line, err := waiters(env, dir)
+	line, err := waiters(env, dir, true)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -310,8 +310,9 @@ type entry struct {
 	rec  Record
 }
 
-// waiters are the live waiters, in their order. The files of dead ones are removed.
-func waiters(env run.Env, dir string) ([]entry, error) {
+// waiters are the live waiters, in their order. With clean, the files of dead ones are removed; else they are
+// passed over, so that reading the line changes nothing.
+func waiters(env run.Env, dir string, clean bool) ([]entry, error) {
 	line := dir + "/waiting/"
 	entries, err := os.ReadDir(line)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -325,6 +326,9 @@ func waiters(env run.Env, dir string) ([]entry, error) {
 		name := line + e.Name()
 		switch {
 		case strings.HasPrefix(e.Name(), ".new-"):
+			if !clean {
+				continue
+			}
 			info, err := e.Info()
 			if err != nil || env.Clock.Now().Sub(info.ModTime()) <= newGrace {
 				continue
@@ -340,6 +344,9 @@ func waiters(env run.Env, dir string) ([]entry, error) {
 				return nil, err
 			}
 			if !held {
+				if !clean {
+					continue
+				}
 				if err := remove(name); err != nil {
 					return nil, err
 				}
@@ -377,7 +384,8 @@ func remove(name string) error {
 }
 
 // Read returns the slots and the line as they are now: the slots up to the limit, and any above it that are still
-// held (the limit went down), then the waiters in order.
+// held (the limit went down), then the waiters in order. It changes nothing: the files of dead waiters stay until
+// the next Take removes them.
 func Read(env run.Env) (Status, error) {
 	limit, err := Limit(env)
 	if err != nil {
@@ -424,7 +432,7 @@ func Read(env run.Env) (Status, error) {
 		}
 		status.Slots = append(status.Slots, s)
 	}
-	line, err := waiters(env, dir)
+	line, err := waiters(env, dir, false)
 	if err != nil {
 		return Status{}, err
 	}
