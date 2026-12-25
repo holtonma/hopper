@@ -114,11 +114,12 @@ func plan(ctx context.Context, root string, client *gh.Client, env run.Env) deci
 	if err != nil || len(parents) != 3 {
 		return fullRun(whyNoMerge)
 	}
-	files, err := git(ctx, root, "diff", "--name-only", "--no-renames", parents[1], sha, "--")
+	// -z, so git writes every path as it is, without quoting one that has other than plain ASCII.
+	files, err := git(ctx, root, "diff", "--name-only", "--no-renames", "-z", parents[1], sha, "--")
 	if err != nil {
 		return fullRun(whyNoDiff)
 	}
-	for _, file := range strings.Split(files, "\n") {
+	for _, file := range strings.Split(files, "\x00") {
 		if watched(file) {
 			return fullRun(whyChanges)
 		}

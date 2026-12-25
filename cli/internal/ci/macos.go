@@ -107,13 +107,13 @@ func testNames(file string) ([]string, error) {
 // bashParse runs the Mac's /bin/bash -n, bash 3.2, on every shell script that isn't a bats file: those that
 // scripts/lint finds, by their extension or a shebang ending in sh.
 func bashParse(ctx context.Context, root string, env run.Env) int {
-	list, err := git(ctx, root, "ls-files", "-co", "--exclude-standard")
+	list, err := git(ctx, root, "ls-files", "-z", "-co", "--exclude-standard") // paths as they are, unquoted
 	if err != nil {
 		return say(env, run.Error, "git couldn't list the files to parse; check the checkout and try again.")
 	}
 	parsed, failed := 0, 0
-	for _, file := range strings.Split(list, "\n") {
-		if !script(filepath.Join(root, file)) {
+	for _, file := range strings.Split(list, "\x00") {
+		if file == "" || !script(filepath.Join(root, file)) {
 			continue
 		}
 		var stderr bytes.Buffer

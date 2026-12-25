@@ -84,15 +84,16 @@ func TestBashParse(t *testing.T) {
 	b.write("test/unit/x.bats", "@test \"not bash\" {\n}\n")
 	b.write("notes.txt", "if then fi\n")
 	b.write("lib/data.bash", "x=1\n")
+	b.write("bin/caf\u00e9 tool", "#!/bin/bash\necho caf\u00e9\n") // a path git quotes without -z
 	b.git("add", "-A")
-	if code := b.run("bash-parse"); code != run.OK || b.err.String() != "ci: /bin/bash parsed all 4 scripts.\n" {
+	if code := b.run("bash-parse"); code != run.OK || b.err.String() != "ci: /bin/bash parsed all 5 scripts.\n" {
 		t.Errorf("good scripts: exit %d, %q", code, b.err.String())
 	}
 	b.write("lib/bad.sh", "if then\n")           // untracked files count, as in scripts/lint
 	b.write("bin/worse", "#!/bin/sh\ndo done\n") // a shebang ending in sh
 	if code := b.run("bash-parse"); code != run.Error || !strings.Contains(b.err.String(), "ci: /bin/bash can't parse lib/bad.sh (above).") ||
 		!strings.Contains(b.err.String(), "ci: /bin/bash can't parse bin/worse (above).") ||
-		!strings.HasSuffix(b.err.String(), "ci: 2 of 6 scripts don't parse with /bin/bash; fix them.\n") {
+		!strings.HasSuffix(b.err.String(), "ci: 2 of 7 scripts don't parse with /bin/bash; fix them.\n") {
 		t.Errorf("bad scripts: exit %d, %q", code, b.err.String())
 	}
 	if script(filepath.Join(b.root, "gone")) || script(filepath.Join(b.root, "lib")) {

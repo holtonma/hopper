@@ -231,8 +231,14 @@ func TestPlanForChangesToCI(t *testing.T) {
 	if d := b.plan(); d != (decision{full: true, why: whyChanges}) {
 		t.Errorf("a rename: got %+v", d)
 	}
+	// A path that git would quote, as it isn't plain ASCII, still counts.
+	_, merge := b.branch("accent", ".github/workflows/été \"x\".yml", "x")
+	b.vars["GITHUB_SHA"] = merge
+	if d := b.plan(); d != (decision{full: true, why: whyChanges}) {
+		t.Errorf("a path git quotes: got %+v", d)
+	}
 	// Only the paths named: test/scripts-test is no runner, and a file next to the list isn't it.
-	_, merge := b.branch("near", "scripts/test-other", "x", "test/macos-tests-old", "x", "github/x", "x")
+	_, merge = b.branch("near", "scripts/test-other", "x", "test/macos-tests-old", "x", "github/x", "x")
 	b.vars["GITHUB_SHA"] = merge
 	if d := b.plan(); d.full {
 		t.Errorf("paths that only look like them: got %+v", d)
