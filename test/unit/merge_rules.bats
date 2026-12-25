@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
-# Which conflicts a repo's merge rules solve, on real git repos: the gate's trial (cli/internal/train/mergerules.go)
-# and the merge of assemble (lib/hopper/merge_rules.sh) must always agree.
+# Which conflicts a repo's merge rules solve, on real git repos: the gate's trial and the merge of assemble
+# (cli/internal/train/mergerules.go and mergecar.go) must always agree.
 # The texts are printf formats on purpose.
 # shellcheck disable=SC2030,SC2031,SC2059
 
@@ -14,14 +14,15 @@ setup() {
   R="$HOME/r"
   git init -q -b base "$R"
   RAILS='{"db/schema.rb": "rails-schema"}'
-  # shellcheck source=../../lib/hopper/merge_rules.sh
-  . "$REPO_ROOT/lib/hopper/merge_rules.sh"
-  # shellcheck disable=SC2329 # finish_by_rule runs it
-  train_git() { rule_git "$@"; }
 }
 
 # The gate's trial: 0 when the rules solve every conflict, and 3 when they don't.
 rules_solve() { "$REPO_ROOT/.build/hopper-cli" train-rules-solve "$1" "$2" "$3" <<<"$4"; } # DIR OURS THEIRS RULES
+# The merge of assemble: it finishes a merge that stopped, and sets MERGED_BY_RULE to the files it merged by rule.
+MERGED_BY_RULE=""
+finish_by_rule() { # DIR RULES MESSAGE
+  MERGED_BY_RULE="$("$REPO_ROOT/.build/hopper-cli" train-rules-finish "$1" "$2" "$3" </dev/null)"
+}
 
 commit() { # MESSAGE
   git -C "$R" add -A
@@ -59,7 +60,7 @@ solved() { # RULES
   needs_merge_tree
   rules_solve "$R" ours theirs "$1"
   stopped
-  finish_by_rule "$R" "$1" Merged "$HOME/log"
+  finish_by_rule "$R" "$1" Merged
   assert_equal "$(git -C "$R" status --porcelain)" ''
   assert_equal "$(git -C "$R" rev-parse HEAD^1 HEAD^2)" "$(git -C "$R" rev-parse ours theirs)"
 }
@@ -73,7 +74,7 @@ refused() { # RULES
   local before
   before="$(git -C "$R" ls-files -s)"
   MERGED_BY_RULE=x
-  run ! finish_by_rule "$R" "$1" Merged "$HOME/log"
+  run ! finish_by_rule "$R" "$1" Merged
   assert_equal "$(git -C "$R" ls-files -s)" "$before"
   git -C "$R" merge --abort
 }
@@ -95,13 +96,21 @@ schema() { # VERSION [LINE]
   assert_equal "$(git -C "$R" log -1 --format=%B)" $'Merged\n\nMerged by rule: db/schema.rb (rails-schema)'
 }
 
-# merge_rails_schema on these three texts.
+# The merge of db/schema.rb with these three texts, in a new repo: the merged file is in $HOME/out.
 merge_three() { # BASE OURS THEIRS
   needs_merge_tree
-  printf "$1" >"$HOME/b"
-  printf "$2" >"$HOME/o"
-  printf "$3" >"$HOME/t"
-  run merge_rails_schema rule_git "$R" "$HOME/b" "$HOME/o" "$HOME/t" "$HOME/out"
+  rm -rf "$R" "$HOME/out"
+  git init -q -b base "$R"
+  three db/schema.rb "$1" "$2" "$3"
+  git -C "$R" switch -q --detach ours
+  # A merge that git finishes alone leaves the rules nothing to do: that counts as a no. TestSchemaVersion checks the
+  # version lines of those texts.
+  if git -C "$R" merge -q theirs >/dev/null 2>&1; then
+    status=1
+    return 0
+  fi
+  run finish_by_rule "$R" "$RAILS" Merged
+  [ "$status" -ne 0 ] || cp "$R/db/schema.rb" "$HOME/out"
 }
 
 @test "rails-schema: versions are compared as whole numbers, and kept as written" {
@@ -119,7 +128,6 @@ CASES
 }
 
 @test "rails-schema: the line of an older Rails and CRLF line ends work" {
-  local v
   old() { schema "$1" "${2:-}" | sed 's/\[7\.1\]//'; }
   crlf() { old "$1" | sed 's/\\n/\\r\\n/g'; }
   merge_three "$(old 1)" "$(old 2)" "$(old 3)"
@@ -336,7 +344,7 @@ CASES
   git -C "$R" ls-files -s db/schema.rb >"$HOME/stages"
   sed "s/^\([0-9]* \)[0-9a-f]* 2/\1$(git -C "$R" rev-parse base:db/schema.rb) 2/" "$HOME/stages" |
     git -C "$R" update-index --index-info
-  run ! finish_by_rule "$R" "$RAILS" Merged "$HOME/log"
+  run ! finish_by_rule "$R" "$RAILS" Merged
   assert_equal "$(git -C "$R" rev-parse HEAD)" "$(git -C "$R" rev-parse ours)"
 }
 
@@ -403,20 +411,5 @@ CASES
   refused "$RAILS"
 }
 
-@test "when the rules can't finish a merge, the car's conflict paths are those git found (audit, #66)" {
-  sed -n '/^JQ_BRIEF=/,/^}/p' "$REPO_ROOT/lib/hopper/cmd_depart.sh" >"$BATS_TEST_TMPDIR/merge_car.sh"
-  # shellcheck source=/dev/null
-  source "$BATS_TEST_TMPDIR/merge_car.sh"
-  three db/schema.rb "$(schema 1)" "$(schema 2)" "$(schema 3)"
-  git -C "$R" switch -q --detach ours
-  # The rules resolved the file, then the commit failed.
-  finish_by_rule() {
-    git -C "$R" add -A
-    return 1
-  }
-  run ! merge_car "$R" theirs Merged "$HOME/log" "$RAILS"
-  merge_car "$R" theirs Merged "$HOME/log" "$RAILS" || true
-  assert_equal "$CONFLICT_LIST" '["db/schema.rb"]'
-  assert_equal "$CONFLICT_PATHS" 'db/schema.rb'
-  assert_equal "$(git -C "$R" status --porcelain)" ''
-}
+# When the rules can't finish a merge, the car's conflict paths are those git found: TestMergeCarPathsFromGit in
+# cli/internal/train.

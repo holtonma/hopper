@@ -345,8 +345,8 @@ with_train_settings() {
       printf '#!/bin/bash\nexit 2\n' >"$BUILD/hopper-cli"
       chmod +x "$BUILD/hopper-cli"
     fi
-    # The program does all of it: check and next (#99), and enable (#243).
-    for args in 'check o/app --json' 'next o/app' 'enable o/web'; do
+    # The program does all of it: check and next (#99), enable (#243), and assemble (#343).
+    for args in 'check o/app --json' 'next o/app' 'enable o/web' 'assemble o/app'; do
       # shellcheck disable=SC2086 # one word per argument
       run --separate-stderr "$COPY/bin/hopper" train $args
       assert_output ''
@@ -357,19 +357,12 @@ with_train_settings() {
         assert_failure 2
       fi
     done
-    # Assemble and depart are still shell, and ask it for the gate.
-    for args in 'assemble o/app' 'train-gate'; do
-      if [ "$args" = train-gate ]; then # what depart_gate asks first
-        # shellcheck disable=SC2016 # for the inner shell to expand
-        run --separate-stderr bash -c 'HOPPER_HOME="$1"; for f in common go cmd_read cmd_train; do . "$1/lib/hopper/$f.sh"; done
-          train_gate o/app; echo went on' _ "$COPY"
-      else
-        # shellcheck disable=SC2086 # one word per argument
-        run --separate-stderr "$COPY/bin/hopper" train $args
-      fi
-      assert_failure 1
-      assert_output ''
-    done
+    # Depart is still shell, and asks it for the gate: what depart_gate asks first.
+    # shellcheck disable=SC2016 # for the inner shell to expand
+    run --separate-stderr bash -c 'HOPPER_HOME="$1"; for f in common go cmd_read cmd_train; do . "$1/lib/hopper/$f.sh"; done
+      train_gate o/app; echo went on' _ "$COPY"
+    assert_failure 1
+    assert_output ''
     [ ! -e "$XDG_STATE_HOME/hopper/trains/o/web" ]
   done
   assert_equal "$(cat "$TRAINS/block")" bin/deploy
@@ -471,7 +464,7 @@ with_train_settings() {
   assert_equal "$stderr" 'hopper: unknown wake command: panes (see hopper wake --help)'
 }
 
-# It is newer than cli/, so nothing builds it again.
+# It is newer than cli/, so nothing builds it again. train worktree is Go now (#343), and finds the checkout itself.
 @test "a Go program that is there but can't run isn't taken for a missing checkout (#95)" {
   with_train_settings
   git init -q "$HOME/git/app"
@@ -480,26 +473,12 @@ with_train_settings() {
   printf '#!/nowhere/interpreter\n' >"$BUILD/hopper-cli"
   chmod +x "$BUILD/hopper-cli"
   run --separate-stderr "$COPY/bin/hopper" train worktree o/app
-  assert_failure 1
+  assert_failure
   assert_output ''
   [[ "$stderr" == *"$BUILD/hopper-cli"* ]] || false
   [[ "$stderr" != *'clone it'* ]] || false
-
+  [ ! -e "$HOME/git/app-train" ]
   assert_equal "$(builds)" 0
-
-  # One that stops without a word.
-  printf '#!/bin/bash\nexit 9\n' >"$BUILD/hopper-cli"
-  run --separate-stderr "$COPY/bin/hopper" train worktree o/app
-  assert_failure 1
-  assert_equal "$stderr" 'hopper: hopper where o/app stopped with exit code 9 and said nothing.'
-  # And ones that answer with something else than a path.
-  local says
-  for says in '' 'git/app'; do
-    printf '#!/bin/bash\necho "%s"\n' "$says" >"$BUILD/hopper-cli"
-    run --separate-stderr "$COPY/bin/hopper" train worktree o/app
-    assert_failure 1
-    assert_equal "$stderr" "hopper: hopper where o/app didn't give the path of a checkout."
-  done
 }
 
 @test "the status line and the session-start summary never build the program: they run what is there (#307)" {

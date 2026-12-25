@@ -156,8 +156,8 @@ release folder: $git/app-train"
   assert_success
 }
 
-# depart and train worktree have their own, in shell, until #100.
-@test "enable and the shell's release_folder_problem agree on where the last train was built (#243)" {
+# Both are Go now (#343), and train worktree refuses before it makes anything.
+@test "enable and train worktree agree on where the last train was built (#243)" {
   answer api-rest "$(cat "$EXAMPLE")"
   git init -q "$HOME/git/app"
   git -C "$HOME/git/app" remote add origin git@github.com:o/app.git
@@ -175,13 +175,15 @@ release folder: $git/app-train"
     done
     [ ! -d "$runs/20261210-3" ] || echo '{"worktree": nope' >"$runs/20261210-3/state.json"
     [ ! -d "$runs/20261210-4" ] || echo '{"status": "open"}' >"$runs/20261210-4/state.json"
-    # shellcheck disable=SC2016 # for the inner shell to expand
-    shell="$(bash -c 'for f in common cmd_train cmd_depart; do . "$1/lib/hopper/$f.sh"; done
-      release_folder_problem o/app "$2"' _ "$REPO_ROOT" "$git/app")"
     run --separate-stderr "$HOPPER" train enable o/app
     assert_success
-    assert_equal "$ids: $stderr" "$ids: ${shell:+hopper: $shell}"
-    [ -z "$shell" ] || said=$((said + 1))
+    [ -n "$stderr" ] || continue
+    said=$((said + 1))
+    shell="$stderr"
+    run --separate-stderr "$HOPPER" train worktree o/app
+    assert_failure 1
+    assert_equal "$ids: $stderr" "$ids: $shell"
+    [ ! -e "$git/app-train" ] || false
   done <<'RUNS'
 20261210-1=a-train
 20261210-2=a-train 20261210-10=b-train

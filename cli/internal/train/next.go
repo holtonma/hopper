@@ -246,6 +246,9 @@ func (p *planner) owed() *decision {
 }
 
 func whole(v any) int64 {
+	if i, ok := v.(int); ok { // a car the gate made, not read from JSON
+		return int64(i)
+	}
 	n, _ := v.(json.Number)
 	i, err := n.Int64()
 	if err != nil {

@@ -77,32 +77,15 @@ func reused(ctx context.Context, dir, base string, cars []riding) (*jsontext.Obj
 	return &o, nil
 }
 
-// RunTests prints what assemble runs on the release branch that is checked out in a folder: {run, reused}. run has
-// the settings' setup and tests, or only setup when the car's checks count for the tests. reused is nil, or {pr,
-// head, tree, tests, ci}: the car with the same tree, and whether the tests and the wait for CI are skipped. Only a
-// repo that has setup, even an empty one, skips tests: in others they may also prepare the folder for the hooks and
-// the deploy. It is for assemble, which is shell until #100.
-func RunTests(ctx context.Context, args []string, env run.Env) int {
-	if len(args) != 4 {
-		return env.Fail(run.Usage, "train-tests takes the release folder, the base, the cars and the settings.")
-	}
-	var cars []riding
-	if err := json.Unmarshal([]byte(args[2]), &cars); err != nil {
-		return env.Fail(run.Error, fmt.Sprintf("can't read the train's cars: %v.", err))
-	}
-	s := jsontext.ParseObject([]byte(args[3]))
-	if s == nil {
-		return env.Fail(run.Error, "can't read the train's settings.")
-	}
+// testsToRun returns the commands that a train's tests are, and how it reuses its car's checks, or nil. cars are the
+// cars whose checks may count.
+func testsToRun(ctx context.Context, env run.Env, dir, base string, cars []riding, s *jsontext.Object) ([]any, *jsontext.Object) {
 	setup, _ := s.Get("setup").([]any)
 	tests, _ := s.Get("tests").([]any)
-	if len(tests) == 0 {
-		return env.Fail(run.Error, "the train's settings have no tests.")
-	}
 	var same *jsontext.Object
 	if jsontext.Child(s, "trains").Get("reuse_checks") != false {
 		var err error
-		if same, err = reused(ctx, args[0], args[1], cars); err != nil {
+		if same, err = reused(ctx, dir, base, cars); err != nil {
 			env.Note(fmt.Sprintf("couldn't compare the train with its car, so the tests run: %v.", err))
 		}
 	}
@@ -111,15 +94,11 @@ func RunTests(ctx context.Context, args []string, env run.Env) int {
 	if !skip {
 		commands = append(commands, tests...)
 	}
-	var o jsontext.Object
-	o.Set("run", commands)
-	o.Set("reused", nil)
 	if same != nil {
 		same.Set("tests", skip)
 		same.Set("ci", false)
-		o.Set("reused", same)
 	}
-	return say(env, jsontext.Compact(&o))
+	return commands, same
 }
 
 // RunReuseCI prints yes when a train needn't wait for the checks of its release PR, because its car's are of the

@@ -27,10 +27,13 @@ esac
 cat $answer
 `
 
+// exampleSettings is found before any test leaves the package's folder.
+var exampleSettings, _ = filepath.Abs("../../../test/fixtures/train/conductor.json")
+
 func newBox(t *testing.T) *box {
 	t.Helper()
 	b := &box{t: t}
-	example, err := os.ReadFile("../../../test/fixtures/train/conductor.json")
+	example, err := os.ReadFile(exampleSettings)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +73,7 @@ func (b *box) want(code int, stdout, stderr string, args ...string) {
 
 func TestUnknown(t *testing.T) {
 	b := newBox(t)
-	for _, args := range [][]string{nil, {"assemble"}} {
+	for _, args := range [][]string{nil, {"nope"}} {
 		if code := Run(t.Context(), args, b.env()); code != run.Usage || !strings.Contains(b.stderr.String(), "no such train command") {
 			t.Errorf("%q: %d, %s", args, code, &b.stderr)
 		}

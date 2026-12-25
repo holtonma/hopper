@@ -11,6 +11,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -25,12 +27,23 @@ type Cmd struct {
 	Stderr io.Writer
 	// Env are settings (NAME=value) on top of this process's own.
 	Env []string
+	// Unset are names of this process's settings that the program doesn't get.
+	Unset []string
+	// Dir is the folder it runs in; this process's own when "".
+	Dir string
+	// Stdout gets what it prints, instead of Run's answer, when it isn't nil.
+	Stdout io.Writer
 	// Timeout is how long it may take. It must be set.
 	Timeout time.Duration
 	// Stop is how long it gets to clean up when it is stopped: it gets a TERM, and a KILL only after
 	// that. When 0 it gets a KILL at once. What it started itself is left alone in both cases.
 	Stop time.Duration
+	// Self runs this program again, the one that is running now; Name then only names it in messages.
+	Self bool
 }
+
+// executable is this program's path. Tests replace it.
+var executable = os.Executable
 
 // ErrTimeout says that a program was stopped because it took too long.
 var ErrTimeout = errors.New("the program took too long")
@@ -64,14 +77,25 @@ func Run(ctx context.Context, c Cmd) ([]byte, error) {
 	ctx, cancel := context.WithTimeoutCause(ctx, c.Timeout, ErrTimeout)
 	defer cancel()
 	var stdout bytes.Buffer
-	cmd := exec.CommandContext(ctx, c.Name, c.Args...)
+	name := c.Name
+	if c.Self {
+		path, err := executable()
+		if err != nil {
+			return nil, fmt.Errorf("couldn't find this program to run %s: %w", c.Name, err)
+		}
+		name = path
+	}
+	cmd := exec.CommandContext(ctx, name, c.Args...)
 	if errors.Is(cmd.Err, exec.ErrDot) { // see Path
 		cmd.Err = nil
 	}
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = c.Stdin, &stdout, c.Stderr
+	cmd.Stdin, cmd.Stdout, cmd.Stderr, cmd.Dir = c.Stdin, &stdout, c.Stderr, c.Dir
+	if c.Stdout != nil {
+		cmd.Stdout = c.Stdout
+	}
 	cmd.WaitDelay = grace
-	if len(c.Env) > 0 {
-		cmd.Env = append(os.Environ(), c.Env...)
+	if len(c.Env) > 0 || len(c.Unset) > 0 {
+		cmd.Env = append(Without(os.Environ(), c.Unset...), c.Env...)
 	}
 	if c.Stop > 0 {
 		cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
@@ -91,4 +115,55 @@ func Run(ctx context.Context, c Cmd) ([]byte, error) {
 		return stdout.Bytes(), fmt.Errorf("%s: %w", c.Name, err)
 	}
 	return stdout.Bytes(), nil
+}
+
+// Without returns settings (NAME=value) without those of the names given.
+func Without(settings []string, names ...string) []string {
+	kept := make([]string, 0, len(settings))
+	for _, setting := range settings {
+		name, _, _ := strings.Cut(setting, "=")
+		if !slices.Contains(names, name) {
+			kept = append(kept, setting)
+		}
+	}
+	return kept
+}
+
+// LookIn finds a program as a shell would with PATH set to path: a name with a / in it is taken as it is, and the
+// folders of path are tried in order, relative ones from dir. It returns "" when there is none.
+func LookIn(path, dir, name string) string {
+	if name == "" {
+		return ""
+	}
+	if strings.Contains(name, "/") {
+		return name
+	}
+	for _, folder := range filepath.SplitList(path) {
+		if folder == "" {
+			folder = "."
+		}
+		file := filepath.Join(folder, name)
+		if !filepath.IsAbs(file) {
+			file = filepath.Join(dir, file)
+		}
+		if info, err := os.Stat(file); err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0 {
+			return file
+		}
+	}
+	return ""
+}
+
+// execve is syscall.Exec, which tests replace.
+var execve = syscall.Exec
+
+// Exec turns this process into the program in file, with the arguments argv (the first is its name) and exactly the
+// settings given: it keeps its pid, and returns only when that fails. A file that the system can't start (an
+// executable text without a #! line) is run by bash instead, as a shell would. That has no time limit: the program is
+// no longer ours to stop.
+func Exec(file string, argv, settings []string) error {
+	err := execve(file, argv, settings)
+	if errors.Is(err, syscall.ENOEXEC) {
+		return execve("/bin/bash", append([]string{"/bin/bash", file}, argv[1:]...), settings)
+	}
+	return err
 }
