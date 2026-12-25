@@ -2,7 +2,7 @@
 # hopper map: --json over boards with train state, lanes and busy records, its options, and map install and uninstall
 # on Linux, for scripts/same-output. The live server (serve, --lan, --link, the browser, install on macOS) is in
 # test/integration/map.bats and test/unit/map_install.bats.
-# shellcheck disable=SC2034,SC2154 # read by scripts/same-output; always is in trains.bash
+# shellcheck disable=SC2034,SC2153,SC2154 # read or set by scripts/same-output; always is in trains.bash
 COMMAND="map"
 # shellcheck source=trains.bash
 [ -z "${SAME_ROOT:-}" ] || . "$SAME_ROOT/test/same-output/trains.bash"
@@ -31,12 +31,15 @@ setup_board() {
   with_project "$ITEMS"
 }
 
-lane_record() { # REF LANE CLAIMED_AT
-  local dir="$XDG_STATE_HOME/hopper/lanes" name
-  name="$(printf '%s' "$1" | tr '/#' '__')"
+# A lane's record, where lanes keep them: lanes/<owner>/<repo>/<number>.json, in lower case.
+lane_record() { # REF LANE CLAIMED_AT  (LANE "" for none)
+  local repo number dir
+  repo="$(printf '%s' "${1%#*}" | tr '[:upper:]' '[:lower:]')"
+  number="${1#*#}"
+  dir="$XDG_STATE_HOME/hopper/lanes/$repo"
   mkdir -p "$dir"
-  jq -nc --arg ref "$1" --arg lane "$2" --arg at "$3" '{ref: $ref, lane: (if $lane == "" then null else ($lane | tonumber) end),
-    claimed_at: $at, repo: ($ref | split("#")[0])}' >"$dir/$name.json"
+  jq -nc --arg ref "$1" --arg lane "$2" --arg at "$3" '{lane: (if $lane == "" then null else $lane end), ref: $ref,
+    claimed_at: $at, block: null}' >"$dir/$number.json"
 }
 
 case_board_only() {
@@ -49,13 +52,16 @@ case_board_only() {
 
 case_lanes() {
   setup_board
-  lane_record o/app#10 2 2026-12-10T10:00:00Z
-  lane_record O/APP#4 1 2026-12-10T10:00:00Z
-  lane_record o/app#8 3 2026-12-09T10:00:00Z
-  lane_record o/app#1 4 2026-12-09T10:00:00Z
+  lane_record o/app#10 lane-2 2026-12-10T10:00:00Z
+  lane_record O/APP#4 lane-1 2026-12-10T10:00:00Z
+  lane_record o/app#8 lane-3 2026-12-09T10:00:00Z
+  lane_record o/app#1 lane-4 2026-12-09T10:00:00Z
   lane_record o/web#3 "" 2026-12-08T10:00:00Z
   hopper_run map --json
-  printf 'nope\n' >"$XDG_STATE_HOME/hopper/lanes/o_app_10.json"
+  # The claims are there, oldest first and #4 before #10, or the case would compare two empty lists.
+  [ "$(jq -c '[.repos[] | .lanes[] | [.lane, .ref]]' "$SAME_OUT/$CALL.stdout")" = '[["lane-1","o/app#4"],["lane-2","o/app#10"]]' ] ||
+    die "the lanes case shows no claims: $(cat "$SAME_OUT/$CALL.stdout")"
+  printf 'nope\n' >"$XDG_STATE_HOME/hopper/lanes/o/app/10.json"
   hopper_run map --json
 }
 
@@ -126,6 +132,11 @@ case_damaged() {
   echo '{"cars": [3]}' >"$TRAINS/o/app/last-check.json"
   hopper_run map --json
   differs_like stderr '*' "$broken" "jq's own errors are no longer shown before the sentence"
+  echo '{"cars": [{"pr": "o/app#Inf", "ready": true}]}' >"$TRAINS/o/app/last-check.json"
+  hopper_run map --json
+  differs_like stdout '*' '' "a car number that isn't finite is damaged, as #x is (jq made it the largest double)"
+  differs stderr '' "$broken" "a car number that isn't finite is damaged, as #x is"
+  differs code 0 1 "a car number that isn't finite is damaged, as #x is"
   rm "$TRAINS/o/app/last-check.json"
   jq -c '.deploy.verify.version_url = 5' <<<"$SETTINGS" >"$TRAINS/o/app/settings.json"
   hopper_run map --json

@@ -69,9 +69,12 @@ var commands = map[string]func(context.Context, []string, Env) int{
 
 // doctor is hopper doctor, which asks the trains about each repo that has them.
 func doctor(ctx context.Context, args []string, env Env) int {
-	return setup.RunDoctor(ctx, args, env, func(ctx context.Context, repo string, env Env) int {
-		return train.RunDoctor(ctx, []string{repo}, env)
-	})
+	return setup.RunDoctor(ctx, args, env, trainDoctor)
+}
+
+// trainDoctor prints doctor's lines about one repo with release trains.
+func trainDoctor(ctx context.Context, repo string, env Env) int {
+	return train.RunDoctor(ctx, []string{repo}, env)
 }
 
 // lane is hopper lane: the report on collisions reads the events log, and next the board.

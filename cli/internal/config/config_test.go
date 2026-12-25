@@ -207,3 +207,26 @@ func TestPath(t *testing.T) {
 		t.Errorf("Path = %q, %v", p, err)
 	}
 }
+
+func TestSetKeepsWhatWasWrittenSinceLoad(t *testing.T) {
+	c := load(t, "owner=x\n", nil)
+	// Another hopper writes while this one asks GitHub.
+	if err := os.WriteFile(c.File, []byte("owner=x\nbin=/b\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.WriteProject("o", "3"); err != nil {
+		t.Fatal(err)
+	}
+	if text, _ := os.ReadFile(c.File); string(text) != "bin=/b\nowner=o\nproject=3\n" {
+		t.Errorf("after WriteProject: %q", text)
+	}
+	if err := os.Remove(c.File); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Set("bin", "/c"); err != nil {
+		t.Fatal(err)
+	}
+	if text, _ := os.ReadFile(c.File); string(text) != "bin=/c\n" {
+		t.Errorf("a config removed since Load: %q", text)
+	}
+}

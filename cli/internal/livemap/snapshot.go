@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"regexp"
 	"slices"
@@ -570,7 +571,7 @@ func prNumber(v any) (any, bool) {
 		return nil, false
 	}
 	n, err := strconv.ParseFloat(parts[1], 64)
-	if err != nil {
+	if err != nil || math.IsInf(n, 0) || math.IsNaN(n) { // JSON has no Inf or NaN
 		return nil, false
 	}
 	if n == float64(int64(n)) {

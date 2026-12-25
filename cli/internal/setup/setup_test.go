@@ -137,6 +137,22 @@ config: `+d.home+"/.config/hopper/config\n", "")
 	}
 }
 
+// A line that another hopper writes into the config while init asks GitHub stays (#347 audit).
+func TestInitKeepsWhatWasWrittenMeanwhile(t *testing.T) {
+	d := newDesk(t)
+	file := d.home + "/.config/hopper/config"
+	d.config("owner=x\n")
+	d.answer("HopperOwner.sh", "#!/bin/sh\nprintf 'owner=x\\nbin=/b\\n' >'"+file+"'\n"+
+		`echo '{"data":{"repositoryOwner":{"id":"U","projectsV2":{"nodes":[{"number":3,"title":"Hopper"}]}}}}'`+"\n")
+	d.project(priority, status, queue)
+	if code := d.init("--owner", "o"); code != 0 {
+		t.Fatalf("init: %d %s", code, &d.stderr)
+	}
+	if text, _ := os.ReadFile(file); string(text) != "bin=/b\nowner=o\nproject=3\n" {
+		t.Errorf("config = %q", text)
+	}
+}
+
 func TestInitStops(t *testing.T) {
 	d := newDesk(t)
 	for _, c := range []struct {

@@ -185,6 +185,9 @@ func TestDamagedTrains(t *testing.T) {
 		{`{"cars":[{"pr":"no number"}]}`, "", broken},
 		{`{"cars":[{"pr":"o/app#x"}]}`, "", broken},
 		{`{"cars":[3]}`, "", broken},
+		{`{"cars":[{"pr":"o/app#Inf","ready":true}]}`, "", broken},
+		{`{"cars":[{"pr":"o/app#-Inf","ready":true}]}`, "", broken},
+		{`{"cars":[{"pr":"o/app#NaN","ready":true}]}`, "", broken},
 		{"", `{"version":1,"deploy":{"verify":{"version_url":5}}}`, broken},
 	} {
 		if err := os.RemoveAll(b.trains() + "/o/app/last-check.json"); err != nil {
