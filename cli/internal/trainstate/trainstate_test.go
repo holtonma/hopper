@@ -232,3 +232,63 @@ func TestTrainIDs(t *testing.T) {
 		t.Errorf("without trains: %q", got)
 	}
 }
+
+// Holder is train_holder: the live process with a mark, hopper before the command it runs; a mark whose process is
+// another of the same kind now is cleared, and one of another kind is left.
+func TestHolder(t *testing.T) {
+	b := newBox(t)
+	const lock = "held/train.lock"
+	holds := func(want string) {
+		t.Helper()
+		got := "null"
+		if note := Holder(t.Context(), lock, "1"); note != nil {
+			got = jsontext.Compact(note.Get("pid"))
+		}
+		if got != want {
+			t.Errorf("the holder is %s, want %s", got, want)
+		}
+	}
+	holds("null") // no folder
+	var pids []string
+	for range 2 {
+		sleeper := exec.CommandContext(t.Context(), "sleep", "300")
+		if err := sleeper.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			_ = sleeper.Process.Kill()
+			_ = sleeper.Wait()
+		}()
+		pids = append(pids, strconv.Itoa(sleeper.Process.Pid))
+	}
+	one, two := pids[0], pids[1]
+	id := func(pid string) string { return procID(t.Context(), runtime.GOOS, pid) }
+	if id(one) == "" {
+		t.Fatal("this machine can't tell one process from another")
+	}
+	note := func(pid, proc, more string) {
+		b.write(lock+"/pid."+pid, `{"pid":`+pid+`,"proc":"`+proc+`"`+more+`}`)
+	}
+	// Nothing that counts: not a mark, its own, a dead process, no note, no proc.
+	b.write(lock+"/other", "")
+	b.write(lock+"/pid.1", `{"pid":1,"proc":"x"}`)
+	b.write(lock+"/pid.999999999", `{"pid":999999999,"proc":"x"}`)
+	b.write(lock+"/pid."+one, "")
+	b.write(lock+"/pid."+two, `{"pid":`+two+`}`)
+	holds("null")
+	// The command counts alone; hopper comes first.
+	note(one, id(one), `,"command":true`)
+	holds(one)
+	note(two, id(two), `,"command":false`)
+	holds(two)
+	// Another process of the same kind has one's pid now: its mark goes. One of another kind stays, and doesn't hold.
+	note(one, id(one)+"1", "")
+	note(two, "other kind", "")
+	holds("null")
+	if _, err := os.Stat(lock + "/pid." + one); !os.IsNotExist(err) {
+		t.Errorf("the mark of a process that is gone is there: %v", err)
+	}
+	if _, err := os.Stat(lock + "/pid." + two); err != nil {
+		t.Errorf("the mark of another kind went: %v", err)
+	}
+}
