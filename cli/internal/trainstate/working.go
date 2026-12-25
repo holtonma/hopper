@@ -146,3 +146,48 @@ func linuxID(boot, stat string) string {
 	}
 	return "linux " + boot + " " + ticks
 }
+
+// ProcID says which process has this pid now, as proc_id in lib/hopper/cmd_depart.sh does, or "" when it can't tell.
+func ProcID(ctx context.Context, pid string) string { return procID(ctx, runtime.GOOS, pid) }
+
+// Holder returns the note of the live process that has the train lock in folder, other than self (a pid), or nil:
+// nobody has it, or it can't be told who. It is train_holder in lib/hopper/cmd_depart.sh: a mark whose note's process
+// is another one now, of the same kind, is cleared; whatever can't be read or compared is held. Hopper itself is
+// named rather than the command it runs, which is only when it is alone.
+func Holder(ctx context.Context, folder, self string) *jsontext.Object {
+	return holder(ctx, folder, self, runtime.GOOS)
+}
+
+func holder(ctx context.Context, folder, self, system string) *jsontext.Object {
+	entries, err := os.ReadDir(folder)
+	if err != nil {
+		return nil
+	}
+	var found *jsontext.Object
+	for _, entry := range entries {
+		pid, ok := strings.CutPrefix(entry.Name(), "pid.")
+		mark := folder + "/" + entry.Name()
+		if !ok || pid == self || !IsFile(mark) || !lock.Alive(pid) {
+			continue
+		}
+		note := ReadObject(mark)
+		if note == nil {
+			continue
+		}
+		was, _ := note.Get("proc").(string)
+		if was == "" {
+			continue
+		}
+		now := procID(ctx, system, pid)
+		switch {
+		case now == "":
+		case was == now:
+			if found == nil || !jsontext.Given(note.Get("command")) {
+				found = note
+			}
+		case kind(was) == kind(now):
+			cleared(mark, folder)
+		}
+	}
+	return found
+}

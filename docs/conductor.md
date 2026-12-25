@@ -355,6 +355,12 @@ passes, the train goes on, and the tests are listed as flaky in assemble's outpu
 in the train's report: fix them. If it fails, the last car is bumped. Only `tests` commands get these
 names.
 
+When the tests fail, hopper keeps their whole log, in `test-logs/` in the repo's trains folder (the newest 30), and
+says where on stderr. The bump's comment names the tests that failed, from the first run's list (up to 30 of them),
+then the log's last 40 lines, and says which file in `test-logs/` has the whole log: the comment is public, so it
+gives no path of the conductor's machine. Without a list, it is the same without the names. When the tests fail
+on the default branch without any car, stderr names them too.
+
 ## Lanes: which item next
 
 A lane is a rex-pair greenlight session that keeps taking items in one repo

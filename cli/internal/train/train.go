@@ -49,6 +49,10 @@ func Run(ctx context.Context, args []string, env run.Env) int {
 			return note(ctx, args[1:], env)
 		case "statusline":
 			return statusline(ctx, env)
+		case "assemble":
+			return assemble(ctx, args[1:], env)
+		case "worktree":
+			return trainWorktree(ctx, args[1:], env)
 		}
 	}
 	return env.Fail(run.Usage, fmt.Sprintf("this program has no such train command: %q. Use hopper itself (see hopper train --help).", args))
