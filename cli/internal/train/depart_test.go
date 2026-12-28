@@ -2,6 +2,7 @@ package train
 
 import (
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -236,11 +237,17 @@ func TestDepartGate(t *testing.T) {
 }
 
 func TestStaleCars(t *testing.T) {
-	st := jsontext.ParseObject([]byte(`{"cars": [{"pr": "o/app#1", "head": "h"}, {"pr": "o/app#3", "head": "h"}, {"pr": "o/app#5", "head": "h"}, 7]}`))
+	st := jsontext.ParseObject([]byte(`{"cars": [{"pr": "o/app#1", "head": "h"}, {"pr": "o/app#3", "head": "h"}, {"pr": "o/app#5", "head": "h"}]}`))
 	ready := &car{pull: gh.TrainPull{Number: 3, Head: "h"}, repo: "o/app"}
 	waits := &car{pull: gh.TrainPull{Number: 5, Head: "h"}, repo: "o/app", reasons: []string{"CI is red", "conflicts"}}
-	if got, want := staleCars(st, []*car{ready, waits}), "o/app#1 is no longer a car; o/app#5 is no longer ready: CI is red; conflicts;  is no longer a car"; got != want {
-		t.Errorf("stale %q, want %q", got, want)
+	if got, ok := staleCars(st, []*car{ready, waits}); !ok || got != "o/app#1 is no longer a car; o/app#5 is no longer ready: CI is red; conflicts" {
+		t.Errorf("stale %q, %v", got, ok)
+	}
+	// What jq's .cars[] couldn't read (codex's diff audit 1 of #345).
+	for _, text := range []string{`{}`, `{"cars": null}`, `{"cars": {}}`, `{"cars": [7]}`} {
+		if _, ok := staleCars(jsontext.ParseObject([]byte(text)), nil); ok {
+			t.Errorf("%s is read", text)
+		}
 	}
 }
 
@@ -515,5 +522,144 @@ func TestCIState(t *testing.T) {
 		if got := ciState(jsontext.ParseObject([]byte(tt.state)), jsontext.ParseObject([]byte(tt.ci))); got != tt.want {
 			t.Errorf("%s with %s is %q, want %q", tt.state, tt.ci, got, tt.want)
 		}
+	}
+}
+
+// GitHub merges with a mark of the Go part's own in the train lock, so a depart killed meanwhile leaves the train
+// held until the merge is over; it is gone after it (codex's diff audit 1 of #345).
+func TestDepartHoldsTheLockWhileGitHubMerges(t *testing.T) {
+	b := newDepart(t)
+	gh := b.read("bin/gh")
+	b.write("bin/gh", strings.Replace(gh, "  'pr merge'*) ", "  'pr merge'*) ls \""+b.dir+"/"+app+"/train.lock\" >marks; ", 1))
+	b.depart(run.OK)
+	marks := strings.Fields(b.read("marks"))
+	if len(marks) != 2 || !strings.Contains(b.read("marks"), "pid."+strconv.Itoa(os.Getppid())) {
+		t.Errorf("marks while merging: %q", marks)
+	}
+	for _, m := range marks {
+		if m == "pid."+strconv.Itoa(os.Getppid()) {
+			continue
+		}
+		if _, err := os.Stat(app + "/train.lock/" + m); err == nil {
+			t.Errorf("%s is still there", m)
+		}
+	}
+	// Depart dies while GitHub merges: the Go part's mark goes after the merge, with the lock, which is empty then.
+	b = newDepart(t)
+	gh = b.read("bin/gh")
+	b.write("bin/gh", strings.Replace(gh, "  'pr merge'*) ", "  'pr merge'*) rm -f \""+b.dir+"/"+app+"/train.lock/pid."+strconv.Itoa(os.Getppid())+"\"; ", 1))
+	b.depart(143)
+	if _, err := os.Stat(app + "/train.lock"); err == nil {
+		t.Error("the lock is left")
+	}
+	// Depart is gone by the time the merge would start: no merge, and no mark of the Go part's own.
+	b = newDepart(t)
+	gh = b.read("bin/gh")
+	b.write("bin/gh", strings.Replace(gh, "  *'query HopperBranchHead('*)", "  *'query HopperBranchHead('*) rm -f \""+b.dir+"/"+app+"/train.lock/pid."+
+		strconv.Itoa(os.Getppid())+"\";", 1))
+	b.says(143)
+	if _, err := os.Stat(app + "/train.lock/pid." + strconv.Itoa(os.Getpid())); err == nil {
+		t.Error("the Go part's mark is left")
+	}
+}
+
+// A merge that is "" is none, as `jq -r '.merge // empty'` said: depart goes on to merge (codex's diff audit 1 of
+// #345). A crash check whose answer has no commit notes "null", as jq -r .mergeCommit.oid did.
+func TestDepartEmptyMerge(t *testing.T) {
+	b := newDepart(t)
+	edit := func(change func(*jsontext.Object)) {
+		st := b.state(b.id)
+		change(st)
+		b.write(app+"/runs/"+b.id+"/state.json", jsontext.Indent(st))
+	}
+	edit(func(st *jsontext.Object) { st.Set("merge", "") })
+	b.depart(run.OK)
+	if !strings.HasPrefix(b.stdout.String(), "merged train") || b.read("merged") == "" {
+		t.Errorf("stdout %q", &b.stdout)
+	}
+	b = newDepart(t)
+	b.write("merged", "")
+	b.write("pullstate-merged", `{"state": "MERGED"}`)
+	edit(func(st *jsontext.Object) { st.Set("phase", "merge"); st.Set("merge", nil) })
+	b.depart(run.OK)
+	if got := field(b.state(b.id), "merge"); got != `"null"` || b.read("merged") != "" {
+		t.Errorf("merge %s, merged %q", got, b.read("merged"))
+	}
+}
+
+// An empty answer about the release PR is none: the wait goes on, as wait_ci's [ -n "$s" ] did (codex's diff audit 1
+// of #345).
+func TestDepartEmptyCIAnswer(t *testing.T) {
+	b := newDepart(t)
+	b.write("bin/gh", strings.Replace(b.read("bin/gh"), "  *'query HopperPullState('*) answer=pullstate;",
+		"  *'query HopperPullState('*) answer=pullstate; [ -e asked ] || { : >asked; exit 0; };", 1))
+	b.depart(run.OK)
+	if !strings.HasPrefix(b.stdout.String(), "merged train") || b.status() != "open" {
+		t.Errorf("%s%s", &b.stdout, &b.stderr)
+	}
+}
+
+// shellStates is found before any test leaves the package's folder.
+var shellStates, _ = filepath.Abs("testdata/shellstate")
+
+// A train that the old shell's depart stopped at a phase is finished by Go: merged once, with no stop or merging event
+// twice, and no second push check for a head and session the shell checked. testdata/shellstate has what the shell
+// wrote at each phase (a run of main at 6a6e0b9, cut off there), with the release head, the base and the session
+// as placeholders (codex's diff audit 1 of #345).
+func TestDepartResumesAShellState(t *testing.T) {
+	mark := markOf
+	t.Cleanup(func() { markOf = mark })
+	markOf = func() string { return "a session" }
+	for _, phase := range []string{"gate", "review", "ci", "merge"} {
+		t.Run(phase, func(t *testing.T) {
+			b := newDepart(t)
+			text0, err := os.ReadFile(shellStates + "/" + phase + ".json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			st := b.state(b.id)
+			shell := jsontext.ParseObject([]byte(strings.NewReplacer("{{RELEASE}}", b.release, "{{BASE}}", text(st, "base"),
+				"{{SESSION}}", markOf()).Replace(string(text0))))
+			stops := jsontext.Child(shell, "stops")
+			for _, key := range shell.Keys() {
+				st.Set(key, shell.Get(key))
+			}
+			b.write(app+"/runs/"+b.id+"/state.json", jsontext.Indent(st))
+			before := b.events()
+			b.depart(run.OK)
+			if b.read("merged") != "pr merge 900 -R o/app --merge --match-head-commit "+b.release+"\n" {
+				t.Errorf("merged %q", b.read("merged"))
+			}
+			added := strings.TrimPrefix(b.events(), before)
+			for _, p := range []string{"gate", "review", "ci", "merge"} {
+				if n := strings.Count(added, `"text":"train `+b.id+` at `+p+`"`); n != map[bool]int{true: 0, false: 1}[stops.Has(p)] {
+					t.Errorf("%d stop events at %s: %s", n, p, added)
+				}
+			}
+			if n := strings.Count(added, `"kind":"merging"`); n != map[bool]int{true: 0, false: 1}[shell.Get("merge_announced") == true] {
+				t.Errorf("%d merging events", n)
+			}
+			_, err = os.Stat(app + "/runs/" + b.id + "/push-check.log")
+			if checked := err == nil; checked == shell.Has("push_check") {
+				t.Errorf("push check ran: %v", checked)
+			}
+		})
+	}
+	// GitHub merged it before the shell noted that.
+	b := newDepart(t)
+	text0, err := os.ReadFile(shellStates + "/merge.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := b.state(b.id)
+	shell := jsontext.ParseObject([]byte(strings.NewReplacer("{{RELEASE}}", b.release, "{{BASE}}", text(st, "base"), "{{SESSION}}", markOf()).Replace(string(text0))))
+	for _, key := range shell.Keys() {
+		st.Set(key, shell.Get(key))
+	}
+	b.write(app+"/runs/"+b.id+"/state.json", jsontext.Indent(st))
+	b.write("merged", "")
+	b.depart(run.OK)
+	if got := field(b.state(b.id), "merge"); got != `"`+strings.Repeat("c", 40)+`"` || b.read("merged") != "" {
+		t.Errorf("merge %s, merged %q", got, b.read("merged"))
 	}
 }

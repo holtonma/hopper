@@ -1,0 +1,17 @@
+{
+  "phase": "review",
+  "phase_at": "2026-12-28T05:37:27Z",
+  "updated": "2026-12-28T05:37:27Z",
+  "stops": {
+    "gate": "2026-12-28T05:37:27Z",
+    "review": "2026-12-28T05:37:27Z"
+  },
+  "push_check": {
+    "result": "ok",
+    "head": "{{RELEASE}}",
+    "session": "{{SESSION}}",
+    "at": 1798436247,
+    "refusals": 0,
+    "announced": null
+  }
+}

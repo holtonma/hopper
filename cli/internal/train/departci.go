@@ -224,7 +224,7 @@ func (d *departure) waitCI(pr string, ci *jsontext.Object, minutes int, head str
 		if err := d.alive(); err != nil {
 			return "", err
 		}
-		read := err == nil
+		read := err == nil && answer != "" // an empty answer is none, as [ -n "$s" ] said
 		if read {
 			ps := jsontext.ParseObject([]byte(answer))
 			if ps == nil {

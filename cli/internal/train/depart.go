@@ -126,6 +126,29 @@ func (d *departure) alive() error {
 	return nil
 }
 
+// holdForMerge puts this process's own mark in the train lock for the merge, and gives back what takes it away. A
+// depart that is killed while GitHub merges must not free the train while the merge may still happen, as a deploy
+// that goes on after its hopper was killed holds it (#106). The mark comes first, then the look whether depart still
+// holds the lock, so whoever takes over a lock that depart left sees it.
+func (d *departure) holdForMerge() (func(), error) {
+	dir := d.dir + "/train.lock"
+	pid := os.Getpid()
+	mark := dir + "/pid." + strconv.Itoa(pid)
+	_ = os.WriteFile(mark, nil, 0o666) // a mark that can't be written stops no merge that depart holds the lock for
+	writeNote(d.ctx, dir, mark, "depart", d.id, pid, true)
+	let := func() {
+		_ = os.Remove(mark)
+		if !d.parentHolds() {
+			_ = os.Remove(dir) // only when it is empty
+		}
+	}
+	if err := d.alive(); err != nil {
+		let()
+		return nil, err
+	}
+	return let, nil
+}
+
 // ---- what depart up to the merge does
 
 func (d *departure) fail(message string) error { return lanes.Fail(run.Error, message) }
@@ -173,7 +196,7 @@ func (d *departure) run() error {
 	if err != nil {
 		return err
 	}
-	if !jsontext.Given(st.Get("merge")) && st.Get("phase") == "merge" {
+	if !merged(st) && st.Get("phase") == "merge" {
 		// The merge may have happened before a crash: ask GitHub.
 		n, _ := releasePR(st)
 		answer, err := d.client.PullStateSaying(d.ctx, d.repo, n, d.env.Stderr)
@@ -184,7 +207,8 @@ func (d *departure) run() error {
 			return d.fail("can't read the release PR of train " + d.id + ".")
 		}
 		if ps := jsontext.ParseObject([]byte(answer)); ps != nil && ps.Get("state") == "MERGED" {
-			if err := d.mergedNow(text(jsontext.Child(ps, "mergeCommit"), "oid")); err != nil {
+			// As jq -r .mergeCommit.oid gave it: "null" when GitHub didn't say (#346 can do better).
+			if err := d.mergedNow(raw(jsontext.Child(ps, "mergeCommit").Get("oid"))); err != nil {
 				return err
 			}
 		}
@@ -192,7 +216,7 @@ func (d *departure) run() error {
 			return err
 		}
 	}
-	if !jsontext.Given(st.Get("merge")) {
+	if !merged(st) {
 		for _, step := range []func() error{d.gateStep, d.pushCheck, d.review, d.ci, d.gateStep, d.merge} {
 			if err := step(); err != nil {
 				return err
@@ -201,6 +225,17 @@ func (d *departure) run() error {
 	}
 	d.passBoard()
 	return nil
+}
+
+// merged says whether the state has a merge, as `jq -r '.merge // empty'` that isn't empty did for the shell.
+func merged(st *jsontext.Object) bool { return text(st, "merge") != "" }
+
+// raw is a value as jq -r prints it.
+func raw(v any) string {
+	if v == nil {
+		return "null"
+	}
+	return jsontext.Text(v)
 }
 
 // passBoard writes the board the last gate read, for the rest of depart: it falls back on it when GitHub can't
@@ -312,7 +347,11 @@ func (d *departure) gateStep() error {
 	if err != nil {
 		return d.fail("couldn't check the cars of train " + d.id + "; run hopper train depart " + d.repo + " again. It stays open.")
 	}
-	if stale := staleCars(st, g.cars); stale != "" {
+	stale, ok := staleCars(st, g.cars)
+	if !ok {
+		return d.fail("couldn't check the cars of train " + d.id + "; run hopper train depart " + d.repo + " again. It stays open.")
+	}
+	if stale != "" {
 		if err := d.abandonNow("a car changed: "+stale, "car-changed"); err != nil {
 			return err
 		}
@@ -321,14 +360,18 @@ func (d *departure) gateStep() error {
 	return nil
 }
 
-// staleCars says which cars of a train aren't what the gate sees now, or "".
-func staleCars(st *jsontext.Object, now []*car) string {
+// staleCars says which cars of a train aren't what the gate sees now, or "". It isn't ok when the state's cars can't
+// be read: jq's .cars[] failed on them.
+func staleCars(st *jsontext.Object, now []*car) (string, bool) {
 	var stale []string
-	cars, _ := st.Get("cars").([]any)
+	cars, ok := st.Get("cars").([]any)
+	if !ok {
+		return "", false
+	}
 	for _, c := range cars {
 		o, ok := c.(*jsontext.Object)
 		if !ok {
-			o = &jsontext.Object{}
+			return "", false
 		}
 		pr := text(o, "pr")
 		var seen *car
@@ -347,7 +390,7 @@ func staleCars(st *jsontext.Object, now []*car) string {
 			stale = append(stale, pr+" is no longer ready: "+strings.Join(brief(seen.reasons), "; "))
 		}
 	}
-	return strings.Join(stale, "; ")
+	return strings.Join(stale, "; "), true
 }
 
 // abandonNow is abandon_train, once the departure may still write.
@@ -399,13 +442,16 @@ func (d *departure) merge() error {
 			return err
 		}
 	}
-	// Only while the depart process holds the lock: never a merge outside it.
-	if err := d.alive(); err != nil {
+	// Only while the depart process holds the lock, and with a mark of this process's own there while GitHub merges.
+	let, err := d.holdForMerge()
+	if err != nil {
 		return err
 	}
-	if err := d.appendLog(func(out io.Writer) error {
+	err = d.appendLog(func(out io.Writer) error {
 		return d.client.MergePull(d.ctx, d.repo, n, text(jsontext.Child(st, "release"), "head"), out)
-	}); err != nil {
+	})
+	let()
+	if err != nil {
 		if err := d.alive(); err != nil {
 			return err
 		}
