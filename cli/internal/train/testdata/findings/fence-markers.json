@@ -1,0 +1,18 @@
+[
+  {
+    "key": "diff-1.1",
+    "severity": "Low",
+    "title": "fences in lists",
+    "text": "1. **Low — fences in lists**\n\n- ```sh\n2. **High — inside a list fence**\n- ```\n> ````\n> 3. **High — inside a quote fence**\n> ```\n> ````\n````md\n4. **High — a longer fence**\n```\nstill inside\n````\nafter the long fence\n```js `bad`",
+    "where": [],
+    "cars": []
+  },
+  {
+    "key": "diff-1.2",
+    "severity": "Low",
+    "title": "after a fence that can't open",
+    "text": "5. **Low — after a fence that can't open**",
+    "where": [],
+    "cars": []
+  }
+]

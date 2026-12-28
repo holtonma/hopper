@@ -29,9 +29,26 @@ const pullState = `query HopperPullState($owner: String!, $name: String!, $numbe
 // PullState returns what GitHub says of a pull request: its state, head, merge commit, body and the checks of its
 // head, as JSON. The user sees nothing of a failure.
 func (c *Client) PullState(ctx context.Context, repo string, number int) (string, error) {
+	return c.PullStateSaying(ctx, repo, number, nil)
+}
+
+// PullStateSaying is PullState, with what gh says about a failure going to stderr (as gh_pull_state did for depart).
+func (c *Client) PullStateSaying(ctx context.Context, repo string, number int, stderr io.Writer) (string, error) {
 	owner, name, _ := strings.Cut(repo, "/")
-	return c.call(ctx, c.one, nil, "api", "graphql", "-f", "query="+pullState, "-f", "owner="+owner, "-f", "name="+name,
+	return c.call(ctx, c.one, stderr, "api", "graphql", "-f", "query="+pullState, "-f", "owner="+owner, "-f", "name="+name,
 		"-F", "number="+strconv.Itoa(number), "--jq", ".data.repository.pullRequest")
+}
+
+// MergePull merges a pull request with a merge commit, only if its head is still head (gh_pr_merge). All that gh
+// prints and says goes to out. It isn't started once ctx is done, and then isn't cut off.
+func (c *Client) MergePull(ctx context.Context, repo string, number int, head string, out io.Writer) error {
+	if err := ctx.Err(); err != nil {
+		return context.Cause(ctx)
+	}
+	_, err := proc.Run(context.WithoutCancel(ctx), proc.Cmd{Name: c.program, Args: []string{"pr", "merge", strconv.Itoa(number), "-R", repo,
+		"--merge", "--match-head-commit", head}, Stdout: out, Stderr: out, Unset: proc.HopperOnly, Timeout: c.one})
+	c.slow(c.one, err)
+	return err
 }
 
 const releasePulls = `query HopperReleasePrs($owner: String!, $name: String!, $after: String) {

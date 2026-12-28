@@ -1,0 +1,93 @@
+package train
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/holtonma/hopper/cli/internal/jsontext"
+)
+
+// TestFindingsAreJQs reads each review in testdata/findings as review_findings in lib/hopper/cmd_followups.sh did:
+// its answers there were written by that jq program before it was deleted (#345), with HOME /h/u and the state in
+// NAME.state.json, or default.state.json. It has the inputs of test/unit/followups.bats, which tested the jq.
+func TestFindingsAreJQs(t *testing.T) {
+	reviews, err := filepath.Glob("testdata/findings/*.md")
+	if err != nil || len(reviews) < 20 {
+		t.Fatalf("reviews: %v %v", reviews, err)
+	}
+	for _, review := range reviews {
+		name := strings.TrimSuffix(review, ".md")
+		t.Run(filepath.Base(name), func(t *testing.T) {
+			stateFile := name + ".state.json"
+			if _, err := os.Stat(stateFile); err != nil {
+				stateFile = "testdata/findings/default.state.json"
+			}
+			state := readObject(t, stateFile)
+			text, err := os.ReadFile(review)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := os.ReadFile(name + ".json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := jsontext.Indent(reviewFindings("diff-1", text, state, "/h/u"))
+			if got != strings.TrimRight(string(want), "\n") {
+				t.Errorf("got\n%s\nwant\n%s", got, want)
+			}
+		})
+	}
+}
+
+func readObject(t *testing.T, file string) *jsontext.Object {
+	t.Helper()
+	text, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := jsontext.ParseObject(text)
+	if o == nil {
+		t.Fatalf("%s isn't an object", file)
+	}
+	return o
+}
+
+// TestFindingsOfAReview is keep_findings on testdata/keep/review, whose answer there keep_findings in
+// lib/hopper/cmd_followups.sh wrote before it was deleted (#345): the last round and the last audit by number
+// (diff-10 after diff-1), an audit's finding winning over the round's that says the same, sorted by severity.
+func TestFindingsOfAReview(t *testing.T) {
+	state := readObject(t, "testdata/findings/default.state.json")
+	var notes []string
+	got := jsontext.Indent(findingsOf("testdata/keep/review", state, "/h/u", func(s string) { notes = append(notes, s) }))
+	want, err := os.ReadFile("testdata/keep/findings.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != strings.TrimRight(string(want), "\n") || notes != nil {
+		t.Errorf("got\n%s\nwant\n%s\nnotes %q", got, want, notes)
+	}
+	// No records, a review that can't be read, and a state without a repo, are each a note and no finding.
+	dir := t.TempDir()
+	if err := os.WriteFile(dir+"/diff-2.status.json", nil, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir+"/diff-2.review.md", 0o777); err != nil {
+		t.Fatal(err)
+	}
+	notes = nil
+	if got := findingsOf(dir, state, "/h/u", func(s string) { notes = append(notes, s) }); len(got) != 0 {
+		t.Errorf("findings: %v", got)
+	}
+	wantNotes := []string{"couldn't read the findings in .review.md; look there for any to follow up.",
+		"couldn't read the findings in " + dir + "/diff-2.review.md; look there for any to follow up."}
+	if strings.Join(notes, "\n") != strings.Join(wantNotes, "\n") {
+		t.Errorf("notes %q", notes)
+	}
+	notes = nil
+	findingsOf("testdata/keep/review", &jsontext.Object{}, "/h/u", func(s string) { notes = append(notes, s) })
+	if len(notes) != 2 {
+		t.Errorf("notes without a repo: %q", notes)
+	}
+}

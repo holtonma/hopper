@@ -1,0 +1,519 @@
+package train
+
+import (
+	"os"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/holtonma/hopper/cli/internal/clock"
+	"github.com/holtonma/hopper/cli/internal/gh"
+	"github.com/holtonma/hopper/cli/internal/jsontext"
+	"github.com/holtonma/hopper/cli/internal/run"
+)
+
+// What GitHub says besides assemble's answers, for depart: the release PR's state (merged once it is), and the merge.
+const departRoutes = `  *'query HopperPullState('*) answer=pullstate; [ ! -e merged ] || answer=pullstate-merged ;;
+  'pr merge'*) echo "$*" >>merged; [ ! -e merge.err ] || { cat merge.err >&2; rm -f merged; exit 1; }; echo merged it; exit 0 ;;
+`
+
+// departBox is an assemble box with an assembled train of one car, which depart can take up to the merge. The test
+// process's parent stands in for hopper train depart: it holds the train lock.
+type departBox struct {
+	*assembleBox
+	id, release string // the train and its release head
+	board       string
+}
+
+func newDepart(t *testing.T) *departBox {
+	t.Helper()
+	b := &departBox{assembleBox: newAssemble(t)}
+	b.car(301, "a.txt", "car\n")
+	b.assemble(run.OK)
+	b.id = "20270106-1"
+	st := b.state(b.id)
+	b.release = text(jsontext.Child(st, "release"), "head")
+	gh := b.read("bin/gh")
+	b.write("bin/gh", strings.Replace(gh, "case \"$*\" in\n", "case \"$*\" in\n"+departRoutes, 1))
+	b.green(b.release)
+	b.write("pullstate-merged", `{"state": "MERGED", "mergeCommit": {"oid": "`+strings.Repeat("c", 40)+`"}}`)
+	b.write("head", text(st, "base")+"\n")
+	b.review("train-o-app-"+b.id, b.release)
+	for _, name := range []string{"round-1", "diff-1"} {
+		b.write(reviews+"train-o-app-"+b.id+"/"+name+".review.md", "VERDICT: SHIP\n")
+	}
+	b.hold(fields{"doing": "depart", "train": b.id})
+	b.board = b.dir + "/board.json"
+	b.clock(1799229600, 0) // 2027-01-06 10:00 UTC, as the box's own clock
+	return b
+}
+
+// green says the release PR is open at head, with its checks green.
+func (b *departBox) green(head string) {
+	b.write("pullstate", b.json(fields{"state": "OPEN", "headRefOid": head, "commits": ciOf(head, ran("test", "SUCCESS"))}))
+}
+
+// hold writes the mark of the test's parent in the train lock, as depart does.
+func (b *departBox) hold(note fields) {
+	b.write(app+"/train.lock/pid."+strconv.Itoa(os.Getppid()), b.json(note))
+}
+
+// departEnv is the box's env, whose sleeps are real: the watch on the depart process pauses between its looks.
+func (b *departBox) departEnv() run.Env {
+	e := b.assembleEnv()
+	e.Clock.Sleep = clock.Real().Sleep
+	return e
+}
+
+func (b *departBox) depart(code int) {
+	b.t.Helper()
+	if got := RunDepartMerge(b.t.Context(), []string{"o/app", b.id, "--board", b.board}, b.departEnv()); got != code {
+		b.t.Fatalf("train-depart-merge = %d, want %d:\n%s%s", got, code, &b.stdout, &b.stderr)
+	}
+}
+
+func TestDepartMerges(t *testing.T) {
+	b := newDepart(t)
+	b.depart(run.OK)
+	if got, want := b.stdout.String(), "merged train "+b.id+" into main as "+strings.Repeat("c", 7)+"\n"; got != want {
+		t.Errorf("stdout %q, want %q; stderr %s", got, want, &b.stderr)
+	}
+	st := b.state(b.id)
+	for key, want := range map[string]string{"merge": `"` + strings.Repeat("c", 40) + `"`, "phase": `"merge"`, "merge_announced": "true"} {
+		if got := field(st, key); got != want {
+			t.Errorf("%s = %s, want %s", key, got, want)
+		}
+	}
+	if got := field(st, "push_check"); !strings.Contains(got, `"result":"ok"`) {
+		t.Errorf("push_check %s", got)
+	}
+	if got := b.read("merged"); got != "pr merge 900 -R o/app --merge --match-head-commit "+b.release+"\n" {
+		t.Errorf("merged with %q", got)
+	}
+	if board := b.read(b.board); !strings.HasPrefix(board, "{") {
+		t.Errorf("board %q", board)
+	}
+	// Again: it has merged, so it does nothing more.
+	b.depart(run.OK)
+	if b.stdout.Len() > 0 {
+		t.Errorf("a second run says %s", &b.stdout)
+	}
+}
+
+// clock puts a date and a sleep on PATH, as the bats tests' fake_clock does: date says now, and moves on by step
+// seconds each time it is asked; sleep only notes how long it was asked to.
+func (b *departBox) clock(now, step int64) {
+	b.write("now", strconv.FormatInt(now, 10))
+	b.write("step", strconv.FormatInt(step, 10))
+	b.write("bin/date", `#!/bin/sh
+n=$(cat "`+b.dir+`/now"); echo "$n"; echo $((n + $(cat "`+b.dir+`/step"))) >"`+b.dir+`/now"
+`)
+	b.write("bin/sleep", "#!/bin/sh\necho \"$*\" >>\""+b.dir+"/slept\"\n")
+}
+
+// says checks that depart ends with this code and its stderr has each of these.
+func (b *departBox) says(code int, wants ...string) {
+	b.t.Helper()
+	b.depart(code)
+	for _, want := range wants {
+		if !strings.Contains(b.stderr.String(), want) {
+			b.t.Errorf("stderr doesn't say %q:\n%s", want, &b.stderr)
+		}
+	}
+	if _, err := os.Stat("merged"); err == nil && code != run.OK {
+		b.t.Errorf("it merged: %s", b.read("merged"))
+	}
+}
+
+func (b *departBox) events() string {
+	b.t.Helper()
+	text, err := os.ReadFile(b.dir + "/state/hopper/events.jsonl")
+	if err != nil && !os.IsNotExist(err) {
+		b.t.Fatal(err)
+	}
+	return string(text)
+}
+
+func (b *departBox) status() string { return text(b.state(b.id), "status") }
+
+func TestDepartUsage(t *testing.T) {
+	b := newBox(t)
+	for _, args := range [][]string{nil, {"o/app", "20270106-1", "--board"}, {"o/app", "20270106-1", "-b", "f"}, {"o", "20270106-1", "--board", "f"},
+		{"o/app", "../x", "--board", "f"}} {
+		if code := RunDepartMerge(t.Context(), args, b.env()); code != run.Usage || b.stderr.String() != "hopper: "+departMergeUsage+"\n" {
+			t.Errorf("%q = %d, %s", args, code, &b.stderr)
+		}
+	}
+	if code := RunDepartMerge(t.Context(), []string{"o/app", "20270106-1", "--board", "f"}, b.env()); code != run.Error || !strings.Contains(b.stderr.String(), "HOME") {
+		t.Errorf("without HOME = %d, %s", code, &b.stderr)
+	}
+}
+
+// Only inside a depart of this train, which holds its lock: never outside it.
+func TestDepartJoinsTheLock(t *testing.T) {
+	b := newDepart(t)
+	before := b.read(app + "/runs/" + b.id + "/state.json")
+	for _, note := range []fields{{"doing": "assemble", "train": b.id}, {"doing": "depart", "train": "20270106-2"}, {}} {
+		b.hold(note)
+		b.says(run.Error, departMergeUsage)
+	}
+	b.remove(app + "/train.lock/pid." + strconv.Itoa(os.Getppid()))
+	b.says(run.Error, departMergeUsage)
+	if b.read(app+"/runs/"+b.id+"/state.json") != before {
+		t.Error("the state changed")
+	}
+}
+
+// A depart that is gone takes this one with it, before it can merge.
+func TestDepartStopsWithItsParent(t *testing.T) {
+	b := newDepart(t)
+	gh := b.read("bin/gh")
+	b.write("bin/gh", strings.Replace(gh, "  *'query HopperPullState('*)", "  *'query HopperPullState('*) rm -f \""+b.dir+"/"+app+"/train.lock/pid."+
+		strconv.Itoa(os.Getppid())+"\";", 1))
+	b.says(143)
+	if b.stdout.Len() > 0 || strings.Count(b.stderr.String(), "\n") != 1 { // only reuseCI's note, before CI
+		t.Errorf("it said %s%s", &b.stdout, &b.stderr)
+	}
+}
+
+func TestDepartAfterACrash(t *testing.T) {
+	b := newDepart(t)
+	b.write("pullstate.err", "HTTP 502\n")
+	edit := func(change func(*jsontext.Object)) {
+		st := b.state(b.id)
+		change(st)
+		b.write(app+"/runs/"+b.id+"/state.json", jsontext.Indent(st))
+	}
+	edit(func(st *jsontext.Object) { st.Set("phase", "merge") })
+	b.says(run.Error, "HTTP 502", "hopper: can't read the release PR of train "+b.id+".\n")
+	b.remove("pullstate.err")
+	// GitHub merged it before depart noted it: it is noted now, and not merged again.
+	b.write("merged", "")
+	b.depart(run.OK)
+	st := b.state(b.id)
+	if field(st, "merge") != `"`+strings.Repeat("c", 40)+`"` || field(st, "merged_day") != `"2027-01-06"` || b.read("merged") != "" || b.stdout.Len() > 0 {
+		t.Errorf("merge %s on %s; merged %q; %s", field(st, "merge"), field(st, "merged_day"), b.read("merged"), &b.stdout)
+	}
+}
+
+func TestDepartGate(t *testing.T) {
+	b := newDepart(t)
+	b.moved = func() bool { return true } // Saturday
+	b.says(run.Error, "hopper: train "+b.id+" can't depart: the deploy window is closed (", "). It stays open.\n")
+	b.moved = func() bool { return false }
+	if b.status() != "open" || !strings.Contains(b.events(), `"kind":"stop"`) {
+		t.Errorf("status %s, events %s", b.status(), b.events())
+	}
+
+	// Two trains have merged today.
+	for _, id := range []string{"20270106-8", "20270106-9"} {
+		b.write(app+"/runs/"+id+"/state.json", `{"status": "shipped", "merged_day": "2027-01-06"}`)
+	}
+	b.says(run.Error, "hopper: train "+b.id+" can't depart: today's budget of 2 trains is spent. It stays open.\n")
+	b.clock(1799229600+86400, 0) // the next day
+	b.remove(app + "/enabled")
+	b.says(run.Error, "hopper: train "+b.id+" can't depart: not enabled: the owner runs hopper train enable o/app. It stays open.\n")
+	b.write(app+"/enabled", "main\n")
+
+	b.write("bin/uname", "#!/bin/sh\necho Darwin\n")
+	b.write("bin/pmset", "#!/bin/sh\necho \"Now drawing from 'Battery Power'\"\n")
+	b.says(run.Error, "can't depart: this Mac is on battery power and could sleep while the train is out; plug it in. It stays open.\n")
+	b.remove("bin/uname")
+	b.write("settings.err", "HTTP 500\n")
+	b.says(run.Error, "train "+b.id+" can't depart: settings: ")
+	b.remove("settings.err")
+	if b.status() != "open" {
+		t.Errorf("status %s", b.status())
+	}
+
+	// A car that moved abandons the train.
+	b.pulls[0]["headRefOid"] = b.base
+	b.answers()
+	b.says(run.Error, "hopper: train "+b.id+" abandoned: o/app#301 moved to "+b.base[:7]+". Assemble a new one.\n")
+	if b.status() != "abandoned" {
+		t.Errorf("status %s", b.status())
+	}
+}
+
+func TestStaleCars(t *testing.T) {
+	st := jsontext.ParseObject([]byte(`{"cars": [{"pr": "o/app#1", "head": "h"}, {"pr": "o/app#3", "head": "h"}, {"pr": "o/app#5", "head": "h"}, 7]}`))
+	ready := &car{pull: gh.TrainPull{Number: 3, Head: "h"}, repo: "o/app"}
+	waits := &car{pull: gh.TrainPull{Number: 5, Head: "h"}, repo: "o/app", reasons: []string{"CI is red", "conflicts"}}
+	if got, want := staleCars(st, []*car{ready, waits}), "o/app#1 is no longer a car; o/app#5 is no longer ready: CI is red; conflicts;  is no longer a car"; got != want {
+		t.Errorf("stale %q, want %q", got, want)
+	}
+}
+
+func TestDepartPushCheck(t *testing.T) {
+	b := newDepart(t)
+	b.write("hooks/pre-push", "#!/bin/sh\necho the hook says no >&2\nexit 1\n")
+	b.git("git/app-train", "config", "core.hooksPath", b.dir+"/hooks")
+	for range 2 {
+		b.says(run.Error, "hopper: the last lines of ", "  the hook says no\n",
+			"hopper: train "+b.id+" can't depart: its revert couldn't be pushed from this session. It stays open. Fix the hook, key or tool it names, "+
+				"then run hopper train depart o/app. If the fix is a commit on main (the settings' env, say), run hopper train abandon o/app "+b.id+
+				" and assemble a new train instead.\n")
+	}
+	check := jsontext.Child(b.state(b.id), "push_check")
+	if field(check, "refusals") != "2" || field(check, "announced") != `"refused"` || strings.Count(b.events(), `"kind":"push-refused"`) != 1 {
+		t.Errorf("push_check %s; events %s", jsontext.Compact(check), b.events())
+	}
+	if got := b.git("git/app-train", "branch", "--list", "revert/*"); got != "" {
+		t.Errorf("left %q", got)
+	}
+	b.remove("hooks/pre-push")
+
+	// Origin can't be reached: tried 4 times, with longer pauses.
+	b.vars["HOPPER_POLL_SECONDS"] = "1"
+	b.git("git/app-train", "remote", "set-url", "origin", b.dir+"/nowhere.git")
+	b.says(run.Error, "git couldn't reach origin to check that its revert could be pushed. It stays open. Check the network and this session's access "+
+		"to origin, then run hopper train depart o/app.")
+	if got := b.read("slept"); got != "1\n2\n3\n" {
+		t.Errorf("slept %q", got)
+	}
+	check = jsontext.Child(b.state(b.id), "push_check")
+	// An outage that follows a refusal keeps it announced, with no new event, as the shell did.
+	if field(check, "result") != `"unreachable"` || field(check, "refusals") != "2" || field(check, "announced") != `"refused"` ||
+		field(check, "at") != "1799229600" || strings.Count(b.events(), `"kind":"push-refused"`) != 1 {
+		t.Errorf("push_check %s; events %s", jsontext.Compact(check), b.events())
+	}
+}
+
+// An outage first is announced as one.
+func TestDepartPushCheckUnreachable(t *testing.T) {
+	b := newDepart(t)
+	b.git("git/app-train", "remote", "set-url", "origin", b.dir+"/nowhere.git")
+	b.says(run.Error, "git couldn't reach origin")
+	check := jsontext.Child(b.state(b.id), "push_check")
+	if field(check, "announced") != `"unreachable"` || field(check, "refusals") != "0" || strings.Count(b.events(), `"kind":"push-refused"`) != 1 {
+		t.Errorf("push_check %s; events %s", jsontext.Compact(check), b.events())
+	}
+}
+
+// Without a mark of this session the train waits, and no old check counts (#99; it was a bats test until #345).
+func TestDepartPushCheckMark(t *testing.T) {
+	b := newDepart(t)
+	mark := markOf
+	t.Cleanup(func() { markOf = mark })
+	markOf = func() string { return "" }
+	b.says(run.Error, "hopper: train "+b.id+" can't depart: couldn't tell this session from another (see above). It stays open; run hopper train depart o/app again.\n")
+	markOf = func() string { return "one" }
+	b.write("merge.err", "no\n")
+	b.says(run.Error, "GitHub refused")
+	b.remove(app + "/runs/" + b.id + "/push-check.log")
+	b.says(run.Error, "GitHub refused") // the same session and head: no new check
+	if _, err := os.Stat(app + "/runs/" + b.id + "/push-check.log"); err == nil {
+		t.Error("checked again")
+	}
+	markOf = func() string { return "two" }
+	b.says(run.Error, "GitHub refused")
+	if got := field(jsontext.Child(b.state(b.id), "push_check"), "session"); got != `"two"` {
+		t.Errorf("session %s", got)
+	}
+}
+
+func TestDepartReview(t *testing.T) {
+	b := newDepart(t)
+	if err := os.RemoveAll(reviews + "train-o-app-" + b.id); err != nil {
+		t.Fatal(err)
+	}
+	b.says(run.Error, "hopper: review train "+b.id+" first (rex-pair review ID train-o-app-"+b.id+"): no review found.\n")
+	b.review("train-o-app-"+b.id, b.base)
+	b.says(run.Error, "hopper: review train "+b.id+" first (rex-pair review ID train-o-app-"+b.id+"): diff audit was of "+b.base[:7])
+	b.review("train-o-app-"+b.id, b.release)
+	b.write(reviews+"train-o-app-"+b.id+"/diff-1.review.md", "## Findings\n\n1. **Medium** — `a.txt:1`: the car's text is wrong.\n\nVERDICT: SHIP\n")
+	b.depart(run.OK)
+	if got := field(b.state(b.id), "findings"); !strings.Contains(got, "the car's text is wrong") {
+		t.Errorf("findings %s", got)
+	}
+}
+
+// A review that can't be looked up or checked isn't skipped (#199; it was a bats test until #345).
+func TestDepartReviewUnread(t *testing.T) {
+	b := newDepart(t)
+	d := b.departure()
+	unread := "couldn't read whether train " + b.id + " needs a review; run hopper train depart o/app again."
+	file := app + "/runs/" + b.id + "/state.json"
+	st := b.read(file)
+	for _, text := range []string{"", "{", st + st} {
+		b.write(file, text)
+		if err := d.review(); err == nil || !strings.Contains(err.Error(), unread) {
+			t.Errorf("%q: %v", text, err)
+		}
+	}
+	b.remove(file)
+	if err := d.review(); err == nil || !strings.Contains(err.Error(), unread) {
+		t.Errorf("no state: %v", err)
+	}
+	// A review folder whose checkout is gone.
+	o := jsontext.ParseObject([]byte(st))
+	o.Set("worktree", "")
+	b.write(file, jsontext.Indent(o))
+	if err := d.review(); err == nil || !strings.Contains(err.Error(), "): no local checkout of o/app.") {
+		t.Errorf("no checkout: %v", err)
+	}
+	// No review ID: no review.
+	o.Delete("review_id")
+	b.write(file, jsontext.Indent(o))
+	if err := d.review(); err != nil {
+		t.Errorf("no review ID: %v", err)
+	}
+}
+
+// departure is the one RunDepartMerge makes, for a step on its own.
+func (b *departBox) departure() *departure {
+	env := b.departEnv()
+	dir := b.dir + "/" + app
+	d := &departure{trainOps: &trainOps{ctx: b.t.Context(), env: env, client: gh.New(env), repo: "o/app", dir: dir}, id: b.id,
+		file: dir + "/runs/" + b.id + "/state.json", log: dir + "/runs/" + b.id + "/train.log", board: b.board, wait: env.Clock, parent: os.Getppid()}
+	if err := d.join(); err != nil {
+		b.t.Fatal(err)
+	}
+	return d
+}
+
+func TestDepartCI(t *testing.T) {
+	b := newDepart(t)
+	b.write("pullstate", b.json(fields{"state": "OPEN", "headRefOid": b.release, "commits": ciOf(b.release, ran("test", "FAILURE"))}))
+	b.says(run.Error, "hopper: train "+b.id+" abandoned: CI test failure.\n")
+	if b.status() != "abandoned" || b.read(app+"/failures") != "o/app#301 1\n" {
+		t.Errorf("status %s, failures %q", b.status(), b.read(app+"/failures"))
+	}
+
+	// The second failed train of a car bumps it.
+	b = newDepart(t)
+	b.write(app+"/failures", "o/app#7 1\no/app#301 1\n")
+	b.write("pullstate", b.json(fields{"state": "OPEN", "headRefOid": "other", "commits": ciOf(b.release, ran("test", "SUCCESS"))}))
+	b.says(run.Error, "hopper: train "+b.id+" abandoned: the PR's head moved.\n")
+	b = newDepart(t)
+	b.write(app+"/failures", "o/app#7 1\no/app#301 1\n")
+	b.write("pullstate", b.json(fields{"state": "OPEN", "headRefOid": b.release, "commits": ciOf(b.release, ran("test", "TIMED_OUT"))}))
+	b.says(run.Error, "abandoned: CI test timed_out.\n")
+	if b.read(app+"/failures") != "o/app#7 1\n" || !strings.Contains(b.events(), "was in 2 trains whose CI failed (last: CI test timed_out)") {
+		t.Errorf("failures %q, events %s", b.read(app+"/failures"), b.events())
+	}
+}
+
+// A bump that is stopped while it waits for the board stops the train, not only that step (#179; it was a bats test
+// of bump_car until #345).
+func TestDepartBumpStops(t *testing.T) {
+	for _, code := range []int{130, 143} {
+		b := newDepart(t)
+		b.write(app+"/failures", "o/app#301 1\n")
+		b.write("pullstate", b.json(fields{"state": "OPEN", "headRefOid": b.release, "commits": ciOf(b.release, ran("test", "FAILURE"))}))
+		b.code["front"] = code
+		b.says(code)
+		if strings.Contains(b.stderr.String(), "first in the queue") || b.status() == "abandoned" {
+			t.Errorf("%d: %s, %s", code, b.status(), &b.stderr)
+		}
+	}
+	b := newDepart(t)
+	b.write(app+"/failures", "o/app#301 1\n")
+	b.write("pullstate", b.json(fields{"state": "OPEN", "headRefOid": b.release, "commits": ciOf(b.release, ran("test", "FAILURE"))}))
+	b.code["front"] = 1
+	b.says(run.Error, "first in the queue", "abandoned: CI test failure.\n")
+	if !strings.Contains(b.events(), `"kind":"bumped"`) {
+		t.Errorf("events %s", b.events())
+	}
+}
+
+func TestDepartWaitsForCI(t *testing.T) {
+	b := newDepart(t)
+	b.clock(1799229600, 1000) // each poll takes 1,000 seconds, as if the machine slept
+	b.write("pullstate", b.json(fields{"state": "OPEN", "headRefOid": b.release,
+		"commits": ciOf(b.release, fields{"__typename": "CheckRun", "name": "test", "status": "IN_PROGRESS"})}))
+	b.says(run.Error, "abandoned: CI didn't finish within 60 minutes.\n")
+	if log := b.read(app + "/runs/" + b.id + "/train.log"); !strings.Contains(log, "hopper: a check took 1000 seconds; this machine probably slept, so only 300 of them count\n") ||
+		!strings.Contains(log, "hopper: the pause between two checks took 1000 seconds") {
+		t.Errorf("train.log %s", log)
+	}
+	// Unread answers double the pause, up to 4 times.
+	b = newDepart(t)
+	b.vars["HOPPER_POLL_SECONDS"] = "1000"
+	b.write("pullstate.err", "HTTP 502\n")
+	b.says(run.Error, "abandoned: CI didn't finish within 60 minutes.\n")
+	// Each read is tried 3 times first, as gh_read did.
+	if got := b.read("slept"); got != "2\n4\n1000\n2\n4\n2000\n2\n4\n4000\n2\n4\n" {
+		t.Errorf("slept %q", got)
+	}
+}
+
+func TestDepartReusesCI(t *testing.T) {
+	b := newDepart(t)
+	b.write("rules", "[]")
+	b.write("merge.err", "no\n")
+	b.says(run.Error, "GitHub refused to merge train")
+	if got := b.stdout.String(); got != "train "+b.id+" doesn't wait for the checks of its PR; reused the car's checks: same tree as o/app#301 at "+
+		short(b.pulls[0]["headRefOid"].(string))+"\n" {
+		t.Errorf("stdout %q", got)
+	}
+	if got := field(b.state(b.id), "checks_reused"); !strings.Contains(got, `"ci":true,"ci_refused":true`) || strings.Count(b.events(), `"kind":"reused"`) != 1 {
+		t.Errorf("checks_reused %s; events %s", got, b.events())
+	}
+	// GitHub wanted the PR's own checks: now they are waited for.
+	b.remove("merge.err")
+	b.depart(run.OK)
+	if !strings.Contains(b.stderr.String(), "GitHub refused to merge it without them") || !strings.HasPrefix(b.stdout.String(), "merged train") ||
+		!strings.Contains(field(b.state(b.id), "checks_reused"), `"ci":false`) || strings.Count(b.events(), `"kind":"reused"`) != 1 {
+		t.Errorf("%s%s; %s", &b.stdout, &b.stderr, field(b.state(b.id), "checks_reused"))
+	}
+}
+
+func TestDepartMerge(t *testing.T) {
+	b := newDepart(t)
+	b.write("head.err", "HTTP 502\n")
+	b.says(run.Error, "HTTP 502", "hopper: can't read o/app's default branch head; train "+b.id+" stays open.\n")
+	b.remove("head.err")
+	b.write("merge.err", "not mergeable\n")
+	b.says(run.Error, "hopper: GitHub refused to merge train "+b.id+"'s PR; see "+b.dir+"/"+app+"/runs/"+b.id+"/train.log. The train stays open.\n")
+	if st := b.state(b.id); text(st, "phase") != "ci" || !strings.Contains(b.read(app+"/runs/"+b.id+"/train.log"), "not mergeable") ||
+		strings.Count(b.events(), `"kind":"merging"`) != 1 {
+		t.Errorf("phase %s; events %s", text(st, "phase"), b.events())
+	}
+	b.remove("merge.err")
+	b.write("pullstate-merged", `{"state": "MERGED"}`)
+	b.depart(run.Error) // GitHub merged it
+	if !strings.HasSuffix(b.stderr.String(), "\nhopper: merged train "+b.id+", but couldn't read its merge commit; run hopper train depart o/app again.\n") ||
+		strings.Count(b.events(), `"kind":"merging"`) != 1 {
+		t.Errorf("stderr %s; events %s", &b.stderr, b.events())
+	}
+
+	// The default branch moved.
+	b = newDepart(t)
+	b.write("head", "moved\n")
+	b.says(run.Error, "hopper: train "+b.id+" abandoned: the default branch moved since it was assembled. Assemble a new one.\n")
+	if b.status() != "abandoned" {
+		t.Errorf("status %s", b.status())
+	}
+	// The board can't be passed on: a note, and it goes on.
+	b = newDepart(t)
+	b.board = b.dir + "/no/board.json"
+	b.depart(run.OK)
+	if !strings.Contains(b.stderr.String(), "couldn't pass on the board that the gate read") {
+		t.Errorf("stderr %s", &b.stderr)
+	}
+}
+
+// ciState answers as ci_state's jq does: these answers are the shell's (#345).
+func TestCIState(t *testing.T) {
+	for _, tt := range []struct{ state, ci, want string }{
+		{`{"commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"SUCCESS"}]}}}}]}}`, `{"required":["test"]}`, "green"},
+		{`{"commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"CheckRun","name":"test","status":"IN_PROGRESS"}]}}}}]}}`, `{"required":["test"]}`, "pending"},
+		{`{"commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"FAILURE"},{"__typename":"StatusContext","context":"lint","state":"ERROR"}]}}}}]}}`, `{"required":["test"]}`, "failed: test failure, lint error"},
+		{`{"commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"SKIPPED"}]}}}}]}}`, `{"required":["test"]}`, "failed: a required check was skipped"},
+		{`{"commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"SKIPPED"}]}}}}]}}`, `{"required":["test"],"optional_when_skipped":["test"]}`, "green"},
+		{`{"commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":true},"nodes":[{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"SKIPPED"}]}}}}]}}`, `{"required":["test"],"optional_when_skipped":["test"]}`, "failed: a required check was skipped"},
+		{`{"commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"SKIPPED"},{"__typename":"StatusContext","context":"ci/x"}]}}}}]}}`, `{"required":["test"],"optional_when_skipped":["test"]}`, "pending"},
+		{`{"commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"NEUTRAL"}]}}}}]}}`, `{"required":["test"]}`, "failed: a required check was skipped"},
+		{`{"commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"SUCCESS"},{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"STALE"}]}}}}]}}`, `{"required":["test"]}`, "failed: a required check was skipped"},
+		{`{"commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}]}}`, `{"required":["test"]}`, "pending"},
+		{`{"commits":{"nodes":[{"commit":{"statusCheckRollup":null}}]}}`, `{"required":[]}`, "green"},
+		{`{}`, `{"required":["test"]}`, "pending"},
+		{`{"commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"CheckRun","name":"a","status":"COMPLETED","conclusion":"CANCELLED"},{"__typename":"CheckRun","name":"b","status":"COMPLETED","conclusion":"ACTION_REQUIRED"}]}}}}]}}`, `{"required":[]}`, "failed: a cancelled, b action_required"},
+		{`{"commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"SUCCESS"},{"__typename":"StatusContext","context":"deploy","state":"EXPECTED"}]}}}}]}}`, `{"required":["test","deploy"]}`, "pending"},
+	} {
+		if got := ciState(jsontext.ParseObject([]byte(tt.state)), jsontext.ParseObject([]byte(tt.ci))); got != tt.want {
+			t.Errorf("%s with %s is %q, want %q", tt.state, tt.ci, got, tt.want)
+		}
+	}
+}

@@ -358,8 +358,13 @@ const branchHead = `query HopperBranchHead($owner: String!, $name: String!, $ref
 
 // BranchHead returns the last commit of a branch at GitHub. The user sees nothing of a failure.
 func (c *Client) BranchHead(ctx context.Context, repo, branch string) (string, error) {
+	return c.BranchHeadSaying(ctx, repo, branch, nil)
+}
+
+// BranchHeadSaying is BranchHead, with what gh says about a failure going to stderr (as gh_branch_head did for depart).
+func (c *Client) BranchHeadSaying(ctx context.Context, repo, branch string, stderr io.Writer) (string, error) {
 	owner, name, _ := strings.Cut(repo, "/")
-	head, err := c.call(ctx, c.one, nil, "api", "graphql", "-f", "query="+branchHead, "-f", "owner="+owner, "-f", "name="+name,
+	head, err := c.call(ctx, c.one, stderr, "api", "graphql", "-f", "query="+branchHead, "-f", "owner="+owner, "-f", "name="+name,
 		"-f", "ref=refs/heads/"+branch, "--jq", ".data.repository.ref.target.oid // empty")
 	if err == nil && head == "" {
 		err = fmt.Errorf("%s has no branch %s", repo, branch)

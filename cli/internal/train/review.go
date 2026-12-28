@@ -223,24 +223,3 @@ func nearMiss(ctx context.Context, env run.Env, id, repo string) string {
 }
 
 const noCheckoutOf = "no local checkout of "
-
-// RunReviewProblem prints why the review in a folder doesn't show a SHIP of a whole release branch, or nothing
-// when it does. It fails when it couldn't look. It is for depart, which is shell until #100 (run_problem in
-// lib/hopper/cmd_train.sh).
-func RunReviewProblem(ctx context.Context, args []string, env run.Env) int {
-	if len(args) != 5 {
-		return env.Fail(run.Usage, "train-review-problem takes the review's folder, owner/repo, the head, the default branch and a checkout.")
-	}
-	of := reviewed{repo: args[1], head: args[2], branch: args[3], checkout: args[4]}
-	problem, err := reviewProblem(ctx, args[0], of)
-	if errors.Is(err, errNoCheckout) {
-		problem, err = noCheckoutOf+of.repo, nil
-	}
-	if err != nil {
-		return env.Fail(run.Error, err.Error()+".")
-	}
-	if problem == "" {
-		return run.OK
-	}
-	return say(env, problem)
-}

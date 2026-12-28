@@ -3,14 +3,12 @@ package train
 import (
 	"bytes"
 	"context"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/holtonma/hopper/cli/internal/proc"
-	"github.com/holtonma/hopper/cli/internal/run"
 )
 
 // What next asks of this machine and this session.
@@ -74,13 +72,4 @@ func cksum(text []byte) uint32 {
 		add(byte(n))
 	}
 	return ^crc
-}
-
-// RunSessionMark prints the mark of this session, for depart's check that a revert could be pushed, which is shell
-// until #100 (session_mark in lib/hopper/cmd_depart.sh). next compares the two.
-func RunSessionMark(_ context.Context, args []string, env run.Env) int {
-	if len(args) > 0 {
-		return env.Fail(run.Usage, "train-session-mark takes no arguments.")
-	}
-	return say(env, sessionMark(os.Environ()))
 }

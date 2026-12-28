@@ -1,0 +1,18 @@
+[
+  {
+    "key": "diff-1.1",
+    "severity": "Low",
+    "title": "Help pages show the link",
+    "text": "1. **Low: Help pages show the link**\n   - **Severity:** Low. It was raised before.\n   - **Fix:** hide it.\n\n```sh\nnot part of it? A fence is kept with its finding\n```",
+    "where": [],
+    "cars": []
+  },
+  {
+    "key": "diff-1.2",
+    "severity": "Medium",
+    "title": "a heading as headline",
+    "text": "### Medium - a heading as headline\n\n   the details",
+    "where": [],
+    "cars": []
+  }
+]

@@ -747,49 +747,22 @@ EOF
   [ ! -e "$XDG_STATE_HOME/hopper/board.lock" ]
 }
 
-@test "bump: Ctrl-C while it waits for the board lock stops the train, not only that step (#179)" {
-  local rc
-  for rc in 130 143 1; do
-    # shellcheck disable=SC2016 # the code's own variables
-    run env RC="$rc" bash -uc '
-      . "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_depart.sh"
-      train_status() { :; }
-      train_queue_front() { exit "$RC"; }
-      events_append() { echo "recorded $1"; }
-      bump_car o/app 20261214-1 "{\"item\": \"o/app#1\", \"pr\": \"o/app#301\"}" why true ci
-      echo went on' _ "$REPO_ROOT"
-    if [ "$rc" = 1 ]; then
-      assert_success
-      assert_output "hopper: couldn't put o/app#1 first in the queue.
-recorded bumped
-went on"
-    else
-      assert_failure "$rc"
-      assert_output ""
-    fi
-  done
-}
-
-# assemble's bumps and parks are Go: TestBoardStopsTheTrain in cli/internal/train.
-@test "bump and revert: Ctrl-C while the status change waits for its lock stops the train (#179)" {
+# Bumps are Go (assemble's and depart's): TestBoardStopsTheTrain and TestDepartBumpStops in cli/internal/train.
+@test "revert: Ctrl-C while the status change waits for its lock stops the train (#179)" {
   local rc call
-  for call in bump revert-issue revert-pr; do
+  for call in revert-issue revert-pr; do
     for rc in 130 143 1; do
       # shellcheck disable=SC2016 # the code's own variables
       run env RC="$rc" CALL="$call" bash -uc '
         . "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_depart.sh"
         train_status() { exit "$RC"; }
-        train_queue_front() { :; }
         events_append() { :; }
         repo_dir() { printf "%s" "$HOME"; }
         now() { echo 1; }
         car() {
           jq -nc --arg kind "$1" "{item: \"o/app#1\", pr: \"o/app#301\", kind: \$kind, reasons: [\"x\"], exclusions: [\"x\"]}"
         }
-        case "$CALL" in
-          bump) bump_car o/app 20261214-1 "$(car issue)" why true ;;
-          revert-*) revert_car o/app 20261214-1 "$(car "${CALL#revert-}")" true ;;
-        esac
+        revert_car o/app 20261214-1 "$(car "${CALL#revert-}")" true
         echo went on' _ "$REPO_ROOT"
       if [ "$rc" = 1 ]; then
         assert_success
@@ -1422,41 +1395,7 @@ long_names() { # NUMBER COUNT LENGTH
   run ! grep -qx 'arg=merge' "$MOCK_GH_LOG"
 }
 
-# depart_review on its own, as other steps read the same; STUBS replaces functions of hopper.
-depart_review_with() { # STUBS
-  run bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_train.sh"; . "$1/lib/hopper/cmd_depart.sh"
-    state_phase() { :; }
-    '"$1"'
-    depart_review o/app "$2"
-    echo went on' _ "$REPO_ROOT" "$(train_id)"
-}
-
-@test "depart: a review that can't be looked up or checked isn't skipped (#199)" {
-  cars_ab
-  review_on
-  assemble
-  assert_success
-  local id rid unread
-  id="$(train_id)"
-  rid="$(state | jq -r .review_id)"
-  unread="couldn't read whether train $id needs a review; run hopper train depart o/app again."
-  use_failing_jq
-  export JQ_FAILS_ON='.review_id // empty'
-  depart_review_with ''
-  export JQ_FAILS_ON=""
-  assert_failure 1
-  assert_output --partial "$unread"
-  depart_review_with 'state_read() { return 1; }'
-  assert_failure 1
-  assert_output --partial "$unread"
-  depart_review_with 'state_read() { :; }' # an empty file
-  assert_failure 1
-  assert_output --partial "$unread"
-  mkdir -p "$REX_PAIR_PLANS/rex-pair-reviews/abc/runs/$rid"
-  depart_review_with 'run_problem() { return 1; }'
-  assert_failure 1
-  assert_output --partial "review train $id first (rex-pair review ID $rid): couldn't check the review."
-}
+# A review that can't be looked up or checked isn't skipped (#199): TestDepartReviewUnread in cli/internal/train.
 
 @test "depart: a train with no review yet waits, open" {
   cars_ab
@@ -4797,24 +4736,8 @@ reference-transaction train'
 }
 
 # An empty mark could be the one of a check that another empty mark kept (#99).
-@test "push check: without a mark of this session the train waits, and no old check counts (#99)" {
-  cars_ab
-  assemble
-  assert_success
-  edit_state '.push_check = {result: "ok", head: .release.head, session: "", refusals: 0}'
-  local before mark
-  before="$(state)"
-  for mark in 'return 1' ':'; do
-    # shellcheck disable=SC2016 # for the inner shell to expand
-    run --separate-stderr bash -c 'for f in common go cmd_read cmd_train cmd_depart; do . "$1/lib/hopper/$f.sh"; done
-      session_mark() { '"$mark"'; }
-      depart_push_check o/app "$2"; echo went on' _ "$REPO_ROOT" "$(train_id)"
-    assert_failure 1
-    assert_output ''
-    assert_equal "$stderr" "hopper: train $(train_id) can't depart: couldn't tell this session from another (see above). It stays open; run hopper train depart o/app again."
-    assert_equal "$(state)" "$before"
-  done
-}
+# Without a mark of this session the train waits, and no old check counts (#99): TestDepartPushCheckMark in
+# cli/internal/train.
 
 @test "push check: the hook sees the train's files, and nothing is left behind (#54)" {
   hooked
