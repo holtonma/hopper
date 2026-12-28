@@ -221,6 +221,8 @@ func TestDepartGate(t *testing.T) {
 	b.write("bin/pmset", "#!/bin/sh\necho \"Now drawing from 'Battery Power'\"\n")
 	b.says(run.Error, "can't depart: this Mac is on battery power and could sleep while the train is out; plug it in. It stays open.\n")
 	b.remove("bin/uname")
+	// On a Mac the real uname says Darwin too: from here on the fake pmset says the power is on.
+	b.write("bin/pmset", "#!/bin/sh\necho \"Now drawing from 'AC Power'\"\n")
 	b.write("settings.err", "HTTP 500\n")
 	b.says(run.Error, "train "+b.id+" can't depart: settings: ")
 	b.remove("settings.err")
