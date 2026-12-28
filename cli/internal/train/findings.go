@@ -167,8 +167,16 @@ const refWindow = 256
 // refsIn returns the issues and pull requests that a finding names, as owner/repo#N, lower case.
 func refsIn(full, repo string) []string {
 	var refs []string
+	// runEnd[i] is where the run of name bytes ([A-Za-z0-9_.-]) that starts at i ends: i when there is none.
+	runEnd := make([]int, len(full)+1)
+	runEnd[len(full)] = len(full)
+	for i := len(full) - 1; i >= 0; i-- {
+		if runEnd[i] = i; nameByte(full[i]) {
+			runEnd[i] = runEnd[i+1]
+		}
+	}
 	for p := 0; p < len(full); {
-		if p > 0 && wordByte(full[p-1]) { // jq's look behind, before the match: the cheap test first
+		if p > 0 && wordByte(full[p-1]) || !refAt(full, p, runEnd) { // the cheap tests first
 			p++
 			continue
 		}
@@ -187,6 +195,24 @@ func refsIn(full, repo string) []string {
 		p += m[1]
 	}
 	return refs
+}
+
+// nameByte is a byte of an owner's or a repo's name, as refCore has them.
+func nameByte(b byte) bool { return wordByte(b) || b == '.' || b == '-' }
+
+// refAt says whether refCore could match at p, without running it: "#", "github.com/", or owner/name followed by
+// "#". The names have no "/" in them, so each runs to the first byte that isn't a name byte. Without it, a long run
+// of "a." had the regexp tried after each dot (codex's diff audit 1, and CI on macOS, of review hopper-hopper-345-2).
+func refAt(full string, p int, runEnd []int) bool {
+	if full[p] == '#' || strings.HasPrefix(full[p:], "github.com/") {
+		return true
+	}
+	owner := runEnd[p]
+	if owner == p || owner >= len(full) || full[owner] != '/' {
+		return false
+	}
+	name := runEnd[owner+1]
+	return name > owner+1 && name < len(full) && full[name] == '#'
 }
 
 // placesIn returns the places in files that a finding names, each once, at most 10.

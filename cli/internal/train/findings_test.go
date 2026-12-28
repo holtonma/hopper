@@ -1,6 +1,7 @@
 package train
 
 import (
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -144,5 +145,40 @@ func TestFindingsOfALongWord(t *testing.T) {
 	}
 	if got := placesIn(strings.Join(many, " ")); len(got) != 10 || got[9] != "a.go:10" {
 		t.Errorf("places %v", got)
+	}
+}
+
+// refAt only skips spots where refCore can't match: on random text from the bytes that matter, refsIn finds what
+// trying the regexp at every spot finds.
+func TestRefsInSkipsOnlyWhatCantMatch(t *testing.T) {
+	plain := func(full, repo string) []string {
+		var refs []string
+		for p := 0; p < len(full); {
+			m := refCore.FindStringSubmatchIndex(full[p:])
+			if m == nil || p > 0 && wordByte(full[p-1]) || p+m[1] < len(full) && wordByte(full[p+m[1]]) {
+				p++
+				continue
+			}
+			owner := repo
+			if m[2] >= 0 {
+				owner = full[p+m[2] : p+m[3]]
+			} else if m[4] >= 0 {
+				owner = full[p+m[4] : p+m[5]]
+			}
+			refs = append(refs, jsontext.Lower(owner)+"#"+full[p+m[6]:p+m[7]])
+			p += m[1]
+		}
+		return refs
+	}
+	parts := []string{"a", "B", "_", ".", "-", "/", "#", "1", "7", " ", ":", "github.com/", "/pull/", "/issues/", "é"}
+	r := rand.New(rand.NewPCG(345, 2))
+	for i := 0; i < 20000; i++ {
+		var text strings.Builder
+		for n := r.IntN(30); n > 0; n-- {
+			text.WriteString(parts[r.IntN(len(parts))])
+		}
+		if got, want := refsIn(text.String(), "o/app"), plain(text.String(), "o/app"); !slices.Equal(got, want) {
+			t.Fatalf("%q: %q, want %q", text.String(), got, want)
+		}
 	}
 }
