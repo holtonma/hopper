@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/holtonma/hopper/cli/internal/board"
 	"github.com/holtonma/hopper/cli/internal/clock"
 	"github.com/holtonma/hopper/cli/internal/gh"
 	"github.com/holtonma/hopper/cli/internal/jsontext"
@@ -945,5 +946,17 @@ func TestDepartLogUnderTheMark(t *testing.T) {
 	}
 	if strings.Contains(b.stderr.String(), "couldn't write") {
 		t.Errorf("stderr %s", &b.stderr)
+	}
+}
+
+// The board goes back to depart only while depart holds the train (codex's round 1 of review hopper-hopper-345-2).
+func TestDepartPassBoardOnceGone(t *testing.T) {
+	b := newDepart(t)
+	d := b.departure()
+	d.gate = &gate{board: &board.Board{}}
+	b.remove(app + "/train.lock/pid." + strconv.Itoa(os.Getppid()))
+	d.passBoard()
+	if _, err := os.Stat(b.board); err == nil {
+		t.Error("the board was written")
 	}
 }

@@ -1966,10 +1966,9 @@ checks_unproven() { # owner/repo ID COMMIT
 train_depart_merge() { # owner/repo ID
   local CLI board rc=0
   cli_ready || return 1
-  board="$(mktemp "${TMPDIR:-/tmp}/hopper-board.XXXXXX")" || {
-    printf "hopper: can't write a temporary file in %s; check its space and permissions.\n" "${TMPDIR:-/tmp}" >&2
-    return 1
-  }
+  # In the train's folder, under its lock: what a killed depart leaves there, the next one takes away.
+  board="$(runs_dir "$1")/$2/board.json"
+  rm -f "$board"
   "$CLI" train-depart-merge "$1" "$2" --board "$board" </dev/null || rc=$?
   [ "$rc" -ne 0 ] || [ ! -s "$board" ] || PROJECT="$(cat "$board")"
   rm -f "$board"

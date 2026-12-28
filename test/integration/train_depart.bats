@@ -8451,6 +8451,22 @@ look_at_holder() {
   released
 }
 
+@test "depart: one killed while it waits leaves no board behind, in TMPDIR or the train's folder (#345)" {
+  cars_ab
+  assemble
+  assert_success
+  export TMPDIR="$BATS_TEST_TMPDIR/tmp"
+  mkdir -p "$TMPDIR"
+  depart_to_gate
+  kill -9 "$FIRST"
+  wait "$FIRST" || true
+  : >"$HOME/go"
+  depart
+  assert_success
+  [ -z "$(compgen -G "$TMPDIR/hopper-board.*")" ]
+  [ ! -e "$STATE/o/app/runs/$(train_id)/board.json" ]
+}
+
 @test "lock: a deploy that goes on after its hopper was killed holds the train, and isn't run twice (#106)" {
   local id child want
   cars_ab

@@ -315,6 +315,11 @@ func (d *departure) passBoard() {
 	if d.gate == nil || d.gate.board == nil {
 		return
 	}
+	let, err := d.hold("board")
+	if err != nil {
+		return // depart is gone, or its lock can't be marked: it reads the board again when it needs it
+	}
+	defer let()
 	text, err := json.Marshal(d.gate.board)
 	if err == nil {
 		err = os.WriteFile(d.board, []byte(jsontext.Compact(jsontext.ParseObject(text))+"\n"), 0o600)
