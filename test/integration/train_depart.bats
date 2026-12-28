@@ -2184,6 +2184,21 @@ EOF
   assert_equal "$(state | jq -r .status)" shipped
 }
 
+@test "depart: a board that a killed depart left after its merge is taken away on resume (#345)" {
+  cars_ab
+  assemble
+  bash "$MOCK_GH_DIR/pr-merge.sh" pr merge 900 -R o/app --merge --match-head-commit "$(state | jq -r .release.head)"
+  local f m
+  m="$(cat "$HOME/prs/900.merged")"
+  f="$STATE/o/app/runs/$(train_id)/state.json"
+  jq --arg m "$m" '.phase = "deploy" | .merge = $m | .before = .base' "$f" >"$f.x" && mv "$f.x" "$f"
+  echo '{"items": []}' >"$STATE/o/app/runs/$(train_id)/board.json"
+  depart
+  assert_success
+  assert_equal "$(state | jq -r .status)" shipped
+  [ ! -e "$STATE/o/app/runs/$(train_id)/board.json" ]
+}
+
 @test "depart: a revert PR merged before an interruption is used, not merged again (audit 1)" {
   cars_ab
   assemble

@@ -1966,9 +1966,8 @@ checks_unproven() { # owner/repo ID COMMIT
 train_depart_merge() { # owner/repo ID
   local CLI board rc=0
   cli_ready || return 1
-  # In the train's folder, under its lock: what a killed depart leaves there, the next one takes away.
+  # In the train's folder, under its lock. What a killed depart leaves there, the next one takes away: cmd_train_depart.
   board="$(runs_dir "$1")/$2/board.json"
-  rm -f "$board"
   "$CLI" train-depart-merge "$1" "$2" --board "$board" </dev/null || rc=$?
   [ "$rc" -ne 0 ] || [ ! -s "$board" ] || PROJECT="$(cat "$board")"
   rm -f "$board"
@@ -2044,6 +2043,7 @@ cmd_train_depart() {
   esac
   keep_awake
   train_busy "$repo" "$id" depart "train $id: departing"
+  rm -f "$(runs_dir "$repo")/$id/board.json" # a killed depart's, also after its merge (#345)
   if [ "$(jq -r .status <<<"$st")" != open ]; then
     depart_recover "$repo" "$id" "${recover:-check}"
     [ -n "$recover" ] || return 0

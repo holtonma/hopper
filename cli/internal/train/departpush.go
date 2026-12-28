@@ -65,6 +65,11 @@ func (d *departure) pushCheck() error {
 		d.env.Note("couldn't write " + d.log + ".")
 	}
 	let()
+	if rc == rehearsalSlow {
+		return d.fail("train " + d.id + " can't depart: its push check didn't finish within " + spoken(rehearseWithin) + " (see " + logFile +
+			"), and a hook may still be at work in " + text(st, "worktree") + "; when it has stopped, run hopper train depart " + d.repo +
+			" again. It stays open.")
+	}
 	result := "ok"
 	switch rc {
 	case 0:
@@ -147,12 +152,24 @@ func lastLinesOf(text string, n int) []string {
 
 // rehearse is rehearse_revert: could a revert of this train be committed and pushed from here? It does what the
 // revert does, hooks, signing and all, but pushes with --dry-run. 0 yes, 1 no, 128 origin can't be reached.
-func (d *departure) rehearse(te *trainEnv, dir, base, head, branch, logFile string) int {
+func (d *departure) rehearse(train *trainEnv, dir, base, head, branch, logFile string) int {
 	log, err := os.OpenFile(logFile, os.O_WRONLY|os.O_APPEND, 0o666)
 	if err != nil {
 		return 1
 	}
 	defer func() { _ = log.Close() }()
+	// The shell waited for a hook however long it took. A git here may take rehearseWithin; one that doesn't finish
+	// in that time may have left a hook at work in the folder, so nothing is cleaned up after it.
+	slowEnv := *train
+	slowEnv.within = rehearseWithin
+	te := &slowEnv
+	slow := false
+	mind := func(err error) error {
+		if errors.Is(err, proc.ErrTimeout) {
+			slow = true
+		}
+		return err
+	}
 	b := "revert/" + d.id
 	// The clean-up runs also after Ctrl-C, unless the depart process is gone.
 	quiet := context.WithoutCancel(d.ctx)
@@ -162,14 +179,17 @@ func (d *departure) rehearse(te *trainEnv, dir, base, head, branch, logFile stri
 	rc := 1
 	// The merge as GitHub would make it, then its revert.
 	m, err := te.gitAnswer(d.ctx, dir, log, "commit-tree", "-p", base, "-p", head, "-m", "Rehearsal of train "+d.id, head+"^{tree}")
-	if err == nil && te.gitIn(d.ctx, dir, log, "switch", "-q", "--discard-changes", "--no-track", "-C", b, m) == nil &&
-		te.gitIn(d.ctx, dir, log, "revert", "-m", "1", "--no-edit", m) == nil &&
+	if mind(err) == nil && mind(te.gitIn(d.ctx, dir, log, "switch", "-q", "--discard-changes", "--no-track", "-C", b, m)) == nil &&
+		mind(te.gitIn(d.ctx, dir, log, "revert", "-m", "1", "--no-edit", m)) == nil &&
 		// What is pushed is the release head: its diff from the default branch is the train's files, as the real
 		// revert's is, so hooks limited to changed files run. The branch has no upstream, which hook managers
 		// would compare it with.
-		te.gitIn(d.ctx, dir, log, "switch", "-q", "--discard-changes", "--no-track", "-C", b, head) == nil {
+		mind(te.gitIn(d.ctx, dir, log, "switch", "-q", "--discard-changes", "--no-track", "-C", b, head)) == nil {
 		for i := 1; i <= 4; i++ {
-			rc = exitCode(te.origin(d.ctx, dir, log, "push", "--dry-run", "-q", "origin", b))
+			rc = exitCode(mind(te.origin(d.ctx, dir, log, "push", "--dry-run", "-q", "origin", b)))
+			if slow {
+				break
+			}
 			if rc != 128 || i == 4 || d.wait.Sleep(d.ctx, time.Duration(d.pollSeconds()*i)*time.Second) != nil {
 				break
 			}
@@ -177,6 +197,9 @@ func (d *departure) rehearse(te *trainEnv, dir, base, head, branch, logFile stri
 	}
 	if !d.parentHolds() {
 		return 1 // the release folder may be another command's by now
+	}
+	if slow {
+		return rehearsalSlow
 	}
 	_ = te.gitIn(quiet, dir, nil, "revert", "--quit")
 	_ = te.gitIn(quiet, dir, nil, "reset", "-q", "--hard")
@@ -190,6 +213,21 @@ func (d *departure) rehearse(te *trainEnv, dir, base, head, branch, logFile stri
 	}
 	return 1
 }
+
+// rehearseWithin is how long a git of the push check may take: its hooks can be slow, and the shell waited for them.
+// Tests make it short.
+var rehearseWithin = 24 * time.Hour
+
+// spoken is a time as a message says it: "24 hours", or Go's own form when it isn't whole hours.
+func spoken(t time.Duration) string {
+	if t >= time.Hour && t%time.Hour == 0 {
+		return strconv.Itoa(int(t/time.Hour)) + " hours"
+	}
+	return t.String()
+}
+
+// rehearsalSlow is what rehearse gives when a git didn't finish in rehearseWithin.
+const rehearsalSlow = -1
 
 // gitHead is `git -C dir symbolic-ref -q --short HEAD`, with hopper's own environment.
 func gitHead(ctx context.Context, dir string) (string, error) {
