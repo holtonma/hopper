@@ -26,6 +26,7 @@ const causeTitle = (name) => (Object.hasOwn(CAUSES, name) ? CAUSES[name][0] : na
 const REASONS = new Set(['conflict', 'ci', 'train-tests', 'train-ci', 'review', 'conductor', 'question', 'audits', 'limit',
   'owner-step', 'not-ready', 'duplicate', 'exclusion', 'car-changed', 'base-moved', 'no-cars', 'base-broken', 'settings-changed',
   'manual', 'deploy', 'verification', 'checks', 'checks-unproven', 'by-hand', 'owner-revert', 'redeploy-refused', 'train-failed',
+  'push-check-slow',
   'reverted', 'reverted by hand', 'not recorded', 'session paused']);
 
 // ---- Periods ----

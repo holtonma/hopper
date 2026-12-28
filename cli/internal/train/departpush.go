@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/holtonma/hopper/cli/internal/events"
+	"github.com/holtonma/hopper/cli/internal/files"
 	"github.com/holtonma/hopper/cli/internal/jsontext"
 	"github.com/holtonma/hopper/cli/internal/proc"
 )
@@ -64,12 +65,18 @@ func (d *departure) pushCheck() error {
 	}); err != nil && d.alive() == nil {
 		d.env.Note("couldn't write " + d.log + ".")
 	}
-	let()
 	if rc == rehearsalSlow {
-		return d.fail("train " + d.id + " can't depart: its push check didn't finish within " + spoken(rehearseWithin) + " (see " + logFile +
-			"), and a hook may still be at work in " + text(st, "worktree") + "; when it has stopped, run hopper train depart " + d.repo +
-			" again. It stays open.")
+		// A hook may still be at work in the release folder, after the mark is gone: as the shell did while it
+		// waited for that hook, nothing else may work there. Departures stop, which the gate of assemble and of
+		// depart refuses, until the owner starts them again.
+		why := "train " + d.id + "'s push check didn't finish within " + spoken(rehearseWithin) + ", and a hook may still be at work in " +
+			text(st, "worktree")
+		stopped := d.stopDepartures(why, "push-check-slow", jsontext.Child(jsontext.Child(st, "settings"), "notify").Get("push") != false)
+		let()
+		return d.fail(why + " (see " + logFile + "). " + stopped + " When it has stopped, run hopper train start " + d.repo +
+			" and hopper train depart " + d.repo + ". The train stays open.")
 	}
+	let()
 	result := "ok"
 	switch rc {
 	case 0:
@@ -173,9 +180,20 @@ func (d *departure) rehearse(train *trainEnv, dir, base, head, branch, logFile s
 	b := "revert/" + d.id
 	// The clean-up runs also after Ctrl-C, unless the depart process is gone.
 	quiet := context.WithoutCancel(d.ctx)
+	// tidy runs a git of the clean-up. It is false when that git didn't finish: then nothing more is done.
+	tidy := func(out io.Writer, args ...string) bool {
+		return mind(te.gitIn(quiet, dir, out, args...)) == nil || !slow
+	}
+	over := func() int { // what a git that didn't finish leaves: the folder is the hook's, or another command's
+		if !d.parentHolds() {
+			return 1
+		}
+		return rehearsalSlow
+	}
 	// A revert that was cut off would stop git switch.
-	_ = te.gitIn(quiet, dir, nil, "revert", "--quit")
-	_ = te.gitIn(quiet, dir, log, "reset", "-q", "--hard")
+	if !tidy(nil, "revert", "--quit") || !tidy(log, "reset", "-q", "--hard") {
+		return over()
+	}
 	rc := 1
 	// The merge as GitHub would make it, then its revert.
 	m, err := te.gitAnswer(d.ctx, dir, log, "commit-tree", "-p", base, "-p", head, "-m", "Rehearsal of train "+d.id, head+"^{tree}")
@@ -187,31 +205,42 @@ func (d *departure) rehearse(train *trainEnv, dir, base, head, branch, logFile s
 		mind(te.gitIn(d.ctx, dir, log, "switch", "-q", "--discard-changes", "--no-track", "-C", b, head)) == nil {
 		for i := 1; i <= 4; i++ {
 			rc = exitCode(mind(te.origin(d.ctx, dir, log, "push", "--dry-run", "-q", "origin", b)))
-			if slow {
-				break
-			}
-			if rc != 128 || i == 4 || d.wait.Sleep(d.ctx, time.Duration(d.pollSeconds()*i)*time.Second) != nil {
+			if slow || rc != 128 || i == 4 || d.wait.Sleep(d.ctx, time.Duration(d.pollSeconds()*i)*time.Second) != nil {
 				break
 			}
 		}
 	}
-	if !d.parentHolds() {
-		return 1 // the release folder may be another command's by now
+	if slow || !d.parentHolds() {
+		return over() // the release folder may be another command's by now
 	}
-	if slow {
-		return rehearsalSlow
+	if !tidy(nil, "revert", "--quit") || !tidy(nil, "reset", "-q", "--hard") || !tidy(nil, "switch", "-q", "--discard-changes", branch) {
+		return over()
 	}
-	_ = te.gitIn(quiet, dir, nil, "revert", "--quit")
-	_ = te.gitIn(quiet, dir, nil, "reset", "-q", "--hard")
-	_ = te.gitIn(quiet, dir, nil, "switch", "-q", "--discard-changes", branch)
 	if now, err := gitHead(quiet, dir); err != nil || now == b {
-		_ = te.gitIn(quiet, dir, nil, "switch", "-q", "--discard-changes", "--detach", head)
+		if !tidy(nil, "switch", "-q", "--discard-changes", "--detach", head) {
+			return over()
+		}
 	}
-	_ = te.gitIn(quiet, dir, nil, "branch", "-q", "-D", b)
+	if !tidy(nil, "branch", "-q", "-D", b) {
+		return over()
+	}
 	if rc == 0 || rc == 128 {
 		return rc
 	}
 	return 1
+}
+
+// stopDepartures is write_stop and its stopped event, as depart writes them when it stops a repo itself. It says
+// what came of it, for the message.
+func (d *departure) stopDepartures(why, code string, notify bool) string {
+	file := d.dir + "/stop"
+	if files.Publish(file, why+"\n"+stamp(d.env)+"\n") != nil {
+		return "Departures couldn't be stopped; run hopper train stop " + d.repo + " now."
+	}
+	var more jsontext.Object
+	more.Set("reason", code)
+	d.event(events.Event{Kind: "stopped", Repo: d.repo, Text: "departures stopped: " + why, Train: d.id, Notify: &notify, More: &more})
+	return "Departures for " + d.repo + " are stopped."
 }
 
 // rehearseWithin is how long a git of the push check may take: its hooks can be slow, and the shell waited for them.

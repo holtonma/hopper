@@ -961,30 +961,45 @@ func TestDepartPassBoardOnceGone(t *testing.T) {
 	}
 }
 
-// A git of the push check that doesn't finish in rehearseWithin: nothing is recorded, and nothing is cleaned up in
-// the release folder, where a hook may still be at work; the train stays open (codex's round 2 of review
-// hopper-hopper-345-2). The shell waited for such a hook however long it took: the limit is 24 hours.
+// A git of the push check that doesn't finish in rehearseWithin, also one of its clean-up: nothing is recorded,
+// nothing more is done in the release folder, where a hook may still be at work, and departures stop until the
+// owner starts them again (codex's rounds 2 and 3 of review hopper-hopper-345-2). The shell waited for such a hook
+// however long it took: the limit is 24 hours.
 func TestDepartPushCheckTooSlow(t *testing.T) {
 	if got := spoken(24 * time.Hour); got != "24 hours" {
 		t.Errorf("spoken %q", got)
 	}
-	b := newDepart(t)
 	within := rehearseWithin
 	t.Cleanup(func() { rehearseWithin = within })
 	rehearseWithin = time.Second
-	// A hook that outlives git: /bin/sleep, not the box's sleep, which returns at once.
-	b.write("hooks/pre-push", "#!/bin/sh\ntrap '' TERM\n/bin/sleep 15\n")
-	if err := os.Chmod(b.dir+"/hooks/pre-push", 0o755); err != nil {
-		t.Fatal(err)
+	// Hooks that outlive git: /bin/sleep, not the box's sleep, which returns at once. post-checkout hangs only when
+	// the clean-up switches back to the release branch, after a push check that went well.
+	hooks := map[string]string{
+		"pre-push":      "#!/bin/sh\ntrap '' TERM\n/bin/sleep 15\n",
+		"post-checkout": "#!/bin/sh\ntrap '' TERM\n[ \"$(git symbolic-ref -q --short HEAD)\" = \"$BRANCH\" ] && /bin/sleep 15\nexit 0\n",
 	}
-	b.git("git/app-train", "config", "core.hooksPath", b.dir+"/hooks")
-	before := field(b.state(b.id), "push_check")
-	b.says(run.Error, "hopper: train "+b.id+" can't depart: its push check didn't finish within 1s (see "+b.dir+"/"+app+"/runs/"+b.id+
-		"/push-check.log), and a hook may still be at work in ")
-	if got := field(b.state(b.id), "push_check"); got != before || b.status() != "open" {
-		t.Errorf("push_check %s, status %s", got, b.status())
-	}
-	if out, err := exec.Command("git", "-C", b.dir+"/git/app-train", "rev-parse", "--verify", "-q", "refs/heads/revert/"+b.id).Output(); err != nil || len(out) == 0 {
-		t.Errorf("the rehearsal's branch was cleaned up: %v", err)
+	for hook, body := range hooks {
+		b := newDepart(t)
+		branch := text(jsontext.Child(b.state(b.id), "release"), "branch")
+		b.write("hooks/"+hook, strings.Replace(body, "$BRANCH", branch, 1))
+		if err := os.Chmod(b.dir+"/hooks/"+hook, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		b.git("git/app-train", "config", "core.hooksPath", b.dir+"/hooks")
+		before := field(b.state(b.id), "push_check")
+		why := "train " + b.id + "'s push check didn't finish within 1s, and a hook may still be at work in " + b.dir + "/git/app-train"
+		b.says(run.Error, "hopper: "+why+" (see "+b.dir+"/"+app+"/runs/"+b.id+"/push-check.log). Departures for o/app are stopped. "+
+			"When it has stopped, run hopper train start o/app and hopper train depart o/app. The train stays open.\n")
+		if got := field(b.state(b.id), "push_check"); got != before || b.status() != "open" {
+			t.Errorf("%s: push_check %s, status %s", hook, got, b.status())
+		}
+		if got := b.read(app + "/stop"); !strings.HasPrefix(got, why+"\n") {
+			t.Errorf("%s: stop %q", hook, got)
+		}
+		if !strings.Contains(b.events(), `"kind":"stopped"`) || !strings.Contains(b.events(), `"reason":"push-check-slow"`) {
+			t.Errorf("%s: events %s", hook, b.events())
+		}
+		// Nothing departs until the owner starts departures again.
+		b.says(run.Error, "can't depart: stopped: "+why)
 	}
 }
