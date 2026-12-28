@@ -1,7 +1,9 @@
 package train
 
 import (
+	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -308,7 +310,20 @@ func TestDepartPushCheckMark(t *testing.T) {
 	b := newDepart(t)
 	mark := markOf
 	t.Cleanup(func() { markOf = mark })
+	// Without a mark of this session the train waits, its state as it was, and an old check made without one doesn't
+	// count (#99).
+	st := b.state(b.id)
+	st.Set("push_check", jsontext.ParseObject([]byte(`{"result": "ok", "head": "`+b.release+`", "session": "", "refusals": 0}`)))
+	b.write(app+"/runs/"+b.id+"/state.json", jsontext.Indent(st))
 	markOf = func() string { return "" }
+	d := b.departure()
+	before := b.read(app + "/runs/" + b.id + "/state.json")
+	if err := d.pushCheck(); err == nil || err.Error() != "train "+b.id+" can't depart: couldn't tell this session from another (see above). It stays open; run hopper train depart o/app again." {
+		t.Errorf("no mark: %v", err)
+	}
+	if got := b.read(app + "/runs/" + b.id + "/state.json"); got != before {
+		t.Errorf("state changed:\n%s", got)
+	}
 	b.says(run.Error, "hopper: train "+b.id+" can't depart: couldn't tell this session from another (see above). It stays open; run hopper train depart o/app again.\n")
 	markOf = func() string { return "one" }
 	b.write("merge.err", "no\n")
@@ -364,6 +379,19 @@ func TestDepartReviewUnread(t *testing.T) {
 	b.write(file, jsontext.Indent(o))
 	if err := d.review(); err == nil || !strings.Contains(err.Error(), "): no local checkout of o/app.") {
 		t.Errorf("no checkout: %v", err)
+	}
+	// A review that can't be checked isn't skipped (#199): the error is a note, and the train waits.
+	problem := problemOf
+	t.Cleanup(func() { problemOf = problem })
+	problemOf = func(context.Context, string, reviewed) (string, error) {
+		return "", errors.New("git didn't answer in a folder; check that folder and try again")
+	}
+	stderr := b.stderr.Len()
+	err := d.review()
+	problemOf = problem
+	if err == nil || !strings.Contains(err.Error(), "review train "+b.id+" first (rex-pair review ID "+text(o, "review_id")+"): couldn't check the review.") ||
+		!strings.Contains(b.stderr.String()[stderr:], "git didn't answer in a folder; check that folder and try again.") {
+		t.Errorf("unchecked: %v, %s", err, b.stderr.String()[stderr:])
 	}
 	// No review ID: no review.
 	o.Delete("review_id")
@@ -878,5 +906,44 @@ func TestDepartNoStepOnceGone(t *testing.T) {
 	}
 	if got := b.read(log); got != "the next holder's\n" {
 		t.Errorf("log %q", got)
+	}
+}
+
+// `jq -r X` printed the string "true" as it printed true, and the shell compared that text: a train whose
+// checks_reused.ci or merge_announced is "true" doesn't say again that it reused the checks, or that it is merging.
+func TestDepartJQTrue(t *testing.T) {
+	b := newDepart(t)
+	b.write("rules", "[]")
+	st := b.state(b.id)
+	jsontext.Child(st, "checks_reused").Set("ci", "true")
+	st.Set("merge_announced", "true")
+	b.write(app+"/runs/"+b.id+"/state.json", jsontext.Indent(st))
+	before := b.events()
+	b.depart(run.OK)
+	added := strings.TrimPrefix(b.events(), before)
+	if strings.Contains(b.stdout.String(), "reused the car's checks") || strings.Contains(added, `"kind":"reused"`) ||
+		strings.Contains(added, `"kind":"merging"`) || !strings.HasPrefix(b.stdout.String(), "merged train") {
+		t.Errorf("stdout %s; events %s", &b.stdout, added)
+	}
+}
+
+// train.log is written under the Go part's own mark too: the push check's copy and the notes of a CI wait.
+func TestDepartLogUnderTheMark(t *testing.T) {
+	b := newDepart(t)
+	d := b.departure()
+	b.remove(app + "/train.lock/pid." + strconv.Itoa(os.Getppid()))
+	before := ""
+	if text, err := os.ReadFile(d.log); err == nil {
+		before = string(text)
+	}
+	if err := d.appendLog(func(out io.Writer) error { _, err := out.Write([]byte("late\n")); return err }); !errors.Is(err, errParentGone) {
+		t.Errorf("appendLog: %v", err)
+	}
+	(&waiter{d: d}).slept("a check", 1000, 300)
+	if text, _ := os.ReadFile(d.log); string(text) != before {
+		t.Errorf("train.log %q", text)
+	}
+	if strings.Contains(b.stderr.String(), "couldn't write") {
+		t.Errorf("stderr %s", &b.stderr)
 	}
 }

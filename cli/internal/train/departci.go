@@ -28,7 +28,7 @@ func (d *departure) ci() error {
 	// The gate has just seen that the car's checks are green at its head.
 	if reuseCI(d.ctx, d.client, d.env, d.repo, d.id, d.file) {
 		reused := jsontext.Child(st, "checks_reused")
-		if reused.Get("ci") == true {
+		if raw(reused.Get("ci")) == "true" { // as `jq -r .checks_reused.ci` printed it
 			return nil
 		}
 		if err := d.edit(func(st *jsontext.Object) {
@@ -215,7 +215,7 @@ func (w *waiter) slept(what string, seconds, counted int64) {
 	if err := w.d.appendLog(func(out io.Writer) error {
 		_, err := fmt.Fprintf(out, "hopper: %s took %d seconds; this machine probably slept, so only %d of them count\n", what, seconds, counted)
 		return err
-	}); err != nil {
+	}); err != nil && w.d.alive() == nil {
 		w.d.env.Note("couldn't write " + w.d.log + ".")
 	}
 }

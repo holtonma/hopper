@@ -20,6 +20,9 @@ import (
 // markOf is the mark of this session's environment. Tests replace it.
 var markOf = func() string { return sessionMark(os.Environ()) }
 
+// problemOf is reviewProblem. Tests replace it: besides a stop, its only error is a git that doesn't answer in a minute.
+var problemOf = reviewProblem
+
 // pushCheck is depart_push_check: a train whose revert couldn't be pushed doesn't merge. A pass counts for this
 // release head and this session's environment, so a slow hook runs once; the next session may lack its tools.
 func (d *departure) pushCheck() error {
@@ -55,13 +58,13 @@ func (d *departure) pushCheck() error {
 		return err // cut off: what it found says nothing
 	}
 	logged, _ := os.ReadFile(logFile) // what can't be read is only missing from train.log
-	let()
 	if err := d.appendLog(func(out io.Writer) error {
 		_, err := out.Write(append([]byte("--- push check\n"), logged...))
 		return err
-	}); err != nil {
+	}); err != nil && d.alive() == nil {
 		d.env.Note("couldn't write " + d.log + ".")
 	}
+	let()
 	result := "ok"
 	switch rc {
 	case 0:
@@ -235,7 +238,7 @@ func (d *departure) review() error {
 	first := ""
 	of := reviewed{repo: d.repo, head: text(jsontext.Child(st, "release"), "head"), branch: text(st, "default_branch"), checkout: text(st, "worktree")}
 	for _, dir := range reviewDirs(d.env, rid) {
-		why, err := reviewProblem(d.ctx, dir, of)
+		why, err := problemOf(d.ctx, dir, of)
 		switch {
 		case errors.Is(err, errNoCheckout):
 			why = noCheckoutOf + d.repo

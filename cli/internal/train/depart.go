@@ -504,7 +504,7 @@ func (d *departure) merge() error {
 	}
 	n, pr := releasePR(st)
 	saved := jsontext.Child(st, "settings")
-	if st.Get("merge_announced") != true { // once, however often it's tried
+	if raw(st.Get("merge_announced")) != "true" { // once, however often it's tried; as jq -r printed it
 		text := "train " + d.id + " is merging and deploying; don't merge by hand until it ships"
 		if s, _ := settings.Parse(jsontext.Compact(saved)); s != nil && s.MergeOnly() {
 			text = "train " + d.id + " is merging; don't merge by hand until its checks on " + branch + " are done"
@@ -563,6 +563,12 @@ func (d *departure) merge() error {
 
 // appendLog runs write with the train's log open for appending, as >>"$DLOG" 2>&1 did.
 func (d *departure) appendLog(write func(io.Writer) error) error {
+	// train.log is the train's, as its state is.
+	let, err := d.hold("log")
+	if err != nil {
+		return err
+	}
+	defer let()
 	f, err := os.OpenFile(d.log, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o666)
 	if err != nil {
 		return err // as >> that fails: gh doesn't run
