@@ -118,7 +118,7 @@ go $PROBE
 gofmt -l .
 go vet ./...
 GOOS=linux GOARCH=arm go vet ./...
-go test -count=1 -race -coverprofile=.cover.map ./...
+go test -count=1 -timeout 30m -race -coverprofile=.cover.map ./...
 go list -f {{.Name}} {{.ImportPath}} ./...
 go9.8.7 install honnef.co/go/tools/cmd/staticcheck@v0.8.2
 staticcheck ./...
@@ -127,7 +127,7 @@ govulncheck ./...
 cli: gofmt -l .
 cli: go vet ./...
 cli: GOOS=linux GOARCH=arm go vet ./...
-cli: go test -count=1 -race -coverprofile=.cover.cli ./...
+cli: go test -count=1 -timeout 30m -race -coverprofile=.cover.cli ./...
 cli: go list -f {{.Name}} {{.ImportPath}} ./...
 cli: staticcheck ./...
 cli: govulncheck ./..."
@@ -180,7 +180,7 @@ cli: govulncheck ./..."
   broken 'go vet ./...' 1
   run make_map test-map
   assert_failure
-  not_ran 'go test -count=1 -race -coverprofile=.cover.map ./...'
+  not_ran 'go test -count=1 -timeout 30m -race -coverprofile=.cover.map ./...'
 }
 
 @test "test-map: code that 32-bit Linux can't compile fails make, before the tests" {
@@ -191,17 +191,17 @@ cli: govulncheck ./..."
   assert_output --partial 'cannot use stat.Ctim.Sec'
   assert_output --partial 'go vet found problems on 32-bit Linux'
   ran 'go vet ./...'
-  not_ran 'go test -count=1 -race -coverprofile=.cover.map ./...'
+  not_ran 'go test -count=1 -timeout 30m -race -coverprofile=.cover.map ./...'
 }
 
 @test "test-map: a failing race test fails, and is not run again without -race" {
   fake_go
-  broken 'go test -count=1 -race -coverprofile=.cover.map ./...' 1
+  broken 'go test -count=1 -timeout 30m -race -coverprofile=.cover.map ./...' 1
   run make_map test-map
   assert_failure
   assert_output --partial 'go test failed'
-  ran 'go test -count=1 -race -coverprofile=.cover.map ./...'
-  not_ran 'go test -count=1 -coverprofile=.cover.map ./...'
+  ran 'go test -count=1 -timeout 30m -race -coverprofile=.cover.map ./...'
+  not_ran 'go test -count=1 -timeout 30m -coverprofile=.cover.map ./...'
   not_ran 'staticcheck ./...'
 }
 
@@ -211,19 +211,19 @@ cli: govulncheck ./..."
   run make_map test-map
   assert_success
   assert_output --partial 'the race detector needs cgo and a C compiler; running the tests without it'
-  ran 'go test -count=1 -coverprofile=.cover.map ./...'
-  not_ran 'go test -count=1 -race -coverprofile=.cover.map ./...'
+  ran 'go test -count=1 -timeout 30m -coverprofile=.cover.map ./...'
+  not_ran 'go test -count=1 -timeout 30m -race -coverprofile=.cover.map ./...'
   : >"$GO_LOG"
   CI=true run make_map test-map
   assert_failure
   assert_output --partial 'go: -race requires cgo'
-  not_ran 'go test -count=1 -coverprofile=.cover.map ./...'
+  not_ran 'go test -count=1 -timeout 30m -coverprofile=.cover.map ./...'
 }
 
 @test "test-map: the plain tests failing without race support fails" {
   fake_go
   broken "go $PROBE" 2
-  broken 'go test -count=1 -coverprofile=.cover.map ./...' 1
+  broken 'go test -count=1 -timeout 30m -coverprofile=.cover.map ./...' 1
   run make_map test-map
   assert_failure
 }

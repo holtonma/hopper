@@ -1426,7 +1426,7 @@ func (b *departBox) cutWhen(what string) {
 	gh := b.read("bin/gh")
 	b.write("cut-when", what)
 	b.write("bin/gh", strings.Replace(gh, "case \"$*\" in\n", `if [ ! -e "`+b.dir+`/was-cut" ]; then case "$*" in *"$(cat "`+b.dir+`/cut-when")"*)
-  : >"`+b.dir+`/was-cut"; : >"`+b.dir+`/cut"; /bin/sleep 1 ;; esac; fi
+  : >"`+b.dir+`/was-cut"; : >"`+b.dir+`/cut"; /bin/sleep 0.3 ;; esac; fi
 case "$*" in
 `, 1))
 }
@@ -1435,7 +1435,7 @@ case "$*" in
 func (b *departBox) cutIn(path string) {
 	b.write(path+"-real", b.read(path))
 	b.write(path, `#!/bin/sh
-if [ ! -e "`+b.dir+`/was-cut" ]; then : >"`+b.dir+`/was-cut"; : >"`+b.dir+`/cut"; /bin/sleep 1; fi
+if [ ! -e "`+b.dir+`/was-cut" ]; then : >"`+b.dir+`/was-cut"; : >"`+b.dir+`/cut"; /bin/sleep 0.3; fi
 exec sh "`+b.dir+`/`+path+`-real" "$@"
 `)
 }
@@ -1614,7 +1614,7 @@ fi
 			if code := b.departsCut(); code == run.OK {
 				t.Fatalf("depart = %d\n%s%s", code, &b.stdout, &b.stderr)
 			}
-			time.Sleep(1200 * time.Millisecond) // what the cut-off depart started has ended
+			time.Sleep(500 * time.Millisecond) // what the cut-off depart started has ended
 			b.likeTheShell(c.name)
 			before := b.events()
 			c.resume(b)
