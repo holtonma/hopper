@@ -77,6 +77,7 @@ func RunDepartMerge(ctx context.Context, args []string, env run.Env) int {
 	if err := d.join(); err != nil {
 		return lanes.Exit(ctx, env, err)
 	}
+	d.holds = d.alive
 	go d.watch(cancel)
 	err = d.run()
 	if errors.Is(err, errParentGone) || errors.Is(context.Cause(watched), errParentGone) {
@@ -89,7 +90,9 @@ func RunDepartMerge(ctx context.Context, args []string, env run.Env) int {
 
 // join checks that the depart process that started this one holds the train lock for this train. The lock stays
 // its own, as it was before #345: whoever comes after a depart that was killed takes it over at once. So this one
-// looks before every write, and before the merge, whether the depart is still there, and stops when it isn't.
+// looks before every write whether the depart is still there, and stops when it isn't: for a state edit with the
+// state file's lock taken, since every other command's edit waits for that lock too. Steps that work outside the
+// state (the push check, a bump, an abandon, the merge) hold the train with a mark of this process's own.
 func (d *departure) join() error {
 	d.parentMark = d.dir + "/train.lock/pid." + strconv.Itoa(d.parent)
 	note := trainstate.ReadObject(d.parentMark)

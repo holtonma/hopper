@@ -1,6 +1,7 @@
 package train
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -731,5 +732,41 @@ func TestDepartHoldsTheLockInThePushCheck(t *testing.T) {
 	}
 	if _, err := os.Stat(app + "/train.lock/pid." + strconv.Itoa(os.Getpid())); err == nil {
 		t.Error("the Go part's mark is left")
+	}
+}
+
+// A state edit asks whether depart still holds the train with the state file's lock taken, right before it writes,
+// and makes no write when it doesn't: another command may have taken the train over while the edit waited for that
+// lock (codex's diff audit 4 of #345).
+func TestEditStateAsksWithTheLockTaken(t *testing.T) {
+	dir := t.TempDir()
+	file := dir + "/state.json"
+	if err := os.WriteFile(file, []byte(`{"phase": "assembled"}`+"\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	gone := errors.New("depart is gone")
+	asked := false
+	o := &trainOps{ctx: t.Context(), env: run.Env{Clock: clock.Real()}, holds: func() error {
+		asked = true
+		if _, err := os.Stat(file + ".lock/pid." + strconv.Itoa(os.Getpid())); err != nil {
+			t.Error("asked without the state file's lock")
+		}
+		return gone
+	}}
+	if err := o.editState(file, func(st *jsontext.Object) { st.Set("phase", "gate") }); !errors.Is(err, gone) || !asked {
+		t.Errorf("err %v, asked %v", err, asked)
+	}
+	if text, _ := os.ReadFile(file); string(text) != `{"phase": "assembled"}`+"\n" {
+		t.Errorf("state %s", text)
+	}
+	if _, err := os.Stat(file + ".lock"); err == nil {
+		t.Error("the state file's lock is left")
+	}
+	o.holds = func() error { return nil }
+	if err := o.editState(file, func(st *jsontext.Object) { st.Set("phase", "gate") }); err != nil {
+		t.Fatal(err)
+	}
+	if text, _ := os.ReadFile(file); !strings.Contains(string(text), `"gate"`) {
+		t.Errorf("state %s", text)
 	}
 }
