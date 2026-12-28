@@ -38,21 +38,24 @@ func (d *departure) pushCheck() error {
 	if was.Get("result") == "ok" && was.Get("head") == head && was.Get("session") == mark {
 		return nil
 	}
-	logFile := d.dir + "/runs/" + d.id + "/push-check.log"
-	if err := os.WriteFile(logFile, nil, 0o666); err != nil {
-		return d.fail("couldn't write " + logFile + ".")
-	}
-	te := newTrainEnv(d.env, jsontext.Child(st, "settings"))
+	// The mark first: the log is the train's, and so is the release folder.
 	let, err := d.hold("push check")
 	if err != nil {
 		return err
 	}
+	logFile := d.dir + "/runs/" + d.id + "/push-check.log"
+	if err := os.WriteFile(logFile, nil, 0o666); err != nil {
+		let()
+		return d.fail("couldn't write " + logFile + ".")
+	}
+	te := newTrainEnv(d.env, jsontext.Child(st, "settings"))
 	rc := d.rehearse(te, text(st, "worktree"), text(st, "base"), head, text(release, "branch"), logFile)
-	let()
 	if err := d.alive(); err != nil {
+		let()
 		return err // cut off: what it found says nothing
 	}
 	logged, _ := os.ReadFile(logFile) // what can't be read is only missing from train.log
+	let()
 	if err := d.appendLog(func(out io.Writer) error {
 		_, err := out.Write(append([]byte("--- push check\n"), logged...))
 		return err

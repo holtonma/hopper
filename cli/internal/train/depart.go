@@ -141,12 +141,13 @@ func (d *departure) alive() error {
 // one that only waits for the lock goes again at once, so this one tries again for a while. Between writes there is
 // no mark: whoever comes after a depart killed while it waits takes the train over at once, as before #345.
 func (d *departure) hold(step string) (func(), error) {
+	// Also within an outer hold: no step starts once depart is gone (codex's diff audit 6 of #345).
+	if err := d.alive(); err != nil {
+		return nil, err
+	}
 	if d.held > 0 {
 		d.held++
 		return d.let, nil
-	}
-	if err := d.alive(); err != nil {
-		return nil, err
 	}
 	dir := d.dir + "/train.lock"
 	mark := dir + "/pid." + strconv.Itoa(os.Getpid())

@@ -845,3 +845,38 @@ func TestDepartHold(t *testing.T) {
 		t.Error("the mark is left")
 	}
 }
+
+// Within an outer hold no step starts once depart is gone: the abandon of a failed train closes no PR; and the push
+// check empties its log only under the Go part's own mark (codex's diff audit 6 of #345).
+func TestDepartNoStepOnceGone(t *testing.T) {
+	b := newDepart(t)
+	b.write("bin/gh", strings.Replace(b.read("bin/gh"), "case \"$*\" in\n", "case \"$*\" in\n  'pr close'*) : >closed; exit 0 ;;\n", 1))
+	d := b.departure()
+	let, err := d.hold("CI failure")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.remove(app + "/train.lock/pid." + strconv.Itoa(os.Getppid()))
+	if err := d.abandonNow("CI test failure", "ci"); !errors.Is(err, errParentGone) {
+		t.Errorf("abandon: %v", err)
+	}
+	let()
+	if _, err := os.Stat("closed"); err == nil {
+		t.Error("the release PR was closed")
+	}
+	if b.status() != "open" {
+		t.Errorf("status %s", b.status())
+	}
+
+	b = newDepart(t)
+	d = b.departure()
+	log := app + "/runs/" + b.id + "/push-check.log"
+	b.write(log, "the next holder's\n")
+	b.remove(app + "/train.lock/pid." + strconv.Itoa(os.Getppid()))
+	if err := d.pushCheck(); !errors.Is(err, errParentGone) {
+		t.Errorf("push check: %v", err)
+	}
+	if got := b.read(log); got != "the next holder's\n" {
+		t.Errorf("log %q", got)
+	}
+}
