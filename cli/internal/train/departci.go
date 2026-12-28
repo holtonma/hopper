@@ -84,7 +84,13 @@ func (d *departure) ci() error {
 			if err := d.alive(); err != nil {
 				return err
 			}
-			if err := d.bumpFrom(d.id, car, reason, reason, "train-ci", nil); err != nil {
+			let, err := d.hold("bump")
+			if err != nil {
+				return err
+			}
+			err = d.bumpFrom(d.id, car, reason, reason, "train-ci", nil)
+			let()
+			if err != nil {
 				return err
 			}
 			if err := d.forget(file, pr); err != nil {

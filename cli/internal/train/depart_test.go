@@ -405,23 +405,49 @@ func TestDepartCI(t *testing.T) {
 // A bump that is stopped while it waits for the board stops the train, not only that step (#179; it was a bats test
 // of bump_car until #345).
 func TestDepartBumpStops(t *testing.T) {
-	for _, code := range []int{130, 143} {
+	failing := func(call string, code int) *departBox {
 		b := newDepart(t)
 		b.write(app+"/failures", "o/app#301 1\n")
 		b.write("pullstate", b.json(fields{"state": "OPEN", "headRefOid": b.release, "commits": ciOf(b.release, ran("test", "FAILURE"))}))
-		b.code["front"] = code
-		b.says(code)
-		if strings.Contains(b.stderr.String(), "first in the queue") || b.status() == "abandoned" {
-			t.Errorf("%d: %s, %s", code, b.status(), &b.stderr)
+		b.code[call] = code
+		return b
+	}
+	// Ctrl-C while the queue or the status change waits for its lock stops the train, not only that step (#179).
+	for _, call := range []string{"front", "status"} {
+		for _, code := range []int{130, 143} {
+			b := failing(call, code)
+			b.says(code)
+			if strings.Contains(b.stderr.String(), "first in the queue") || b.status() == "abandoned" ||
+				strings.Contains(b.events(), `"kind":"bumped"`) {
+				t.Errorf("%s %d: %s, %s", call, code, b.status(), &b.stderr)
+			}
 		}
 	}
-	b := newDepart(t)
-	b.write(app+"/failures", "o/app#301 1\n")
-	b.write("pullstate", b.json(fields{"state": "OPEN", "headRefOid": b.release, "commits": ciOf(b.release, ran("test", "FAILURE"))}))
-	b.code["front"] = 1
-	b.says(run.Error, "first in the queue", "abandoned: CI test failure.\n")
+	// Any other failure is a note, and the train is abandoned.
+	b := failing("front", 1)
+	b.says(run.Error, "hopper: couldn't put o/app#302 first in the queue.\n", "abandoned: CI test failure.\n")
 	if !strings.Contains(b.events(), `"kind":"bumped"`) {
 		t.Errorf("events %s", b.events())
+	}
+	b = failing("status", 1)
+	b.says(run.Error, "hopper: couldn't ", "abandoned: CI test failure.\n")
+	if !strings.Contains(b.events(), `"kind":"bumped"`) || b.status() != "abandoned" {
+		t.Errorf("status %s, events %s", b.status(), b.events())
+	}
+}
+
+// Abandoning holds the train with the Go part's own mark until it is over (codex's diff audit 3 of #345).
+func TestDepartHoldsTheLockWhileAbandoning(t *testing.T) {
+	b := newDepart(t)
+	b.write("head", strings.Repeat("d", 40)+"\n") // the default branch moved
+	gh := b.read("bin/gh")
+	b.write("bin/gh", strings.Replace(gh, "case \"$*\" in\n", "case \"$*\" in\n  'pr close'*) ls \""+b.dir+"/"+app+"/train.lock\" >>marks ;;\n", 1))
+	b.says(run.Error, "abandoned")
+	if marks := strings.Fields(b.read("marks")); !slices.Contains(marks, "pid."+strconv.Itoa(os.Getpid())) {
+		t.Errorf("marks while abandoning: %q", marks)
+	}
+	if _, err := os.Stat(app + "/train.lock/pid." + strconv.Itoa(os.Getpid())); err == nil {
+		t.Error("the Go part's mark is left")
 	}
 }
 

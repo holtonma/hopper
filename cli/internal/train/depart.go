@@ -127,7 +127,7 @@ func (d *departure) alive() error {
 }
 
 // hold puts this process's own mark in the train lock for a step that works outside it (the push check in the release
-// folder, the merge on GitHub), and gives back what takes it away. A depart that is killed meanwhile must not free the
+// folder, the merge on GitHub, a bump and an abandon, which change GitHub, the state and the release folder), and gives back what takes it away. A depart that is killed meanwhile must not free the
 // train while the step may go on, as a deploy that goes on after its hopper was killed holds it (#106). The mark comes
 // first, then the look whether depart still holds the lock, so whoever takes over a lock that depart left sees it.
 // Between steps no mark is needed: the Go part makes no write once depart is gone.
@@ -400,9 +400,11 @@ func staleCars(st *jsontext.Object, now []*car) (string, bool) {
 
 // abandonNow is abandon_train, once the departure may still write.
 func (d *departure) abandonNow(why, cause string) error {
-	if err := d.alive(); err != nil {
+	let, err := d.hold("abandoning")
+	if err != nil {
 		return err
 	}
+	defer let()
 	return d.abandon(d.id, why, cause)
 }
 
