@@ -1003,3 +1003,40 @@ func TestDepartPushCheckTooSlow(t *testing.T) {
 		b.says(run.Error, "can't depart: stopped: "+why)
 	}
 }
+
+// The clean-up's look at which branch is checked out, after a push check that went well, counts as a git of the push
+// check too: when it doesn't finish, nothing more is done and departures stop (codex's round 4 of review
+// hopper-hopper-345-2).
+func TestDepartPushCheckHeadTooSlow(t *testing.T) {
+	within := rehearseWithin
+	t.Cleanup(func() { rehearseWithin = within })
+	rehearseWithin = time.Second
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := newDepart(t)
+	// pre-push marks that the push went through; then the clean-up's symbolic-ref hangs, past SIGTERM.
+	b.write("hooks/pre-push", "#!/bin/sh\ntouch '"+b.dir+"/pushed'\n")
+	if err := os.Chmod(b.dir+"/hooks/pre-push", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	b.git("git/app-train", "config", "core.hooksPath", b.dir+"/hooks")
+	b.write("bin/git", "#!/bin/sh\ncase \"$*\" in *'symbolic-ref -q --short HEAD'*) [ -e '"+b.dir+"/pushed' ] && { trap '' TERM; /bin/sleep 15; } ;; esac\n"+
+		"exec '"+real+"' \"$@\"\n")
+	if err := os.Chmod(b.dir+"/bin/git", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	before := field(b.state(b.id), "push_check")
+	b.says(run.Error, "push check didn't finish within 1s", "Departures for o/app are stopped.")
+	if got := field(b.state(b.id), "push_check"); got != before || b.status() != "open" {
+		t.Errorf("push_check %s, status %s", got, b.status())
+	}
+	if !strings.Contains(b.events(), `"reason":"push-check-slow"`) {
+		t.Errorf("events %s", b.events())
+	}
+	// Nothing after it: the rehearsal's branch is still there.
+	if out, err := exec.Command(real, "-C", b.dir+"/git/app-train", "rev-parse", "--verify", "-q", "refs/heads/revert/"+b.id).Output(); err != nil || len(out) == 0 {
+		t.Errorf("the clean-up went on: %v", err)
+	}
+}

@@ -216,7 +216,9 @@ func (d *departure) rehearse(train *trainEnv, dir, base, head, branch, logFile s
 	if !tidy(nil, "revert", "--quit") || !tidy(nil, "reset", "-q", "--hard") || !tidy(nil, "switch", "-q", "--discard-changes", branch) {
 		return over()
 	}
-	if now, err := gitHead(quiet, dir); err != nil || now == b {
+	if now, err := gitHead(quiet, dir, rehearseWithin); errors.Is(err, proc.ErrTimeout) {
+		return over()
+	} else if err != nil || now == b {
 		if !tidy(nil, "switch", "-q", "--discard-changes", "--detach", head) {
 			return over()
 		}
@@ -258,9 +260,9 @@ func spoken(t time.Duration) string {
 // rehearsalSlow is what rehearse gives when a git didn't finish in rehearseWithin.
 const rehearsalSlow = -1
 
-// gitHead is `git -C dir symbolic-ref -q --short HEAD`, with hopper's own environment.
-func gitHead(ctx context.Context, dir string) (string, error) {
-	out, err := proc.Run(ctx, proc.Cmd{Name: "git", Args: []string{"-C", dir, "symbolic-ref", "-q", "--short", "HEAD"}, Timeout: gitWithin})
+// gitHead is `git -C dir symbolic-ref -q --short HEAD`, with hopper's own environment, given within to finish.
+func gitHead(ctx context.Context, dir string, within time.Duration) (string, error) {
+	out, err := proc.Run(ctx, proc.Cmd{Name: "git", Args: []string{"-C", dir, "symbolic-ref", "-q", "--short", "HEAD"}, Timeout: within})
 	return strings.TrimSpace(string(out)), err
 }
 
