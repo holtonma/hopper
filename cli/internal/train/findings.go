@@ -2,6 +2,7 @@ package train
 
 import (
 	"cmp"
+	"errors"
 	"os"
 	"regexp"
 	"slices"
@@ -376,8 +377,13 @@ func findingsOf(dir string, state *jsontext.Object, home string, note func(strin
 	for _, kind := range []string{"round", "diff"} {
 		f := strings.TrimSuffix(latestStatusFile(dir, kind), ".status.json") + ".review.md"
 		key := strings.TrimSuffix(f[strings.LastIndexByte(f, '/')+1:], ".review.md")
-		text, err := os.ReadFile(f)
-		if err != nil || !trainstate.IsFile(f) || state.Get("repo") == nil {
+		// Only a regular file is opened, as [ -f ] && [ -r ] did: a pipe there would wait for a writer.
+		var text []byte
+		err := errors.New("not a regular file")
+		if trainstate.IsFile(f) {
+			text, err = os.ReadFile(f)
+		}
+		if err != nil || state.Get("repo") == nil {
 			note("couldn't read the findings in " + f + "; look there for any to follow up.")
 			continue
 		}

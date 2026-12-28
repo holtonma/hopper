@@ -43,7 +43,12 @@ func (d *departure) pushCheck() error {
 		return d.fail("couldn't write " + logFile + ".")
 	}
 	te := newTrainEnv(d.env, jsontext.Child(st, "settings"))
+	let, err := d.hold("push check")
+	if err != nil {
+		return err
+	}
 	rc := d.rehearse(te, text(st, "worktree"), text(st, "base"), head, text(release, "branch"), logFile)
+	let()
 	if err := d.alive(); err != nil {
 		return err // cut off: what it found says nothing
 	}

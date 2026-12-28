@@ -126,15 +126,20 @@ func (d *departure) alive() error {
 	return nil
 }
 
-// holdForMerge puts this process's own mark in the train lock for the merge, and gives back what takes it away. A
-// depart that is killed while GitHub merges must not free the train while the merge may still happen, as a deploy
-// that goes on after its hopper was killed holds it (#106). The mark comes first, then the look whether depart still
-// holds the lock, so whoever takes over a lock that depart left sees it.
-func (d *departure) holdForMerge() (func(), error) {
+// hold puts this process's own mark in the train lock for a step that works outside it (the push check in the release
+// folder, the merge on GitHub), and gives back what takes it away. A depart that is killed meanwhile must not free the
+// train while the step may go on, as a deploy that goes on after its hopper was killed holds it (#106). The mark comes
+// first, then the look whether depart still holds the lock, so whoever takes over a lock that depart left sees it.
+// Between steps no mark is needed: the Go part makes no write once depart is gone.
+func (d *departure) hold(step string) (func(), error) {
 	dir := d.dir + "/train.lock"
 	pid := os.Getpid()
 	mark := dir + "/pid." + strconv.Itoa(pid)
-	_ = os.WriteFile(mark, nil, 0o666) // a mark that can't be written stops no merge that depart holds the lock for
+	// Without it, nothing would hold the train if depart died during the step: no step then.
+	if err := os.WriteFile(mark, nil, 0o666); err != nil {
+		return nil, d.fail("couldn't put a mark in the train lock for the " + step + " of train " + d.id + "; check that " + dir +
+			" can be written. The train stays open.")
+	}
 	writeNote(d.ctx, dir, mark, "depart", d.id, pid, true)
 	let := func() {
 		_ = os.Remove(mark)
@@ -443,7 +448,7 @@ func (d *departure) merge() error {
 		}
 	}
 	// Only while the depart process holds the lock, and with a mark of this process's own there while GitHub merges.
-	let, err := d.holdForMerge()
+	let, err := d.hold("merge")
 	if err != nil {
 		return err
 	}

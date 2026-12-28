@@ -3,6 +3,7 @@ package train
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -661,5 +662,46 @@ func TestDepartResumesAShellState(t *testing.T) {
 	b.depart(run.OK)
 	if got := field(b.state(b.id), "merge"); got != `"`+strings.Repeat("c", 40)+`"` || b.read("merged") != "" {
 		t.Errorf("merge %s, merged %q", got, b.read("merged"))
+	}
+}
+
+// A lock that takes no mark of the Go part's own: no push check and no merge (codex's diff audit 2 of #345).
+func TestDepartNoStepWithoutAMark(t *testing.T) {
+	mark := markOf
+	t.Cleanup(func() { markOf = mark })
+	markOf = func() string { return "a session" }
+	for _, step := range []string{"push check", "merge"} {
+		b := newDepart(t)
+		if step == "merge" { // the push check is recorded for this head and session, and GitHub refused the merge
+			b.write("merge.err", "no\n")
+			b.says(run.Error, "GitHub refused")
+			b.remove("merge.err")
+		}
+		lockDir := app + "/train.lock"
+		if err := os.Chmod(lockDir, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		b.says(run.Error, "hopper: couldn't put a mark in the train lock for the "+step+" of train "+b.id+"; check that "+b.dir+"/"+lockDir+
+			" can be written. The train stays open.\n")
+		if err := os.Chmod(lockDir, 0o777); err != nil {
+			t.Fatal(err)
+		}
+		if b.status() != "open" {
+			t.Errorf("%s: status %s", step, b.status())
+		}
+	}
+}
+
+// While the push check runs git in the release folder, the Go part's own mark holds the train; it is gone after.
+func TestDepartHoldsTheLockInThePushCheck(t *testing.T) {
+	b := newDepart(t)
+	b.write("hooks/pre-push", "#!/bin/sh\nls \""+b.dir+"/"+app+"/train.lock\" >\""+b.dir+"/marks\"\n")
+	b.git("git/app-train", "config", "core.hooksPath", b.dir+"/hooks")
+	b.depart(run.OK)
+	if marks := strings.Fields(b.read("marks")); len(marks) != 2 || !slices.Contains(marks, "pid."+strconv.Itoa(os.Getpid())) {
+		t.Errorf("marks in the push check: %q", marks)
+	}
+	if _, err := os.Stat(app + "/train.lock/pid." + strconv.Itoa(os.Getpid())); err == nil {
+		t.Error("the Go part's mark is left")
 	}
 }

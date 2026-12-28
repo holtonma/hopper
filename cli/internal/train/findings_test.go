@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/holtonma/hopper/cli/internal/jsontext"
@@ -89,5 +90,26 @@ func TestFindingsOfAReview(t *testing.T) {
 	findingsOf("testdata/keep/review", &jsontext.Object{}, "/h/u", func(s string) { notes = append(notes, s) })
 	if len(notes) != 2 {
 		t.Errorf("notes without a repo: %q", notes)
+	}
+}
+
+// A review file that is a pipe isn't opened, as [ -f ] said: it would wait for a writer (codex's diff audit 2 of #345).
+func TestFindingsOfAPipe(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"round-1.status.json", "diff-1.status.json"} {
+		if err := os.WriteFile(dir+"/"+name, []byte("{}"), 0o666); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := syscall.Mkfifo(dir+"/round-1.review.md", 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir+"/diff-1.review.md", []byte("1. **High** — `a.txt:1`: wrong.\n\nVERDICT: HOLD\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	var notes []string
+	got := findingsOf(dir, readObject(t, "testdata/findings/default.state.json"), "/h/u", func(s string) { notes = append(notes, s) })
+	if len(got) != 1 || len(notes) != 1 || !strings.Contains(notes[0], "round-1.review.md") {
+		t.Errorf("findings %v, notes %q", got, notes)
 	}
 }
