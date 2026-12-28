@@ -159,12 +159,21 @@ func readHeadline(l string) *findingHead {
 	return &findingHead{severity: strings.ToUpper(sev[:1]) + sev[1:], title: title}
 }
 
+// refWindow is how far from where it starts a ref is looked for. Only a car's ref counts (carsOf), and none is
+// longer: GitHub's names are 39 and 100 characters at most. It keeps a long review from taking time that grows with
+// its length squared, as the lock is held meanwhile (codex's diff audit 1 of review hopper-hopper-345-2).
+const refWindow = 256
+
 // refsIn returns the issues and pull requests that a finding names, as owner/repo#N, lower case.
 func refsIn(full, repo string) []string {
 	var refs []string
 	for p := 0; p < len(full); {
-		m := refCore.FindStringSubmatchIndex(full[p:])
-		if m == nil || p > 0 && wordByte(full[p-1]) || p+m[1] < len(full) && wordByte(full[p+m[1]]) {
+		if p > 0 && wordByte(full[p-1]) { // jq's look behind, before the match: the cheap test first
+			p++
+			continue
+		}
+		m := refCore.FindStringSubmatchIndex(full[p:min(p+refWindow, len(full))])
+		if m == nil || p+m[1] < len(full) && wordByte(full[p+m[1]]) {
 			p++
 			continue
 		}
@@ -183,9 +192,15 @@ func refsIn(full, repo string) []string {
 // placesIn returns the places in files that a finding names, each once, at most 10.
 func placesIn(full string) []any {
 	places := []any{}
-	for p := 0; p < len(full); {
+	// The look behind comes first: within a run of the bytes a place is made of, only its start is matched, so the
+	// time grows with the text's length, not with its square.
+	for p := 0; p < len(full) && len(places) < 10; {
+		if p > 0 && placeByte(full[p-1]) {
+			p++
+			continue
+		}
 		m := placeCore.FindStringIndex(full[p:])
-		if m == nil || p > 0 && placeByte(full[p-1]) {
+		if m == nil {
 			p++
 			continue
 		}

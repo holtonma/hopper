@@ -95,6 +95,14 @@ case_not_enabled() {
   settled
 }
 
+# The owner stopped departures: the gate refuses, and says why (codex's diff audit 1 of review hopper-hopper-345-2).
+case_stopped() {
+  train
+  printf 'the owner is looking at a deploy\n2000-01-01T00:00:00Z\n' >"$TRAINS/o/app/stop"
+  depart
+  settled
+}
+
 case_car_moved() {
   train
   pushed car-300 more

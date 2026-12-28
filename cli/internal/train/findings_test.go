@@ -3,9 +3,12 @@ package train
 import (
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/holtonma/hopper/cli/internal/jsontext"
 )
@@ -111,5 +114,35 @@ func TestFindingsOfAPipe(t *testing.T) {
 	got := findingsOf(dir, readObject(t, "testdata/findings/default.state.json"), "/h/u", func(s string) { notes = append(notes, s) })
 	if len(got) != 1 || len(notes) != 1 || !strings.Contains(notes[0], "round-1.review.md") {
 		t.Errorf("findings %v, notes %q", got, notes)
+	}
+}
+
+// A long review without spaces takes time in step with its length, not its square (codex's diff audit 1 of review
+// hopper-hopper-345-2: 10,000 letters took seconds). Before, a megabyte would have taken hours; the limit is wide so a
+// busy machine passes.
+func TestFindingsOfALongWord(t *testing.T) {
+	for _, run := range []string{"a", "a.", "a-", "a/", "1:"} {
+		long := strings.Repeat(run, 1<<20/len(run))
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			refsIn(long+" o/app#7", "o/app")
+			placesIn(long + " lib/a.sh:3")
+		}()
+		select {
+		case <-done:
+		case <-time.After(60 * time.Second):
+			t.Fatalf("a megabyte of %q took over a minute", run)
+		}
+	}
+	if got := refsIn(strings.Repeat("a.", 5000)+" o/app#7 #8 github.com/o/app/pull/9", "x/y"); !slices.Equal(got, []string{"o/app#7", "x/y#8", "o/app#9"}) {
+		t.Errorf("refs %q", got)
+	}
+	var many []string
+	for i := 1; i <= 12; i++ {
+		many = append(many, "a.go:"+strconv.Itoa(i))
+	}
+	if got := placesIn(strings.Join(many, " ")); len(got) != 10 || got[9] != "a.go:10" {
+		t.Errorf("places %v", got)
 	}
 }

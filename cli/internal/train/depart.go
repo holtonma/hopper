@@ -397,6 +397,10 @@ func (d *departure) gateStep() error {
 	if !gh.Installed() {
 		return d.fail(noGH)
 	}
+	// Not under the mark: what the gate writes (the guard's block list, last-check.json, settings.json and the ready
+	// event) is the repo's, not the train's. hopper train check and train next write it too, without the train lock,
+	// from the same committed settings, and the block list never goes down to nothing. The old depart's gate was a
+	// process of its own as well, which a kill of depart left running.
 	g, err := runGate(d.ctx, d.env, d.repo)
 	if err != nil {
 		if err := d.alive(); err != nil {
