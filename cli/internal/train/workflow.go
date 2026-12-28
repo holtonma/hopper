@@ -3,16 +3,17 @@ package train
 import (
 	"encoding/json"
 	"errors"
-	"github.com/holtonma/hopper/cli/internal/lanes"
 	"io"
 	"os"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/holtonma/hopper/cli/internal/gh"
 	"github.com/holtonma/hopper/cli/internal/jsontext"
+	"github.com/holtonma/hopper/cli/internal/lanes"
 )
 
 // The on-merge deploy workflow, and what depart does with CI meanwhile: wait_workflow, watch_workflow, the re-runs
@@ -382,8 +383,8 @@ func deploys(deploy *jsontext.Object, wf string) bool {
 // as they ended gh_within's subshell, unless the departure was stopped.
 func (d *departure) withinDo(seconds int64, work func() error) error {
 	saved, until := d.client, d.until
-	d.until = d.now() + seconds
-	d.client = d.within(seconds)
+	d.until = d.now() + seconds // one look at the clock, as gh_within took one
+	d.client = d.client.Within(time.Unix(d.until, 0))
 	err := work() // it ends only the work, as gh_within's subshell did
 	d.client, d.until = saved, until
 	return d.subshell(err)

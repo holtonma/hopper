@@ -1418,3 +1418,263 @@ func TestDepartBoardAndSiteDontAnswer(t *testing.T) {
 		t.Fatalf("state %s\n%s%s", jsontext.Compact(st), &b.stdout, &b.stderr)
 	}
 }
+
+// ---- trains that the old shell left after the merge
+
+// cutWhen has depart cut off, once, the first time it runs gh with arguments that contain WHAT: while that gh runs.
+func (b *departBox) cutWhen(what string) {
+	gh := b.read("bin/gh")
+	b.write("cut-when", what)
+	b.write("bin/gh", strings.Replace(gh, "case \"$*\" in\n", `if [ ! -e "`+b.dir+`/was-cut" ]; then case "$*" in *"$(cat "`+b.dir+`/cut-when")"*)
+  : >"`+b.dir+`/was-cut"; : >"`+b.dir+`/cut"; /bin/sleep 1 ;; esac; fi
+case "$*" in
+`, 1))
+}
+
+// cutIn has depart cut off, once, while the command at PATH (under the box) runs.
+func (b *departBox) cutIn(path string) {
+	b.write(path+"-real", b.read(path))
+	b.write(path, `#!/bin/sh
+if [ ! -e "`+b.dir+`/was-cut" ]; then : >"`+b.dir+`/was-cut"; : >"`+b.dir+`/cut"; /bin/sleep 1; fi
+exec sh "`+b.dir+`/`+path+`-real" "$@"
+`)
+}
+
+// worldKeys are what a train has from its assembly and the steps before the merge, which this box's own world
+// gives, and not the shell's.
+var worldKeys = map[string]bool{"id": true, "repo": true, "created": true, "default_branch": true, "base": true,
+	"release": true, "worktree": true, "review_id": true, "plan": true, "cars": true, "bumped": true, "left_out": true,
+	"settings": true, "checks_reused": true, "stops": true, "findings": true, "push_check": true}
+
+// likeTheShell makes the box's train what the old shell would have left at the same point: its state after the merge
+// is replaced with testdata/shellstate/after-merge/NAME.json, as the shell (c960757) wrote it when a kill left it
+// there. A value "{{GO}}" (a commit, a time, a run of this box's world) is taken from the box's own state at the
+// same place; that the box has none there is a failure, since then Go doesn't write what the shell wrote.
+func (b *departBox) likeTheShell(name string) {
+	b.t.Helper()
+	text0, err := os.ReadFile(shellStates + "/after-merge/" + name + ".json")
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	shell, own := jsontext.ParseObject(text0), b.state(b.id)
+	for _, key := range []string{"status", "phase", "reverting", "rolled_back", "revert_pr"} {
+		if field(own, key) != field(shell, key) {
+			b.t.Fatalf("Go stopped elsewhere: its %s is %s, the shell's %s\n%s", key, field(own, key), field(shell, key), jsontext.Compact(own))
+		}
+	}
+	st := jsontext.ParseObject([]byte("{}"))
+	for _, key := range own.Keys() {
+		if worldKeys[key] {
+			st.Set(key, own.Get(key))
+		}
+	}
+	for _, key := range shell.Keys() {
+		st.Set(key, b.fromGo(key, shell.Get(key), own.Get(key), own.Has(key)))
+	}
+	b.write(app+"/runs/"+b.id+"/state.json", jsontext.Indent(st))
+}
+
+func (b *departBox) fromGo(path string, shell, own any, has bool) any {
+	b.t.Helper()
+	switch v := shell.(type) {
+	case string:
+		if v != "{{GO}}" {
+			return v
+		}
+		if !has {
+			b.t.Fatalf("the shell wrote %s, and Go's state has none", path)
+		}
+		return own
+	case *jsontext.Object:
+		mine, _ := own.(*jsontext.Object)
+		out := jsontext.ParseObject([]byte("{}"))
+		for _, key := range v.Keys() {
+			var got any
+			if mine != nil {
+				got = mine.Get(key)
+			}
+			out.Set(key, b.fromGo(path+"."+key, v.Get(key), got, mine != nil && mine.Has(key)))
+		}
+		return out
+	case []any:
+		mine, _ := own.([]any)
+		out := make([]any, len(v))
+		for i, x := range v {
+			var got any
+			if i < len(mine) {
+				got = mine[i]
+			}
+			out[i] = b.fromGo(path+"["+itoa(i)+"]", x, got, i < len(mine))
+		}
+		return out
+	}
+	return shell
+}
+
+// A train that the old shell was killed in after the merge is finished by Go as the shell would have finished it: at
+// each point of the kill trial, and from a train the shell left revert-failed (#346). Each starts in a world of the
+// box's own, cut at the same point by Go, whose state is then made the shell's.
+func TestDepartResumesAShellStateAfterMerge(t *testing.T) {
+	deployed := func(b *departBox, want string, deploys int) {
+		b.t.Helper()
+		st := b.state(b.id)
+		if text(st, "status") != want || strings.Count(b.read("site/deploys"), text(st, "merge")) != deploys {
+			b.t.Fatalf("state %s, deploys %q\n%s%s", jsontext.Compact(st), b.read("site/deploys"), &b.stdout, &b.stderr)
+		}
+	}
+	reverted := func(b *departBox) {
+		b.t.Helper()
+		st := b.state(b.id)
+		if text(st, "status") != "reverted" || strings.Count(b.read("merged-revert"), "\n") != 1 || strings.Count(b.read("created-revert"), "\n") > 1 {
+			b.t.Fatalf("state %s, revert merged %q, created %q\n%s%s", jsontext.Compact(st), b.read("merged-revert"),
+				b.read("created-revert"), &b.stdout, &b.stderr)
+		}
+	}
+	for _, c := range []struct {
+		name   string
+		cut    func(b *departBox)
+		resume func(b *departBox)
+	}{
+		{"deploy", func(b *departBox) { b.cutIn("bin/deploy") }, func(b *departBox) {
+			b.departs(run.OK)
+			deployed(b, "shipped", 1)
+		}},
+		{"verify", func(b *departBox) { b.cutIn("bin/curl") }, func(b *departBox) {
+			b.departs(run.OK)
+			deployed(b, "shipped", 1)
+		}},
+		{"rollback", func(b *departBox) {
+			b.write("site/health", "500\n")
+			b.cutIn("bin/rollback")
+		}, func(b *departBox) {
+			b.departs(run.Error)
+			reverted(b)
+		}},
+		{"revert-ci", func(b *departBox) {
+			b.write("site/health", "500\n")
+			b.cutWhen("number=901")
+		}, func(b *departBox) {
+			b.departs(run.Error)
+			reverted(b)
+		}},
+		{"checks", func(b *departBox) {
+			b.onlyMerge("test=SUCCESS")
+			b.cutWhen("HopperCommitChecks")
+		}, func(b *departBox) {
+			b.departs(run.OK)
+			if st := b.state(b.id); text(st, "status") != "shipped" || text(st, "checked") != text(st, "merge") {
+				t.Fatalf("state %s\n%s%s", jsontext.Compact(st), &b.stdout, &b.stderr)
+			}
+		}},
+		{"deploy-rerun", func(b *departBox) {
+			b.onMerge("")
+			b.deployRun("completed", "failure", 1)
+			b.remove("on-poll")
+			b.write("run-view", `{"jobs": [{"name": "build", "conclusion": "success"}, {"name": "pages", "conclusion": "failure"}]}`)
+			b.write("on-rerun", `printf '{"id": 10, "status": "in_progress", "conclusion": null, "run_attempt": 2, "path": ".github/workflows/deploy.yml", "html_url": "u"}' >run-10
+: >cut
+sleep 2
+`)
+		}, func(b *departBox) {
+			b.remove("on-rerun")
+			b.write("run-10", `{"id": 10, "status": "completed", "conclusion": "success", "run_attempt": 2, "path": ".github/workflows/deploy.yml", "html_url": "u"}`)
+			b.write("run-list", `[{"databaseId": 10, "status": "completed", "conclusion": "success", "event": "push"}]`)
+			b.write("site/version", b.read("head"))
+			b.departs(run.OK)
+			if st := b.state(b.id); text(st, "status") != "shipped" || text(jsontext.Child(st, "deploy_retry"), "result") != "success" {
+				t.Fatalf("state %s\n%s%s", jsontext.Compact(st), &b.stdout, &b.stderr)
+			}
+		}},
+		{"ci-rerun", func(b *departBox) {
+			b.onMerge(`, "rerun_failed_ci": true`)
+			b.deployRun("in_progress", "", 1)
+			b.ciOnMain("COMPLETED", "FAILURE")
+			b.remove("on-poll")
+			b.write("on-ci-rerun", `printf '{"id": 11, "status": "in_progress", "conclusion": null, "run_attempt": 2, "path": ".github/workflows/ci.yml", "html_url": "u"}' >run-11
+: >cut
+`)
+		}, func(b *departBox) {
+			time.Sleep(100 * time.Millisecond)
+			b.remove("on-ci-rerun")
+			b.write("run-11", `{"id": 11, "status": "completed", "conclusion": "success", "run_attempt": 2, "path": ".github/workflows/ci.yml", "html_url": "u"}`)
+			b.write("on-poll", `if [ -e polled ]; then
+  printf '[{"databaseId": 10, "status": "completed", "conclusion": "success", "event": "push"}]' >run-list; cat head >site/version
+fi
+: >polled
+`)
+			b.departs(run.OK)
+			if st := b.state(b.id); text(st, "status") != "shipped" || !strings.Contains(field(st, "ci_reruns"), `"result":"success"`) {
+				t.Fatalf("state %s\n%s%s", jsontext.Compact(st), &b.stdout, &b.stderr)
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b := newFlow(t)
+			c.cut(b)
+			if code := b.departsCut(); code == run.OK {
+				t.Fatalf("depart = %d\n%s%s", code, &b.stdout, &b.stderr)
+			}
+			time.Sleep(1200 * time.Millisecond) // what the cut-off depart started has ended
+			b.likeTheShell(c.name)
+			before := b.events()
+			c.resume(b)
+			if added := strings.TrimPrefix(b.events(), before); strings.Contains(added, `"kind":"merging"`) {
+				t.Errorf("merging again: %s", added)
+			}
+		})
+	}
+	// Left revert-failed by the shell: a plain look stays so, and once production is back it is reverted.
+	b := newFlow(t)
+	b.revertFails()
+	b.likeTheShell("revert-failed")
+	b.departs(run.Error)
+	if st := b.state(b.id); text(st, "status") != "revert-failed" {
+		t.Fatalf("state %s\n%s%s", jsontext.Compact(st), &b.stdout, &b.stderr)
+	}
+	b.write("site/version", b.base+"\n")
+	b.departs(run.OK)
+	if st := b.state(b.id); text(st, "status") != "reverted" || !strings.Contains(b.stdout.String(), "production is back on "+short(b.base)) {
+		t.Fatalf("state %s\n%s%s", jsontext.Compact(st), &b.stdout, &b.stderr)
+	}
+}
+
+// saysWhatItIs has the box's gh say each call on its stderr ("gh-said: pr merge"), and note it in gh-calls.
+func (b *departBox) saysWhatItIs() {
+	first, rest, _ := strings.Cut(b.read("bin/gh"), "\n")
+	b.write("bin/gh", first+"\n"+`echo "gh-said: $1 $2" >&2; echo "$1 $2" >>"`+b.dir+`/gh-calls"`+"\n"+rest)
+}
+
+// gh's own words go where cmd_depart.sh sent them, one of each kind (plan §2, agy's diff audit 1 of review
+// hopper-hopper-346): to train.log (2>>"$DLOG", >>"$DLOG" 2>&1), nowhere (2>/dev/null), or the user's stderr.
+func TestDepartGHStderrGoesWhereTheShellSentIt(t *testing.T) {
+	// The on-merge workflow's run lists: 2>/dev/null in watch_workflow.
+	b := newFlow(t)
+	b.onMerge("")
+	b.deployRun("completed", "success", 1)
+	b.saysWhatItIs()
+	b.write("site/version", b.read("head"))
+	b.departs(run.OK)
+	log := b.read(app + "/runs/" + b.id + "/train.log")
+	if !strings.Contains(b.read("gh-calls"), "run list\n") || strings.Contains(log+b.stderr.String(), "gh-said: run list") {
+		t.Errorf("run list: calls %q\nlog %s\nstderr %s", b.read("gh-calls"), log, &b.stderr)
+	}
+	if !strings.Contains(log, "gh-said: pr merge\n") { // >>"$DLOG" 2>&1
+		t.Errorf("log %s", log)
+	}
+	// The revert: find_revert_pr's pr list (2>>"$DLOG") and pr create (>>"$DLOG" 2>&1) to train.log; the revert PR's
+	// state in depart_recover (gh_pull_state, left alone) to the user.
+	b = newFlow(t)
+	b.revertFails()
+	b.saysWhatItIs()
+	b.stderr.Reset()
+	b.departs(run.Error, "--revert", "--train", b.id)
+	log = b.read(app + "/runs/" + b.id + "/train.log")
+	for _, want := range []string{"gh-said: pr list\n", "gh-said: pr create\n", "gh-said: pr merge\n"} {
+		if !strings.Contains(log, want) || strings.Contains(b.stderr.String(), want) {
+			t.Errorf("%q: log %s\nstderr %s", want, log, &b.stderr)
+		}
+	}
+	if !strings.Contains(b.stderr.String(), "gh-said: api graphql\n") {
+		t.Errorf("stderr %s", &b.stderr)
+	}
+}

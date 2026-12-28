@@ -750,3 +750,34 @@ func TestDepartPushCheckHeadTooSlow(t *testing.T) {
 		t.Errorf("the clean-up went on: %v", err)
 	}
 }
+
+// A board without its project's ID isn't one: depart refuses, as train_gate did with what the gate printed (codex's
+// diff audit 2 of review hopper-hopper-345-2), and so does a --redeploy, which went through train_gate too (agy's
+// diff audit 1 of review hopper-hopper-346).
+func TestDepartBoardWithoutProject(t *testing.T) {
+	for _, id := range []string{`"id": ""`, `"id": null`} {
+		b := newDepart(t)
+		board := b.read("board")
+		b.write("board", strings.Replace(board, `"id": "PROJ"`, id, 1))
+		if b.read("board") == board {
+			t.Fatal("no project ID in the board")
+		}
+		b.says(run.Error, "hopper: couldn't read what the gate found for o/app; run hopper train check o/app.\n")
+		if b.status() != "open" || field(b.state(b.id), "merge") != "null" && field(b.state(b.id), "merge") != `""` {
+			t.Errorf("%s: status %s, merge %s", id, b.status(), field(b.state(b.id), "merge"))
+		}
+	}
+	b := newFlow(t)
+	b.revertFails()
+	b.write("site/health", "200\n")
+	b.remove(app + "/stop")
+	board := b.read("board")
+	b.write("board", strings.Replace(board, `"id": "PROJ"`, `"id": ""`, 1))
+	b.departs(run.Error, "--redeploy", "--train", b.id)
+	if !strings.HasSuffix(b.stderr.String(), "hopper: couldn't read what the gate found for o/app; run hopper train check o/app.\n") {
+		t.Errorf("stderr %s", &b.stderr)
+	}
+	if st := b.state(b.id); text(st, "status") != "revert-failed" || strings.Count(b.read("site/deploys"), text(st, "merge")) != 1 {
+		t.Errorf("state %s, deploys %q", jsontext.Compact(st), b.read("site/deploys"))
+	}
+}

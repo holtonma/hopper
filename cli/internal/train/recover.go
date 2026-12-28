@@ -115,11 +115,19 @@ func (d *departure) recover(mode string) error {
 	if mode == "redeploy" && !only {
 		g, err := runGate(d.ctx, d.env, d.repo)
 		if err != nil {
+			if err := d.alive(); err != nil {
+				return err
+			}
+			return d.fail(err.Error())
+		}
+		if err := d.alive(); err != nil {
 			return err
 		}
-		if g.board != nil {
-			d.board = g.board // as train_gate set PROJECT
+		// As train_gate checked what the gate printed, also for a redeploy.
+		if g.board == nil || g.board.ProjectID == "" {
+			return d.fail("couldn't read what the gate found for " + d.repo + "; run hopper train check " + d.repo + ".")
 		}
+		d.board = g.board // as train_gate set PROJECT
 		if len(g.hard) > 0 {
 			return d.fail("train " + d.id + " can't be redeployed: " + strings.Join(g.hard, "; ") + ".")
 		}

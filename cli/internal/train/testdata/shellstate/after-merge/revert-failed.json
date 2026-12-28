@@ -1,0 +1,20 @@
+{
+  "status": "revert-failed",
+  "phase": "revert",
+  "updated": "{{GO}}",
+  "phase_at": "{{GO}}",
+  "before": "{{GO}}",
+  "merge_announced": true,
+  "merge": "{{GO}}",
+  "merged_at": "{{GO}}",
+  "merged_day": "{{GO}}",
+  "deploying": "{{GO}}",
+  "deployed": true,
+  "reverting": false,
+  "failure": "verification failed: https://app.test/health answered 500",
+  "failure_reason": "verification",
+  "returned": "{{GO}}",
+  "unreturned": [],
+  "cars_returned": true,
+  "failed_at": "{{GO}}"
+}

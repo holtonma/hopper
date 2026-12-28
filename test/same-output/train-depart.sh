@@ -390,3 +390,28 @@ case_merge_only_red() {
   departs --redeploy --train "$(field .id)"
   settled
 }
+
+# A merge-only train whose required check on main never started proves nothing: it stays open and departures stop.
+# The owner then asks for the revert.
+case_merge_only_unproven() {
+  deploying '.deploy = {"none": true}'
+  answer HopperCommitChecks '{"data": {"repository": {"object": {"oid": "x", "statusCheckRollup": {"contexts": {
+    "totalCount": 2, "pageInfo": {"hasNextPage": false, "endCursor": "x"}, "nodes": [
+      {"__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "FAILURE", "steps": {"totalCount": 0},
+        "checkSuite": {"app": {"slug": "github-actions"}, "workflowRun": {"databaseId": 1, "event": "push", "workflow": {"databaseId": 7}}}},
+      {"__typename": "StatusContext", "context": "lint", "state": "SUCCESS"}]}}}}}}'
+  departs
+  departs --revert --train "$(field .id)"
+  settled
+}
+
+# The board won't take the car back after the revert: it is left, and the next depart sends it back.
+case_left_cars_returned() {
+  deploying
+  echo 500 >"$HOME/site/health"
+  answer_exit HopperSetOption 1 'HTTP 502'
+  departs
+  rm "$MOCK_GH_DIR/HopperSetOption.exit" "$MOCK_GH_DIR/HopperSetOption.err"
+  departs
+  settled
+}

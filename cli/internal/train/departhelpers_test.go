@@ -5,9 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/holtonma/hopper/cli/internal/clock"
+	"github.com/holtonma/hopper/cli/internal/gh"
 	"github.com/holtonma/hopper/cli/internal/jsontext"
 	"github.com/holtonma/hopper/cli/internal/lanes"
 	"github.com/holtonma/hopper/cli/internal/run"
@@ -208,5 +212,22 @@ func TestVerdictOf(t *testing.T) {
 		if got := v.v + "|" + v.fix + "|" + v.why; got != c.want {
 			t.Errorf("%s %s: %q, want %q", c.contexts, c.ci, got, c.want)
 		}
+	}
+}
+
+// withinDo looks at the clock once, as gh_within did, so its own deadline and its gh calls' are the same second, and
+// a fake clock that moves at each look moves once (agy's diff audit 1 of review hopper-hopper-346).
+func TestWithinDoLooksOnce(t *testing.T) {
+	looks := 0
+	at := time.Unix(1799229600, 0)
+	wait := clock.Clock{Now: func() time.Time { looks++; return at.Add(time.Duration(looks) * time.Second) }}
+	env := run.Env{Stderr: io.Discard, Getenv: func(string) string { return "" }, Clock: wait}
+	d := &departure{trainOps: &trainOps{ctx: t.Context(), env: env, client: gh.New(env)}, wait: wait}
+	var until int64
+	if err := d.withinDo(60, func() error { until = d.until; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if looks != 1 || until != 1799229661 || d.until != 0 {
+		t.Errorf("looks %d, until %d, after %d", looks, until, d.until)
 	}
 }

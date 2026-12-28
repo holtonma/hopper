@@ -35,8 +35,10 @@ var httpStatus = regexp.MustCompile(`^HTTP/[0-9.]+[ \t\v\f\r]+([0-9]{3})`)
 // the request from the HTTP status: accepted, refused (nothing was started), or unknown when the answer doesn't say,
 // or was cut off. GitHub's answer itself goes to stderr.
 func (c *Client) AskRerun(ctx context.Context, repo, id string, stderr io.Writer) string {
-	out, err := c.write(ctx, nil, "api", "-i", "-X", "POST", "repos/"+repo+"/actions/runs/"+id+"/rerun-failed-jobs")
-	_, _ = io.WriteString(stderr, out+"\n")
+	out, err := c.write(ctx, stderr, "api", "-i", "-X", "POST", "repos/"+repo+"/actions/runs/"+id+"/rerun-failed-jobs")
+	if stderr != nil {
+		_, _ = io.WriteString(stderr, out+"\n")
+	}
 	if code, ok := proc.ExitCode(err); errors.Is(err, ErrNoTime) || errors.Is(err, proc.ErrTimeout) || ok && code >= 124 ||
 		err != nil && !ok {
 		return "unknown"

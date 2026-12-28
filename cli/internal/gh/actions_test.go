@@ -130,6 +130,19 @@ func TestAskRerun(t *testing.T) {
 	}
 }
 
+// gh's own words go where the answer goes, as gh_ask_rerun's caller sent its stderr to train.log (agy's diff audit 1
+// of review hopper-hopper-346); without a place for them, they go nowhere.
+func TestAskRerunSaysWhatGHSaid(t *testing.T) {
+	f := newFake(t, `echo "gh: it went wrong" >&2; echo "HTTP/2.0 403 Forbidden"; exit 1`)
+	var said strings.Builder
+	if got := f.AskRerun(t.Context(), "o/app", "10", &said); got != "refused" || said.String() != "gh: it went wrong\nHTTP/2.0 403 Forbidden\n" {
+		t.Errorf("%s, said %q", got, said.String())
+	}
+	if got := f.AskRerun(t.Context(), "o/app", "10", nil); got != "refused" {
+		t.Errorf("without stderr: %s", got)
+	}
+}
+
 // Each call has the arguments that its function in lib/hopper/gh.sh had.
 func TestActionsCalls(t *testing.T) {
 	f := newFake(t, `cat; echo '{"n": 1}'`)

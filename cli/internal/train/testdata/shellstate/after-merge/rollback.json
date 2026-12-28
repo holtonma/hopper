@@ -1,0 +1,16 @@
+{
+  "status": "open",
+  "phase": "revert",
+  "updated": "{{GO}}",
+  "phase_at": "{{GO}}",
+  "before": "{{GO}}",
+  "merge_announced": true,
+  "merge": "{{GO}}",
+  "merged_at": "{{GO}}",
+  "merged_day": "{{GO}}",
+  "deploying": "{{GO}}",
+  "deployed": true,
+  "reverting": true,
+  "failure": "verification failed: https://app.test/health answered 500",
+  "failure_reason": "verification"
+}
