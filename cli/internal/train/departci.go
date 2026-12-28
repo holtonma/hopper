@@ -63,7 +63,13 @@ func (d *departure) ci() error {
 			}
 		})
 	}
-	// Count a failed train against each car; bump those at the limit.
+	// Count a failed train against each car, bump those at the limit and abandon the train: one write, under this
+	// process's own mark from the first count on, so a mark that can't be had counts nothing.
+	let, err := d.hold("CI failure")
+	if err != nil {
+		return err
+	}
+	defer let()
 	limit := 2
 	if v := jsontext.Child(d.set, "trains").Get("bump_after_failed"); jsontext.Given(v) {
 		limit, _ = strconv.Atoi(jsontext.Text(v))
@@ -84,13 +90,7 @@ func (d *departure) ci() error {
 			if err := d.alive(); err != nil {
 				return err
 			}
-			let, err := d.hold("bump")
-			if err != nil {
-				return err
-			}
-			err = d.bumpFrom(d.id, car, reason, reason, "train-ci", nil)
-			let()
-			if err != nil {
+			if err := d.bumpFrom(d.id, car, reason, reason, "train-ci", nil); err != nil {
 				return err
 			}
 			if err := d.forget(file, pr); err != nil {

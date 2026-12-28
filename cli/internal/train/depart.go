@@ -50,6 +50,7 @@ type departure struct {
 
 	parent     int    // the depart process, which holds the train lock
 	parentMark string // its mark in the lock
+	held       int    // holds of this process's own mark (hold)
 }
 
 // RunDepartMerge is train-depart-merge OWNER/REPO ID --board FILE.
@@ -129,32 +130,89 @@ func (d *departure) alive() error {
 	return nil
 }
 
-// hold puts this process's own mark in the train lock for a step that works outside it (the push check in the release
-// folder, the merge on GitHub, a bump and an abandon, which change GitHub, the state and the release folder), and gives back what takes it away. A depart that is killed meanwhile must not free the
-// train while the step may go on, as a deploy that goes on after its hopper was killed holds it (#106). The mark comes
-// first, then the look whether depart still holds the lock, so whoever takes over a lock that depart left sees it.
-// Between steps no mark is needed: the Go part makes no write once depart is gone.
+// hold puts this process's own mark in the train lock for a write or a step that works outside the state (the push
+// check in the release folder, a bump, an abandon, the merge on GitHub), and gives back what takes it away. Holds nest:
+// the mark goes with the last. A depart that is killed meanwhile must not free the train while the write or the step
+// may go on, as a deploy that goes on after its hopper was killed holds it (#106).
+//
+// It works as the lock does: the mark first, then the look at the others'. Of this process and one that takes over the
+// lock from a depart that was killed, the later to write its mark sees the other's: either that one sees this mark and
+// waits, or this one sees that depart no longer holds the lock, or another's live mark, and makes no write. A mark of
+// one that only waits for the lock goes again at once, so this one tries again for a while. Between writes there is
+// no mark: whoever comes after a depart killed while it waits takes the train over at once, as before #345.
 func (d *departure) hold(step string) (func(), error) {
-	dir := d.dir + "/train.lock"
-	pid := os.Getpid()
-	mark := dir + "/pid." + strconv.Itoa(pid)
-	// Without it, nothing would hold the train if depart died during the step: no step then.
-	if err := os.WriteFile(mark, nil, 0o666); err != nil {
-		return nil, d.fail("couldn't put a mark in the train lock for the " + step + " of train " + d.id + "; check that " + dir +
-			" can be written. The train stays open.")
-	}
-	writeNote(d.ctx, dir, mark, "depart", d.id, pid, true)
-	let := func() {
-		_ = os.Remove(mark)
-		if !d.parentHolds() {
-			_ = os.Remove(dir) // only when it is empty
-		}
+	if d.held > 0 {
+		d.held++
+		return d.let, nil
 	}
 	if err := d.alive(); err != nil {
-		let()
 		return nil, err
 	}
-	return let, nil
+	dir := d.dir + "/train.lock"
+	mark := dir + "/pid." + strconv.Itoa(os.Getpid())
+	for tries := 0; ; tries++ {
+		// Without it, nothing would hold the train if depart died meanwhile: no write then.
+		if err := os.WriteFile(mark, nil, 0o666); err != nil {
+			return nil, d.fail("couldn't put a mark in the train lock for the " + step + " of train " + d.id + "; check that " + dir +
+				" can be written. The train stays open.")
+		}
+		writeNote(d.ctx, dir, mark, "depart", d.id, os.Getpid(), true)
+		d.held = 1
+		err := d.alive()
+		if err == nil && !d.othersHold(dir) {
+			return d.let, nil
+		}
+		d.let()
+		if err == nil && tries < holdTries {
+			err = d.env.Clock.Sleep(d.ctx, holdPause)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if tries >= holdTries {
+			return nil, d.fail("another hopper command has a mark in the train lock of train " + d.id + " while depart holds it; " +
+				"run hopper train depart " + d.repo + " again. It stays open.")
+		}
+	}
+}
+
+// holdTries and holdPause are how long hold waits for one that only waits for the lock: 10 seconds.
+const (
+	holdTries = 100
+	holdPause = 100 * time.Millisecond
+)
+
+// let takes one hold away, and the mark with the last.
+func (d *departure) let() {
+	if d.held--; d.held > 0 {
+		return
+	}
+	d.held = 0
+	dir := d.dir + "/train.lock"
+	_ = os.Remove(dir + "/pid." + strconv.Itoa(os.Getpid()))
+	if !d.parentHolds() {
+		_ = os.Remove(dir) // only when it is empty
+	}
+}
+
+// othersHold says whether a live process besides depart and this one has a mark in the lock, other than one that
+// depart runs for this train (train-exec's, whose note says so).
+func (d *departure) othersHold(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return true
+	}
+	for _, e := range entries {
+		pid, ok := strings.CutPrefix(e.Name(), "pid.")
+		if !ok || pid == strconv.Itoa(d.parent) || pid == strconv.Itoa(os.Getpid()) || !lock.Alive(pid) {
+			continue
+		}
+		note := trainstate.ReadObject(dir + "/" + e.Name())
+		if note == nil || note.Get("doing") != "depart" || note.Get("train") != d.id || note.Get("command") != true {
+			return true
+		}
+	}
+	return false
 }
 
 // ---- what depart up to the merge does
@@ -171,18 +229,22 @@ func (d *departure) state() (*jsontext.Object, error) {
 	return nil, d.fail("no train " + d.id + " for " + d.repo + ".")
 }
 
-// edit is state_edit, once the departure may still write.
+// edit is state_edit, once the departure may still write, under its own mark.
 func (d *departure) edit(change func(*jsontext.Object)) error {
-	if err := d.alive(); err != nil {
+	let, err := d.hold("state edit")
+	if err != nil {
 		return err
 	}
+	defer let()
 	return d.editState(d.file, change)
 }
 
-// event appends one, once the departure may still write.
+// event appends one, once the departure may still write, under its own mark. An event that can't be written is
+// missing only from the events log, as for the shell.
 func (d *departure) event(ev events.Event) {
-	if d.alive() == nil {
+	if let, err := d.hold("event"); err == nil {
 		events.Append(d.ctx, d.env, ev)
+		let()
 	}
 }
 

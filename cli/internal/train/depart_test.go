@@ -3,11 +3,13 @@ package train
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/holtonma/hopper/cli/internal/clock"
 	"github.com/holtonma/hopper/cli/internal/gh"
@@ -694,29 +696,49 @@ func TestDepartResumesAShellState(t *testing.T) {
 	}
 }
 
-// A lock that takes no mark of the Go part's own: no push check and no merge (codex's diff audit 2 of #345).
+// A lock that takes no mark of the Go part's own: no write, no push check and no merge; the train stays open (codex's
+// diff audits 2 and 5 of #345). The lock is made unwritable from the start, when CI fails (a failed train then counts
+// nothing against its car, bumps nothing, and abandons nothing), and right before the merge.
 func TestDepartNoStepWithoutAMark(t *testing.T) {
-	mark := markOf
-	t.Cleanup(func() { markOf = mark })
-	markOf = func() string { return "a session" }
-	for _, step := range []string{"push check", "merge"} {
+	cases := []struct{ name, route, step string }{
+		{"start", "", "state edit"},
+		{"CI failure", "  *'query HopperPullState('*) answer=pullstate;", "CI failure"},
+		{"merge", "  *'query HopperBranchHead('*)", "state edit"},
+	}
+	for _, c := range cases {
 		b := newDepart(t)
-		if step == "merge" { // the push check is recorded for this head and session, and GitHub refused the merge
-			b.write("merge.err", "no\n")
-			b.says(run.Error, "GitHub refused")
-			b.remove("merge.err")
+		lockDir := b.dir + "/" + app + "/train.lock"
+		t.Cleanup(func() { _ = os.Chmod(lockDir, 0o777) })
+		if c.route == "" {
+			if err := os.Chmod(lockDir, 0o555); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			gh := b.read("bin/gh")
+			b.write("bin/gh", strings.Replace(gh, c.route, c.route+" chmod 555 \""+lockDir+"\";", 1))
+			if b.read("bin/gh") == gh {
+				t.Fatalf("%s: no route", c.name)
+			}
 		}
-		lockDir := app + "/train.lock"
-		if err := os.Chmod(lockDir, 0o555); err != nil {
-			t.Fatal(err)
+		if c.name == "CI failure" {
+			b.write(app+"/failures", "o/app#301 1\n")
+			b.write("pullstate", b.json(fields{"state": "OPEN", "headRefOid": b.release, "commits": ciOf(b.release, ran("test", "FAILURE"))}))
 		}
-		b.says(run.Error, "hopper: couldn't put a mark in the train lock for the "+step+" of train "+b.id+"; check that "+b.dir+"/"+lockDir+
+		before := b.events()
+		b.says(run.Error, "hopper: couldn't put a mark in the train lock for the "+c.step+" of train "+b.id+"; check that "+lockDir+
 			" can be written. The train stays open.\n")
-		if err := os.Chmod(lockDir, 0o777); err != nil {
-			t.Fatal(err)
-		}
 		if b.status() != "open" {
-			t.Errorf("%s: status %s", step, b.status())
+			t.Errorf("%s: status %s", c.name, b.status())
+		}
+		switch c.name {
+		case "start":
+			if got := field(b.state(b.id), "phase"); got != `"assembled"` || b.events() != before {
+				t.Errorf("start: phase %s, events %s", got, strings.TrimPrefix(b.events(), before))
+			}
+		case "CI failure":
+			if got := b.read(app + "/failures"); got != "o/app#301 1\n" || strings.Contains(b.events(), `"kind":"bumped"`) {
+				t.Errorf("CI failure: failures %q, events %s", got, b.events())
+			}
 		}
 	}
 }
@@ -768,5 +790,58 @@ func TestEditStateAsksWithTheLockTaken(t *testing.T) {
 	}
 	if text, _ := os.ReadFile(file); !strings.Contains(string(text), `"gate"`) {
 		t.Errorf("state %s", text)
+	}
+}
+
+// hold works as the lock does: a live mark of another process stops the write, unless it is one that depart runs for
+// this train (train-exec's); a mark of one that only waits and goes again lets it go on; holds nest (codex's diff
+// audit 5 of #345).
+func TestDepartHold(t *testing.T) {
+	b := newDepart(t)
+	d := b.departure()
+	lockDir := b.dir + "/" + app + "/train.lock"
+	own := lockDir + "/pid." + strconv.Itoa(os.Getpid())
+	other := exec.Command("sleep", "60")
+	if err := other.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = other.Process.Kill(); _ = other.Wait() })
+	theirs := lockDir + "/pid." + strconv.Itoa(other.Process.Pid)
+
+	// train-exec's mark for this train is depart's own.
+	b.write(app+"/train.lock/pid."+strconv.Itoa(other.Process.Pid), b.json(fields{"doing": "depart", "train": b.id, "command": true}))
+	let, err := d.hold("state edit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	let2, err := d.hold("event")
+	if err != nil {
+		t.Fatal(err)
+	}
+	let2()
+	if _, err := os.Stat(own); err != nil {
+		t.Error("the mark went with the inner hold")
+	}
+	let()
+	if _, err := os.Stat(own); err == nil {
+		t.Error("the mark is left")
+	}
+
+	// One that waits for the lock, and goes again: the write goes on once it is gone.
+	b.write(app+"/train.lock/pid."+strconv.Itoa(other.Process.Pid), "")
+	go func() { time.Sleep(300 * time.Millisecond); _ = os.Remove(theirs) }()
+	if let, err = d.hold("state edit"); err != nil {
+		t.Fatal(err)
+	}
+	let()
+
+	// One that took the lock over: no write, and no mark left.
+	b.write(app+"/train.lock/pid."+strconv.Itoa(other.Process.Pid), "")
+	b.remove(app + "/train.lock/pid." + strconv.Itoa(os.Getppid()))
+	if _, err := d.hold("state edit"); !errors.Is(err, errParentGone) {
+		t.Errorf("taken over: %v", err)
+	}
+	if _, err := os.Stat(own); err == nil {
+		t.Error("the mark is left")
 	}
 }
