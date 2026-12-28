@@ -397,16 +397,22 @@ func (d *departure) gateStep() error {
 	if !gh.Installed() {
 		return d.fail(noGH)
 	}
-	// Not under the mark: what the gate writes (the guard's block list, last-check.json, settings.json and the ready
-	// event) is the repo's, not the train's. hopper train check and train next write it too, without the train lock,
-	// from the same committed settings, and the block list never goes down to nothing. The old depart's gate was a
-	// process of its own as well, which a kill of depart left running.
-	g, err := runGate(d.ctx, d.env, d.repo)
+	// What the gate writes (the guard's block list, last-check.json, settings.json and the ready event) is under the
+	// mark, so a gate that outlives its depart can't put older settings over what the next holder wrote (codex's diff
+	// audits 1 and 2 of review hopper-hopper-345-2). Its reads from GitHub aren't.
+	g, err := runGateWriting(d.ctx, d.env, d.repo, func() (func(), error) { return d.hold("gate") })
 	if err != nil {
 		if err := d.alive(); err != nil {
 			return err
 		}
 		return d.fail(err.Error())
+	}
+	if err := d.alive(); err != nil {
+		return err // a gate whose writes were skipped because depart is gone
+	}
+	// As train_gate checked what the gate printed: a board without its project's ID isn't one (codex's diff audit 2).
+	if g.board == nil || g.board.ProjectID == "" {
+		return d.fail("couldn't read what the gate found for " + d.repo + "; run hopper train check " + d.repo + ".")
 	}
 	d.gate = g
 	if len(g.hard) > 0 {

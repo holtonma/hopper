@@ -1040,3 +1040,60 @@ func TestDepartPushCheckHeadTooSlow(t *testing.T) {
 		t.Errorf("the clean-up went on: %v", err)
 	}
 }
+
+// What the gate writes is under depart's mark: a gate that outlives its depart leaves the next holder's block list
+// and last check as they are (codex's diff audits 1 and 2 of review hopper-hopper-345-2).
+func TestDepartGateUnderTheMark(t *testing.T) {
+	b := newDepart(t)
+	d := b.departure()
+	b.write(app+"/block", "the next holder's\n")
+	b.write(app+"/last-check.json", "{\"ready\": 9}\n")
+	before := b.events()
+	// The parent's mark goes while the gate reads the cars, after the state's phase was written.
+	mark := b.dir + "/" + app + "/train.lock/pid." + strconv.Itoa(os.Getppid())
+	gh := b.read("bin/gh")
+	b.write("bin/gh", strings.Replace(gh, "  *'query HopperCars('*) answer=cars ;;", "  *'query HopperCars('*) rm -f '"+mark+"'; answer=cars ;;", 1))
+	if b.read("bin/gh") == gh {
+		t.Fatal("no route for the cars")
+	}
+	if err := d.gateStep(); !errors.Is(err, errParentGone) {
+		t.Errorf("gate: %v", err)
+	}
+	if got := b.read(app + "/block"); got != "the next holder's\n" {
+		t.Errorf("block %q", got)
+	}
+	if got := b.read(app + "/last-check.json"); got != "{\"ready\": 9}\n" || strings.Contains(strings.TrimPrefix(b.events(), before), `"kind":"ready"`) {
+		t.Errorf("last check %q, events %s", got, strings.TrimPrefix(b.events(), before))
+	}
+	if d.held != 0 {
+		t.Errorf("held %d", d.held)
+	}
+
+	// With the mark, the gate writes as before.
+	b = newDepart(t)
+	d = b.departure()
+	b.write(app+"/last-check.json", "{\"ready\": 9}\n")
+	if err := d.gateStep(); err != nil {
+		t.Fatalf("gate: %v", err)
+	}
+	if got := b.read(app + "/last-check.json"); strings.Contains(got, `"ready": 9`) || d.held != 0 {
+		t.Errorf("last check %q, held %d", got, d.held)
+	}
+}
+
+// A board without its project's ID isn't one: depart refuses, as train_gate did with what the gate printed (codex's
+// diff audit 2 of review hopper-hopper-345-2).
+func TestDepartBoardWithoutProject(t *testing.T) {
+	for _, id := range []string{`"id": ""`, `"id": null`} {
+		b := newDepart(t)
+		board := b.read("board")
+		b.write("board", strings.Replace(board, `"id": "PROJ"`, id, 1))
+		if b.read("board") == board {
+			t.Fatal("no project ID in the board")
+		}
+		b.says(run.Error, "hopper: couldn't read what the gate found for o/app; run hopper train check o/app.\n")
+		if b.status() != "open" || field(b.state(b.id), "merge") != "null" && field(b.state(b.id), "merge") != `""` {
+			t.Errorf("%s: status %s, merge %s", id, b.status(), field(b.state(b.id), "merge"))
+		}
+	}
+}
