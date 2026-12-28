@@ -8,6 +8,7 @@ import (
 	"os"
 	"runtime"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/holtonma/hopper/cli/internal/jsontext"
@@ -21,7 +22,7 @@ import (
 // hold <repo dir>/train.lock from before they read any train's state until they end. The holder's mark in it has a
 // note that says who it is, {pid, proc, doing, train, command}, for whoever comes second. A command from the train's
 // settings has a mark of its own while it runs (train-exec): it goes on when hopper is killed, and the lock is held
-// until it ends. train_lock in lib/hopper/cmd_depart.sh is the same, for depart, abandon and bump until #344 and #345.
+// until it ends. It was train_lock in lib/hopper/cmd_depart.sh, until #346.
 
 // trainLockWait is how long a train lock is waited for: two that start together both back off, and a folder that a
 // crash left empty is cleared after 5 seconds.
@@ -145,4 +146,16 @@ func (l *trainLock) drop() {
 	if l != nil && l.held != nil {
 		_ = l.held.Drop()
 	}
+}
+
+// RunProcID is train-proc-id PID, for the tests of the lock: which process has the pid now, as a mark's note says
+// it (trainstate.ProcID), or nothing when that can't be told.
+func RunProcID(ctx context.Context, args []string, env run.Env) int {
+	if len(args) != 1 || args[0] == "" || strings.Trim(args[0], "0123456789") != "" {
+		return env.Fail(run.Usage, "train-proc-id takes one pid.")
+	}
+	if id := trainstate.ProcID(ctx, args[0]); id != "" {
+		return say(env, id)
+	}
+	return run.OK
 }

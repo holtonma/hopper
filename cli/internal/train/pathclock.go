@@ -11,12 +11,11 @@ import (
 	"github.com/holtonma/hopper/cli/internal/proc"
 )
 
-// pathClock is the time of depart's shell part: `date +%s` for now and `sleep N` for a pause, both from PATH. Depart
-// is shell after its merge until #346, and the part of it here must count waits as that part does, also when
-// a test puts its own date and sleep first on PATH (fake_clock in test/integration/train_depart.bats, #187).
-// It is only for what the shell timed with now and sleep: the waits, their pauses and the epochs written for
-// them. Locks, the gate's window and the times written as text use the real clock, as they did before.
-// It goes with the rest of depart's shell (#346).
+// pathClock is depart's time for its waits: `date +%s` for now and `sleep N` for a pause, both from PATH, as the
+// shell's depart had them before #346. It stays because the tests put their own date and sleep first on PATH
+// (fake_clock in test/integration/train_depart.bats, #187). It is only for what the shell timed with now and sleep:
+// the waits, their pauses and the epochs written for them. Locks, the gate's window and the times written as text
+// use the real clock, as they did before.
 func pathClock() clock.Clock {
 	return clock.Clock{Now: pathNow, Sleep: pathSleep}
 }

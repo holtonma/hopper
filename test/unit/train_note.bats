@@ -78,7 +78,7 @@ working() { "$HOPPER" train status o/app --json | jq -c '.[0] | [has("working"),
   assert_equal "$(working)" "[true,{\"doing\":null,\"pid\":$HOLDER}]"
   # shellcheck disable=SC2016 # for the inner bash
   jq -cn --argjson pid "$HOLDER" \
-    --arg proc "$(bash -c '. "$1/lib/hopper/cmd_depart.sh"; proc_id "$2"' _ "$REPO_ROOT" "$HOLDER")" \
+    --arg proc "$("$REPO_ROOT/.build/hopper-cli" train-proc-id "$HOLDER")" \
     '{pid: $pid, proc: $proc, doing: "depart", train: "20261215-1", command: false}' >"$mark"
   assert_equal "$(working)" "[true,{\"doing\":\"depart\",\"pid\":$HOLDER}]"
   kill "$HOLDER"

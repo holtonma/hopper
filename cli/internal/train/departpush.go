@@ -42,20 +42,13 @@ func (d *departure) pushCheck() error {
 	if was.Get("result") == "ok" && was.Get("head") == head && was.Get("session") == mark {
 		return nil
 	}
-	// The mark first: the log is the train's, and so is the release folder.
-	let, err := d.hold("push check")
-	if err != nil {
-		return err
-	}
 	logFile := d.dir + "/runs/" + d.id + "/push-check.log"
 	if err := os.WriteFile(logFile, nil, 0o666); err != nil {
-		let()
 		return d.fail("couldn't write " + logFile + ".")
 	}
 	te := newTrainEnv(d.env, jsontext.Child(st, "settings"))
 	rc := d.rehearse(te, text(st, "worktree"), text(st, "base"), head, text(release, "branch"), logFile)
 	if err := d.alive(); err != nil {
-		let()
 		return err // cut off: what it found says nothing
 	}
 	logged, _ := os.ReadFile(logFile) // what can't be read is only missing from train.log
@@ -72,11 +65,9 @@ func (d *departure) pushCheck() error {
 		why := "train " + d.id + "'s push check didn't finish within " + spoken(rehearseWithin) + ", and a hook may still be at work in " +
 			text(st, "worktree")
 		stopped := d.stopDepartures(why, "push-check-slow", jsontext.Child(jsontext.Child(st, "settings"), "notify").Get("push") != false)
-		let()
 		return d.fail(why + " (see " + logFile + "). " + stopped + " When it has stopped, run hopper train start " + d.repo +
 			" and hopper train depart " + d.repo + ". The train stays open.")
 	}
-	let()
 	result := "ok"
 	switch rc {
 	case 0:
@@ -178,18 +169,13 @@ func (d *departure) rehearse(train *trainEnv, dir, base, head, branch, logFile s
 		return err
 	}
 	b := "revert/" + d.id
-	// The clean-up runs also after Ctrl-C, unless the depart process is gone.
+	// The clean-up runs also after Ctrl-C.
 	quiet := context.WithoutCancel(d.ctx)
 	// tidy runs a git of the clean-up. It is false when that git didn't finish: then nothing more is done.
 	tidy := func(out io.Writer, args ...string) bool {
 		return mind(te.gitIn(quiet, dir, out, args...)) == nil || !slow
 	}
-	over := func() int { // what a git that didn't finish leaves: the folder is the hook's, or another command's
-		if !d.parentHolds() {
-			return 1
-		}
-		return rehearsalSlow
-	}
+	over := func() int { return rehearsalSlow } // what a git that didn't finish leaves: the folder is the hook's
 	// A revert that was cut off would stop git switch.
 	if !tidy(nil, "revert", "--quit") || !tidy(log, "reset", "-q", "--hard") {
 		return over()
@@ -210,8 +196,8 @@ func (d *departure) rehearse(train *trainEnv, dir, base, head, branch, logFile s
 			}
 		}
 	}
-	if slow || !d.parentHolds() {
-		return over() // the release folder may be another command's by now
+	if slow {
+		return over()
 	}
 	if !tidy(nil, "revert", "--quit") || !tidy(nil, "reset", "-q", "--hard") || !tidy(nil, "switch", "-q", "--discard-changes", branch) {
 		return over()

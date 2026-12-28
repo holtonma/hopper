@@ -748,33 +748,8 @@ EOF
 }
 
 # Bumps are Go (assemble's and depart's): TestBoardStopsTheTrain and TestDepartBumpStops in cli/internal/train.
-@test "revert: Ctrl-C while the status change waits for its lock stops the train (#179)" {
-  local rc call
-  for call in revert-issue revert-pr; do
-    for rc in 130 143 1; do
-      # shellcheck disable=SC2016 # the code's own variables
-      run env RC="$rc" CALL="$call" bash -uc '
-        . "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_depart.sh"
-        train_status() { exit "$RC"; }
-        events_append() { :; }
-        repo_dir() { printf "%s" "$HOME"; }
-        now() { echo 1; }
-        car() {
-          jq -nc --arg kind "$1" "{item: \"o/app#1\", pr: \"o/app#301\", kind: \$kind, reasons: [\"x\"], exclusions: [\"x\"]}"
-        }
-        revert_car o/app 20261214-1 "$(car "${CALL#revert-}")" true
-        echo went on' _ "$REPO_ROOT"
-      if [ "$rc" = 1 ]; then
-        assert_success
-        assert_output --partial "hopper: couldn't "
-        assert_output --partial 'went on'
-      else
-        assert_failure "$rc"
-        assert_output ""
-      fi
-    done
-  done
-}
+# "revert: Ctrl-C while the status change waits for its lock stops the train (#179)": TestRevertCarStops in
+# cli/internal/train.
 
 @test "assemble: when the tests fail, the last car is dropped and bumped, and the rest rebuilt" {
   cars_ab
@@ -1878,6 +1853,30 @@ EOF
   assert_failure 1
   assert_equal "$(cat "$HOME/site/version")" "$(cat "$HOME/prs/901.merged")"
   assert_equal "$(state | jq -r .status)" reverted
+}
+
+# Ctrl-C or a TERM while gh merges the revert PR: the merge goes through, and depart stops once gh returns, as the
+# shell's trap did. TestDepartRevertMergedBeforeACut in cli/internal/train has a stop at another moment of the merge.
+@test "depart: stopped while the revert PR merges, it stops there, and the next depart finishes the revert (#346)" {
+  local sig
+  for sig in TERM INT; do
+    fresh
+    cars_ab
+    assemble
+    echo 500 >"$HOME/site/health"
+    # The signal comes while gh still runs, after GitHub merged.
+    printf '%s\n' '[ "$n" != 901 ] || { kill -'"$sig"' "$(cat "$HOME/pid")"; sleep 2; }' >>"$MOCK_GH_DIR/pr-merge.sh"
+    run --separate-stderr bash -c 'echo $$ >"$HOME/pid"; exec "$0" train depart o/app' "$HOPPER"
+    [ "$status" -eq 143 ] || [ "$status" -eq 130 ] || false
+    [[ "$stderr" != *"needs the owner"* ]] || false
+    assert_equal "$(state | jq -c '[.status, .phase, .revert_pr]')" '["open","revert",901]'
+    [ -f "$HOME/prs/901.merged" ] || false
+    depart
+    assert_failure 1
+    assert_equal "$stderr" "hopper: train $(train_id) failed (verification failed: https://app.test/health answered 500) and was rolled back; revert PR #901 merged. Departures for o/app are stopped."
+    assert_equal "$(state | jq -r .status)" reverted
+    assert_equal "$(git -C "$HOME/origin.git" log --merges --format=%s main | grep -c 'Merge PR 901')" 1
+  done
 }
 
 @test "depart: when production can't be shown good again, it's revert-failed" {
@@ -3643,131 +3642,9 @@ EOF
   [[ "$stderr" == *"https://app.test/health answered 000)"* ]] || false
 }
 
-@test "wait_tick: the pause doubles up to 4 times while there is no answer, then goes back (#36)" {
-  run bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_depart.sh"
-    POLL_SECONDS=30 T=1000
-    now() { printf "%s" "$T"; }
-    sleep() { printf "%s " "$1"; T=$((T + $1)); }
-    wait_start
-    for a in unread unread unread unread "" unread; do wait_tick $a; done
-    echo "= $WAITED"' _ "$REPO_ROOT"
-  assert_output '30 60 120 120 30 30 = 390'
-}
-
-# Run CODE with the waits, gh_read and a clock that is only a file: `pass N` moves it on by N
-# seconds, as sleep does, and every try of the fake gh takes 20 seconds and fails.
-with_file_clock() { # CODE
-  echo 1000 >"$BATS_TEST_TMPDIR/clock"
-  : >"$BATS_TEST_TMPDIR/log"
-  run env CLOCK="$BATS_TEST_TMPDIR/clock" DLOG="$BATS_TEST_TMPDIR/log" HOPPER_RETRY_SECONDS=2 \
-    HOPPER_POLL_SECONDS=30 HOPPER_GH=slow_gh bash -uc '
-    . "$1/lib/hopper/common.sh"; . "$1/lib/hopper/gh.sh"; . "$1/lib/hopper/cmd_depart.sh"
-    now() { cat "$CLOCK"; }
-    pass() { echo $(($(cat "$CLOCK") + $1)) >"$CLOCK"; }
-    sleep() { pass "$1"; }
-    slow_gh() { pass 20; echo "net/http: TLS handshake timeout" >&2; return 1; }
-    '"$1" _ "$REPO_ROOT"
-}
-
-@test "wait_tick: the time a poll spends on reads and retries counts (#149)" {
-  # shellcheck disable=SC2016 # the code's own variables
-  with_file_clock 'wait_start
-    for i in 1 2 3 4 5 6 7 8 9 10; do
-      out="$(gh_read api x 2>/dev/null)"
-      wait_tick
-      [ "$i" -gt 1 ] || echo "$WAITED"
-    done
-    echo "$WAITED"'
-  assert_success
-  assert_output $'96\n960'
-  assert_equal "$(cat "$BATS_TEST_TMPDIR/clock")" 1960
-  [ ! -s "$BATS_TEST_TMPDIR/log" ] || false
-}
-
-@test "wait_tick: time asleep doesn't count, beyond 5 minutes of one poll (#149)" {
-  # shellcheck disable=SC2016 # the code's own variables
-  with_file_clock 'logged() { grep -c "probably slept" "$DLOG"; }
-    wait_start; pass 300; wait_tick; echo "whole poll $WAITED $(logged)"
-    wait_start; pass 3600; wait_tick; echo "asleep in the poll $WAITED $(logged)"
-    wait_start; pass -500; wait_tick; echo "clock set back $WAITED $(logged)"
-    sleep() { pass $(($1 + 3600)); }
-    wait_start; pass 66; wait_tick; echo "asleep in the pause $WAITED $(logged)"'
-  assert_success
-  assert_output 'whole poll 330 0
-asleep in the poll 330 1
-clock set back 30 1
-asleep in the pause 96 2'
-}
-
-@test "wait_workflow: a run has 5 minutes to appear from the first answer without it (#149)" {
-  # The first answer takes 5 minutes. The run appears 240 seconds after it, or never.
-  # shellcheck disable=SC2016 # the code's own variables
-  local code='
-    gh_workflow_runs() {
-      [ "$(now)" -gt 1000 ] || pass 300
-      [ "$(now)" -lt "$APPEARS" ] || { echo "[{\"status\": \"completed\", \"conclusion\": \"success\"}]"; return; }
-      echo "[]"
-    }
-    wait_workflow o/app deploy.yml 0123456789 30 || echo "$WHY_FAILED"
-    echo "$(($(now) - 1300))"'
-  with_file_clock "APPEARS=1540; $code"
-  assert_success
-  assert_output 240
-  with_file_clock "APPEARS=99999; $code"
-  assert_success
-  assert_output $'no deploy.yml run started for 0123456\n300'
-}
-
-# settle_deploy with a one-minute grace. RUNS prints the runs after a slow read; the version shows from
-# SHOWS on the clock.
-settles() { # SHOWS NEED RUNS-CODE
-  # shellcheck disable=SC2016 # the code's own variables
-  with_file_clock '
-    gh_runs_since() { '"$3"'; }
-    probe_live() { [ "$(now)" -ge '"$1"' ]; }
-    SETTLE_NEED="'"$2"'" WHY_FAILED=""
-    settings="{\"deploy\": {\"timeout_minutes\": 30, \"verify\": {\"version_url\": \"https://app.test/v\", \"grace_minutes\": 1}}}"
-    settle_deploy o/app "$settings" 0123456789 0123456789 1000 main deploy \
-      "[\"gh\", \"workflow\", \"run\", \"deploy.yml\"]" . && echo settled || echo "$WHY_FAILED"
-    now'
-}
-
-@test "settle_deploy: a slow read doesn't use up the grace after the deploy finished (#149)" {
-  # Running at 1066, finished at 1162 (both reads take 66 seconds): the grace ends at 1222.
-  # shellcheck disable=SC2016 # the code's own variables
-  local runs='pass 66; [ "$(now)" -lt 1100 ] && st=in_progress || st=completed
-    echo "[{\"id\": 1, \"event\": \"push\", \"path\": \"x.yml\", \"status\": \"$st\", \"conclusion\": \"success\", \"created_at\": \"1970-01-01T00:20:00Z\"}]"'
-  settles 1200 "" "$runs"
-  assert_success
-  assert_output $'settled\n1258'
-  settles 99999 "" "$runs"
-  assert_success
-  assert_output $'https://app.test/v did not show 0123456 within 1 minutes of the deploy finishing\n1258'
-}
-
-@test "settle_deploy: the command's run has 5 minutes to appear from the first answer without it (#149)" {
-  # The first answer takes 5 minutes. The run appears 240 seconds after it, or never.
-  # shellcheck disable=SC2016 # the code's own variables
-  local runs='[ "$(now)" -gt 1000 ] || pass 300
-    [ "$(now)" -ge "$APPEARS" ] || { echo "[]"; return; }
-    echo "[{\"id\": 1, \"event\": \"workflow_dispatch\", \"path\": \"a/deploy.yml\", \"status\": \"completed\", \"conclusion\": \"success\", \"created_at\": \"1970-01-01T00:20:00Z\"}]"'
-  settles 1500 own "APPEARS=1540; $runs"
-  assert_success
-  assert_line settled
-  settles 99999 own "APPEARS=99999; $runs"
-  assert_success
-  assert_output $'no new deploy.yml run of 0123456 succeeded\n1600'
-}
-
-@test "wait_ci: reads that keep failing slowly don't stretch the timeout (#149)" {
-  # shellcheck disable=SC2016 # the code's own variables
-  with_file_clock 'wait_ci o/app 900 "[]" 5 "" 2>/dev/null && exit 9
-    echo "$WHY_FAILED"'
-  assert_success
-  assert_output "CI didn't finish within 5 minutes"
-  local took=$(($(cat "$BATS_TEST_TMPDIR/clock") - 1000))
-  [ "$took" -ge 300 ] && [ "$took" -lt 600 ] || fail "it took $took seconds"
-}
+# The waits and their slow reads (#36, #149) are Go tests in cli/internal/train/departwait_test.go: TestWaiterDoubles,
+# TestWaiterCountsSlowReads, TestWaiterAsleep, TestWithinSlowReadsWorkflow, TestWithinSlowReadsSettle,
+# TestWithinSlowReadsSettleOwnRun and TestWithinSlowReadsCI, each named after the bats test it replaces.
 
 @test "revert: a branch and PR that an earlier try made are used (#36)" {
   cars_ab
@@ -4348,41 +4225,7 @@ EOF
   [[ "$stderr" == *"a later train of o/app has left"* ]] || false
 }
 
-@test "command_workflow: only a plain gh workflow run in this repo names its workflow (#36)" {
-  run bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_depart.sh"
-    for c in "[\"gh\",\"workflow\",\"run\",\"d.yml\"]" "[\"gh\",\"workflow\",\"run\",\"d.yml\",\"-R\",\"O/App\"]" \
-      "[\"gh\",\"workflow\",\"run\",\"d.yml\",\"-R\",\"o/other\"]" "[\"bin/deploy\",\"{sha}\"]" "[\"gh\",\"workflow\",\"run\"]"; do
-      echo "<$(command_workflow o/app "$c" main)>"
-    done' _ "$REPO_ROOT"
-  assert_output "<d.yml>
-<d.yml>
-<>
-<>
-<>"
-}
-
-@test "command_workflow: a name, an ID, or a run on another branch or repo can't be matched (#53)" {
-  # shellcheck disable=SC2016 # the inner bash's variables, and jq's
-  run bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_depart.sh"
-    shift
-    for words in "$@"; do
-      c="$(jq -nc --arg w "gh workflow run $words" "\$w / \" \"")"
-      command_dispatches "$c" || echo "not a dispatch: $words"
-      echo "$words <$(command_workflow o/app "$c" main)>"
-    done' _ "$REPO_ROOT" "d.yaml" "d.yml --ref main" "d.yml -r main -f ref=x" "d.yml -Ro/app" \
-    "Deploy" "12345" "d.yml --ref other" "d.yml -r other" "d.yml --ref=other" "d.yml -rother" "d.yml -Ro/other"
-  assert_output "d.yaml <d.yaml>
-d.yml --ref main <d.yml>
-d.yml -r main -f ref=x <d.yml>
-d.yml -Ro/app <d.yml>
-Deploy <>
-12345 <>
-d.yml --ref other <>
-d.yml -r other <>
-d.yml --ref=other <>
-d.yml -rother <>
-d.yml -Ro/other <>"
-}
+# command_workflow (#36, #53) is TestCommandWorkflow in cli/internal/train.
 
 # ---- stop events and times (#42) ---------------------------------------------------------
 
@@ -5343,17 +5186,33 @@ cut_off() { # WHEN
   cut_again "$1"
 }
 
-# The same for a train that is already out.
+# The same for a train that is already out. Depart is cut off at the first gh, git or date it runs once its state
+# matches WHEN: right after that state is written, before anything else leaves the process. Until #346 it was the
+# mv that the shell's state_edit published the state with.
 cut_again() { # WHEN
-  # state_edit publishes the state with mv.
-  cat >"$HOME/bin/mv" <<'SH'
+  local tool real jq
+  jq="$(command -v jq)"
+  # Once: they stay, and do nothing without $HOME/cut.
+  for tool in gh git date; do
+    [ ! -e "$HOME/bin/$tool.cuts" ] || continue
+    real="$(command -v "$tool")"
+    if [ "$real" = "$HOME/bin/$tool" ]; then # a fake of the test's own
+      mv "$real" "$HOME/bin/$tool.uncut"
+      real="$HOME/bin/$tool.uncut"
+    fi
+    cat >"$HOME/cut-$tool" <<SH
 #!/bin/bash
-/bin/mv "$@" || exit
-for last in "$@"; do :; done
-case "$last" in */state.json) ;; *) exit 0 ;; esac
-[ ! -f "$HOME/cut" ] || ! jq -e "$(cat "$HOME/cut")" "$last" >/dev/null 2>&1 || kill -9 "$(cat "$HOME/pid")"
+f="\$(ls "$STATE"/o/app/runs/*/state.json 2>/dev/null | tail -1)"
+if [ -f "\$HOME/cut" ] && [ -n "\$f" ] && "$jq" -e "\$(cat "\$HOME/cut")" "\$f" >/dev/null 2>&1; then
+  kill -9 "\$(cat "\$HOME/pid")"
+  exit 1
+fi
+exec "$real" "\$@"
 SH
-  chmod +x "$HOME/bin/mv"
+    chmod +x "$HOME/cut-$tool"
+    mv "$HOME/cut-$tool" "$HOME/bin/$tool"
+    : >"$HOME/bin/$tool.cuts"
+  done
   echo "$1" >"$HOME/cut"
   run bash -c 'echo $$ >"$HOME/pid"; exec "$0" train depart o/app' "$HOPPER"
   rm "$HOME/cut"
@@ -7499,16 +7358,17 @@ EOF
   ci_waits
   echo 'ci_is SUCCESS; ci_run 10 completed success 2' >"$HOME/on-rerun"
   assemble
+  # What state_edit did, before depart moved to Go (#346): an edit with the state's lock taken.
   cat >"$HOME/other-edit" <<EOF
-. "$REPO_ROOT/lib/hopper/common.sh"; . "$REPO_ROOT/lib/hopper/cmd_depart.sh"
-repo_dir() { echo "$STATE/o/app"; }
-jq() {
-  command jq "\$@"
-  touch "\$HOME/other-read"
-  # Until the request is out, or for 3 seconds: with the lock it has to wait.
-  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do [ -f "\$HOME/reruns" ] || /bin/sleep 0.2; done
-}
-state_edit o/app "$(train_id)" '.other = true'
+. "$REPO_ROOT/lib/hopper/common.sh"
+f="$STATE/o/app/runs/$(train_id)/state.json"
+lock_take "\$f.lock" 150 || exit 1
+new="\$(jq -c '.other = true' "\$f")"
+touch "\$HOME/other-read"
+# Until the request is out, or for 3 seconds: with the lock it has to wait.
+for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do [ -f "\$HOME/reruns" ] || /bin/sleep 0.2; done
+printf '%s\n' "\$new" | publish "\$f"
+lock_drop "\$f.lock"
 EOF
   cat >"$HOME/api-hook" <<'EOF'
 case "$*" in *contents/.github/workflows/*) ;; *) exit 0 ;; esac
@@ -7526,34 +7386,8 @@ EOF
   [ -z "$(find "$STATE" -name '*.lock')" ] || false
 }
 
-# $$ is the killed hopper's pid in a subshell that it leaves running, so the lock must not go by that.
-@test "ci re-run: a state edit that outlives its hopper keeps the state's lock until it is done (#110)" {
-  mkdir -p "$HOME/repo/runs/T"
-  echo '{}' >"$HOME/repo/runs/T/state.json"
-  cat >"$HOME/lib" <<EOF
-. "$REPO_ROOT/lib/hopper/common.sh"; . "$REPO_ROOT/lib/hopper/cmd_depart.sh"
-repo_dir() { echo "\$HOME/repo"; }
-EOF
-  cat >"$HOME/orphan" <<'EOF'
-. "$HOME/lib"
-jq() {
-  command jq "$@"
-  touch "$HOME/was-read"
-  # Until the other edit is done, or for 3 seconds: with the lock it has to wait.
-  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do [ -f "$HOME/other-done" ] || sleep 0.2; done
-}
-(state_edit o/app T '.orphan = true'; touch "$HOME/orphan-done") >/dev/null 2>&1 3>&- &
-while [ ! -f "$HOME/was-read" ]; do sleep 0.1; done
-kill -9 $$
-EOF
-  run bash "$HOME/orphan"
-  assert_failure
-  run bash -c '. "$HOME/lib"; state_edit o/app T ".other = true"; touch "$HOME/other-done"'
-  assert_success
-  for i in $(seq 300); do [ -f "$HOME/orphan-done" ] || sleep 0.1; done
-  assert_equal "$(jq -c . "$HOME/repo/runs/T/state.json")" '{"orphan":true,"other":true}'
-  [ ! -e "$HOME/repo/runs/T/state.json.lock" ] || false
-}
+# "ci re-run: a state edit that outlives its hopper keeps the state's lock until it is done (#110)" was about a
+# subshell of the shell's depart that a kill left running. The Go depart has none: its edits end with it.
 
 # Another command has the state's lock when the request is to be noted, and keeps it for SECONDS of
 # the 120 that a look at CI may take.
@@ -7680,89 +7514,8 @@ EOF
   ! kill -0 "$(cat "$HOME/hung")" 2>/dev/null || fail "the hung call's child is still running"
 }
 
-@test "wait_count: counts slow work in full, but not a machine that slept or a clock set back (#110)" {
-  run bash -c '
-    . "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_depart.sh"
-    now() { echo "$T"; }
-    T=1000; wait_start
-    T=1100; wait_count 120; echo "$WAITED"
-    T=9000; wait_count 120; echo "$WAITED"
-    T=8000; wait_count 120; echo "$WAITED"
-    T=8010; wait_count 120; echo "$WAITED"' _ "$REPO_ROOT"
-  assert_success
-  assert_output $'100\n220\n220\n230'
-}
-
-@test "gh_until: gives gh's output and exit code, and starts nothing when no time is left (#110)" {
-  run bash -c '
-    now() { echo 5; }
-    . "$1/lib/hopper/common.sh"; . "$1/lib/hopper/gh.sh"
-    GH=/bin/sh
-    call() { "$GH" "$@"; }
-    gh_within 10 call -c "echo \"\$1\"; exit 7" sh "a  b"; echo "$?"
-    gh_within 0 call -c "echo started"; echo "$?"
-    "$GH" -c "echo as before"' _ "$REPO_ROOT"
-  assert_success
-  assert_output $'a  b\n7\n124\nas before'
-}
-
-@test "gh_until: without perl gh runs all the same, with no time limit (#230)" {
-  without_perl bash -c '
-    now() { echo 5; }
-    . "$1/lib/hopper/common.sh"; . "$1/lib/hopper/gh.sh"
-    GH=/bin/sh
-    call() { "$GH" "$@"; }
-    gh_within 10 call -c "echo \"\$1\"; exit 7" sh "a  b"; echo "$?"
-    gh_within 0 call -c "echo started"; echo "$?"' _ "$REPO_ROOT"
-  assert_success
-  assert_output $'a  b\n7\n124'
-}
-
-@test "gh_ask_rerun: a request that is cut off after the first line of a refusal is unknown (#110)" {
-  printf '#!/bin/bash\necho "HTTP/2.0 403 Forbidden"\n[ ! -f "$HOME/hangs" ] || exec sleep 300\nexit 1\n' >"$HOME/fake-gh"
-  chmod +x "$HOME/fake-gh"
-  touch "$HOME/hangs"
-  run bash -c '
-    now() { date +%s; }
-    . "$1/lib/hopper/common.sh"; . "$1/lib/hopper/gh.sh"
-    GH="$HOME/fake-gh"
-    gh_within 3 gh_ask_rerun o/app 10 2>/dev/null
-    rm "$HOME/hangs"
-    gh_within 100 gh_ask_rerun o/app 10 2>/dev/null' _ "$REPO_ROOT"
-  assert_success
-  assert_output $'unknown\nrefused'
-}
-
-@test "gh_within: a read isn't tried again when the pause before it takes the time that is left (#110)" {
-  printf '#!/bin/bash\necho >>"$HOME/tries"\necho "connection refused" >&2\nexit 1\n' >"$HOME/fake-gh"
-  chmod +x "$HOME/fake-gh"
-  run bash -c '
-    echo 0 >"$HOME/clock"
-    now() { cat "$HOME/clock"; }
-    sleep() { echo $(($(now) + $1)) >"$HOME/clock"; }
-    . "$1/lib/hopper/common.sh"; . "$1/lib/hopper/gh.sh"
-    GH="$HOME/fake-gh" HOPPER_RETRY_SECONDS=2
-    for s in 2 5 100; do
-      : >"$HOME/tries"; echo 0 >"$HOME/clock"
-      gh_within "$s" gh_read api x 2>/dev/null
-      echo "$? $(wc -l <"$HOME/tries" | tr -d " ") $(now)"
-    done' _ "$REPO_ROOT"
-  assert_success
-  assert_output $'75 1 0\n75 2 2\n75 3 6'
-}
-
-@test "gh_until: what gh leaves running can't hold its output open (#110)" {
-  run bash -c '
-    now() { date +%s; }
-    . "$1/lib/hopper/common.sh"; . "$1/lib/hopper/gh.sh"
-    GH=/bin/sh
-    call() { "$GH" "$@"; }
-    out="$(gh_within 100 call -c "sleep 300 & echo \$!")"
-    # Killed by now, but a busy machine may take a while to clean it up. By itself it would stay 300 seconds.
-    for ((i = 0; i < 600; i++)); do kill -0 "$out" 2>/dev/null || { echo gone; break; }; sleep 0.1; done' _ "$REPO_ROOT"
-  assert_success
-  assert_output gone
-}
+# wait_count (#110) is TestWaiterCount in cli/internal/train. gh_until, gh_within and gh_ask_rerun (#110, #230) are
+# TestWithin, TestWithinEndsWhatGHStarted, TestWithinRetries and TestAskRerun in cli/internal/gh: Go needs no perl.
 
 # ---- one more try for a failed deploy (#130) ---------------------------------------------
 
@@ -8328,16 +8081,9 @@ depart_to_gate() {
   wait_for_file "$HOME/at-gate"
 }
 
-# Take the train lock in a process of its own, and print how it was got.
+# Take the train lock in a process of its own: an abandon of a train that isn't there, which says so once it has it.
 take_train_lock() {
-  run bash -c 'for f in common gh cmd_train cmd_depart events; do . "$1/lib/hopper/$f.sh"; done
-    train_lock o/app depart; printf "%s\n" "$LOCK_HOW"' _ "$REPO_ROOT"
-}
-
-# What train_lock does with the marks before it waits for the lock: it clears those of other programs.
-look_at_holder() {
-  run bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_depart.sh"
-    TRAIN_LOCK_DIR="$2"; train_holder' _ "$REPO_ROOT" "$(lock_dir)"
+  run "$HOPPER" train abandon o/app 20261214-1
 }
 
 @test "lock: a second assemble is told which train and process are at work, and changes nothing (#106)" {
@@ -8521,28 +8267,20 @@ look_at_holder() {
   released
 }
 
-@test "lock: a command whose hopper has died by the time it would start doesn't run (#106)" {
-  run bash -c 'for f in common cmd_depart; do . "$1/lib/hopper/$f.sh"; done
-    TRAIN_LOCK_DIR="$2" TRAIN_LOCK_DOING=depart
-    mkdir "$2"
-    kill() { return 1; } # what it sees of a dead process
-    run_argv "$HOME" "" touch "$HOME/ran"' _ "$REPO_ROOT" "$(lock_dir)"
-  assert_failure 1
-  [ ! -e "$HOME/ran" ]
-  released
-}
+# "lock: a command whose hopper has died by the time it would start doesn't run (#106)" is TestTrainExec
+# in cli/internal/train: train-exec runs every command of the settings.
 
 @test "lock: a mark whose pid another program has now is cleared at once; the holder's own is kept (#106)" {
   local pid proc
   sleep 300 3>&- &
   pid=$!
-  proc="$(bash -c '. "$1/lib/hopper/common.sh"; . "$1/lib/hopper/cmd_depart.sh"; proc_id "$2"' _ "$REPO_ROOT" "$pid")"
+  proc="$("$REPO_ROOT/.build/hopper-cli" train-proc-id "$pid")"
   [[ "$proc" == ?*" "?* ]] || fail "$proc"
   mkdir "$(lock_dir)"
   printf '{"pid": %s, "proc": "%s an older process", "doing": "depart", "train": "20261214-1"}\n' "$pid" "${proc%% *}" >"$(lock_dir)/pid.$pid"
   take_train_lock
-  assert_success
-  assert_output fresh
+  assert_failure 1
+  assert_output 'hopper: no train 20261214-1 for o/app.'
   released
 
   mkdir "$(lock_dir)"
@@ -8552,37 +8290,7 @@ look_at_holder() {
   assert_failure 1
   assert_output "hopper: train 20261214-1 of o/app is being abandoned by process $pid; wait until it ends."
   [ -e "$(lock_dir)/pid.$pid" ]
-
-  # A process that can't read what Linux knows about the holder can't tell, so the lock is held.
-  local unreadable
-  for unreadable in /proc/sys/kernel/random/boot_id "/proc/$pid/stat"; do
-    printf '#!/bin/bash\n[ "$1" != %s ] || exit 1\nexec /bin/cat "$@"\n' "$unreadable" >"$HOME/bin/cat"
-    chmod +x "$HOME/bin/cat"
-    look_at_holder
-    assert_success
-    [ -e "$(lock_dir)/pid.$pid" ]
-  done
-  rm "$HOME/bin/cat"
-  # Nor when the system's name can't be read or is another one, or when the note's identity can't be.
-  local script
-  for script in 'exit 1' 'exit 0' 'echo Other'; do
-    printf '#!/bin/bash\n%s\n' "$script" >"$HOME/bin/uname"
-    chmod +x "$HOME/bin/uname"
-    look_at_holder
-    assert_success
-    [ -e "$(lock_dir)/pid.$pid" ]
-  done
-  rm "$HOME/bin/uname"
-  for script in 'exit 1' 'exit 0'; do
-    printf '#!/bin/bash\n[ "$*" != "-r .proc" ] || %s\nexec %s "$@"\n' "$script" "$(command -v jq)" >"$HOME/jq"
-    chmod +x "$HOME/jq"
-    mv "$HOME/jq" "$HOME/bin/jq"
-    look_at_holder
-    rm "$HOME/bin/jq"
-    hash -r
-    assert_success
-    [ -e "$(lock_dir)/pid.$pid" ]
-  done
+  # What Linux can't tell about the holder keeps the lock held: TestProcID and TestHolder in cli/internal/trainstate.
 
   : >"$(lock_dir)/pid.$pid" # it hasn't said who it is yet
   take_train_lock

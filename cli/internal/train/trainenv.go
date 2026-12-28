@@ -16,8 +16,8 @@ import (
 
 // A train's environment: the settings' env, what the repo's commands and git hooks need. Only the commands that run
 // in the release folder get it, never hopper's own process. With no settings read, it is only HOPPER_SLOT, which says
-// who runs them: a repo can give its train and each lane their own test database or port. use_train_env in
-// lib/hopper/cmd_depart.sh is the same, for depart until #345.
+// who runs them: a repo can give its train and each lane their own test database or port. It was use_train_env in
+// lib/hopper/cmd_depart.sh, until #346.
 
 // gitWithin is how long a git in the release folder may take: it can run the repo's hooks.
 const gitWithin = time.Hour

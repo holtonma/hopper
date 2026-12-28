@@ -1,7 +1,7 @@
 // Package train has the release-train commands that have moved from shell: hopper train validate,
 // window and settings, the registry and the kill switch (enable, disable, stop and start), what
-// shows a repo's trains (status, report, budget and statusline), assemble, abandon, bump and followups, and depart up
-// to the merge (depart.go). The rest of depart is still in lib/hopper/cmd_depart.sh, until #346.
+// shows a repo's trains (status, report, budget and statusline), assemble, abandon, bump and followups, and depart
+// (departcmd.go; up to the merge in depart.go).
 package train
 
 import (
@@ -60,13 +60,15 @@ func Run(ctx context.Context, args []string, env run.Env) int {
 			return bumpCommand(ctx, args[1:], env)
 		case "followups":
 			return followupsCommand(ctx, args[1:], env)
+		case "depart":
+			return departCommand(ctx, args[1:], env)
 		}
 	}
 	return env.Fail(run.Usage, fmt.Sprintf("this program has no such train command: %q. Use hopper itself (see hopper train --help).", args))
 }
 
-// RunErrors prints every problem with the settings on stdin, and nothing for valid ones. It is for
-// the shell commands that check a repo's settings (settings_errors in lib/hopper/cmd_train.sh).
+// RunErrors prints every problem with the settings on stdin, and nothing for valid ones. The shell's depart used it
+// (settings_errors in lib/hopper/cmd_train.sh) until #346; it stays as a hidden command for scripts.
 func RunErrors(_ context.Context, args []string, env run.Env) int {
 	if len(args) > 0 {
 		return env.Fail(run.Usage, "train-settings-errors reads the settings on stdin, and takes no arguments.")

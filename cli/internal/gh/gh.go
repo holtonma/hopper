@@ -28,12 +28,39 @@ const (
 // ErrMissing says that GitHub has no such thing (HTTP 404).
 var ErrMissing = errors.New("GitHub has no such thing")
 
+// ErrNoTime says that a call within a deadline wasn't started, since no time was left (gh_until's 124).
+var ErrNoTime = errors.New("no time was left for gh")
+
 // Client asks GitHub as the user that gh is logged in as.
 type Client struct {
 	env     run.Env
 	program string
 	one     time.Duration // for one call
 	short   time.Duration // for a question that someone waits for
+	// deadline, when set, is when every call must have ended, by env.Clock (Within).
+	deadline time.Time
+}
+
+// Within returns a copy of c whose calls all end by deadline, as gh_within had them: each gets the whole seconds
+// that are left, in a process group of its own that is killed when they are over, and none starts when nothing is
+// left (ErrNoTime). A call cut off this way says nothing to the user, and a read isn't tried again when there is no
+// time for the pause before it.
+func (c *Client) Within(deadline time.Time) *Client {
+	within := *c
+	within.deadline = deadline
+	return &within
+}
+
+// WithStderr returns a copy of c whose own words and gh's, where a call has no other place for them, go to w.
+func (c *Client) WithStderr(w io.Writer) *Client {
+	with := *c
+	with.env.Stderr = w
+	return &with
+}
+
+// left is the time left before the deadline, in whole seconds, as gh_left counted it.
+func (c *Client) left() time.Duration {
+	return c.deadline.Sub(c.env.Clock.Now()).Truncate(time.Second)
 }
 
 // New returns a Client that runs $HOPPER_GH, or else gh.
@@ -73,16 +100,28 @@ func (c *Client) once(ctx context.Context, limit time.Duration, stderr io.Writer
 	return out, err
 }
 
-// slow tells the user when err says that gh took too long.
+// slow tells the user when err says that gh took too long, unless that was the end of a deadline.
 func (c *Client) slow(limit time.Duration, err error) {
-	if errors.Is(err, proc.ErrTimeout) {
+	if errors.Is(err, proc.ErrTimeout) && c.deadline.IsZero() {
 		c.env.Note(fmt.Sprintf("gh didn't answer in %s; check your network and try again.", limit))
 	}
 }
 
 // quiet is once without a word to the user about a gh that takes too long.
 func (c *Client) quiet(ctx context.Context, limit time.Duration, stderr io.Writer, args ...string) (string, error) {
-	out, err := proc.Run(ctx, proc.Cmd{Name: c.program, Args: args, Stderr: stderr, Unset: proc.HopperOnly, Timeout: limit})
+	return c.run(ctx, proc.Cmd{Name: c.program, Args: args, Stderr: stderr, Unset: proc.HopperOnly, Timeout: limit})
+}
+
+// run runs gh, within the deadline when there is one, and returns what it printed without the line ends at the end.
+func (c *Client) run(ctx context.Context, cmd proc.Cmd) (string, error) {
+	if !c.deadline.IsZero() {
+		left := c.left()
+		if left <= 0 {
+			return "", ErrNoTime
+		}
+		cmd.Timeout, cmd.Group = min(cmd.Timeout, left), true
+	}
+	out, err := proc.Run(ctx, cmd)
 	return strings.TrimRight(string(out), "\n"), err
 }
 

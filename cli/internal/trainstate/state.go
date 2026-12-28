@@ -15,7 +15,7 @@ import (
 )
 
 // What hopper keeps about a repo's trains, the last check and the last decision among it. A train's state is
-// written by assemble and depart, in shell until #100.
+// written by assemble and depart.
 
 // ReadObject returns the JSON object in a file, or nil when there is none.
 func ReadObject(path string) *jsontext.Object {

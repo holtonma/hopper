@@ -13,8 +13,7 @@ import (
 )
 
 // What the trains' gate asks. A list or a field that its answer depends on and that GitHub left out is an
-// error, or marked as such: it must never look like "nothing there". The rest of the trains' calls are in
-// lib/hopper/gh.sh until #100.
+// error, or marked as such: it must never look like "nothing there". Depart's other calls are in actions.go.
 
 const trainPulls = `query HopperCars($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {

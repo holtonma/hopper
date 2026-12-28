@@ -19,13 +19,3 @@ default_branch() { # DIR
   done
   return 1
 }
-
-# Fetch without prompting or hanging: sets the caller's fetch_env array. BatchMode only when
-# the user hasn't chosen an ssh command of their own (GIT_SSH_COMMAND or core.sshCommand), so
-# their key setup still works.
-no_prompt_env() { # DIR
-  fetch_env=(GIT_TERMINAL_PROMPT=0)
-  if [ -z "${GIT_SSH_COMMAND:-}" ] && [ -z "$(git -C "$1" config --get core.sshCommand 2>/dev/null)" ]; then
-    fetch_env+=("GIT_SSH_COMMAND=ssh -o BatchMode=yes -o ConnectTimeout=10")
-  fi
-}

@@ -63,8 +63,8 @@ func status(ctx context.Context, args []string, env run.Env) int {
 	return code
 }
 
-// RunStatus prints the status of one repo as JSON. The map has it in Go now (internal/livemap);
-// repo_status_json in lib/hopper/cmd_depart.sh still names it, until #100 removes that.
+// RunStatus prints the status of one repo as JSON. The map has it in Go now (internal/livemap), and no shell names it
+// any more (#346).
 func RunStatus(ctx context.Context, args []string, env run.Env) int {
 	if len(args) != 1 || !refs.ValidRepo(args[0]) {
 		return env.Fail(run.Usage, "train-status takes one owner/repo.")

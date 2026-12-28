@@ -12,7 +12,7 @@ import (
 
 // releaseFolderProblem says that a checkout's release folder isn't the one that the repo's newest
 // train was built in, as long as that folder exists; or nothing. dir is the repo's folder in the
-// registry. It is release_folder_problem in lib/hopper/cmd_depart.sh, which depart uses until #100.
+// registry. It was release_folder_problem in lib/hopper/cmd_depart.sh, until #346.
 func releaseFolderProblem(dir, repo, checkout, configFile string) string {
 	last, old := "", ""
 	for _, id := range trainstate.IDs(dir) {

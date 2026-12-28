@@ -18,7 +18,7 @@ const look = 10 * time.Second
 
 // awakeProblem says why this Mac could sleep during a departure whatever hopper does, or nothing. caffeinate -s works
 // only on AC power, and nothing keeps a closed lid awake unless a display is connected. An answer that can't be read
-// doesn't count. awake_problem in lib/hopper/cmd_depart.sh is the same, for depart until #100.
+// doesn't count. It was awake_problem in lib/hopper/cmd_depart.sh, until #346.
 func awakeProblem(ctx context.Context) string {
 	// Not runtime.GOOS: tests have a uname of their own.
 	system, err := proc.Run(ctx, proc.Cmd{Name: "uname", Args: []string{"-s"}, Timeout: look})
@@ -37,8 +37,8 @@ func awakeProblem(ctx context.Context) string {
 }
 
 // notSession are the variables that differ between two commands of one session. HOPPER_HOME is set only for this
-// program (cli_exec in lib/hopper/go.sh), and depart, in shell until #100, puts the board in PROJECT, which goes to
-// this program when the session had exported a PROJECT of its own.
+// program (cli_exec in lib/hopper/go.sh), and the shell's depart (until #346) put the board in PROJECT, which went to
+// this program when the session had exported a PROJECT of its own. Marks made then must still match.
 var notSession = []string{"PWD=", "OLDPWD=", "SHLVL=", "_=", "HOPPER_HOME=", "PROJECT="}
 
 // sessionMark is a mark of a session's environment: the same for each command of one session. It is written down, so

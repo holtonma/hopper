@@ -365,8 +365,7 @@ func (p *planner) reviewed(id string, state *jsontext.Object) bool {
 	})
 }
 
-// departing says whether a depart that still runs is working on a train. Its record is busy.<pid>.json (train_busy in
-// lib/hopper/cmd_depart.sh).
+// departing says whether a depart that still runs is working on a train. Its record is busy.<pid>.json (busy.go).
 func (p *planner) departing(id string) bool {
 	return slices.ContainsFunc(trainstate.Shown(p.dir), func(name string) bool {
 		if !strings.HasPrefix(name, "busy.") || !strings.HasSuffix(name, ".json") {

@@ -23,19 +23,19 @@ import (
 	"github.com/holtonma/hopper/cli/internal/trainstate"
 )
 
-// Cars back to their lanes, and items parked for the owner. bump_car, bump_send_back and park_excluded in
-// lib/hopper/cmd_depart.sh are the same, for depart until #345.
+// Cars back to their lanes, and items parked for the owner. They were bump_car, bump_send_back and park_excluded in
+// lib/hopper/cmd_depart.sh, until #345.
 
 // boardCommand is a command of internal/queue, which internal/command hands over: command groups don't import each
 // other.
 type boardCommand func(ctx context.Context, args []string, env run.Env) int
 
-var statusCar, queueFront, addQuiet, queueCommand boardCommand
+var statusCar, queueFront, addQuiet, queueCommand, shippedCar boardCommand
 
-// SetBoard gives this package the board's commands that a train needs: status-car and queue-add-quiet, and for its
-// follow-ups add-quiet and queue.
-func SetBoard(status, front, add, queue boardCommand) {
-	statusCar, queueFront, addQuiet, queueCommand = status, front, add, queue
+// SetBoard gives this package the board's commands that a train needs: status-car and queue-add-quiet, for its
+// follow-ups add-quiet and queue, and shipped-car for a car that shipped.
+func SetBoard(status, front, add, queue, shipped boardCommand) {
+	statusCar, queueFront, addQuiet, queueCommand, shippedCar = status, front, add, queue, shipped
 }
 
 // trainOps is what changes one train of a repo, for assemble and for train abandon and bump: a car bumped, the train
@@ -47,10 +47,6 @@ type trainOps struct {
 	repo   string
 	dir    string // the repo's folder in the trains folder
 	notify bool   // for the bump's event
-	// holds, when set, is asked with the state file's lock taken, right before a write: a write it refuses isn't
-	// made. Depart's Go part says there whether depart still holds the train lock, since another command may have
-	// taken it over while the edit waited for the state file.
-	holds func() error
 }
 
 // ops is the assembly's trainOps.
@@ -423,19 +419,25 @@ func (o *trainOps) abandon(id, why, cause string) error {
 // editState is state_edit: it changes a train's state while it holds the state's lock, so that another command
 // can't write back what it read before.
 func (o *trainOps) editState(file string, change func(*jsontext.Object)) error {
-	fail := func(message string) error { return lanes.Fail(run.Error, message) }
+	_, err := o.editStateIf(file, nil, change)
+	return err
+}
+
+// editStateIf is state_edit_if: editState, but only when ok, asked with the state's lock taken, says yes. It says
+// whether the state was changed.
+func (o *trainOps) editStateIf(file string, ok func() bool, change func(*jsontext.Object)) (bool, error) {
+	fail := func(message string) (bool, error) { return false, lanes.Fail(run.Error, message) }
 	held, err := lock.Take(o.ctx, o.env.Clock, file+".lock", 30*time.Second)
 	switch {
 	case errors.Is(err, lock.ErrUnwritable):
 		return fail("couldn't write " + file + ".")
 	case err != nil:
-		return o.stopped(fail("another hopper command has held " + file + ".lock for 30 seconds; wait until it is done, then try again."))
+		_, why := fail("another hopper command has held " + file + ".lock for 30 seconds; wait until it is done, then try again.")
+		return false, o.stopped(why)
 	}
 	defer func() { _ = held.Drop() }()
-	if o.holds != nil {
-		if err := o.holds(); err != nil {
-			return err
-		}
+	if ok != nil && !ok() {
+		return false, nil
 	}
 	text, err := os.ReadFile(file)
 	state := jsontext.ParseObject(text)
@@ -446,5 +448,5 @@ func (o *trainOps) editState(file string, change func(*jsontext.Object)) error {
 	if files.Publish(file, jsontext.Compact(state)+"\n") != nil {
 		return fail("couldn't write " + file + ".")
 	}
-	return nil
+	return true, nil
 }
