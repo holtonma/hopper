@@ -387,7 +387,8 @@ hopper health install [--dry-run]   # run the check every minute (uninstall take
 - **A job** is a process that an agent session started (`claude`, `codex`, `gemini`, `agy`, `opencode`, and
   any `health.agent=NAME`), with what it started in turn. Its lane comes from its environment. It is a
   problem once it has run longer than the limit and still used a tenth of a CPU since the last check, so the
-  helpers that sit idle in a pane for days are not. It ends when the job does.
+  helpers that sit idle in a pane for days are not. It ends when the job's first process does, even if its
+  agent ended first.
 - **Events.** `health` when a problem starts (or turns urgent) and `health-cleared` when it ends, never more
   while it stays open. Each names the machine, and has `measure` (`load`, `io`, `disk` or `long`), `level`,
   `value` and `limit`; load and io events also have `top`, the three jobs or processes that used the most,

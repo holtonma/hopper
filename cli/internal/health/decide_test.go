@@ -231,6 +231,9 @@ func TestAgentsAndJobs(t *testing.T) {
 		{pr(1, 0, "MainThread", 0, 0, "/usr/local/bin/codex", "exec"), nil, true},
 		{pr(1, 0, "node", 0, 0, "node", "/opt/lib/node_modules/.bin/gemini"), nil, true},
 		{pr(1, 0, "python3.12", 0, 0, "/usr/bin/python3.12", "/opt/agents/agy"), nil, true},
+		{pr(1, 0, "node", 0, 0, "node", "--no-warnings", "/usr/local/bin/codex"), nil, true},
+		{pr(1, 0, "python3", 0, 0, "python3", "-u", "/opt/agents/agy", "--fast"), nil, true},
+		{pr(1, 0, "node", 0, 0, "node", "--no-warnings"), nil, false},
 		{pr(1, 0, "node", 0, 0, "node", "server.js"), nil, false},
 		{pr(1, 0, "node", 0, 0, "node"), nil, false},
 		{pr(1, 0, "aider", 0, 0), []string{"aider"}, true},
@@ -328,6 +331,12 @@ func TestLongRunningJobs(t *testing.T) {
 	// Without processes measured it stays open.
 	if c := check(1200, Processes{}); len(c) != 0 || len(st.Open) != 1 {
 		t.Errorf("not measured: %v", kinds(c))
+	}
+	// Its agent ends, and the job goes on as init's child: still open.
+	orphan := root
+	orphan.Parent = 1
+	if c := check(1210, machineAt(210, idle, orphan, busy(9000))); len(c) != 0 || len(st.Open) != 1 {
+		t.Errorf("orphaned: %v", kinds(c))
 	}
 	st.Procs = nil
 	// It ends with its job.

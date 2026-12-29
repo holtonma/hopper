@@ -12,7 +12,7 @@ import (
 // agentNames are the programs that are agent sessions: what they start are the jobs.
 var agentNames = []string{"claude", "codex", "gemini", "agy", "opencode"}
 
-// runtimes run an agent's script, which is then their first argument.
+// runtimes run an agent's script, which is then their first argument that isn't one of their own flags.
 func runtime(name string) bool {
 	return name == "node" || name == "bun" || name == "deno" || strings.HasPrefix(name, "python")
 }
@@ -24,8 +24,13 @@ func isAgent(p machine.Proc, more []string) bool {
 	if len(p.Args) > 0 {
 		first := path.Base(p.Args[0])
 		names = append(names, first)
-		if runtime(first) && len(p.Args) > 1 {
-			names = append(names, path.Base(p.Args[1]))
+		if runtime(first) {
+			for _, arg := range p.Args[1:] {
+				if !strings.HasPrefix(arg, "-") {
+					names = append(names, path.Base(arg))
+					break
+				}
+			}
 		}
 	}
 	for _, name := range names {

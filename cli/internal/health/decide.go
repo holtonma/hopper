@@ -178,10 +178,11 @@ func decide(st State, s Sample, ps Processes, l Limits, host string) (State, []c
 		}
 	}
 
-	// Long-running jobs, while they are busy.
+	// Long-running jobs, while they are busy. A problem ends with its job's first process, even one whose agent
+	// ended before it and that is no job now.
 	running := map[string]bool{}
-	for _, j := range jobs {
-		running["long:"+j.root.Key()] = true
+	for _, p := range ps.List {
+		running["long:"+p.Key()] = true
 	}
 	for _, p := range st.Open {
 		switch {
