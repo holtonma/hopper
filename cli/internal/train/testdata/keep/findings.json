@@ -1,0 +1,34 @@
+[
+  {
+    "key": "round-2.2",
+    "severity": "High",
+    "title": "only in the round",
+    "text": "2. **High — only in the round**",
+    "where": [],
+    "cars": []
+  },
+  {
+    "key": "diff-10.3",
+    "severity": "High",
+    "title": "the audit's own",
+    "text": "4. **High — the audit's own**",
+    "where": [],
+    "cars": []
+  },
+  {
+    "key": "diff-10.1",
+    "severity": "Medium",
+    "title": "the cutoff",
+    "text": "1. **Medium — the cutoff**",
+    "where": [],
+    "cars": []
+  },
+  {
+    "key": "diff-10.2",
+    "severity": "Low",
+    "title": "Said, again!",
+    "text": "2. **Low — Said, again!**",
+    "where": [],
+    "cars": []
+  }
+]

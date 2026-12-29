@@ -2,11 +2,10 @@ package train
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"testing"
-
-	"github.com/holtonma/hopper/cli/internal/run"
 )
 
 func TestReviewProblem(t *testing.T) {
@@ -84,14 +83,12 @@ func TestReviewProblem(t *testing.T) {
 	}
 	b.remove(dir + "/run.json")
 
-	problem := func(checkout string, code int, want string) {
-		t.Helper()
-		if got := RunReviewProblem(t.Context(), []string{dir, "o/app", b.head, "main", checkout}, b.env()); got != code || b.stdout.String() != want {
-			t.Errorf("train-review-problem = %d, %s%s, want %d, %s", got, &b.stdout, &b.stderr, code, want)
-		}
+	if got, err := reviewProblem(t.Context(), dir, reviewed{repo: "o/app", head: b.head, branch: "main", checkout: "git/app"}); got != "" || err != nil {
+		t.Errorf("a SHIP = %q, %v", got, err)
 	}
-	problem("git/app", run.OK, "")
-	problem("", run.OK, "no local checkout of o/app\n")
+	if _, err := reviewProblem(t.Context(), dir, reviewed{repo: "o/app", head: b.head, branch: "main"}); !errors.Is(err, errNoCheckout) {
+		t.Errorf("without a checkout: %v", err)
+	}
 
 	// A look that is cut off is an error, never a SHIP (#211).
 	stopped, cancel := context.WithCancel(t.Context())
@@ -103,9 +100,6 @@ func TestReviewProblem(t *testing.T) {
 		if got, err := reviewProblem(stopped, dir, of); err == nil {
 			t.Errorf("a look that was cut off says %q", got)
 		}
-	}
-	if code := RunReviewProblem(stopped, []string{dir, "o/app", b.head, "main", "git/app"}, b.env()); code != run.Error || b.stdout.Len() > 0 {
-		t.Errorf("a look that was cut off = %d, %s", code, &b.stdout)
 	}
 	b.review("hopper-app-9", b.head)
 	if id, why := reviewVerdict(stopped, b.env(), 9, of); id != "" || why != "couldn't check the review (hopper-app-9)" {

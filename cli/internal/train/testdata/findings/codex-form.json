@@ -1,0 +1,26 @@
+[
+  {
+    "key": "diff-1.1",
+    "severity": "Medium",
+    "title": "The cutoff can miss a train",
+    "text": "1. **Medium — The cutoff can miss a train**\n\nSeverity: Medium  \nFiles: `lib/a.sh:1574–1577`, `b.txt:4,7-9`\n\nIf it was deleted, it is missed.",
+    "where": [
+      "lib/a.sh:1574–1577",
+      "b.txt:4,7-9"
+    ],
+    "cars": [
+      "o/app#301",
+      "o/app#302"
+    ]
+  },
+  {
+    "key": "diff-1.2",
+    "severity": "Low",
+    "title": "Docs omit recovery",
+    "text": "2. **Low — Docs omit recovery**\n\nIn o/app#302. High hopes for this one.",
+    "where": [],
+    "cars": [
+      "o/app#302"
+    ]
+  }
+]

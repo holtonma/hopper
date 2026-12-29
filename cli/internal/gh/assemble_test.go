@@ -90,3 +90,34 @@ func TestClosePull(t *testing.T) {
 	}
 	f.want([]string{"pr", "close", "12", "-R", "o/app", "--comment", "Train x abandoned: y"})
 }
+
+// depart's merge: the argv of gh_pr_merge, with all gh says in the train's log, and never once depart was stopped.
+func TestMergePull(t *testing.T) {
+	f := newFake(t, `echo merged; echo said >&2; [ "$N" = 1 ]`)
+	var out strings.Builder
+	if err := f.MergePull(t.Context(), "o/app", 7, "abc", &out); err != nil || out.String() != "merged\nsaid\n" {
+		t.Errorf("got %q, %v", &out, err)
+	}
+	f.want([]string{"pr", "merge", "7", "-R", "o/app", "--merge", "--match-head-commit", "abc"})
+	if err := f.MergePull(t.Context(), "o/app", 7, "abc", &out); err == nil {
+		t.Error("a refusal is no merge")
+	}
+	stopped, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := f.MergePull(stopped, "o/app", 7, "abc", &out); !errors.Is(err, context.Canceled) || len(f.calls()) != 2 {
+		t.Errorf("stopped: %v, %d calls", err, len(f.calls()))
+	}
+}
+
+// What gh says about a failed read goes to depart's stderr, as gh_read's did.
+func TestSaying(t *testing.T) {
+	f := newFake(t, `echo 'HTTP 404' >&2; exit 1`)
+	var said strings.Builder
+	if _, err := f.PullStateSaying(t.Context(), "o/app", 7, &said); err == nil || !strings.Contains(said.String(), "HTTP 404") {
+		t.Errorf("pull state: %v, %q", err, &said)
+	}
+	said.Reset()
+	if _, err := f.BranchHeadSaying(t.Context(), "o/app", "main", &said); err == nil || !strings.Contains(said.String(), "HTTP 404") {
+		t.Errorf("branch head: %v, %q", err, &said)
+	}
+}

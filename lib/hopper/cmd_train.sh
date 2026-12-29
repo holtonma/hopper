@@ -131,28 +131,6 @@ cmd_train_stop() { # ARGS...
   say "stopped ${repo:-all repos}${reason:+: $reason}"
 }
 
-# The highest-numbered KIND-N.status.json in DIR, or nothing.
-latest_status() { # DIR round|diff
-  local f n best=0 out=""
-  for f in "$1/$2"-*.status.json; do
-    [ -f "$f" ] || continue
-    n="${f##*/"$2"-}"
-    n="${n%.status.json}"
-    case "$n" in '' | *[!0-9]*) continue ;; esac
-    if [ "$n" -gt "$best" ]; then
-      best="$n"
-      out="$f"
-    fi
-  done
-  [ -n "$out" ] && printf '%s' "$out"
-}
-
-# Why run DIR doesn't show a whole-PR SHIP at HEAD, or nothing when it does. Nothing and a failure
-# means that nobody looked. The Go program has the rules, for the gate and for this.
-run_problem() { # DIR owner/repo HEAD DEFAULT CHECKOUT
-  cli_answer train-review-problem "$@"
-}
-
 # jq: the runs that say how a commit of the default branch did, from a list of rollup contexts:
 # not those of a pull request or a schedule, and for each check and workflow only the newest
 # workflow run (a new dispatch replaces an old cancelled run). Each is {name, state}:

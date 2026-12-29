@@ -1,7 +1,7 @@
 // Package train has the release-train commands that have moved from shell: hopper train validate,
 // window and settings, the registry and the kill switch (enable, disable, stop and start), what
-// shows a repo's trains (status, report, budget and statusline), assemble, abandon, bump and followups. Depart is still
-// in lib/hopper/cmd_depart.sh.
+// shows a repo's trains (status, report, budget and statusline), assemble, abandon, bump and followups, and depart up
+// to the merge (depart.go). The rest of depart is still in lib/hopper/cmd_depart.sh, until #346.
 package train
 
 import (

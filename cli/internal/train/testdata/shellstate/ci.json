@@ -1,0 +1,32 @@
+{
+  "phase": "ci",
+  "phase_at": "2026-12-28T05:37:06Z",
+  "updated": "2026-12-28T05:37:06Z",
+  "stops": {
+    "gate": "2026-12-28T05:37:06Z",
+    "review": "2026-12-28T05:37:06Z",
+    "ci": "2026-12-28T05:37:06Z"
+  },
+  "push_check": {
+    "result": "ok",
+    "head": "{{RELEASE}}",
+    "session": "{{SESSION}}",
+    "at": 1798436226,
+    "refusals": 0,
+    "announced": null
+  },
+  "findings": [
+    {
+      "key": "diff-1.1",
+      "severity": "Medium",
+      "title": "`a.txt:1`: a finding.",
+      "text": "1. **Medium** — `a.txt:1`: a finding.",
+      "where": [
+        "a.txt:1"
+      ],
+      "cars": [
+        "o/app#301"
+      ]
+    }
+  ]
+}

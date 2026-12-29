@@ -1,0 +1,15 @@
+[
+  {
+    "key": "diff-1.1",
+    "severity": "Low",
+    "title": "in the worktree . itself",
+    "text": "1. **Low — in the worktree . itself**\n   and lib/a.sh:4 and ~/other:2 and ~/x.md",
+    "where": [
+      "lib/a.sh:4",
+      "~/other:2"
+    ],
+    "cars": [
+      "o/app#301"
+    ]
+  }
+]

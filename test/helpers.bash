@@ -111,29 +111,6 @@ SH
   export PATH="$bin:$PATH"
 }
 
-# A jq on PATH that fails without a word when one of its arguments contains JQ_FAILS_ON (or is all
-# of it, when that starts with "="). Every other call goes to the real one.
-use_failing_jq() {
-  local bin="$BATS_TEST_TMPDIR/failing-jq"
-  mkdir -p "$bin"
-  REAL_JQ="$(command -v jq)"
-  export REAL_JQ JQ_FAILS_ON=""
-  cat >"$bin/jq" <<'SH'
-#!/bin/bash
-if [ -n "${JQ_FAILS_ON:-}" ]; then
-  for a in "$@"; do
-    case "$JQ_FAILS_ON" in
-      =*) [ "$a" != "${JQ_FAILS_ON#=}" ] || exit 5 ;;
-      *) case "$a" in *"$JQ_FAILS_ON"*) exit 5 ;; esac ;;
-    esac
-  done
-fi
-exec "$REAL_JQ" "$@"
-SH
-  chmod +x "$bin/jq"
-  export PATH="$bin:$PATH"
-}
-
 # Wait up to 30 s for FILE: much longer than it takes, for when many tests run at once.
 wait_for_file() { # FILE
   for _ in {1..300}; do

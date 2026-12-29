@@ -5,8 +5,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/holtonma/hopper/cli/internal/run"
 )
 
 func TestAwakeProblem(t *testing.T) {
@@ -55,8 +53,7 @@ func TestSessionMark(t *testing.T) {
 			t.Errorf("cksum of %d bytes is %s, want %s", len(text), got, want)
 		}
 	}
-	b := newBox(t)
-	if code := RunSessionMark(t.Context(), nil, b.env()); code != run.OK || len(b.stdout.String()) < 2 {
-		t.Errorf("train-session-mark = %d, %q", code, &b.stdout)
+	if mark := markOf(); len(mark) < 2 {
+		t.Errorf("this session's mark is %q", mark)
 	}
 }

@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/holtonma/hopper/cli/internal/gh"
 	"github.com/holtonma/hopper/cli/internal/jsontext"
-	"github.com/holtonma/hopper/cli/internal/run"
 )
 
 func carsJSON(heads ...string) string {
@@ -89,9 +89,12 @@ func TestReuseCI(t *testing.T) {
 		t.Helper()
 		b.stdout.Reset()
 		b.stderr.Reset()
-		code := RunReuseCI(t.Context(), []string{"O/App", id}, b.env())
-		if code != run.OK || b.stdout.String() != want || !strings.Contains(b.stderr.String(), note) || note == "" && b.stderr.Len() > 0 {
-			t.Errorf("%s = %d, %q, %s", name, code, &b.stdout, &b.stderr)
+		env := b.env()
+		if reuseCI(t.Context(), gh.New(env), env, "o/app", id, app+"/runs/"+id+"/state.json") {
+			b.stdout.WriteString("yes\n")
+		}
+		if b.stdout.String() != want || !strings.Contains(b.stderr.String(), note) || note == "" && b.stderr.Len() > 0 {
+			t.Errorf("%s = %q, %s", name, &b.stdout, &b.stderr)
 		}
 	}
 	one, record := carsJSON(b.head), fmt.Sprintf(`{"head": %q}`, b.head)
@@ -125,10 +128,4 @@ func TestReuseCI(t *testing.T) {
 	state(release, one, fmt.Sprintf(`{"head": %q, "ci": true, "ci_refused": true}`, b.head))
 	check("a refused merge", "", "GitHub refused to merge it without them")
 
-	if code := RunReuseCI(t.Context(), []string{"o/app", "../x"}, b.env()); code != run.Usage {
-		t.Errorf("a wrong ID = %d", code)
-	}
-	if code := RunReuseCI(t.Context(), []string{"o/app", id}, b.box.env()); code != run.Error {
-		t.Errorf("without HOME = %d", code)
-	}
 }

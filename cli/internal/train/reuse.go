@@ -13,7 +13,6 @@ import (
 	"github.com/holtonma/hopper/cli/internal/checkout"
 	"github.com/holtonma/hopper/cli/internal/gh"
 	"github.com/holtonma/hopper/cli/internal/jsontext"
-	"github.com/holtonma/hopper/cli/internal/refs"
 	"github.com/holtonma/hopper/cli/internal/run"
 )
 
@@ -101,28 +100,19 @@ func testsToRun(ctx context.Context, env run.Env, dir, base string, cars []ridin
 	return commands, same
 }
 
-// RunReuseCI prints yes when a train needn't wait for the checks of its release PR, because its car's are of the
-// same tree. Otherwise it prints nothing, and says why when the train could have been one. GitHub's own protection
-// counts checks for each commit, so where it requires any, it refuses the merge until they ran on the release PR:
-// the train waits for them. It is for depart, which is shell until #100.
-func RunReuseCI(ctx context.Context, args []string, env run.Env) int {
-	if len(args) != 2 || !refs.ValidRepo(args[0]) || !trainID.MatchString(args[1]) {
-		return env.Fail(run.Usage, "train-reuse-ci takes owner/repo and a train ID.")
-	}
-	state, err := env.StateDir()
-	if err != nil {
-		return env.Fail(run.Error, err.Error()+".")
-	}
-	why, err := whyWaitForCI(ctx, gh.New(env), args[0], state+"/trains/"+jsontext.Lower(args[0])+"/runs/"+args[1]+"/state.json")
+// reuseCI says whether a train needn't wait for the checks of its release PR. When it must, it says why on stderr
+// when the train could have been one.
+func reuseCI(ctx context.Context, client *gh.Client, env run.Env, repo, id, file string) bool {
+	why, err := whyWaitForCI(ctx, client, repo, file)
 	switch {
 	case err != nil:
-		env.Note(fmt.Sprintf("couldn't tell whether the car's checks count for train %s, so it waits for its own: %v.", args[1], err))
+		env.Note(fmt.Sprintf("couldn't tell whether the car's checks count for train %s, so it waits for its own: %v.", id, err))
 	case why == "":
-		return say(env, "yes")
+		return true
 	case why != notReusable:
-		env.Note(fmt.Sprintf("train %s has the same tree as its car, but waits for the checks of its own PR: %s.", args[1], why))
+		env.Note(fmt.Sprintf("train %s has the same tree as its car, but waits for the checks of its own PR: %s.", id, why))
 	}
-	return run.OK
+	return false
 }
 
 // notReusable is the reason for an ordinary train, which nobody has to hear.

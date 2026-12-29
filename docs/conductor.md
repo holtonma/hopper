@@ -842,7 +842,7 @@ Without one, hopper doesn't know, or the event is older than this.
 | `bumped` | `conflict`; `ci`, the car's own checks; `train-tests`; `train-ci`; `review`, a `train bump` before the train's CI; `conductor`, a later one |
 | `parked` | what `--reason` says: `question`, `audits` (none left), `limit` (a reviewer's, when the owner asked for a park; lanes wait), `owner-step`, `not-ready`; `duplicate`; `exclusion` |
 | `abandoned` | `review`, `conductor`, `car-changed`, `base-moved`, `ci`; for a train that was never made also `no-cars`, `base-broken`, `settings-changed` |
-| `stopped` | `manual`, `deploy`, `verification`, `checks`, `checks-unproven`, `by-hand` (the train was reverted by hand), `owner-revert`, `redeploy-refused` |
+| `stopped` | `manual`, `deploy`, `verification`, `checks`, `checks-unproven`, `by-hand` (the train was reverted by hand), `owner-revert`, `redeploy-refused`, `push-check-slow` |
 
 A `bumped` event also has the car as `pr`, and for a car that conflicts with the default branch, whatever its
 `reason`, a `conflict`:
@@ -1232,7 +1232,10 @@ its findings that didn't hold it aren't kept, and the next train's review lists 
    revert commit on a temporary branch in the release folder (so signing and commit hooks are
    tried) and does a `git push --dry-run` there, which runs the `pre-push` hook and connects to
    origin. The hook sees the train's own files as changed. If the check fails, depart exits 1 with the
-   last lines, nothing is merged and the train stays open. It runs once per train and session:
+   last lines, nothing is merged and the train stays open. A git of the push check may take 24 hours, since hooks
+   can be slow. One that takes longer may leave a hook at work in the release folder, so depart records nothing,
+   does nothing more there, and stops the repo's departures (a `stopped` event, `push-check-slow`): once the hook
+   has stopped, the owner runs `hopper train start`. It runs once per train and session:
    only another environment, or an earlier failure, makes it run again. If the fix is a change
    to the settings, abandon the train and assemble a new one;
 2. **review** (with `trains.review`): the train's rex-pair records must show plan SHIP and a

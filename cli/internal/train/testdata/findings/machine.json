@@ -1,0 +1,15 @@
+[
+  {
+    "key": "diff-1.1",
+    "severity": "Low",
+    "title": "in lib/a.sh",
+    "text": "1. **Low — in lib/a.sh**\n   see [a.sh](lib/a.sh#L12-L15) and ~/x/y.txt:3 but not https://h.test:80 at 12:30[31m",
+    "where": [
+      "lib/a.sh:12-15",
+      "~/x/y.txt:3"
+    ],
+    "cars": [
+      "o/app#301"
+    ]
+  }
+]

@@ -289,11 +289,9 @@ func TestCheckUsage(t *testing.T) {
 	b.does(b.env(), run.Usage, "", "hopper: not in a GitHub checkout; use hopper train check owner/repo\n", "check")
 	b.does(b.env(), run.Usage, "", "hopper: not in a GitHub checkout; use hopper train next owner/repo\n", "next")
 	for name, command := range map[string]func() int{
-		"train-gate":           func() int { return RunGate(t.Context(), []string{"app"}, b.env()) },
-		"train-doctor":         func() int { return RunDoctor(t.Context(), nil, b.env()) },
-		"train-session-mark":   func() int { return RunSessionMark(t.Context(), []string{"x"}, b.env()) },
-		"train-review-problem": func() int { return RunReviewProblem(t.Context(), []string{"x"}, b.env()) },
-		"train-rules-solve":    func() int { return RunRulesSolve(t.Context(), []string{"x"}, b.env()) },
+		"train-gate":        func() int { return RunGate(t.Context(), []string{"app"}, b.env()) },
+		"train-doctor":      func() int { return RunDoctor(t.Context(), nil, b.env()) },
+		"train-rules-solve": func() int { return RunRulesSolve(t.Context(), []string{"x"}, b.env()) },
 	} {
 		if code := command(); code != run.Usage || !strings.HasPrefix(b.stderr.String(), "hopper: "+name+" takes ") {
 			t.Errorf("%s = %d, %s", name, code, &b.stderr)

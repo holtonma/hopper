@@ -1,0 +1,28 @@
+[
+  {
+    "key": "diff-1.1",
+    "severity": "Medium",
+    "title": "lower case",
+    "text": "1. medium: lower case",
+    "where": [],
+    "cars": []
+  },
+  {
+    "key": "diff-1.2",
+    "severity": "Low",
+    "title": "upper case",
+    "text": "2. **LOW — upper case**",
+    "where": [],
+    "cars": []
+  },
+  {
+    "key": "diff-1.3",
+    "severity": "High",
+    "title": "High hopes and a car o/app#301",
+    "text": "3. **High: High hopes** and a car o/app#301",
+    "where": [],
+    "cars": [
+      "o/app#301"
+    ]
+  }
+]

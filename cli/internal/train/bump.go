@@ -47,6 +47,10 @@ type trainOps struct {
 	repo   string
 	dir    string // the repo's folder in the trains folder
 	notify bool   // for the bump's event
+	// holds, when set, is asked with the state file's lock taken, right before a write: a write it refuses isn't
+	// made. Depart's Go part says there whether depart still holds the train lock, since another command may have
+	// taken it over while the edit waited for the state file.
+	holds func() error
 }
 
 // ops is the assembly's trainOps.
@@ -428,6 +432,11 @@ func (o *trainOps) editState(file string, change func(*jsontext.Object)) error {
 		return o.stopped(fail("another hopper command has held " + file + ".lock for 30 seconds; wait until it is done, then try again."))
 	}
 	defer func() { _ = held.Drop() }()
+	if o.holds != nil {
+		if err := o.holds(); err != nil {
+			return err
+		}
+	}
 	text, err := os.ReadFile(file)
 	state := jsontext.ParseObject(text)
 	if err != nil || state == nil {

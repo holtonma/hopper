@@ -13,8 +13,7 @@ test/unit/wake.bats	install --dry-run: a plist running wake run every 5 minutes,
 test/unit/wake.bats	install: relative folders in PATH are absolute in what it writes
 test/integration/worktree_prune.bats	--install --dry-run: a daily, list-only run; --uninstall without one
 
-# The system bash, 3.2.
-test/unit/followups.bats	no train state edit is given a process substitution: bash 3.2 closes it before the jq runs (#110)
+# The system bash, 3.2: locks.bats, below, checks that no train state edit is given a process substitution (#110).
 
 # BSD tools and processes: ps on a Mac where Linux has /proc, date -r, stat, pmset and caffeinate, scutil, open.
 test/unit/locks.bats
