@@ -1,0 +1,18 @@
+[
+  {
+    "key": "diff-1.1",
+    "severity": "Medium",
+    "title": "ends at a verdict with spaces",
+    "text": "1. **Medium — ends at a verdict with spaces**\ntext",
+    "where": [],
+    "cars": []
+  },
+  {
+    "key": "diff-1.2",
+    "severity": "Low",
+    "title": "after the verdict starts again",
+    "text": "2. **Low — after the verdict starts again**\n```\nVERDICT: SHIP\n```\nstill in two\nVERDICT: SHIPPED is not a verdict",
+    "where": [],
+    "cars": []
+  }
+]

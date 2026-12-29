@@ -83,16 +83,16 @@ A moved subcommand is named with its command, as `train validate` is.
 
 Shell code that still needs a moved part gets a command of its own in the table that `go_command`
 doesn't name, like `events-append`, `train-settings-errors`, and what trains use to change the board
-(`status-car`, `shipped-car`, `queue-add-quiet` and `add-quiet`), and `train-status`, which no shell names any more. Assemble and depart use `train-gate` (what the gate found, with the
-board it read), `train-review-problem` and `train-session-mark`. The shell's
-`budget_today` and `train_holder` stay until #100 has moved what uses them. The merge rules are only in Go
+(`status-car`, `shipped-car`, `queue-add-quiet` and `add-quiet`), and `train-status`, which no shell names any more. The shell part of depart uses `train-gate` (what the gate found, with the
+board it read) when it reverts, and `train-depart-merge` for everything up to the merge (#345): the check for a merge
+before a crash, the gate, the push check, the review and its findings, CI and the merge. It runs in its own process
+inside depart's train lock, and stops when depart is gone. The shell's `train_holder` stays until #346. The merge rules are only in Go
 (`internal/train/mergerules.go` and `mergecar.go`): the gate asks whether they would solve a conflict, and assemble
 merges with them, through the same code. `test/unit/merge_rules.bats` runs its conflicts through `train-rules-solve` and
 `train-rules-finish`, and `test/unit/plugin.bats` reads the train's plan rule through `train-hold-rule`: commands that
 only the tests use. Assemble, abandon and bump have their own Go copy of what depart still has in shell (the train lock and its notes,
 the busy records, the train's environment, a bump, an abandon): the shell copies go with depart (#345, #346). The
-train's report is only in Go: depart writes it with `train-write-report`, and `train followups` writes it again. What
-depart keeps of a review's findings (`keep_findings`) stays in shell until #345. A command of the settings runs through `train-exec`, which marks
+train's report is only in Go: depart writes it with `train-write-report`, and `train followups` writes it again. A command of the settings runs through `train-exec`, which marks
 the train lock as its own and then becomes the command, as the shell's subshell did.
 `train statusline` never waits for a build (`cli_as_is` in `lib/hopper/go.sh`), and neither does `train status` with
 `HOPPER_NO_BUILD=1`, which the plugin's session-start hook sets: they run the program that is there. `map-open` is for `hopper map` alone: started before

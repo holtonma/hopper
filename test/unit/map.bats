@@ -334,8 +334,8 @@ cli: govulncheck ./..."
   assert_output --partial 'name: go (${{ matrix.os }})'
   # Both systems, except on a push whose files already passed on a Mac (#247).
   # shellcheck disable=SC2016
-  assert_line "        os: \${{ fromJSON(needs.repeat.outputs.tested == 'true' && '[\"ubuntu-latest\"]' || '[\"macos-latest\", \"ubuntu-latest\"]') }}"
-  assert_line '    needs: repeat'
+  assert_line "        os: \${{ fromJSON(needs.plan.outputs.tested == 'true' && '[\"ubuntu-latest\"]' || '[\"macos-latest\", \"ubuntu-latest\"]') }}"
+  assert_line '    needs: plan'
   # shellcheck disable=SC2016
   assert_line '    if: ${{ !cancelled() }}'
   assert_output --partial 'run: go version'

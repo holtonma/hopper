@@ -1,0 +1,13 @@
+[
+  {
+    "key": "diff-1.1",
+    "severity": "Low",
+    "title": "in the worktree ~/git/app-train itself",
+    "text": "1. **Low — in the worktree ~/git/app-train itself**\n   and ~/git/app-train/lib/a.sh:4 and ~/other:2 and ~/x.md",
+    "where": [
+      "~/git/app-train/lib/a.sh:4",
+      "~/other:2"
+    ],
+    "cars": []
+  }
+]

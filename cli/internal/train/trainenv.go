@@ -26,9 +26,10 @@ const gitWithin = time.Hour
 var testVars = []string{"HOPPER_FAILED_TESTS", "HOPPER_RETRY_TESTS"}
 
 type trainEnv struct {
-	env  run.Env
-	path []string // path_prepend, in order
-	set  []string // NAME=value
+	within time.Duration // how long its git may take: gitWithin when 0
+	env    run.Env
+	path   []string // path_prepend, in order
+	set    []string // NAME=value
 }
 
 // Each git runs as "git", found on hopper's own PATH, never on path_prepend: a program's lookup uses this process's
@@ -112,6 +113,9 @@ func (e *trainEnv) run(ctx context.Context, dir string, stdout, stderr io.Writer
 	cmd := proc.Cmd{
 		Name: "git", Args: append([]string{"-C", dir}, args...), Env: append(e.vars("", ""), extra...), Unset: e.unset("", ""),
 		Timeout: gitWithin, Stop: 10 * time.Second, Stdin: strings.NewReader(""), Stdout: stdout, Stderr: stderr,
+	}
+	if e.within > 0 {
+		cmd.Timeout = e.within
 	}
 	if stdout == nil {
 		cmd.Stdout = &answer

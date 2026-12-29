@@ -61,8 +61,6 @@ fi
 . "$LIB_DIR/cmd_train.sh"
 # shellcheck source=../lib/hopper/cmd_depart.sh
 . "$LIB_DIR/cmd_depart.sh"
-# shellcheck source=../lib/hopper/cmd_followups.sh
-. "$LIB_DIR/cmd_followups.sh"
 # shellcheck source=../lib/hopper/events.sh
 . "$LIB_DIR/events.sh"
 

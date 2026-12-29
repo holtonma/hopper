@@ -1,0 +1,14 @@
+[
+  {
+    "key": "diff-1.1",
+    "severity": "Low",
+    "title": "a file",
+    "text": "1. **Low — a file**\n\nIt fails in\nb.txt:3 as well.",
+    "where": [
+      "b.txt:3"
+    ],
+    "cars": [
+      "o/app#302"
+    ]
+  }
+]

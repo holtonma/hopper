@@ -590,9 +590,9 @@ failing_suite() {
   assert_output --partial 'test: 1 tests, 0 failed, '
 }
 
-@test "ci: the required Mac check needs every part, and the parts are 1 to N" {
+@test "ci: the required Mac check needs every part of a full run, and the parts are 1 to N" {
   local ci="$REPO_ROOT/.github/workflows/ci.yml" list
-  run sed -n '/^  test-macos-parts:$/,/^  test-macos:$/p' "$ci"
+  run sed -n '/^  test-macos-parts:$/,/^  test-macos-short:$/p' "$ci"
   assert_line '    runs-on: macos-latest'
   # shellcheck disable=SC2016 # GitHub's syntax, not the shell's
   assert_line '          PART: ${{ matrix.part }}/${{ strategy.job-total }}'
@@ -601,29 +601,63 @@ failing_suite() {
   assert_equal "$list" "$(seq 1 "$(wc -l <<<"$list")")"
   run sed -n '/^  test-macos:$/,/^  go:$/p' "$ci"
   assert_line '    name: test (macos-latest)'
-  assert_line '    needs: [repeat, test-macos-parts]'
+  assert_line '    needs: [plan, test-macos-parts, test-macos-short]'
   # shellcheck disable=SC2016
-  assert_line "    if: \${{ always() && needs.repeat.outputs.tested != 'true' }}"
+  assert_line "    if: \${{ always() && needs.plan.outputs.tested != 'true' }}"
   # shellcheck disable=SC2016
   assert_line '          PARTS: ${{ needs.test-macos-parts.result }}'
   # shellcheck disable=SC2016
+  assert_line '          SHORT: ${{ needs.test-macos-short.result }}'
+  # shellcheck disable=SC2016
   assert_output --partial '[ "$PARTS" = success ] ||'
+  # shellcheck disable=SC2016
+  assert_output --partial '[ "$SHORT" = success ] ||'
   assert_output --partial 'scripts/test-parts test '
+  # The full run's steps only on a full run, the short one's only on a short run.
+  assert_equal "$(grep -c "        if: \${{ needs.plan.outputs.full != 'false' }}" <<<"$output")" 4
+  assert_equal "$(grep -c "        if: \${{ needs.plan.outputs.full == 'false' }}" <<<"$output")" 1
   assert_equal "$(grep -c 'name: test (macos-latest)$' "$ci")" 1
   assert_equal "$(grep -c 'name: test (ubuntu-latest)$' "$ci")" 1
 }
 
-@test "ci: the Mac jobs are left out only on a push that repeats a train's run (#247)" {
+@test "ci: an ordinary pull request gets the short Mac run, and anything else or a failed plan the full one (#362)" {
   local ci="$REPO_ROOT/.github/workflows/ci.yml"
-  run sed -n '/^  repeat:$/,/^  lint:$/p' "$ci"
-  assert_line "    if: github.event_name == 'push'"
+  run sed -n '/^  test-macos-parts:$/,/^  test-macos-short:$/p' "$ci"
+  assert_line '    needs: plan'
+  assert_line "    if: \${{ !cancelled() && needs.plan.outputs.tested != 'true' && needs.plan.outputs.full != 'false' }}"
+  run sed -n '/^  test-macos-short:$/,/^  test-macos:$/p' "$ci"
+  assert_line '    name: test (macos-latest) short'
+  assert_line '    runs-on: macos-latest'
+  assert_line '    needs: plan'
+  assert_line "    if: \${{ !cancelled() && needs.plan.outputs.tested != 'true' && needs.plan.outputs.full == 'false' }}"
+  assert_line '        run: go run -C cli ./cmd/ci bash-parse'
+  # shellcheck disable=SC2016 # the workflow's variables
+  assert_line '          go run -C cli ./cmd/ci macos-tests "$RUNNER_TEMP/macos.list"'
+  # shellcheck disable=SC2016
+  assert_line '          HOPPER_RETRY_TESTS="$RUNNER_TEMP/macos.list" make test'
+  # why goes to the shell as a setting, never into its text.
+  run grep -c 'outputs.why' "$ci"
+  assert_output 2
+  # shellcheck disable=SC2016
+  grep -qxF '      WHY: ${{ needs.plan.outputs.why }}' "$ci"
+}
+
+@test "ci: the plan runs on every event, and the Mac jobs are left out only on a push that repeats a full run (#247, #362)" {
+  local ci="$REPO_ROOT/.github/workflows/ci.yml"
+  run sed -n '/^  plan:$/,/^  lint:$/p' "$ci"
+  refute_line --partial '    if:'
   assert_line '      actions: read'
+  assert_line '      pull-requests: read'
   assert_line '          fetch-depth: 0'
+  assert_line '          go-version-file: cli/go.mod'
   # shellcheck disable=SC2016 # the workflow's variable
-  assert_output --partial 'scripts/ci-repeats "$GITHUB_SHA"'
-  run sed -n '/^  test-macos-parts:$/,/^  test-macos:$/p' "$ci"
-  assert_line '    needs: repeat'
-  assert_line "    if: \${{ !cancelled() && needs.repeat.outputs.tested != 'true' }}"
+  assert_line '        run: go run -C cli ./cmd/ci plan >>"$GITHUB_OUTPUT"'
+  run sed -n '/^  go:$/,/^  secrets:$/p' "$ci"
+  assert_line '    needs: plan'
+  assert_line "    if: \${{ !cancelled() }}"
+  run grep -cw 'repeat' "$ci" # the job's old name
+  assert_output 0
+  [ ! -e "$REPO_ROOT/scripts/ci-repeats" ]
 }
 
 @test "ci: a newer push cancels the older run, but never a release branch's (#247)" {

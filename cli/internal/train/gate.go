@@ -32,12 +32,14 @@ const fetchWithin = 5 * time.Minute
 // gate is what decides whether a train of a repo may depart, and which cars are ready for one. It is all read
 // from GitHub and git each time: what it keeps (last-check.json and settings.json) is only for showing.
 type gate struct {
-	ctx    context.Context
-	env    run.Env
-	client *gh.Client
-	repo   string // as it was written
-	trains string // the folder of all that hopper keeps about trains
-	dir    string // the repo's folder in it
+	// writing, when set, is taken around what the gate writes and given back after: depart's mark in the train lock.
+	writing func() (func(), error)
+	ctx     context.Context
+	env     run.Env
+	client  *gh.Client
+	repo    string // as it was written
+	trains  string // the folder of all that hopper keeps about trains
+	dir     string // the repo's folder in it
 
 	branch   string // the default one
 	checkout string // the main checkout, or "" when there is none
@@ -56,6 +58,11 @@ type gate struct {
 
 // runGate looks at a repo. An error is the sentence for the user.
 func runGate(ctx context.Context, env run.Env, repo string) (*gate, error) {
+	return runGateWriting(ctx, env, repo, nil)
+}
+
+// runGateWriting is runGate with writing taken around each of its writes (gate.writing).
+func runGateWriting(ctx context.Context, env run.Env, repo string, writing func() (func(), error)) (*gate, error) {
 	state, err := env.StateDir()
 	if err != nil {
 		return nil, errors.New(err.Error() + ".")
@@ -63,7 +70,7 @@ func runGate(ctx context.Context, env run.Env, repo string) (*gate, error) {
 	trains := state + "/trains"
 	g := &gate{
 		ctx: ctx, env: env, client: gh.New(env), repo: repo, trains: trains, dir: trains + "/" + jsontext.Lower(repo),
-		window: settings.Window{Reason: "settings not read"},
+		window: settings.Window{Reason: "settings not read"}, writing: writing,
 	}
 	branch, pulls, err := g.client.TrainPulls(ctx, repo)
 	if err != nil {
@@ -152,6 +159,13 @@ func (g *gate) registry() error {
 // refreshBlock writes what the guard reserves for train depart. Only valid settings come here, and the list never
 // goes down to nothing.
 func (g *gate) refreshBlock() error {
+	if g.writing != nil {
+		done, err := g.writing()
+		if err != nil {
+			return err
+		}
+		defer done()
+	}
 	block, file := g.settings.Block(), g.dir+"/block"
 	if info, err := os.Stat(file); block == "" && err == nil && info.Size() > 0 {
 		return nil
@@ -276,6 +290,13 @@ func list(texts []string) []any {
 func (g *gate) keep() {
 	if info, err := os.Stat(g.dir); err != nil || !info.IsDir() {
 		return
+	}
+	if g.writing != nil {
+		done, err := g.writing()
+		if err != nil {
+			return // what isn't kept is only missing from what is shown; depart stops on the same problem
+		}
+		defer done()
 	}
 	was := "0" // with no last check, zero isn't news
 	if last := trainstate.ReadObject(g.dir + "/last-check.json"); last != nil {

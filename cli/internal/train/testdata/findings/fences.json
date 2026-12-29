@@ -1,0 +1,26 @@
+[
+  {
+    "key": "diff-1.1",
+    "severity": "Medium",
+    "title": "quotes a review",
+    "text": "1. **Medium — quotes a review**\n\nIt prints:\n~~~~text\n1. **High — a quoted one**\n```sh\nVERDICT: HOLD\n~~~~\nthe end of one",
+    "where": [],
+    "cars": []
+  },
+  {
+    "key": "diff-1.2",
+    "severity": "Low",
+    "title": "opens a fence",
+    "text": "2. **Low — opens a fence**\n\n```sh\nnever closed",
+    "where": [],
+    "cars": []
+  },
+  {
+    "key": "diff-1.3",
+    "severity": "Low",
+    "title": "comes after it",
+    "text": "3. **Low — comes after it**\n\n```sh\nx\n```\nthe end of three",
+    "where": [],
+    "cars": []
+  }
+]

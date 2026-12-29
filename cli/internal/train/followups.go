@@ -23,7 +23,7 @@ import (
 
 // hopper train followups OWNER/REPO [ID]: file each finding that a shipped train's review let through as one issue,
 // first in the queue (#171). It was cmd_train_followups in lib/hopper/cmd_followups.sh. Depart keeps the findings
-// in the train's state (keep_findings, still shell); the state keeps each step here, so running it again goes on where
+// in the train's state (keepFindings, in departpush.go); the state keeps each step here, so running it again goes on where
 // it stopped. Review text is data: it goes only into gh arguments, and into a code fence.
 
 // followupsLockWait is how long another followups of the repo is waited for (lock_take with 50 tries).

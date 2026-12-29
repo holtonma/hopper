@@ -1,0 +1,42 @@
+[
+  {
+    "key": "diff-1.1",
+    "severity": "Low",
+    "title": "bare #12 and o/app#3 and github.com/O/Web/issues/2",
+    "text": "1. **Low — bare #12 and o/app#3 and github.com/O/Web/issues/2**",
+    "where": [],
+    "cars": [
+      "o/app#302"
+    ]
+  },
+  {
+    "key": "diff-1.2",
+    "severity": "Low",
+    "title": "glued x#3, #3a, #3_ and (#302)",
+    "text": "2. **Low — glued x#3, #3a, #3_ and (#302)**",
+    "where": [],
+    "cars": [
+      "o/app#302"
+    ]
+  },
+  {
+    "key": "diff-1.3",
+    "severity": "Low",
+    "title": "o/web#2 and https://github.com/o/web/pull/2 twice",
+    "text": "3. **Low — o/web#2 and https://github.com/o/web/pull/2 twice**",
+    "where": [],
+    "cars": [
+      "o/app#302"
+    ]
+  },
+  {
+    "key": "diff-1.4",
+    "severity": "Medium",
+    "title": "a#301b and #301. the end",
+    "text": "4. **Medium — a#301b and #301.** the end",
+    "where": [],
+    "cars": [
+      "o/app#301"
+    ]
+  }
+]
