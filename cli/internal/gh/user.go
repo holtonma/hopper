@@ -3,6 +3,7 @@ package gh
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/holtonma/hopper/cli/internal/run"
 )
@@ -24,4 +25,45 @@ func (c *Client) User(ctx context.Context) (string, error) {
 		return "", ErrNoLogin
 	}
 	return login, nil
+}
+
+// ErrNoStore says that gh auth status named no login for github.com.
+var ErrNoStore = errors.New("gh auth status names no login for github.com")
+
+// LoginStore says where gh keeps its login for github.com, as gh auth status names it: "keyring", a
+// variable such as GH_TOKEN, or the path of gh's own file. It never asks for the token. gh fails when any
+// of its accounts has a problem, so what it printed counts also then. gh 2.40 and later list every
+// account, and the active one counts; older ones list one.
+func (c *Client) LoginStore(ctx context.Context) (string, error) {
+	var stderr strings.Builder
+	out, err := c.quiet(ctx, c.one, &stderr, "auth", "status", "--hostname", "github.com")
+	if store, ok := activeStore(out + "\n" + stderr.String()); ok {
+		return store, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return "", ErrNoStore
+}
+
+// activeStore reads gh auth status: one block for each account, from its "Logged in to github.com" line.
+func activeStore(text string) (string, bool) {
+	var first, store string
+	found := false
+	for _, line := range strings.Split(text, "\n") {
+		if strings.Contains(line, "Logged in to github.com") {
+			store = ""
+			if open := strings.LastIndex(line, "("); open >= 0 && strings.HasSuffix(strings.TrimSpace(line), ")") {
+				store = strings.TrimSuffix(strings.TrimSpace(line[open+1:]), ")")
+			}
+			if !found {
+				first, found = store, true
+			}
+			continue
+		}
+		if found && strings.Contains(line, "Active account: true") && store != "" {
+			return store, true
+		}
+	}
+	return first, found && first != ""
 }

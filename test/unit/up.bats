@@ -20,7 +20,8 @@ setup() {
 @test "up: its help" {
   run "$HOPPER" up --help
   assert_success
-  assert_output --partial "hopper up [--dry-run]"
+  assert_output --partial "hopper up [--dry-run] [--wait]"
+  assert_output --partial "hopper up install [--dry-run] | uninstall"
   assert_output --partial "conductor and lane that Rex didn't resume"
 }
 
@@ -32,5 +33,28 @@ setup() {
   [ ! -e "$HOME/calls" ] || false
   run "$HOPPER" up --now
   assert_failure 2
-  assert_output "hopper: usage: hopper up [--dry-run]"
+  assert_output "hopper: usage: hopper up [--dry-run] [--wait] | hopper up install [--dry-run] | hopper up uninstall"
+}
+
+@test "up install prints a systemd service on Linux and a plist on macOS, and installs nothing" {
+  use_mock_gh
+  printf '#!/bin/sh\necho Linux\n' >"$HOME/bin/uname"
+  printf '#!/bin/sh\necho yes\n' >"$HOME/bin/loginctl"
+  # shellcheck disable=SC2016 # expanded by the fake, when it runs
+  printf '#!/bin/sh\necho "launchctl $*" >>"$HOME/calls"\n' >"$HOME/bin/launchctl"
+  chmod +x "$HOME/bin/uname" "$HOME/bin/loginctl" "$HOME/bin/launchctl"
+  run --separate-stderr "$HOPPER" up install
+  assert_success
+  assert_output --partial "ExecStart=\"$REPO_ROOT/bin/hopper\" up --wait"
+  assert_output --partial 'WantedBy=default.target'
+  [[ "$stderr" == *"hopper up install: ok: lingering is on"* ]] || false
+  run --separate-stderr "$HOPPER" up uninstall
+  assert_failure 3
+  printf '#!/bin/sh\necho Darwin\n' >"$HOME/bin/uname"
+  run --separate-stderr "$HOPPER" up install --dry-run
+  assert_success
+  assert_output --partial '<key>RunAtLoad</key><true/>'
+  assert_output --partial "<key>XDG_STATE_HOME</key><string>$XDG_STATE_HOME</string>"
+  [ ! -e "$HOME/Library/LaunchAgents/com.github.holtonma.hopper.up.plist" ] || false
+  [ ! -e "$HOME/calls" ] || ! grep -q launchctl "$HOME/calls" || false
 }

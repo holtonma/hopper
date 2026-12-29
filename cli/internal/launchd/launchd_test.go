@@ -232,3 +232,27 @@ printf 'gui/1/a.b = {\n\tstate = running\n\tpid = %s\n}\n' "$(cat "$HOME/loaded"
 		t.Errorf("a pid that isn't one: %q", pid)
 	}
 }
+
+func TestWrite(t *testing.T) {
+	b := newBox(t)
+	a := b.agent()
+	a.Log = b.home + "/state/x/a.log"
+	file, err := a.Write(b.env())
+	if err != nil || file != b.home+"/Library/LaunchAgents/a.b.plist" {
+		t.Fatalf("got %q, %v", file, err)
+	}
+	if text, err := os.ReadFile(file); err != nil || string(text) != a.Plist() {
+		t.Errorf("the file has %q, %v", text, err)
+	}
+	if info, err := os.Stat(b.home + "/state/x"); err != nil || !info.IsDir() {
+		t.Errorf("no folder for the log: %v", err)
+	}
+	if _, err := os.Stat(b.home + "/calls"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("Write ran launchctl: %v", err)
+	}
+	b.write("state2", "a file")
+	a.Log = b.home + "/state2/a.log"
+	if _, err := a.Write(b.env()); err == nil || err.Error() != "can't create "+b.home+"/state2" {
+		t.Errorf("got %v", err)
+	}
+}

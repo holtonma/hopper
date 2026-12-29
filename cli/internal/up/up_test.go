@@ -31,6 +31,10 @@ case "$1 $2" in
       program_resume_records) cat "$d/resume-$b.json" 2>/dev/null || echo '{"records":[]}' ;;
       program_status) cat "$d/status-$b.json" 2>/dev/null || echo '{"records":[]}' ;;
     esac ;;
+  "server status") echo "server status $3 $4" >>"$HOME/rex.log"
+    n="$(cat "$d/server-down" 2>/dev/null || echo 0)"
+    if [ "$n" -gt 0 ]; then echo $((n - 1)) >"$d/server-down"; echo "Error: no server" >&2; exit 1; fi
+    cat "$d/server.json" ;;
   "skill status") [ -e "$d/skill-fails" ] && { echo "Error: unknown command" >&2; exit 1; }
     cat "$d/skill.json" ;;
   capture*) b="$(f "$3")"
@@ -43,10 +47,13 @@ case "$1 $2" in
     echo "$1 $3 $6" >>"$HOME/rex.log" ;;
   *) echo "$*" >>"$HOME/rex.log" ;;
 esac`,
+	"loginctl":  `echo "$*" >>"$HOME/loginctl.log"; [ ! -e "$HOME/loginctl-fails" ] || exit 1; cat "$HOME/linger"`,
+	"launchctl": `echo "$*" >>"$HOME/launchctl.log"`,
 	"rex-pair": `{ pwd; for a in "$@"; do echo "[$a]"; done; echo "REX_PAIR=${REX_PAIR-unset} REX_BLOCK=${REX_BLOCK-unset} REX_PAIR_FOO=${REX_PAIR_FOO-unset} AGY=${REX_PAIR_AGY_MODEL-unset}"; echo; } >>"$HOME/rex-pair.log"
 [ -e "$HOME/rex-pair-fails" ] && { echo "rex-pair: rex new failed. Is the Rex app running?" >&2; exit 1; }
 [ ! -d "$HOME/after-open" ] || cp "$HOME"/after-open/* "$HOME/rex/"`,
-	"gh": `n="$(cat "$HOME/gh-fails" 2>/dev/null || echo 0)"
+	"gh": `if [ "$1" = auth ]; then echo "$*" >>"$HOME/gh.log"; cat "$HOME/gh-auth" 2>/dev/null; exit "$(cat "$HOME/gh-auth-exit" 2>/dev/null || echo 0)"; fi
+n="$(cat "$HOME/gh-fails" 2>/dev/null || echo 0)"
 if [ "$n" -gt 0 ]; then echo $((n - 1)) >"$HOME/gh-fails"; cat "$HOME/gh-says" >&2; exit 1; fi
 echo octocat`,
 }
@@ -92,6 +99,7 @@ func newBox(t *testing.T) *box {
 	if err := os.MkdirAll(b.app, 0o777); err != nil {
 		t.Fatal(err)
 	}
+	b.write("rex/server.json", `{"pid":7,"started_at":"2026-12-29T09:00:00Z"}`)
 	b.write("rex/skill.json", `{"harnesses":[{"id":"claude","items":[{"kind":"skill","state":"current"},{"kind":"hook","state":"current"}]}]}`)
 	b.sessions(sid, "conductor-app")
 	b.blocks(sid, cb, rb)

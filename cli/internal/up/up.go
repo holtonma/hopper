@@ -64,6 +64,7 @@ type upper struct {
 	ctx      context.Context
 	env      run.Env
 	dry      bool
+	wait     bool // for Rex's server first, as at boot
 	client   *gh.Client
 	trains   map[string]string // repo: the train that is open on disk
 	sessions []panes.Session
@@ -72,15 +73,25 @@ type upper struct {
 	broke    bool     // a reopen failed
 }
 
+const usage = "usage: hopper up [--dry-run] [--wait] | hopper up install [--dry-run] | hopper up uninstall"
+
 // Run is hopper up.
 func Run(ctx context.Context, args []string, env run.Env) int {
+	if len(args) > 0 && args[0] == "install" {
+		return install(ctx, args[1:], env)
+	}
+	if len(args) > 0 && args[0] == "uninstall" {
+		return uninstall(ctx, args[1:], env)
+	}
 	u := &upper{env: env, client: gh.New(env), trains: map[string]string{}}
 	for _, arg := range args {
 		switch arg {
 		case "--dry-run":
 			u.dry = true
+		case "--wait":
+			u.wait = true
 		default:
-			return env.Fail(run.Usage, "usage: hopper up [--dry-run]")
+			return env.Fail(run.Usage, usage)
 		}
 	}
 	ctx, stop := lanes.Guard(ctx)
@@ -136,6 +147,11 @@ func (u *upper) run() int {
 				u.env.Note(fmt.Sprintf("can't let go of hopper up's lock (%v).", err))
 			}
 		}()
+	}
+	if u.wait {
+		if code := u.waitForRex(); code != run.OK {
+			return code
+		}
 	}
 	u.hook()
 	if !u.github() {

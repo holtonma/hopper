@@ -170,3 +170,29 @@ func (b *box) remove(name string) {
 		b.t.Fatal(err)
 	}
 }
+
+func TestRexServer(t *testing.T) {
+	b := newBox(t)
+	b.write("bin/rex", rexAnswers)
+	ctx := t.Context()
+	b.write("answer", `{"pid":12,"started_at":"2026-12-29T16:05:41.882379177Z","session_count":3}`)
+	s, err := RexServer(ctx, time.Second)
+	if err != nil || s.PID != 12 || !s.Started.Equal(time.Date(2026, 12, 29, 16, 5, 41, 882379177, time.UTC)) {
+		t.Errorf("got %+v, %v", s, err)
+	}
+	b.write("answer", `{"pid":12,"started_at":"soon"}`)
+	if s, err := RexServer(ctx, time.Second); err != nil || s.PID != 12 || !s.Started.IsZero() {
+		t.Errorf("an odd start: %+v, %v", s, err)
+	}
+	b.write("answer", `{"pid":0}`)
+	if _, err := RexServer(ctx, time.Second); err == nil {
+		t.Error("no pid is an error")
+	}
+	b.write("fail", "Error: no server\n")
+	if _, err := RexServer(ctx, time.Second); err == nil || !strings.Contains(err.Error(), "no server") {
+		t.Errorf("no server: %v", err)
+	}
+	if log := b.read("rex.log"); !strings.HasPrefix(log, "server status --json --autostart=false\n") {
+		t.Errorf("rex ran as %q", log)
+	}
+}
