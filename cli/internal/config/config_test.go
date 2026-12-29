@@ -254,3 +254,13 @@ func TestSetThroughALink(t *testing.T) {
 		t.Error("a folder was made beside the link")
 	}
 }
+
+func TestAll(t *testing.T) {
+	c := load(t, "health.disk=/a\nowner=o\nhealth.disk=\nhealth.disk=~/b\nhealth.disks=/c\n", nil)
+	if got := c.All("health.disk"); !slices.Equal(got, []string{"/a", "~/b"}) {
+		t.Errorf("All = %q", got)
+	}
+	if got := c.All("nothing"); got != nil {
+		t.Errorf("none: %q", got)
+	}
+}

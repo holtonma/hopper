@@ -12,6 +12,7 @@ import (
 	"github.com/holtonma/hopper/cli/internal/jsontext"
 	"github.com/holtonma/hopper/cli/internal/lanes"
 	"github.com/holtonma/hopper/cli/internal/refs"
+	"github.com/holtonma/hopper/cli/internal/restart"
 	"github.com/holtonma/hopper/cli/internal/run"
 )
 
@@ -76,6 +77,17 @@ func RunLane(ctx context.Context, args []string, env run.Env) int {
 			return err
 		}
 		trace("board-loaded")
+		// A rex-pair lane holds one item at a time. It is told to take the next one also when it was
+		// opened again in the middle of one, after a restart (hopper up).
+		rexLane := claim && lane == "" && env.Getenv("REX_PAIR_LANE") != ""
+		if rexLane {
+			if name := lanes.Name("", env.Getenv); name != "" {
+				if held := e.heldBy(repo, name); held != "" {
+					return lanes.Fail(run.Error, name+" already has "+held+" in progress, so it takes no other item; "+
+						"stop here: the owner or hopper up tells it how to go on.")
+				}
+			}
+		}
 		item, err := e.forLane(ctx, repo)
 		if err != nil {
 			return err
@@ -87,6 +99,11 @@ func RunLane(ctx context.Context, args []string, env run.Env) int {
 			trace("claimed")
 			item.Status = new("In progress")
 			e.locks.ReleaseLane()
+			if rexLane {
+				if note := restart.Note(ctx, env, "lane", env.Getenv("REX_BLOCK"), jsontext.Lower(repo), item.Ref); note != "" {
+					env.Note(note)
+				}
+			}
 		}
 		if asJSON {
 			e.say("%s", jsontext.Indent(publicItem(item, claim)))
@@ -95,6 +112,25 @@ func RunLane(ctx context.Context, args []string, env run.Env) int {
 		}
 		return nil
 	})
+}
+
+// heldBy is the item of repo that lane has in progress, by its record and the board, or "".
+func (e *editor) heldBy(repo, lane string) string {
+	all, err := e.records.All()
+	if err != nil {
+		return ""
+	}
+	for _, r := range all {
+		if r.Lane == nil || *r.Lane != lane || !strings.EqualFold(r.Repo, repo) {
+			continue
+		}
+		for _, item := range e.board.Items {
+			if strings.EqualFold(item.Ref, r.Ref) && item.Status != nil && strings.EqualFold(*item.Status, "In progress") {
+				return r.Ref
+			}
+		}
+	}
+	return ""
 }
 
 // forLane returns the item that a lane takes next in repo, from the loaded board and the items' comments.

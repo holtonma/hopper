@@ -351,8 +351,54 @@ hopper slot status [--json]        # who holds each slot, for how long, and who 
   lane's test database.
 - **One user.** The slots are in that user's state folder (a `slots` folder in hopper's), shared by all their
   checkouts and repos. Lanes that run as other users have slots of their own.
-- **What it can't see.** Slots count only the runs that ask for one. The machine's health check (#349) measures
-  the whole machine.
+- **What it can't see.** Slots count only the runs that ask for one. The machine's health check (below)
+  measures the whole machine.
+
+### Machine health: one event when a problem starts, one when it ends
+
+Slots limit the runs that ask for one. The health check watches the whole machine, and tells the desk when
+the lanes on it have a problem, naming the lane behind it:
+
+```sh
+hopper health [--json]              # the machine now, the problems that are open, and the build slots
+hopper health check                 # measure once; one event for each problem that started or ended
+hopper health install [--dry-run]   # run the check every minute (uninstall takes it away)
+```
+
+- **What it measures.** The load (the last minute's average) and the thread count; how much of the last
+  minute something waited on the disk, CPU or memory (Linux's `/proc/pressure`, `some`, avg60); the free
+  space of the filesystems of HOME, each `root=` folder, the temporary folder and every `health.disk=PATH`;
+  and its processes, to name who used the CPU and the disk since the last check. On macOS only free space is
+  measured.
+- **When it is a problem.** The limits are the machine's own, in its `~/.config/hopper/config`, never in a
+  repo. Without them, these:
+
+  | Problem | Starts at | Keys |
+  |---|---|---|
+  | Waiting on the disk | 40% of the time for 5 minutes | `health.io=40`, `health.io_minutes=5` |
+  | Load | 2 × the thread count for 10 minutes | `health.load=2`, `health.load_minutes=10` |
+  | Free space | warn under 15%, urgent under 5% | `health.disk_warn=15`, `health.disk_urgent=5` |
+  | A long-running job | 2 hours, while it is busy | `health.long_minutes=120` |
+
+- **For N minutes** means the checks of the last N minutes were all at or over the limit, with none missed:
+  after a gap of over 3 minutes between checks, the count starts again, and one spike is never a problem. A
+  problem ends at the first check under the limit. Free space is a problem at once, and it has one more event
+  when it turns urgent.
+- **A job** is a process that an agent session started (`claude`, `codex`, `gemini`, `agy`, `opencode`, and
+  any `health.agent=NAME`), with what it started in turn. Its lane comes from its environment. It is a
+  problem once it has run longer than the limit and still used a tenth of a CPU since the last check, so the
+  helpers that sit idle in a pane for days are not. It ends when the job's first process does, even if its
+  agent ended first.
+- **Events.** `health` when a problem starts (or turns urgent) and `health-cleared` when it ends, never more
+  while it stays open. Each names the machine, and has `measure` (`load`, `io`, `disk` or `long`), `level`,
+  `value` and `limit`; load and io events also have `top`, the three jobs or processes that used the most,
+  with their lane, command, folder and share. The check keeps what it needs between runs in hopper's state
+  folder, never in the events log.
+- **Read-only.** It never stops a process and never deletes a file: what to do is the owner's call, and a
+  lane stops only its own work. The package that measures runs no program and changes no file, and a test
+  proves it.
+- **Installing it.** On macOS, `install` sets up a launchd agent. On Linux it prints a systemd user service and
+  timer, to save and enable as it says. The desk only hears the events of its own machine (#72).
 
 ### Failed tests run once more
 
@@ -831,6 +877,7 @@ While it runs, conductors leave the pushes to it.
 | `resumed` | `hopper wake run`, when a session it sent `continue` to is working again |
 | `ready` | any check of a repo (`train check`, `next`, `assemble`, `depart`) that finds another number of ready cars than the last one (not pushed) |
 | `prunable` | `hopper worktree prune --report`, at most about once a day, when some worktrees can be removed |
+| `health`, `health-cleared` | `hopper health check`, when a problem of the machine starts or turns urgent, and when it ends (see "Machine health") |
 
 #### Why: the reason of an event
 
@@ -958,6 +1005,47 @@ a reviewer at its limit, see [The order of reviewers](#the-order-of-reviewers).
 
 `hopper wake list` shows the registered panes, and `hopper wake log [-n N]` the last lines of the
 log (20 by default), so a session never has to read it by its path.
+
+### After a restart: `hopper up`
+
+When this machine restarts, Rex brings its sessions back by name. It resumes Claude Code in its pane, in the same
+conversation, only when its hook is installed (`rex skill setup`; `rex skill status` tells), and then with the
+environment of a new terminal. rex-pair's settings are in the commands it starts its two panes with, so they don't come
+back. `hopper up` brings each conductor and lane back on its task. Run `hopper up --dry-run` first to see what it would do.
+
+- **The record.** `hopper wake register --role conductor` (the conductor skill runs it) and each `hopper lane next
+  --claim` in a rex-pair lane write a small record of their session in hopper's state folder (`restart/`): repo,
+  folder, the Rex session and its name, Claude's and the review pane's blocks, how rex-pair opened it (greenlight, lane,
+  reviewer, fallback, the reviewers' models and efforts), Claude's model, effort and pid, the item, and the Claude
+  conversation. Nothing is recorded outside a rex-pair pane. `wake unregister` drops it, and so does `up` once Rex no
+  longer has the session.
+- **Checks first.** Rex's hook: when it isn't installed, `up` says to run `rex skill setup --agent claude`, and never
+  installs it. GitHub: a real call (`gh api user`, as `gh auth status` can pass while a locked keyring refuses every
+  call). While GitHub can't be reached or refuses the login, `up` says so once and asks again every minute.
+- **Each record**, conductors first, then lanes:
+  - Rex no longer has the session: **closed**, and the record goes.
+  - The session's name or Claude's block isn't the recorded one, or something other than Claude or a shell at its
+    prompt runs in a pane: **left alone**.
+  - Claude's pane is only a shell: Claude **didn't come back**. `up` ends that session and opens it again with
+    `rex-pair open` as it was opened, in its folder, with `--resume` and the saved conversation, and the note below as
+    its prompt.
+  - Claude runs with the recorded pid: **running**, as before.
+  - Rex started Claude again: `up` checks its rex-pair settings in Rex's resume record, and the review pane's (on Linux,
+    from `/proc`; elsewhere they count as lost). With them, it waits until Claude is idle and types the note. Without
+    them, it opens the session again the right way, but only while Claude is idle and the review pane at its prompt.
+- **A lane** is opened with `rex-pair open DIR --greenlight --lane N`, which always sends "take the next item". With an
+  item in progress it resumes its conversation, and `lane next --claim` refuses it a second item, so it stops; then `up`
+  types the note. A lane between items starts fresh.
+- **The note** says that the machine restarted, that nothing that ran before is running now, what to check (a
+  conductor: `hopper train status` and the open train; a lane: `git status`, `hopper brief` of its item, `rex-pair
+  status`), and to go on.
+- **Never**: it answers no trust or permission question (it reports which session waits on one), types into no busy
+  pane, runs no train command, and doesn't merge, deploy or change a stop or a hold. A train that was open when the
+  machine stopped goes back to its conductor, which carries on from the state on disk; with no conductor recorded, `up`
+  prints the command that starts one.
+- **Twice** starts nothing twice: one `up` at a time, and each record is updated after it is opened again or told.
+- It ends with one summary: what came back, what is waiting and on what, what was left alone and why. Exit 0; 1 when
+  opening a session failed (the record stays, and the next `up` tries again); 3 when nothing is recorded.
 
 ### `hopper train next`
 

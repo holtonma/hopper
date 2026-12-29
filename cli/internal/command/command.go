@@ -8,12 +8,14 @@ import (
 	"github.com/holtonma/hopper/cli/internal/desk"
 	"github.com/holtonma/hopper/cli/internal/events"
 	"github.com/holtonma/hopper/cli/internal/guard"
+	"github.com/holtonma/hopper/cli/internal/health"
 	"github.com/holtonma/hopper/cli/internal/livemap"
 	"github.com/holtonma/hopper/cli/internal/queue"
 	"github.com/holtonma/hopper/cli/internal/run"
 	"github.com/holtonma/hopper/cli/internal/setup"
 	"github.com/holtonma/hopper/cli/internal/slotrun"
 	"github.com/holtonma/hopper/cli/internal/train"
+	"github.com/holtonma/hopper/cli/internal/up"
 	"github.com/holtonma/hopper/cli/internal/wake"
 	"github.com/holtonma/hopper/cli/internal/worktree"
 )
@@ -36,6 +38,7 @@ var commands = map[string]func(context.Context, []string, Env) int{
 	"report":         events.RunReport,
 	"slot":           slotrun.Run,
 	"slot-exec":      slotrun.RunExec, // hopper slot run starts each command with it
+	"health":         health.Run,
 	"brief":          queue.RunBrief,
 	"name":           queue.RunName,
 	"where":          queue.RunWhere,
@@ -51,6 +54,7 @@ var commands = map[string]func(context.Context, []string, Env) int{
 	"map":            livemap.Run,
 	"checkout-state": worktree.RunState,
 	"worktree":       worktree.Run,
+	"up":             up.Run,
 	// Hidden ones: what the trains and tests call, and train itself.
 	"add-quiet":             queue.RunAddQuiet,
 	"map-open":              livemap.RunOpen, // hopper map starts it, to open the browser

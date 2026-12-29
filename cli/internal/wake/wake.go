@@ -19,6 +19,7 @@ import (
 	"github.com/holtonma/hopper/cli/internal/jsontext"
 	"github.com/holtonma/hopper/cli/internal/panes"
 	"github.com/holtonma/hopper/cli/internal/proc"
+	"github.com/holtonma/hopper/cli/internal/restart"
 	"github.com/holtonma/hopper/cli/internal/run"
 )
 
@@ -135,6 +136,15 @@ func register(ctx context.Context, args []string, env run.Env) int {
 	if err := drop(env.RefreshFile(block)); err != nil {
 		env.Note(fmt.Sprintf("can't remove the old refresh of %s (%v); delete it.", block, err))
 	}
+	if role != "desk" {
+		recorded := repo
+		if lane := jsontext.Lower(env.Getenv("REX_PAIR_LANE_REPO")); role == "lane" && lane != "" {
+			recorded = lane
+		}
+		if note := restart.Note(ctx, env, role, block, recorded, ""); note != "" {
+			env.Note(note)
+		}
+	}
 	return say(env, fmt.Sprintf("registered %s as a %s%s; hopper wake run resumes it after a usage limit", block, role, of))
 }
 
@@ -171,6 +181,9 @@ func unregister(args []string, env run.Env) int {
 	}
 	if err := os.Remove(file); err != nil {
 		return env.Fail(run.Error, "can't remove "+file)
+	}
+	if err := restart.DropBlock(env, block); err != nil {
+		env.Note(fmt.Sprintf("can't remove the record that hopper up keeps of %s (%v); delete it.", block, err))
 	}
 	if err := drop(env.RefreshFile(block)); err != nil {
 		return env.Fail(run.Error, fmt.Sprintf("unregistered %s, but can't remove its refresh: %v.", block, err))

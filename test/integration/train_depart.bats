@@ -177,8 +177,12 @@ n=""
 for a in "$@"; do case "$a" in number=*) n="${a#number=}" ;; esac; done
 o="$HOME/origin.git"
 if [ ! -f "$HOME/prs/$n" ]; then
-  jq -n --argjson n "$n" '{data: {repository: {pullRequest: {number: $n, state: "OPEN",
-    body: "Fixes it.\n\n## Verification steps\n- open the page for \($n)\n\n## Notes\nnone"}}}}'
+  # Its head is the one the cars' answer gives it, if any.
+  h=""
+  [ ! -f "$MOCK_GH_DIR/HopperCars.out" ] ||
+    h="$(jq -r --argjson n "$n" '[.data.repository.pullRequests.nodes[] | select(.number == $n) | .headRefOid][0] // ""' "$MOCK_GH_DIR/HopperCars.out")"
+  jq -n --argjson n "$n" --arg h "$h" '{data: {repository: {pullRequest: ({number: $n, state: "OPEN",
+    body: "Fixes it.\n\n## Verification steps\n- open the page for \($n)\n\n## Notes\nnone"} + (if $h == "" then {} else {headRefOid: $h} end))}}}'
   exit 0
 fi
 b="$(cat "$HOME/prs/$n")"
@@ -2230,7 +2234,7 @@ EOF
   assert_equal "$(jq -c '[.cars, .ci_failed]' <<<"$output")" '[["o/app#301","o/app#302"],["o/app#303"]]'
   [[ "$stderr" == *"sent back to their lanes (CI failed): o/app#303"* ]] || false
   grep -q '^arg=Train bump: ci-[0-9]\{8\}$' "$MOCK_GH_LOG"
-  grep -q "its required checks failed (test failure)" "$MOCK_GH_LOG"
+  grep -q "its required checks failed on commit ${HEAD_car_c:0:7} (test failure)" "$MOCK_GH_LOG"
   grep -qx 'arg=item=I3' "$MOCK_GH_LOG"
   assert_equal "$(jq -r 'select(.kind == "bumped") | .ref' "$XDG_STATE_HOME/hopper/events.jsonl")" o/app#3
 }
@@ -3363,7 +3367,7 @@ EOF
   assert_success
   assert_equal "$(jq -c '[.cars, .ci_failed, .conflicts]' <<<"$output")" '[["o/app#302"],["o/app#301"],["o/app#301"]]'
   assert_equal "$(grep -c '^arg=Train bump: ci-' "$MOCK_GH_LOG")" 1
-  grep -q 'required checks failed (test failure), and it conflicts with the default branch' "$MOCK_GH_LOG"
+  grep -q "required checks failed on commit ${HEAD_car_a:0:7} (test failure), and it conflicts with the default branch" "$MOCK_GH_LOG"
   # git finds no conflict: GitHub's answer was old.
   assert_equal "$(reasons_why)" 'bumped ci'
   assert_equal "$(conflicts)" '{"real":false,"paths":[],"path_count":0,"with":[]}'

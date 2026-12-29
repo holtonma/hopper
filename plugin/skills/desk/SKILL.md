@@ -52,7 +52,7 @@ restart it at any time: `/clear`, then `/desk`, is a full refresh.
 
    ```sh
    hopper events --since <CURSOR> --as desk --json --kind \
-     parked,merging,shipped,bumped,abandoned,reverted,revert-failed,push-refused,stopped,post-deploy-failed,refresh-failed,paused,resumed,prunable
+     parked,merging,shipped,bumped,abandoned,reverted,revert-failed,push-refused,stopped,post-deploy-failed,refresh-failed,paused,resumed,prunable,health,health-cleared
    ```
 
    Skip an event whose `notify` is false, as in the loop: it isn't pushed, nor part of a summary. Sum up
@@ -72,7 +72,7 @@ Run, in the background (the Bash tool's `run_in_background`):
 
 ```sh
 hopper events --since <CURSOR> --wait 3600 --as desk --json --kind \
-  parked,merging,shipped,bumped,abandoned,reverted,revert-failed,push-refused,stopped,post-deploy-failed,refresh-failed,paused,resumed,prunable
+  parked,merging,shipped,bumped,abandoned,reverted,revert-failed,push-refused,stopped,post-deploy-failed,refresh-failed,paused,resumed,prunable,health,health-cleared
 ```
 
 `--kind` names the kinds you push, so lanes claiming items and queue changes don't wake you.
@@ -109,6 +109,7 @@ repo, the ref, the event's text, and what to do.
 | `refresh-failed` | yes | hopper couldn't give a conductor its fresh context, so its repo runs no trains: do in its pane what the text says |
 | `paused`, `resumed` | yes | nothing; a session hit a usage limit, or is working again after one |
 | `prunable` | yes | worktrees can be cleaned up; list them, and remove them only on the owner's yes (below) |
+| `health`, `health-cleared` | yes | name the machine, and the lane or job the text names. Stop nothing yourself: the owner decides, and a lane stops only its own work. `hopper health` shows what is open |
 | `in-review`, `assembled`, `stop`, `ready`, `claimed`, `queued`, `started`, `busy`, `idle`, `reused`, `continued` | no | (lanes, trains, the queue and `hopper wake` doing their job; `--kind` leaves them out) |
 
 Several events at once: one push per `revert-failed`, `reverted`, `push-refused`, `stopped`, `parked` and
