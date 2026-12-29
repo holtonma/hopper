@@ -1,0 +1,24 @@
+example/shop                                         board read 14:02, 3 min ago
+Trains: go, the deploy window is open
+Open train 20261229-3: ci, 1 car, release PR #47, departing now
+At the last check: 1 ready, 1 parked
+Last train 20261229-1: shipped
+
+Items (7)
+             title                                         status       lane
+> P0 #13     Pick a payment provider                       Needs you
+  P1 #14     Search the catalogue by colour                In progress  lane-1
+  P1 #21     Q1 Cache the price list                       Todo
+  P2 #15     Send the receipt by email                     In progress  claimed
+  P2 #16     Show stock in the cart                        In review
+  P2 #20     Q2 Ask before a large refund                  Todo
+  P3 #19     Use the new tax table                         Waiting
+
+Pull requests (4), read 14:05
+  #41   Fix the coupon rounding              passing  approved  on the train
+  #44   Show stock in the cart               passing  approved  ready
+  #45   Bump the web server                  failing  to review parked: touches…
+  #46   Try a dark theme                     pending  -         draft
+
+
+↑↓ move  Esc back  r refresh  ? help  q quit

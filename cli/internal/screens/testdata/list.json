@@ -1,0 +1,11 @@
+[
+ {"ref": "example/shop#13", "kind": "issue", "repo": "example/shop", "number": 13, "title": "Pick a payment provider", "url": "u", "state": "OPEN", "labels": [], "priority": "P0", "status": "Needs you", "queue": null, "position": 1, "waiting_for": []},
+ {"ref": "example/shop#14", "kind": "issue", "repo": "example/shop", "number": 14, "title": "Search the catalogue by colour", "url": "u", "state": "OPEN", "labels": [], "priority": "P1", "status": "In progress", "queue": null, "position": 2, "waiting_for": []},
+ {"ref": "example/shop#21", "kind": "issue", "repo": "example/shop", "number": 21, "title": "Cache the price list", "url": "u", "state": "OPEN", "labels": [], "priority": "P1", "status": "Todo", "queue": 1.0, "position": 3, "waiting_for": []},
+ {"ref": "example/shop#15", "kind": "issue", "repo": "example/shop", "number": 15, "title": "Send the receipt by email", "url": "u", "state": "OPEN", "labels": [], "priority": "P2", "status": "In progress", "queue": null, "position": 4, "waiting_for": []},
+ {"ref": "example/shop#16", "kind": "issue", "repo": "example/shop", "number": 16, "title": "Show stock in the cart", "url": "u", "state": "OPEN", "labels": [], "priority": "P2", "status": "In review", "queue": null, "position": 5, "waiting_for": []},
+ {"ref": "example/shop#20", "kind": "issue", "repo": "example/shop", "number": 20, "title": "Ask before a large refund", "url": "u", "state": "OPEN", "labels": ["needs-owner"], "priority": "P2", "status": null, "queue": 2.5, "position": 6, "waiting_for": []},
+ {"ref": "example/shop#19", "kind": "issue", "repo": "example/shop", "number": 19, "title": "Use the new tax table", "url": "u", "state": "OPEN", "labels": [], "priority": "P3", "status": "Waiting", "queue": null, "position": 7, "waiting_for": ["example/shop#18"]},
+ {"ref": "example/blog#8", "kind": "issue", "repo": "example/blog", "number": 8, "title": "Draft posts get a preview link", "url": "u", "state": "OPEN", "labels": [], "priority": "P1", "status": "Todo", "queue": 1.0, "position": 8, "waiting_for": []},
+ {"ref": "example/blog#9", "kind": "pr", "repo": "example/blog", "number": 9, "title": "Bump the markdown library", "url": "u", "state": "OPEN", "labels": [], "priority": null, "status": "In review", "queue": null, "position": 9, "waiting_for": []}
+]

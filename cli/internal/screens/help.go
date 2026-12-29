@@ -1,0 +1,26 @@
+package screens
+
+func (a *App) helpRows() []row {
+	texts := []string{
+		"↑ ↓ or k j   move",
+		"PgUp PgDn    a page",
+		"Home End     the first, the last",
+		"Enter        open a repo",
+		"Esc          back to Home",
+		"r            read again now",
+		"?            this help; any key closes it",
+		"q, Ctrl-C    quit",
+		"",
+		"Home: lanes busy, items ready to take, doing",
+		"(in progress), in review, and needs you.",
+		"The board only looks: it changes nothing.",
+	}
+	if a.Where != "" {
+		texts = append(texts, "Running "+a.Where+".")
+	}
+	var rows []row
+	for _, text := range texts {
+		rows = append(rows, line(text, Plain))
+	}
+	return rows
+}
