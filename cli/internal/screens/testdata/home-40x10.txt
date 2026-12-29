@@ -1,10 +1,10 @@
 hopper board
 … 2 more above
-  example/blog  departures are stopped:…
-  example/shop#13  Pick a payment provi…
+  blog  departures are stopped: hopper …
+  shop#13  Pick a payment provider
   … and 3 more
 
 Repos (2)
-> example/blog                      stop
-  example/shop         go, ci, 1 for you
+> blog                              stop
+  shop                 go, ci, 1 for you
 ↑↓ move  Enter open  r refresh  ? help …

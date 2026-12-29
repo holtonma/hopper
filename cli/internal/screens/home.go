@@ -14,6 +14,25 @@ import (
 // fullWidth is the narrowest pane that gets every column of a repo's line.
 const fullWidth = 64
 
+// shorter leaves the owner out of repo names and refs when every repo of the snapshot has the same one, so
+// titles get the room; with owners that differ, names stay whole.
+func (a *App) shorter() func(string) string {
+	owner := ""
+	for i, r := range a.snap.Repos {
+		o, _, _ := strings.Cut(r.Name, "/")
+		if i > 0 && !strings.EqualFold(o, owner) {
+			return func(name string) string { return name }
+		}
+		owner = o
+	}
+	return func(name string) string {
+		if o, rest, ok := strings.Cut(name, "/"); ok && strings.EqualFold(o, owner) {
+			return rest
+		}
+		return name
+	}
+}
+
 func (a *App) homeBody(w, body int) []row {
 	if a.snap == nil {
 		if a.snapSrc.err != "" {
@@ -21,6 +40,7 @@ func (a *App) homeBody(w, body int) []row {
 		}
 		return []row{line("Loading…", Plain)}
 	}
+	short := a.shorter()
 	needs := a.needsYou()
 	rows := []row{line(fmt.Sprintf("Needs you (%d)", len(needs)), Heading)}
 	// At most half the pane, so the repos are in sight too.
@@ -51,14 +71,14 @@ func (a *App) homeBody(w, body int) []row {
 	for i, r := range a.snap.Repos {
 		var text string
 		if w >= fullWidth {
-			text = Fit(r.Name, name) + " " + Fit(trainCell(r), 12) + num(len(r.Lanes), 6) + num(r.Counts.Takeable, 6) +
+			text = Fit(short(r.Name), name) + " " + Fit(trainCell(r), 12) + num(len(r.Lanes), 6) + num(r.Counts.Takeable, 6) +
 				num(r.Counts.InProgress, 6) + num(r.Counts.InReview, 7) + num(r.Counts.NeedsYou, 5)
 		} else {
 			tail := trainCell(r)
 			if r.Counts.NeedsYou > 0 {
 				tail += fmt.Sprintf(", %d for you", r.Counts.NeedsYou)
 			}
-			text = Fit(r.Name, max(4, w-3-Width(tail))) + " " + tail
+			text = Fit(short(r.Name), max(4, w-3-Width(tail))) + " " + tail
 		}
 		rows = append(rows, row{text, Plain, i})
 	}
@@ -83,23 +103,24 @@ func trainCell(r Repo) string {
 
 // needsYou lists what waits for the owner, across repos.
 func (a *App) needsYou() []string {
+	short := a.shorter()
 	var out []string
 	for _, r := range a.snap.Repos {
 		if r.LastTrain != nil && r.LastTrain.Status == "revert-failed" {
-			out = append(out, r.Name+"  train "+r.LastTrain.ID+": the revert failed, production may be broken")
+			out = append(out, short(r.Name)+"  train "+r.LastTrain.ID+": the revert failed, production may be broken")
 		}
 		if r.Signal == "stop" {
-			out = append(out, r.Name+"  departures are stopped: hopper train start "+r.Name)
+			out = append(out, short(r.Name)+"  departures are stopped: hopper train start "+r.Name)
 		}
 	}
 	for _, item := range a.items {
 		if needsYou(item) {
-			out = append(out, item.Ref+"  "+item.Title)
+			out = append(out, short(item.Ref)+"  "+item.Title)
 		}
 	}
 	for _, r := range a.snap.Repos {
 		for _, c := range r.Parked {
-			text := fmt.Sprintf("%s PR #%d  parked", r.Name, c.PR)
+			text := fmt.Sprintf("%s PR #%d  parked", short(r.Name), c.PR)
 			if len(c.Reasons) > 0 {
 				text += ": " + strings.Join(c.Reasons, "; ")
 			}
@@ -121,7 +142,7 @@ func (a *App) needsYou() []string {
 			held = append(held, fmt.Sprintf("store-release %d", r.Counts.StoreRelease))
 		}
 		if n := r.Counts.NeedsOwner + r.Counts.OwnerTask + r.Counts.StoreRelease; n > 0 {
-			out = append(out, fmt.Sprintf("%s  %d held for you (%s)", r.Name, n, strings.Join(held, ", ")))
+			out = append(out, fmt.Sprintf("%s  %d held for you (%s)", short(r.Name), n, strings.Join(held, ", ")))
 		}
 	}
 	return out

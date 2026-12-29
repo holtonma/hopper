@@ -21,7 +21,7 @@ const (
 	showCursor = "\x1b[?25h"
 	resetStyle = "\x1b[0m"
 	clearAll   = "\x1b[2J"
-	clearLine  = "\x1b[K"
+	clearLine  = "\x1b[2K" // the whole line
 )
 
 // IsTerminal says whether f is a terminal: only when the terminal's own ioctl answers.
@@ -103,7 +103,9 @@ func (t *Terminal) Draw(f screens.Frame) error {
 			continue
 		}
 		t.last[i] = shown
-		fmt.Fprintf(&b, "\x1b[%d;1H%s%s", i+1, shown, clearLine)
+		// The line is cleared before it is written, never after: a line as wide as the terminal leaves the cursor
+		// on its last cell, and an erase from there would wipe that cell.
+		fmt.Fprintf(&b, "\x1b[%d;1H%s%s", i+1, clearLine, shown)
 	}
 	if b.Len() == 0 {
 		return nil

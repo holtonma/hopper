@@ -5,13 +5,16 @@ package term
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/holtonma/hopper/cli/internal/clock"
 	"github.com/holtonma/hopper/cli/internal/screens"
@@ -158,7 +161,7 @@ func TestDraw(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := written()
-	want := clearAll + "\x1b[1;1H\x1b[1mtitle\x1b[0m" + clearLine + "\x1b[2;1H\x1b[7m> one\x1b[0m" + clearLine + "\x1b[3;1H\x1b[2mkeys\x1b[0m" + clearLine
+	want := clearAll + "\x1b[1;1H" + clearLine + "\x1b[1mtitle\x1b[0m\x1b[2;1H" + clearLine + "\x1b[7m> one\x1b[0m\x1b[3;1H" + clearLine + "\x1b[2mkeys\x1b[0m"
 	if first != want {
 		t.Errorf("first frame %q, want %q", first, want)
 	}
@@ -167,10 +170,10 @@ func TestDraw(t *testing.T) {
 	if err := tty.Draw(frame); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.TrimPrefix(written(), first); got != "\x1b[2;1H\x1b[1;31m> two\x1b[0m"+clearLine {
+	if got := strings.TrimPrefix(written(), first); got != "\x1b[2;1H"+clearLine+"\x1b[1;31m> two\x1b[0m" {
 		t.Errorf("second frame %q: only the line that changed", got)
 	}
-	if err := tty.Draw(frame); err != nil || len(written()) != len(first)+len("\x1b[2;1H\x1b[1;31m> two\x1b[0m"+clearLine) {
+	if err := tty.Draw(frame); err != nil || len(written()) != len(first)+len("\x1b[2;1H"+clearLine+"\x1b[1;31m> two\x1b[0m") {
 		t.Error("the same frame again wrote something")
 	}
 	tty.Forget()
@@ -179,7 +182,7 @@ func TestDraw(t *testing.T) {
 	if err := plain.Draw(screens.Frame{Lines: []string{"a", "b"}}); err != nil {
 		t.Fatal(err)
 	}
-	if got := written()[before:]; got != clearAll+"\x1b[1;1Ha"+clearLine+"\x1b[2;1Hb"+clearLine {
+	if got := written()[before:]; got != clearAll+"\x1b[1;1H"+clearLine+"a\x1b[2;1H"+clearLine+"b" {
 		t.Errorf("without color %q", got)
 	}
 	_ = out.Close()
@@ -329,5 +332,94 @@ func TestAfter(t *testing.T) {
 	case <-never:
 		t.Error("a wait whose context ended closed")
 	case <-time.After(20 * time.Millisecond):
+	}
+}
+
+// vt is the little of a terminal that drawing depends on: cursor moves, erasing, and the last column. A
+// character written in the last column leaves the cursor on it, with the wrap still to come; an erase from the
+// cursor then wipes that cell, as xterm and Rex do.
+type vt struct {
+	w, h, row, col int
+	cells          [][]rune
+}
+
+func newVT(w, h int) *vt {
+	v := &vt{w: w, h: h}
+	for range h {
+		v.cells = append(v.cells, []rune(strings.Repeat(" ", w)))
+	}
+	return v
+}
+
+func (v *vt) write(t *testing.T, s string) {
+	t.Helper()
+	for len(s) > 0 {
+		if strings.HasPrefix(s, "\x1b[") {
+			end := strings.IndexFunc(s[2:], func(r rune) bool { return r >= 0x40 && r <= 0x7e })
+			params, final := s[2:2+end], s[2+end]
+			s = s[3+end:]
+			switch final {
+			case 'H':
+				var r, c int
+				if _, err := fmt.Sscanf(params, "%d;%d", &r, &c); err != nil {
+					t.Fatalf("CUP %q", params)
+				}
+				v.row, v.col = r-1, c-1
+			case 'K':
+				from := min(v.col, v.w-1)
+				if params == "2" {
+					from = 0
+				}
+				for i := from; i < v.w; i++ {
+					v.cells[v.row][i] = ' '
+				}
+			case 'J':
+				for r := range v.cells {
+					v.cells[r] = []rune(strings.Repeat(" ", v.w))
+				}
+			}
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s)
+		s = s[size:]
+		if v.col >= v.w { // the wrap that was still to come
+			v.row, v.col = min(v.row+1, v.h-1), 0
+		}
+		v.cells[v.row][v.col] = r
+		v.col++
+	}
+}
+
+func (v *vt) lines() []string {
+	var out []string
+	for _, row := range v.cells {
+		out = append(out, strings.TrimRight(string(row), " "))
+	}
+	return out
+}
+
+// A line as wide as the terminal keeps its last cell: it was cut before (#376).
+func TestDrawFullWidthLines(t *testing.T) {
+	for _, color := range []bool{false, true} {
+		out, written := screenFile(t)
+		tty := &Terminal{out: out, color: color}
+		lines := []string{
+			"hopper board" + strings.Repeat(" ", 42) + "board read 16:12, just now",
+			strings.Repeat(" ", 38) + "train        lanes ready doing review  you",
+			"short",
+		}
+		frame := screens.Frame{Lines: lines, Styles: []screens.Style{screens.Heading, screens.Dim, screens.Plain}}
+		if err := tty.Draw(frame); err != nil {
+			t.Fatal(err)
+		}
+		frame.Lines = []string{lines[0], lines[1], "changed, and as wide as the terminal" + strings.Repeat(".", 44)}
+		if err := tty.Draw(frame); err != nil {
+			t.Fatal(err)
+		}
+		v := newVT(80, 3)
+		v.write(t, written())
+		if got := v.lines(); !slices.Equal(got, frame.Lines) {
+			t.Errorf("color %v: the screen shows\n%s\nwant\n%s", color, strings.Join(got, "\n"), strings.Join(frame.Lines, "\n"))
+		}
 	}
 }

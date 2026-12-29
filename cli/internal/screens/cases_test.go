@@ -312,10 +312,36 @@ func TestStoppedAndStoreRelease(t *testing.T) {
 	a := board(t)
 	a.snap.Repos[1].Counts.StoreRelease = 2
 	got := strings.Join(a.needsYou(), "\n")
-	for _, want := range []string{"example/blog  departures are stopped: hopper train start example/blog",
-		"example/shop  3 held for you (needs-owner 1, store-release 2)"} {
+	for _, want := range []string{"blog  departures are stopped: hopper train start example/blog",
+		"shop  3 held for you (needs-owner 1, store-release 2)"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("no %q in\n%s", want, got)
 		}
+	}
+}
+
+// With one owner, Home leaves it out of names; with owners that differ, it keeps them.
+func TestOwnerLeftOut(t *testing.T) {
+	a := board(t)
+	home := text(a.Draw(80, 24))
+	for _, want := range []string{"> blog ", "  shop#13  Pick a payment provider", "  shop PR #45  parked", "hopper train start example/blog"} {
+		if !strings.Contains(home, want) {
+			t.Errorf("one owner: no %q in\n%s", want, home)
+		}
+	}
+	if strings.Contains(strings.ReplaceAll(home, "train start example/blog", ""), "example/") {
+		t.Errorf("one owner, and still in a name:\n%s", home)
+	}
+	a.snap.Repos[1].Name = "other/shop"
+	home = text(a.Draw(80, 24))
+	for _, want := range []string{"> example/blog ", "  other/shop ", "example/shop#13  Pick"} {
+		if !strings.Contains(home, want) {
+			t.Errorf("two owners: no %q in\n%s", want, home)
+		}
+	}
+	a.Key(Key{Name: KeyDown})
+	a.Key(Key{Name: KeyEnter})
+	if got := text(a.Draw(80, 24)); !strings.HasPrefix(got, "other/shop ") {
+		t.Errorf("a repo's own screen keeps its whole name:\n%s", got)
 	}
 }
