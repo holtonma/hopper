@@ -9,9 +9,9 @@ import (
 func TestClean(t *testing.T) {
 	for in, want := range map[string]string{
 		"plain":                                  "plain",
-		"\x1b[2Jwiped":                           "[2Jwiped",
-		"a\x1b]8;;https://x\x07link\x1b]8;;\x07": "a]8;;https://xlink]8;;",
-		"c1\u009b31mred":                         "c131mred",
+		"\x1b[2Jwiped":                           "wiped",
+		"a\x1b]8;;https://x\x07link\x1b]8;;\x07": "alink",
+		"c1\u009b31mred":                         "c1red",
 		"bidi\u202egnirts":                       "bidignirts",
 		"nul\x00byte":                            "nulbyte",
 		"two\nlines\r\nand\ttab":                 "two lines and tab",
@@ -51,52 +51,72 @@ func TestWidth(t *testing.T) {
 // The keys move the cursor within its screen, open a repo, go back, refresh, show the help and quit.
 func TestKeys(t *testing.T) {
 	a := board(t)
+	a.Draw(80, 24)
 	press := func(k Key) Request { return a.Key(k) }
+	home := &a.places[homeScreen]
 	if r := press(Key{Name: KeyRune, Rune: 'r'}); r != (Request{Ask: AskRefresh}) {
 		t.Errorf("r on Home = %v", r)
 	}
 	for _, k := range []Key{{Name: KeyEsc}, {Name: KeyBackspace}, {Name: KeyUp}, {Name: KeyRune, Rune: 'x'}} {
-		if r := press(k); r != (Request{}) || a.Repo() != "" || a.homeCursor != 0 {
-			t.Errorf("%v on Home = %v, cursor %d", k, r, a.homeCursor)
+		if r := press(k); r != (Request{}) || a.Repo() != "" || home.cursor != 0 {
+			t.Errorf("%v on Home = %v, cursor %d", k, r, home.cursor)
 		}
 	}
 	press(Key{Name: KeyEnd})
-	if a.homeCursor != 1 {
-		t.Errorf("End: cursor %d", a.homeCursor)
+	if home.cursor != 7 || home.key != "repo:example/shop" {
+		t.Errorf("End: cursor %d %q (6 for you and 2 repos)", home.cursor, home.key)
 	}
 	press(Key{Name: KeyHome})
 	press(Key{Name: KeyRune, Rune: 'j'})
 	press(Key{Name: KeyRune, Rune: 'j'})
-	if a.homeCursor != 1 {
-		t.Errorf("j j: cursor %d, want the last", a.homeCursor)
+	if home.cursor != 2 {
+		t.Errorf("j j: cursor %d", home.cursor)
 	}
 	press(Key{Name: KeyRune, Rune: 'k'})
-	press(Key{Name: KeyDown})
-	if r := press(Key{Name: KeyEnter}); r.Ask != AskOpenRepo || a.Repo() != "example/shop" {
+	press(Key{Name: KeyPageDown})
+	press(Key{Name: KeyPageDown})
+	if home.cursor != 7 {
+		t.Errorf("PgDn: cursor %d, want the last", home.cursor)
+	}
+	if r := press(Key{Name: KeyEnter}); r != (Request{Ask: AskOpenRepo, Repo: "example/shop"}) || a.Repo() != "example/shop" {
 		t.Fatalf("Enter = %v", r)
 	}
 	a.Draw(80, 10)
+	repo := &a.places[repoScreen]
 	press(Key{Name: KeyPageDown})
-	if a.repoCursor != a.page-1 {
-		t.Errorf("PgDn: cursor %d, page %d", a.repoCursor, a.page)
+	if repo.cursor != a.page-1 {
+		t.Errorf("PgDn: cursor %d, page %d", repo.cursor, a.page)
 	}
 	press(Key{Name: KeyPageDown})
 	press(Key{Name: KeyPageDown})
-	if a.repoCursor != 10 {
-		t.Errorf("PgDn to the end: cursor %d, want 10 (7 items and 4 PRs)", a.repoCursor)
+	if repo.cursor != 10 {
+		t.Errorf("PgDn to the end: cursor %d, want 10 (7 items and 4 PRs)", repo.cursor)
 	}
 	f := a.Draw(80, 10)
 	if !strings.Contains(text(f), "> #46") || !strings.Contains(text(f), "more above") {
 		t.Errorf("the last PR isn't in sight:\n%s", text(f))
 	}
-	press(Key{Name: KeyPageUp})
-	press(Key{Name: KeyPageUp})
-	press(Key{Name: KeyPageUp})
-	if a.repoCursor != 0 {
-		t.Errorf("PgUp: cursor %d", a.repoCursor)
+	if r := press(Key{Name: KeyRune, Rune: 'o'}); r != (Request{Ask: AskBrowse, Repo: "example/shop", Number: 46, Pull: true}) {
+		t.Errorf("o on a PR = %v", r)
 	}
-	if r := press(Key{Name: KeyEnter}); r != (Request{}) || a.Repo() != "example/shop" {
-		t.Errorf("Enter on an item = %v: the item's screen is part 2", r)
+	if r := press(Key{Name: KeyEnter}); r != (Request{Ask: AskOpenItem, Repo: "example/shop", Number: 46, Pull: true}) {
+		t.Errorf("Enter on a PR = %v", r)
+	}
+	if r := press(Key{Name: KeyRune, Rune: 'r'}); r != (Request{Ask: AskRefresh, Repo: "example/shop", Number: 46, Pull: true}) {
+		t.Errorf("r on an item = %v", r)
+	}
+	if ref, open := a.Item(); !open || ref.Number != 46 || a.Repo() != "" {
+		t.Errorf("Item() = %v %v", ref, open)
+	}
+	press(Key{Name: KeyEsc})
+	if repo.cursor != 10 || a.Repo() != "example/shop" {
+		t.Errorf("Esc from the item: cursor %d", repo.cursor)
+	}
+	press(Key{Name: KeyPageUp})
+	press(Key{Name: KeyPageUp})
+	press(Key{Name: KeyPageUp})
+	if repo.cursor != 0 {
+		t.Errorf("PgUp: cursor %d", repo.cursor)
 	}
 	if r := press(Key{Name: KeyRune, Rune: 'r'}); r != (Request{Ask: AskRefresh, Repo: "example/shop"}) {
 		t.Errorf("r on a repo = %v", r)
@@ -109,14 +129,17 @@ func TestKeys(t *testing.T) {
 		t.Errorf("a key in the help = %v: it only closes the help", r)
 	}
 	press(Key{Name: KeyEsc})
-	if a.Repo() != "" || a.homeCursor != 1 {
-		t.Errorf("Esc: repo %q, cursor %d: back on Home where it was", a.Repo(), a.homeCursor)
+	if a.Repo() != "" || home.cursor != 7 {
+		t.Errorf("Esc: repo %q, cursor %d: back on Home where it was", a.Repo(), home.cursor)
 	}
 	press(Key{Name: KeyRune, Rune: '?'})
 	if r := press(Key{Name: KeyCtrlC}); r.Ask != AskQuit {
 		t.Errorf("Ctrl-C in the help = %v", r)
 	}
 	press(Key{Name: KeyEsc}) // closes the help
+	if r := press(Key{Name: KeyRune, Rune: 'o'}); r != (Request{}) {
+		t.Errorf("o on a repo's line = %v", r)
+	}
 	if r := press(Key{Name: KeyRune, Rune: 'q'}); r.Ask != AskQuit {
 		t.Errorf("q = %v", r)
 	}
@@ -133,7 +156,7 @@ func TestLoading(t *testing.T) {
 	a.SnapshotFailed("can't \x1b[2Jread the board", now)
 	got := text(a.Draw(80, 6))
 	if !strings.Contains(got, "Nothing to show yet.") ||
-		!strings.Contains(got, "Couldn't read the map at 14:05: can't [2Jread the board. Showing nothing yet.") {
+		!strings.Contains(got, "Couldn't read the map at 14:05: can't read the board. Showing nothing yet.") {
 		t.Errorf("a failed first read:\n%s", got)
 	}
 	a.SetSnapshot(&Snapshot{Repos: []Repo{}}, now)
@@ -165,7 +188,7 @@ func TestAlerts(t *testing.T) {
 		t.Errorf("board without a time: %q", got)
 	}
 	a.snap.BoardError = ""
-	a.Key(Key{Name: KeyDown})
+	to(t, a, "repo:example/shop")
 	a.Key(Key{Name: KeyEnter})
 	a.PullsFailed("example/shop", "GitHub didn't list all open pull requests", at)
 	if got := a.alert(); !strings.HasPrefix(got, "Couldn't read the pull requests at 14:06") {
@@ -182,6 +205,7 @@ func TestAlerts(t *testing.T) {
 
 func TestRepoScreenCases(t *testing.T) {
 	a := board(t)
+	to(t, a, "repo:example/blog")
 	a.Key(Key{Name: KeyEnter}) // example/blog, whose pull requests aren't read yet
 	got := text(a.Draw(80, 24))
 	for _, want := range []string{
@@ -256,13 +280,13 @@ func TestSmallWindow(t *testing.T) {
 	for i := range 10 {
 		rows = append(rows, row{"r", Plain, i})
 	}
-	if got := a.window(rows, 7, 2); len(got) != 2 || got[1].pick != 7 {
+	if got := window(rows, 7, 2, new(int)); len(got) != 2 || got[1].pick != 7 {
 		t.Errorf("window = %v", got)
 	}
-	if got := a.window(rows, 0, 2); got[0].pick != 0 {
+	if got := window(rows, 0, 2, new(int)); got[0].pick != 0 {
 		t.Errorf("window = %v", got)
 	}
-	if got := a.window(rows, -1, 4); len(got) != 4 || got[0].pick != 0 {
+	if got := window(rows, -1, 4, new(int)); len(got) != 4 || got[0].pick != 0 {
 		t.Errorf("without a cursor: %v", got)
 	}
 	if got := text(a.Draw(10, 3)); !strings.Contains(got, "Make the …") {
@@ -293,25 +317,25 @@ func TestParseErrors(t *testing.T) {
 // The help starts at its top, also after the screen under it was scrolled, which keeps its place.
 func TestHelpFromItsTop(t *testing.T) {
 	a := board(t)
-	a.Key(Key{Name: KeyDown})
+	to(t, a, "repo:example/shop")
 	a.Key(Key{Name: KeyEnter})
 	a.Key(Key{Name: KeyEnd})
 	a.Draw(80, 8)
-	before := a.offset
+	before := a.places[repoScreen].offset
 	a.Key(Key{Rune: '?'})
 	if got := text(a.Draw(80, 8)); !strings.Contains(got, "↑ ↓ or k j   move") || strings.Contains(got, "more above") {
 		t.Errorf("help:\n%s", got)
 	}
 	a.Key(Key{Rune: 'x'})
-	if a.offset != before || before == 0 {
-		t.Errorf("offset %d after the help, %d before", a.offset, before)
+	if a.places[repoScreen].offset != before || before == 0 {
+		t.Errorf("offset %d after the help, %d before", a.places[repoScreen].offset, before)
 	}
 }
 
 func TestStoppedAndStoreRelease(t *testing.T) {
 	a := board(t)
 	a.snap.Repos[1].Counts.StoreRelease = 2
-	got := strings.Join(a.needsYou(), "\n")
+	got := needTexts(a)
 	for _, want := range []string{"blog  departures are stopped: hopper train start example/blog",
 		"shop  3 held for you (needs-owner 1, store-release 2)"} {
 		if !strings.Contains(got, want) {
@@ -324,7 +348,7 @@ func TestStoppedAndStoreRelease(t *testing.T) {
 func TestOwnerLeftOut(t *testing.T) {
 	a := board(t)
 	home := text(a.Draw(80, 24))
-	for _, want := range []string{"> blog ", "  shop#13  Pick a payment provider", "  shop PR #45  parked", "hopper train start example/blog"} {
+	for _, want := range []string{"  blog ", "> blog  train", "  shop#13  Pick a payment provider", "  shop PR #45  parked", "hopper train start example/blog"} {
 		if !strings.Contains(home, want) {
 			t.Errorf("one owner: no %q in\n%s", want, home)
 		}
@@ -334,14 +358,22 @@ func TestOwnerLeftOut(t *testing.T) {
 	}
 	a.snap.Repos[1].Name = "other/shop"
 	home = text(a.Draw(80, 24))
-	for _, want := range []string{"> example/blog ", "  other/shop ", "example/shop#13  Pick"} {
+	for _, want := range []string{"  example/blog ", "  other/shop ", "example/shop#13  Pick"} {
 		if !strings.Contains(home, want) {
 			t.Errorf("two owners: no %q in\n%s", want, home)
 		}
 	}
-	a.Key(Key{Name: KeyDown})
+	to(t, a, "repo:other/shop")
 	a.Key(Key{Name: KeyEnter})
 	if got := text(a.Draw(80, 24)); !strings.HasPrefix(got, "other/shop ") {
 		t.Errorf("a repo's own screen keeps its whole name:\n%s", got)
 	}
+}
+
+func needTexts(a *App) string {
+	var texts []string
+	for _, n := range a.needs() {
+		texts = append(texts, n.text)
+	}
+	return strings.Join(texts, "\n")
 }

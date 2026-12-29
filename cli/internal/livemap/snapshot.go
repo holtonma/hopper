@@ -1,12 +1,10 @@
 package livemap
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"math"
-	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -19,8 +17,8 @@ import (
 	"github.com/holtonma/hopper/cli/internal/files"
 	"github.com/holtonma/hopper/cli/internal/gh"
 	"github.com/holtonma/hopper/cli/internal/jsontext"
+	"github.com/holtonma/hopper/cli/internal/keptboard"
 	"github.com/holtonma/hopper/cli/internal/lanes"
-	"github.com/holtonma/hopper/cli/internal/mapserver"
 	"github.com/holtonma/hopper/cli/internal/run"
 	"github.com/holtonma/hopper/cli/internal/trainstate"
 )
@@ -132,91 +130,19 @@ func mapRepos(b *board.Board, enabled []string, only string) []string {
 
 // ---- The board, kept for a while ---------------------------------------------------------
 // The server asks for a snapshot after events and once a minute, and each board read costs API budget that
-// the lanes and conductors share. board.json holds {owner, project, tried_at, read_at, error, board}.
-// GitHub is asked again only when the last try is more than maxAge seconds old. A failed read counts as a
-// try and keeps the last good board, so a GitHub that fails isn't asked more often.
+// the lanes and conductors share: internal/keptboard keeps it.
 
-// keptBoard returns the board from board.json when its last try is at most maxAge seconds old, or else
-// from GitHub, and {read_at, error} of it.
+// keptBoard returns the kept board when its last try is at most maxAge seconds old, or else the one from
+// GitHub, and {read_at, error} of it.
 func keptBoard(ctx context.Context, env run.Env, project config.Project, maxAge int64) (*board.Board, any, error) {
-	dir, err := mapserver.Dir(env)
+	b, shown, err := keptboard.Load(ctx, env, project, maxAge)
 	if err != nil {
 		return nil, nil, fail(err.Error())
 	}
-	file := dir + "/board.json"
-	now := env.Clock.Now().Unix()
-	saved := savedBoard(file, project)
-	if tried, ok := number(saved, "tried_at"); !ok || now-tried < 0 || now-tried > maxAge {
-		var said bytes.Buffer
-		quiet := env
-		quiet.Stderr = &said
-		fresh, err := board.Load(ctx, quiet, gh.New(quiet), project)
-		var kept, readAt, why any
-		if err == nil {
-			// Its notes; what gh said about a failure isn't shown, as the error says it.
-			_, _ = env.Stderr.Write(said.Bytes())
-			if kept, err = boardValue(fresh); err != nil {
-				return nil, nil, fail("couldn't put the board together. Check: hopper doctor")
-			}
-			readAt = now
-		} else {
-			why = strings.TrimPrefix(err.Error(), "hopper: ")
-			if why == "" {
-				why = "can't read the board. Check: hopper doctor"
-			}
-			if saved != nil {
-				kept, readAt = saved.Get("board"), saved.Get("read_at")
-			}
-		}
-		saved = &jsontext.Object{}
-		saved.Set("owner", project.Owner)
-		saved.Set("project", project.Number)
-		saved.Set("tried_at", now)
-		saved.Set("read_at", readAt)
-		saved.Set("error", why)
-		saved.Set("board", kept)
-		if os.MkdirAll(dir, 0o700) != nil || publishPrivate(file, jsontext.Compact(saved)+"\n") != nil {
-			env.Note("couldn't save the board in " + file + ", so every snapshot reads it from GitHub.")
-		}
-	}
-	if saved.Get("board") == nil {
-		message, _ := saved.Get("error").(string)
-		return nil, nil, fail(message)
-	}
-	var b board.Board
-	if err := json.Unmarshal([]byte(jsontext.Compact(saved.Get("board"))), &b); err != nil {
-		return nil, nil, fail("can't read the board kept in " + file + "; remove it, and run this again.")
-	}
-	readAt, _ := number(saved, "read_at")
-	var shown jsontext.Object
-	shown.Set("read_at", time.Unix(readAt, 0).UTC().Format(time.RFC3339))
-	shown.Set("error", saved.Get("error"))
-	return &b, &shown, nil
-}
-
-// savedBoard returns what board.json says about this project, or nil when it is missing, damaged, or of
-// another project.
-func savedBoard(file string, project config.Project) *jsontext.Object {
-	saved := trainstate.ReadObject(file)
-	if saved == nil || saved.Get("owner") != project.Owner || saved.Get("project") != project.Number {
-		return nil
-	}
-	if _, ok := number(saved, "tried_at"); !ok {
-		return nil
-	}
-	_, why := saved.Get("error").(string)
-	_, read := number(saved, "read_at")
-	b, _ := saved.Get("board").(*jsontext.Object)
-	if saved.Get("board") == nil && why {
-		return saved
-	}
-	if b == nil {
-		return nil
-	}
-	if _, ok := b.Get("items").([]any); ok && read {
-		return saved
-	}
-	return nil
+	var o jsontext.Object
+	o.Set("read_at", shown.ReadAt.Format(time.RFC3339))
+	o.Set("error", shown.Error)
+	return b, &o, nil
 }
 
 // number returns a whole number of an object; ok is false when it isn't one, or there is no object.
@@ -238,17 +164,6 @@ func number(o *jsontext.Object, key string) (int64, bool) {
 		}
 	}
 	return 0, false
-}
-
-// boardValue is a board as the JSON that the shell kept in board.json.
-func boardValue(b *board.Board) (any, error) {
-	var text bytes.Buffer
-	out := json.NewEncoder(&text)
-	out.SetEscapeHTML(false)
-	if err := out.Encode(b); err != nil {
-		return nil, err
-	}
-	return jsontext.NewDecoder(text.Bytes()).Next()
 }
 
 // publishPrivate is files.PublishPrivate; the tests make it fail.

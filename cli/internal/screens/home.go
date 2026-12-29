@@ -41,22 +41,20 @@ func (a *App) homeBody(w, body int) []row {
 		return []row{line("Loading…", Plain)}
 	}
 	short := a.shorter()
-	needs := a.needsYou()
-	rows := []row{line(fmt.Sprintf("Needs you (%d)", len(needs)), Heading)}
-	// At most half the pane, so the repos are in sight too.
-	shown := len(needs)
-	if room := max(1, body/2-1); shown > room+1 {
-		shown = room
+	shown, more, _ := a.homePicks(body)
+	rows := []row{line(fmt.Sprintf("Needs you (%d)", len(a.needs())), Heading)}
+	pick := 0
+	for _, n := range shown {
+		rows = append(rows, row{n.text, Plain, pick})
+		pick++
 	}
-	for _, text := range needs[:shown] {
-		rows = append(rows, line("  "+text, Plain))
-	}
-	if more := len(needs) - shown; more > 0 {
-		rows = append(rows, line(fmt.Sprintf("  … and %d more", more), Dim))
+	if more > 0 {
+		rows = append(rows, row{fmt.Sprintf("… and %d more: Enter shows them all", more), Dim, pick})
+		pick++
 	}
 	if !a.itemsSeen {
 		rows = append(rows, line("  Loading the items…", Dim))
-	} else if len(needs) == 0 {
+	} else if len(shown) == 0 {
 		rows = append(rows, line("  Nothing needs you.", Plain))
 	}
 	rows = append(rows, line("", Plain), line(fmt.Sprintf("Repos (%d)", len(a.snap.Repos)), Heading))
@@ -68,7 +66,7 @@ func (a *App) homeBody(w, body int) []row {
 		rows = append(rows, line("  "+Fit("", name)+" "+Fit("train", 12)+
 			Right("lanes", 6)+Right("ready", 6)+Right("doing", 6)+Right("review", 7)+Right("you", 5), Dim))
 	}
-	for i, r := range a.snap.Repos {
+	for _, r := range a.snap.Repos {
 		var text string
 		if w >= fullWidth {
 			text = Fit(short(r.Name), name) + " " + Fit(trainCell(r), 12) + num(len(r.Lanes), 6) + num(r.Counts.Takeable, 6) +
@@ -80,9 +78,49 @@ func (a *App) homeBody(w, body int) []row {
 			}
 			text = Fit(short(r.Name), max(4, w-3-Width(tail))) + " " + tail
 		}
-		rows = append(rows, row{text, Plain, i})
+		rows = append(rows, row{text, Plain, pick})
+		pick++
 	}
 	return rows
+}
+
+// homePicks are what Home shows of Needs you in a body of that many lines, how many it leaves out, and the
+// lines the cursor can be on: those, the line that opens all of them when some are left out, and the repos.
+// Needs you takes at most half the pane, so the repos are in sight too.
+func (a *App) homePicks(body int) (shown []need, more int, picks []pick) {
+	if a.snap == nil {
+		return nil, 0, nil
+	}
+	shown = a.needs()
+	if room := max(1, body/2-2); len(shown) > room+1 {
+		more, shown = len(shown)-room, shown[:room]
+	}
+	for _, n := range shown {
+		picks = append(picks, n.pick())
+	}
+	if more > 0 {
+		picks = append(picks, pick{key: "more", more: true})
+	}
+	for _, r := range a.snap.Repos {
+		picks = append(picks, pick{key: "repo:" + strings.ToLower(r.Name), repo: r.Name})
+	}
+	return shown, more, picks
+}
+
+// need is one thing that waits for the owner: about an issue or a pull request, or else about a repo.
+type need struct {
+	text   string
+	repo   string
+	number int // 0 for the repo
+	pull   bool
+}
+
+func (n need) pick() pick {
+	k := pick{key: "need:" + strings.ToLower(n.repo) + "#" + strconv.Itoa(n.number) + ":" + n.text, repo: n.repo}
+	if n.number > 0 {
+		k.ref = &Ref{Repo: n.repo, Number: n.number, Pull: n.pull}
+	}
+	return k
 }
 
 // repoColumns is how wide a repo's line is without its name.
@@ -101,21 +139,24 @@ func trainCell(r Repo) string {
 	return r.Signal
 }
 
-// needsYou lists what waits for the owner, across repos.
-func (a *App) needsYou() []string {
+// needs lists what waits for the owner, across repos.
+func (a *App) needs() []need {
+	if a.snap == nil {
+		return nil
+	}
 	short := a.shorter()
-	var out []string
+	var out []need
 	for _, r := range a.snap.Repos {
 		if r.LastTrain != nil && r.LastTrain.Status == "revert-failed" {
-			out = append(out, short(r.Name)+"  train "+r.LastTrain.ID+": the revert failed, production may be broken")
+			out = append(out, need{text: short(r.Name) + "  train " + r.LastTrain.ID + ": the revert failed, production may be broken", repo: r.Name})
 		}
 		if r.Signal == "stop" {
-			out = append(out, short(r.Name)+"  departures are stopped: hopper train start "+r.Name)
+			out = append(out, need{text: short(r.Name) + "  departures are stopped: hopper train start " + r.Name, repo: r.Name})
 		}
 	}
 	for _, item := range a.items {
 		if needsYou(item) {
-			out = append(out, short(item.Ref)+"  "+item.Title)
+			out = append(out, need{text: short(item.Ref) + "  " + item.Title, repo: item.Repo, number: item.Number, pull: item.Kind == "pr"})
 		}
 	}
 	for _, r := range a.snap.Repos {
@@ -127,7 +168,7 @@ func (a *App) needsYou() []string {
 			if c.Title != "" {
 				text += "  " + c.Title
 			}
-			out = append(out, text)
+			out = append(out, need{text: text, repo: r.Name, number: max(0, c.PR), pull: true})
 		}
 	}
 	for _, r := range a.snap.Repos {
@@ -142,8 +183,21 @@ func (a *App) needsYou() []string {
 			held = append(held, fmt.Sprintf("store-release %d", r.Counts.StoreRelease))
 		}
 		if n := r.Counts.NeedsOwner + r.Counts.OwnerTask + r.Counts.StoreRelease; n > 0 {
-			out = append(out, fmt.Sprintf("%s  %d held for you (%s)", short(r.Name), n, strings.Join(held, ", ")))
+			out = append(out, need{text: fmt.Sprintf("%s  %d held for you (%s)", short(r.Name), n, strings.Join(held, ", ")), repo: r.Name})
 		}
 	}
 	return out
+}
+
+// needsRows is the Needs you screen: every one.
+func (a *App) needsRows() []row {
+	all := a.needs()
+	if len(all) == 0 {
+		return []row{line("Nothing needs you.", Plain)}
+	}
+	var rows []row
+	for i, n := range all {
+		rows = append(rows, row{n.text, Plain, i})
+	}
+	return rows
 }

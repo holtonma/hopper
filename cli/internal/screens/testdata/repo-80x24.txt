@@ -21,4 +21,4 @@ Pull requests (4), read 14:05
   #46   Try a dark theme                     pending  -         draft
 
 
-↑↓ move  Esc back  r refresh  ? help  q quit
+↑↓ move  Enter open  o browser  Esc back  r refresh  ? help  q quit

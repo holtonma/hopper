@@ -10,7 +10,7 @@ import (
 // that holds each item, and its open pull requests with checks and review.
 
 func (a *App) repoRows(w int) []row {
-	r := a.snapRepo()
+	r := a.snapRepo(a.repo)
 	var rows []row
 	if r == nil {
 		rows = append(rows, line("Not in the map's snapshot.", Plain))

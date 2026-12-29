@@ -1,10 +1,10 @@
 hopper board
-… 2 more above
+Needs you (6)
+> blog  train 20261229-2: the revert fa…
   blog  departures are stopped: hopper …
-  shop#13  Pick a payment provider
-  … and 3 more
+  … and 4 more: Enter shows them all
 
 Repos (2)
-> blog                              stop
+  blog                              stop
   shop                 go, ci, 1 for you
-↑↓ move  Enter open  r refresh  ? help …
+↑↓ move  Enter open  o browser  r refre…

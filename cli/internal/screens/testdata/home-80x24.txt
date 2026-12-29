@@ -1,6 +1,6 @@
 hopper board                                         board read 14:02, 3 min ago
 Needs you (6)
-  blog  train 20261229-2: the revert failed, production may be broken
+> blog  train 20261229-2: the revert failed, production may be broken
   blog  departures are stopped: hopper train start example/blog
   shop#13  Pick a payment provider
   shop PR #45  parked: touches nginx/*  Bump the web server
@@ -9,7 +9,7 @@ Needs you (6)
 
 Repos (2)
                                       train        lanes ready doing review  you
-> blog                                stop             0     2     0      1    0
+  blog                                stop             0     2     0      1    0
   shop                                go, ci           2     3     2      1    1
 
 
@@ -21,4 +21,4 @@ Repos (2)
 
 
 
-↑↓ move  Enter open  r refresh  ? help  q quit
+↑↓ move  Enter open  o browser  r refresh  ? help  q quit

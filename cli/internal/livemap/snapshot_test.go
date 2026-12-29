@@ -3,14 +3,12 @@ package livemap
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/holtonma/hopper/cli/internal/files"
 	"github.com/holtonma/hopper/cli/internal/trainstate"
 )
 
@@ -301,16 +299,6 @@ func TestKeptBoard(t *testing.T) {
 	b.want(1, b.run("--json", "--board-max-age", "60"), "", "hopper: down\n")
 	b.write(file, `{"owner":"o","project":"1","tried_at":`+strconv.FormatInt(b.now.Unix(), 10)+`.0,"read_at":1,"error":null,"board":{"items":[],"fields":3}}`+"\n")
 	b.want(1, b.run("--json", "--board-max-age", "60"), "", "hopper: can't read the board kept in "+file+"; remove it, and run this again.\n")
-	// A board that can't be saved is read every time.
-	if err := os.Remove(file); err != nil {
-		t.Fatal(err)
-	}
-	publishPrivate = func(string, string) error { return errors.New("no") }
-	defer func() { publishPrivate = files.PublishPrivate }()
-	b.snapshot("--board-max-age", "60")
-	if b.stderr.String() != "hopper: couldn't save the board in "+file+", so every snapshot reads it from GitHub.\n" {
-		t.Errorf("not saved: %q", &b.stderr)
-	}
 }
 
 func TestSnapshotFails(t *testing.T) {

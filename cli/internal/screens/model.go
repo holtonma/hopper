@@ -296,3 +296,98 @@ func shortRef(item Item) string {
 	}
 	return fmt.Sprintf("#%d", item.Number)
 }
+
+// Detail is an issue or a pull request, as hopper board-item gives it.
+type Detail struct {
+	Pull          bool
+	Number        int
+	Title, State  string
+	Author        string
+	Created       time.Time
+	Labels        []string
+	Body          []string // its lines, Clean but for their indent
+	CommentsTotal int
+	Comments      []Comment // the newest first
+	Pulls         []DetailPull
+}
+
+// Comment is one comment.
+type Comment struct {
+	Author string
+	At     time.Time
+	Body   []string
+}
+
+// DetailPull is a pull request with its checks and review.
+type DetailPull struct {
+	Number    int
+	Title     string
+	State     string
+	Draft     bool
+	Checks    string
+	Review    string
+	Runs      []Check
+	RunsTotal int
+}
+
+// Check is one check, with a word as DetailPull.Checks has.
+type Check struct{ Name, State string }
+
+// ParseDetail reads what hopper board-item printed.
+func ParseDetail(text []byte) (*Detail, error) {
+	var in *struct {
+		Kind          string
+		Number        float64
+		Title, State  string
+		Author        string
+		CreatedAt     string `json:"created_at"`
+		Body          string
+		Labels        []string
+		CommentsTotal float64 `json:"comments_total"`
+		Comments      []*struct {
+			Author    string
+			CreatedAt string `json:"created_at"`
+			Body      string
+		}
+		Pulls []*struct {
+			Number         float64
+			Title, State   string
+			Draft          bool
+			Checks, Review string
+			CheckRuns      []*struct{ Name, State string } `json:"check_runs"`
+			CheckRunsTotal float64                         `json:"check_runs_total"`
+		}
+	}
+	if err := json.Unmarshal(text, &in); err != nil || in == nil || in.Kind != "issue" && in.Kind != "pr" {
+		return nil, errors.New("hopper board-item printed something that isn't its JSON")
+	}
+	d := &Detail{Pull: in.Kind == "pr", Number: whole(in.Number), Title: Clean(in.Title), State: Clean(in.State),
+		Author: Clean(in.Author), Body: CleanLines(in.Body), CommentsTotal: whole(in.CommentsTotal)}
+	d.Created, _ = time.Parse(time.RFC3339, in.CreatedAt)
+	for _, l := range in.Labels {
+		d.Labels = append(d.Labels, Clean(l))
+	}
+	for i := len(in.Comments) - 1; i >= 0; i-- { // GitHub gives the oldest of them first
+		c := in.Comments[i]
+		if c == nil {
+			continue
+		}
+		one := Comment{Author: Clean(c.Author), Body: CleanLines(c.Body)}
+		one.At, _ = time.Parse(time.RFC3339, c.CreatedAt)
+		d.Comments = append(d.Comments, one)
+	}
+	for _, p := range in.Pulls {
+		if p == nil {
+			continue
+		}
+		pull := DetailPull{Number: whole(p.Number), Title: Clean(p.Title), State: Clean(p.State), Draft: p.Draft,
+			Checks: Clean(p.Checks), Review: Clean(p.Review), RunsTotal: whole(p.CheckRunsTotal)}
+		for _, c := range p.CheckRuns {
+			if c != nil {
+				pull.Runs = append(pull.Runs, Check{Name: Clean(c.Name), State: Clean(c.State)})
+			}
+		}
+		d.Pulls = append(d.Pulls, pull)
+	}
+	return d, nil
+}
