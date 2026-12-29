@@ -1,0 +1,12 @@
+{
+  "status": "open",
+  "phase": "deploy",
+  "updated": "{{GO}}",
+  "phase_at": "{{GO}}",
+  "before": "{{GO}}",
+  "merge_announced": true,
+  "merge": "{{GO}}",
+  "merged_at": "{{GO}}",
+  "merged_day": "{{GO}}",
+  "deploying": "{{GO}}"
+}

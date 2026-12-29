@@ -14,10 +14,10 @@ import (
 	"github.com/holtonma/hopper/cli/internal/trainstate"
 )
 
-// Who is working: hopper map moves only what a process is working on now. So assemble keeps a record,
+// Who is working: hopper map moves only what a process is working on now. So assemble and depart keep a record,
 // <repo dir>/busy.<pid>.json, and writes a quiet busy or idle event whenever it changes. One record per process: a
-// second command in the repo can't touch the record of the one at work. None of this ever fails a train. train_busy
-// in lib/hopper/cmd_depart.sh is the same, for depart until #345.
+// second command in the repo can't touch the record of the one at work. None of this ever fails a train. It was train_busy
+// in lib/hopper/cmd_depart.sh, until #346.
 
 type busy struct {
 	env   run.Env
@@ -27,6 +27,7 @@ type busy struct {
 	since string
 	train string
 	lock  *trainLock
+	doing string // what the command is: assemble when not set, or depart
 }
 
 // stamp is a time as the state files have it.
@@ -59,7 +60,11 @@ func (b *busy) say(ctx context.Context, train, text string, testing []int) {
 	}
 	var o jsontext.Object
 	o.Set("train", train)
-	o.Set("doing", "assemble")
+	doing := b.doing
+	if doing == "" {
+		doing = "assemble"
+	}
+	o.Set("doing", doing)
 	o.Set("since", b.since)
 	o.Set("testing", numbers)
 	o.Set("pid", json.Number(strconv.Itoa(os.Getpid())))

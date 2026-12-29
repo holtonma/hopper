@@ -1,0 +1,27 @@
+{
+  "status": "open",
+  "phase": "deploy",
+  "updated": "{{GO}}",
+  "phase_at": "{{GO}}",
+  "before": "{{GO}}",
+  "merge_announced": true,
+  "merge": "{{GO}}",
+  "merged_at": "{{GO}}",
+  "merged_day": "{{GO}}",
+  "deploying": "{{GO}}",
+  "ci_reruns": [
+    {
+      "sha": "{{GO}}",
+      "workflow": "ci.yml",
+      "run": "{{GO}}",
+      "url": "{{GO}}",
+      "checks": [
+        "test"
+      ],
+      "at": "{{GO}}",
+      "started": true,
+      "pending": false,
+      "refused": 0
+    }
+  ]
+}

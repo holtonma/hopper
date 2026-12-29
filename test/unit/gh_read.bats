@@ -73,7 +73,8 @@ EOS
   printf 'a\0b\n\n' >"$MOCK_GH_DIR/api-rest.2.raw"
   answer api-rest.1 'half a page'
   answer_exit api-rest.1 1 'unexpected EOF'
-  gh_settings_file o/app main >"$BATS_TEST_TMPDIR/got" 2>"$BATS_TEST_TMPDIR/err"
+  gh_read api -H 'Accept: application/vnd.github.raw' 'repos/o/app/contents/.hopper/conductor.json?ref=main' \
+    >"$BATS_TEST_TMPDIR/got" 2>"$BATS_TEST_TMPDIR/err"
   cmp "$BATS_TEST_TMPDIR/got" "$MOCK_GH_DIR/api-rest.2.raw"
   [ ! -s "$BATS_TEST_TMPDIR/err" ]
   assert_equal "$(tries)" 2
@@ -112,10 +113,6 @@ EOS
   run gh_create_field P Queue NUMBER null
   assert_failure 1
   assert_equal "$(tries)" 2
-  answer_exit run-cancel 1 'unexpected EOF'
-  run gh_run_cancel o/app 1
-  assert_failure 1
-  assert_equal "$(tries)" 3
 }
 
 @test "the waits: HOPPER_RETRY_SECONDS and then twice that; 2 when it isn't a whole number below 10000" {

@@ -1,0 +1,22 @@
+{
+  "status": "open",
+  "phase": "deploy",
+  "updated": "{{GO}}",
+  "phase_at": "{{GO}}",
+  "before": "{{GO}}",
+  "merge_announced": true,
+  "merge": "{{GO}}",
+  "merged_at": "{{GO}}",
+  "merged_day": "{{GO}}",
+  "deploying": "{{GO}}",
+  "deploy_retry": {
+    "sha": "{{GO}}",
+    "why": "the deploy.yml run failure",
+    "at": "{{GO}}",
+    "run": "{{GO}}",
+    "url": "{{GO}}",
+    "jobs": "{{GO}}",
+    "after": "{{GO}}",
+    "result": null
+  }
+}

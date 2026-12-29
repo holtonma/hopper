@@ -25,7 +25,7 @@ const reasons = "scripts/shell-growth"
 var (
 	shell = []string{"lib", "bin"}
 
-	// The branch that revert_branch in lib/hopper/cmd_depart.sh makes.
+	// The branch that depart's revert makes (revertBranch in cli/internal/train/revert.go).
 	revertBranch = regexp.MustCompile(`^revert/[0-9]{8}-[0-9]+$`)
 	reasonName   = regexp.MustCompile(`^[1-9][0-9]*-[a-z0-9]+(-[a-z0-9]+)*\.md$`)
 	reasonText   = regexp.MustCompile(`^\+([1-9][0-9]{0,5})\n\n\s*\S`)

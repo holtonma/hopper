@@ -34,7 +34,7 @@ func TestRun(t *testing.T) {
 	}{
 		{"nothing", nil, run.Usage, "", "no such command"},
 		{"unknown", []string{"nope"}, run.Usage, "", `no such command: ["nope"]`},
-		{"gate", []string{"train-gate"}, run.Usage, "", "takes one owner/repo"},
+		{"proc id", []string{"train-proc-id", "x"}, run.Usage, "", "train-proc-id takes one pid."},
 		{"status", []string{"train-status"}, run.Usage, "", "takes one owner/repo"},
 		{"append", []string{"events-append", "k", "", "", "text", "", ""}, run.OK, "", ""},
 		{"lane next", []string{"lane", "next"}, run.Usage, "", "usage: hopper lane next"},

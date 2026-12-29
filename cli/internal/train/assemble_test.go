@@ -73,8 +73,8 @@ func newAssemble(t *testing.T) *assembleBox {
 			return b.code[name]
 		}
 	}
-	SetBoard(board("status"), board("front"), board("add"), board("queue"))
-	t.Cleanup(func() { SetBoard(nil, nil, nil, nil) })
+	SetBoard(board("status"), board("front"), board("add"), board("queue"), board("shipped"))
+	t.Cleanup(func() { SetBoard(nil, nil, nil, nil, nil) })
 	b.answer["status"] = "true\n"
 	return b
 }

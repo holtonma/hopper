@@ -3,6 +3,9 @@ package train
 import (
 	"context"
 	"fmt"
+	"github.com/holtonma/hopper/cli/internal/gh"
+	"github.com/holtonma/hopper/cli/internal/refs"
+	"github.com/holtonma/hopper/cli/internal/trainstate"
 	"os"
 	"os/exec"
 	"strconv"
@@ -74,8 +77,8 @@ func newOps(t *testing.T) *opsBox {
 			return b.code[name]
 		}
 	}
-	SetBoard(board("status"), board("front"), board("add"), board("queue"))
-	t.Cleanup(func() { SetBoard(nil, nil, nil, nil) })
+	SetBoard(board("status"), board("front"), board("add"), board("queue"), board("shipped"))
+	t.Cleanup(func() { SetBoard(nil, nil, nil, nil, nil) })
 	return b
 }
 
@@ -458,10 +461,10 @@ func TestIssueBody(t *testing.T) {
 
 func TestWriteReport(t *testing.T) {
 	b := newOps(t)
-	if code := RunWriteReport(t.Context(), nil, b.env()); code != run.Usage || b.stderr.String() != "hopper: usage: train-write-report OWNER/REPO ID [--refresh]\n" {
+	if code := writeReportCommand(t.Context(), nil, b.env()); code != run.Usage || b.stderr.String() != "hopper: usage: train-write-report OWNER/REPO ID [--refresh]\n" {
 		t.Errorf("no arguments: %d %s", code, &b.stderr)
 	}
-	if code := RunWriteReport(t.Context(), []string{"o/app", "x"}, b.env()); code != run.Usage {
+	if code := writeReportCommand(t.Context(), []string{"o/app", "x"}, b.env()); code != run.Usage {
 		t.Errorf("bad ID: %d", code)
 	}
 	b.shipped(func(st *jsontext.Object) {
@@ -473,7 +476,7 @@ func TestWriteReport(t *testing.T) {
 	_ = os.Remove(b.runs() + "/report.md")
 	// Each car's steps: the section whose heading says verif, without its first blank lines, up to the next heading.
 	b.write("pullstate", `{"body": "intro\n## Steps\nno\n## How to verify\r\n\n\nLook.\n# Not this\nno\n\n"}`)
-	if code := RunWriteReport(t.Context(), []string{"O/App", opsID}, b.env()); code != run.OK {
+	if code := writeReportCommand(t.Context(), []string{"O/App", opsID}, b.env()); code != run.OK {
 		t.Fatalf("%d %s", code, &b.stderr)
 	}
 	report := b.read(b.runs() + "/report.md")
@@ -486,7 +489,7 @@ func TestWriteReport(t *testing.T) {
 	b.write(b.runs()+"/report.md", strings.Replace(report, "Look.", "Mine.", 1))
 	b.write("pullstate.err", "down\n")
 	b.train(func(st *jsontext.Object) { st.Set("status", "reverted") })
-	if code := RunWriteReport(t.Context(), []string{"o/app", opsID, "--refresh"}, b.env()); code != run.OK {
+	if code := writeReportCommand(t.Context(), []string{"o/app", opsID, "--refresh"}, b.env()); code != run.OK {
 		t.Fatal(code)
 	}
 	report = b.read(b.runs() + "/report.md")
@@ -495,19 +498,19 @@ func TestWriteReport(t *testing.T) {
 	}
 	// A report without the steps, or none, isn't refreshed; a car whose PR can't be read has none.
 	b.write(b.runs()+"/report.md", "mine\n")
-	RunWriteReport(t.Context(), []string{"o/app", opsID, "--refresh"}, b.env())
+	writeReportCommand(t.Context(), []string{"o/app", opsID, "--refresh"}, b.env())
 	if got := b.read(b.runs() + "/report.md"); got != "mine\n" {
 		t.Errorf("refreshed one without steps: %q", got)
 	}
-	RunWriteReport(t.Context(), []string{"o/app", "20270106-9", "--refresh"}, b.env())
-	RunWriteReport(t.Context(), []string{"o/app", opsID}, b.env())
+	writeReportCommand(t.Context(), []string{"o/app", "20270106-9", "--refresh"}, b.env())
+	writeReportCommand(t.Context(), []string{"o/app", opsID}, b.env())
 	if got := b.read(b.runs() + "/report.md"); !strings.Contains(got, "### o/app#301\n\n\n### o/app#302\n") {
 		t.Errorf("steps of PRs that can't be read:\n%s", got)
 	}
 	// Nowhere to write it.
 	b.write(app+"/runs/20270106-2/report.md/x", "")
 	env := b.env()
-	if code := RunWriteReport(t.Context(), []string{"o/app", "20270106-2"}, env); code != run.OK ||
+	if code := writeReportCommand(t.Context(), []string{"o/app", "20270106-2"}, env); code != run.OK ||
 		b.stderr.String() != "hopper: couldn't write the report "+b.dir+"/"+app+"/runs/20270106-2/report.md.\n" {
 		t.Errorf("%d %s", code, &b.stderr)
 	}
@@ -531,5 +534,44 @@ func TestReportHeadSections(t *testing.T) {
 	}
 	if took(59) != "59s" || took(61) != "1m 1s" || took(3661) != "1h 1m" {
 		t.Error("took")
+	}
+}
+
+// writeReportCommand is what train-write-report did for the shell's depart: the report, or with --refresh the
+// report again. Its tests stay, as a check of the report.
+func writeReportCommand(ctx context.Context, args []string, env run.Env) int {
+	refresh := len(args) == 3 && args[2] == "--refresh"
+	if !(len(args) == 2 || refresh) || !refs.ValidRepo(args[0]) || !trainID.MatchString(args[1]) {
+		return env.Fail(run.Usage, "usage: train-write-report OWNER/REPO ID [--refresh]")
+	}
+	state, err := env.StateDir()
+	if err != nil {
+		return env.Fail(run.Error, err.Error()+".")
+	}
+	repo := jsontext.Lower(args[0])
+	r := &reports{ctx: ctx, env: env, client: gh.New(env), repo: repo, dir: state + "/trains/" + repo}
+	if refresh {
+		r.refresh(args[1])
+	} else {
+		r.write(args[1])
+	}
+	return run.OK
+}
+
+func TestRunProcID(t *testing.T) {
+	b := newBox(t)
+	for _, args := range [][]string{nil, {""}, {"x1"}, {"1", "2"}} {
+		if code := RunProcID(t.Context(), args, b.env()); code != run.Usage {
+			t.Errorf("%q = %d", args, code)
+		}
+	}
+	b.stdout.Reset()
+	if code := RunProcID(t.Context(), []string{strconv.Itoa(os.Getpid())}, b.env()); code != run.OK ||
+		b.stdout.String() != trainstate.ProcID(t.Context(), strconv.Itoa(os.Getpid()))+"\n" {
+		t.Errorf("own pid = %d, %q", code, &b.stdout)
+	}
+	b.stdout.Reset()
+	if code := RunProcID(t.Context(), []string{"999999999"}, b.env()); code != run.OK || b.stdout.Len() > 0 {
+		t.Errorf("no such pid = %d, %q", code, &b.stdout)
 	}
 }

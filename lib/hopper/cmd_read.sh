@@ -3,13 +3,6 @@
 # the commands here still need. list, next, queue (show), brief, name and where are in
 # cli/internal/queue (#95).
 
-# The answer of one of the moved commands. In $(), follow it with || exit $?.
-cli_answer() { # COMMAND ARGS...
-  local CLI=""
-  cli_ready || return 1
-  "$CLI" "$@" </dev/null
-}
-
 # owner/repo from a git remote URL on github.com, or nothing. The same as origin in
 # cli/internal/checkout, until the guard and the trains have moved; test/unit/where.bats
 # compares the two.

@@ -637,8 +637,8 @@ func cars(state *jsontext.Object) *jsontext.Object {
 }
 
 // busyRecords returns {train, doing, since, testing} of each process that works on the repo's trains now,
-// oldest first. One that is damaged, or left by a process that was killed, doesn't count: the
-// train_busy_json of lib/hopper/cmd_depart.sh.
+// oldest first. One that is damaged, or left by a process that was killed, doesn't count, as in train_busy_json of
+// the shell's depart before #346.
 func busyRecords(ctx context.Context, dir string) []*jsontext.Object {
 	var found []*jsontext.Object
 	for _, name := range trainstate.Shown(dir) {

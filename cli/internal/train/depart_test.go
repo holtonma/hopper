@@ -3,20 +3,18 @@ package train
 import (
 	"context"
 	"errors"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/holtonma/hopper/cli/internal/board"
 	"github.com/holtonma/hopper/cli/internal/clock"
 	"github.com/holtonma/hopper/cli/internal/gh"
 	"github.com/holtonma/hopper/cli/internal/jsontext"
+	"github.com/holtonma/hopper/cli/internal/lanes"
 	"github.com/holtonma/hopper/cli/internal/run"
 )
 
@@ -25,12 +23,10 @@ const departRoutes = `  *'query HopperPullState('*) answer=pullstate; [ ! -e mer
   'pr merge'*) echo "$*" >>merged; [ ! -e merge.err ] || { cat merge.err >&2; rm -f merged; exit 1; }; echo merged it; exit 0 ;;
 `
 
-// departBox is an assemble box with an assembled train of one car, which depart can take up to the merge. The test
-// process's parent stands in for hopper train depart: it holds the train lock.
+// departBox is an assemble box with an assembled train of one car, which depart can take up to the merge.
 type departBox struct {
 	*assembleBox
 	id, release string // the train and its release head
-	board       string
 }
 
 func newDepart(t *testing.T) *departBox {
@@ -50,8 +46,6 @@ func newDepart(t *testing.T) *departBox {
 	for _, name := range []string{"round-1", "diff-1"} {
 		b.write(reviews+"train-o-app-"+b.id+"/"+name+".review.md", "VERDICT: SHIP\n")
 	}
-	b.hold(fields{"doing": "depart", "train": b.id})
-	b.board = b.dir + "/board.json"
 	b.clock(1799229600, 0) // 2027-01-06 10:00 UTC, as the box's own clock
 	return b
 }
@@ -59,11 +53,6 @@ func newDepart(t *testing.T) *departBox {
 // green says the release PR is open at head, with its checks green.
 func (b *departBox) green(head string) {
 	b.write("pullstate", b.json(fields{"state": "OPEN", "headRefOid": head, "commits": ciOf(head, ran("test", "SUCCESS"))}))
-}
-
-// hold writes the mark of the test's parent in the train lock, as depart does.
-func (b *departBox) hold(note fields) {
-	b.write(app+"/train.lock/pid."+strconv.Itoa(os.Getppid()), b.json(note))
 }
 
 // departEnv is the box's env, whose sleeps are real: the watch on the depart process pauses between its looks.
@@ -75,9 +64,34 @@ func (b *departBox) departEnv() run.Env {
 
 func (b *departBox) depart(code int) {
 	b.t.Helper()
-	if got := RunDepartMerge(b.t.Context(), []string{"o/app", b.id, "--board", b.board}, b.departEnv()); got != code {
-		b.t.Fatalf("train-depart-merge = %d, want %d:\n%s%s", got, code, &b.stdout, &b.stderr)
+	if got := departToMerge(b.t.Context(), "o/app", b.id, b.departEnv()); got != code {
+		b.t.Fatalf("depart up to the merge = %d, want %d:\n%s%s", got, code, &b.stdout, &b.stderr)
 	}
+}
+
+// departToMerge is hopper train depart up to the merge, for a train that the box assembled: what #345's
+// train-depart-merge did, with the train lock taken.
+func departToMerge(ctx context.Context, repo, id string, env run.Env) int {
+	ctx, stop := lanes.Guard(ctx)
+	defer stop()
+	h, err := holdRepo(ctx, env, repo, "depart")
+	if err != nil {
+		return lanes.Exit(ctx, env, err)
+	}
+	shellEnv := env
+	shellEnv.Clock = pathClock()
+	h.client = gh.New(shellEnv)
+	d := &departure{trainOps: h.trainOps, lock: h.lock, wait: shellEnv.Clock}
+	d.at(id)
+	st, err := d.stateOf(id)
+	if err != nil {
+		return lanes.Exit(ctx, env, d.fail("no train "+id+" for "+repo+"."))
+	}
+	d.te = newTrainEnv(env, jsontext.Child(st, "settings"))
+	d.busy = &busy{env: env, repo: repo, dir: d.dir, lock: d.lock, doing: "depart"}
+	err = d.toMerge()
+	d.end()
+	return lanes.Exit(ctx, env, err)
 }
 
 func TestDepartMerges(t *testing.T) {
@@ -97,9 +111,6 @@ func TestDepartMerges(t *testing.T) {
 	}
 	if got := b.read("merged"); got != "pr merge 900 -R o/app --merge --match-head-commit "+b.release+"\n" {
 		t.Errorf("merged with %q", got)
-	}
-	if board := b.read(b.board); !strings.HasPrefix(board, "{") {
-		t.Errorf("board %q", board)
 	}
 	// Again: it has merged, so it does nothing more.
 	b.depart(run.OK)
@@ -146,41 +157,20 @@ func (b *departBox) status() string { return text(b.state(b.id), "status") }
 
 func TestDepartUsage(t *testing.T) {
 	b := newBox(t)
-	for _, args := range [][]string{nil, {"o/app", "20270106-1", "--board"}, {"o/app", "20270106-1", "-b", "f"}, {"o", "20270106-1", "--board", "f"},
-		{"o/app", "../x", "--board", "f"}} {
-		if code := RunDepartMerge(t.Context(), args, b.env()); code != run.Usage || b.stderr.String() != "hopper: "+departMergeUsage+"\n" {
+	for args, want := range map[string]string{
+		"--revert --redeploy o/app":   departOneRecover,
+		"--train":                     "--train needs a train ID.",
+		"--train 1 o/app":             "--train takes a train ID like 20261210-1: 1",
+		"-x":                          "unknown option for train depart: -x",
+		"o/app o/web":                 "train depart takes one owner/repo.",
+		"o":                           "train depart takes owner/repo: o",
+		"--revert o/app":              "--revert needs the train: --train ID.",
+		"--redeploy --redeploy o/app": "--redeploy needs the train: --train ID.",
+	} {
+		b.stderr.Reset()
+		if code := departCommand(t.Context(), strings.Fields(args), b.env()); code != run.Usage || b.stderr.String() != "hopper: "+want+"\n" {
 			t.Errorf("%q = %d, %s", args, code, &b.stderr)
 		}
-	}
-	if code := RunDepartMerge(t.Context(), []string{"o/app", "20270106-1", "--board", "f"}, b.env()); code != run.Error || !strings.Contains(b.stderr.String(), "HOME") {
-		t.Errorf("without HOME = %d, %s", code, &b.stderr)
-	}
-}
-
-// Only inside a depart of this train, which holds its lock: never outside it.
-func TestDepartJoinsTheLock(t *testing.T) {
-	b := newDepart(t)
-	before := b.read(app + "/runs/" + b.id + "/state.json")
-	for _, note := range []fields{{"doing": "assemble", "train": b.id}, {"doing": "depart", "train": "20270106-2"}, {}} {
-		b.hold(note)
-		b.says(run.Error, departMergeUsage)
-	}
-	b.remove(app + "/train.lock/pid." + strconv.Itoa(os.Getppid()))
-	b.says(run.Error, departMergeUsage)
-	if b.read(app+"/runs/"+b.id+"/state.json") != before {
-		t.Error("the state changed")
-	}
-}
-
-// A depart that is gone takes this one with it, before it can merge.
-func TestDepartStopsWithItsParent(t *testing.T) {
-	b := newDepart(t)
-	gh := b.read("bin/gh")
-	b.write("bin/gh", strings.Replace(gh, "  *'query HopperPullState('*)", "  *'query HopperPullState('*) rm -f \""+b.dir+"/"+app+"/train.lock/pid."+
-		strconv.Itoa(os.Getppid())+"\";", 1))
-	b.says(143)
-	if b.stdout.Len() > 0 || strings.Count(b.stderr.String(), "\n") != 1 { // only reuseCI's note, before CI
-		t.Errorf("it said %s%s", &b.stdout, &b.stderr)
 	}
 }
 
@@ -402,15 +392,13 @@ func TestDepartReviewUnread(t *testing.T) {
 	}
 }
 
-// departure is the one RunDepartMerge makes, for a step on its own.
+// departure is the one depart makes, for a step on its own.
 func (b *departBox) departure() *departure {
 	env := b.departEnv()
 	dir := b.dir + "/" + app
-	d := &departure{trainOps: &trainOps{ctx: b.t.Context(), env: env, client: gh.New(env), repo: "o/app", dir: dir}, id: b.id,
-		file: dir + "/runs/" + b.id + "/state.json", log: dir + "/runs/" + b.id + "/train.log", board: b.board, wait: env.Clock, parent: os.Getppid()}
-	if err := d.join(); err != nil {
-		b.t.Fatal(err)
-	}
+	d := &departure{trainOps: &trainOps{ctx: b.t.Context(), env: env, client: gh.New(env), repo: "o/app", dir: dir}, wait: env.Clock}
+	d.at(b.id)
+	d.te = newTrainEnv(env, jsontext.Child(b.state(b.id), "settings"))
 	return d
 }
 
@@ -467,21 +455,6 @@ func TestDepartBumpStops(t *testing.T) {
 	b.says(run.Error, "hopper: couldn't ", "abandoned: CI test failure.\n")
 	if !strings.Contains(b.events(), `"kind":"bumped"`) || b.status() != "abandoned" {
 		t.Errorf("status %s, events %s", b.status(), b.events())
-	}
-}
-
-// Abandoning holds the train with the Go part's own mark until it is over (codex's diff audit 3 of #345).
-func TestDepartHoldsTheLockWhileAbandoning(t *testing.T) {
-	b := newDepart(t)
-	b.write("head", strings.Repeat("d", 40)+"\n") // the default branch moved
-	gh := b.read("bin/gh")
-	b.write("bin/gh", strings.Replace(gh, "case \"$*\" in\n", "case \"$*\" in\n  'pr close'*) ls \""+b.dir+"/"+app+"/train.lock\" >>marks ;;\n", 1))
-	b.says(run.Error, "abandoned")
-	if marks := strings.Fields(b.read("marks")); !slices.Contains(marks, "pid."+strconv.Itoa(os.Getpid())) {
-		t.Errorf("marks while abandoning: %q", marks)
-	}
-	if _, err := os.Stat(app + "/train.lock/pid." + strconv.Itoa(os.Getpid())); err == nil {
-		t.Error("the Go part's mark is left")
 	}
 }
 
@@ -553,13 +526,6 @@ func TestDepartMerge(t *testing.T) {
 	if b.status() != "abandoned" {
 		t.Errorf("status %s", b.status())
 	}
-	// The board can't be passed on: a note, and it goes on.
-	b = newDepart(t)
-	b.board = b.dir + "/no/board.json"
-	b.depart(run.OK)
-	if !strings.Contains(b.stderr.String(), "couldn't pass on the board that the gate read") {
-		t.Errorf("stderr %s", &b.stderr)
-	}
 }
 
 // ciState answers as ci_state's jq does: these answers are the shell's (#345).
@@ -583,44 +549,6 @@ func TestCIState(t *testing.T) {
 		if got := ciState(jsontext.ParseObject([]byte(tt.state)), jsontext.ParseObject([]byte(tt.ci))); got != tt.want {
 			t.Errorf("%s with %s is %q, want %q", tt.state, tt.ci, got, tt.want)
 		}
-	}
-}
-
-// GitHub merges with a mark of the Go part's own in the train lock, so a depart killed meanwhile leaves the train
-// held until the merge is over; it is gone after it (codex's diff audit 1 of #345).
-func TestDepartHoldsTheLockWhileGitHubMerges(t *testing.T) {
-	b := newDepart(t)
-	gh := b.read("bin/gh")
-	b.write("bin/gh", strings.Replace(gh, "  'pr merge'*) ", "  'pr merge'*) ls \""+b.dir+"/"+app+"/train.lock\" >marks; ", 1))
-	b.depart(run.OK)
-	marks := strings.Fields(b.read("marks"))
-	if len(marks) != 2 || !strings.Contains(b.read("marks"), "pid."+strconv.Itoa(os.Getppid())) {
-		t.Errorf("marks while merging: %q", marks)
-	}
-	for _, m := range marks {
-		if m == "pid."+strconv.Itoa(os.Getppid()) {
-			continue
-		}
-		if _, err := os.Stat(app + "/train.lock/" + m); err == nil {
-			t.Errorf("%s is still there", m)
-		}
-	}
-	// Depart dies while GitHub merges: the Go part's mark goes after the merge, with the lock, which is empty then.
-	b = newDepart(t)
-	gh = b.read("bin/gh")
-	b.write("bin/gh", strings.Replace(gh, "  'pr merge'*) ", "  'pr merge'*) rm -f \""+b.dir+"/"+app+"/train.lock/pid."+strconv.Itoa(os.Getppid())+"\"; ", 1))
-	b.depart(143)
-	if _, err := os.Stat(app + "/train.lock"); err == nil {
-		t.Error("the lock is left")
-	}
-	// Depart is gone by the time the merge would start: no merge, and no mark of the Go part's own.
-	b = newDepart(t)
-	gh = b.read("bin/gh")
-	b.write("bin/gh", strings.Replace(gh, "  *'query HopperBranchHead('*)", "  *'query HopperBranchHead('*) rm -f \""+b.dir+"/"+app+"/train.lock/pid."+
-		strconv.Itoa(os.Getppid())+"\";", 1))
-	b.says(143)
-	if _, err := os.Stat(app + "/train.lock/pid." + strconv.Itoa(os.Getpid())); err == nil {
-		t.Error("the Go part's mark is left")
 	}
 }
 
@@ -725,191 +653,6 @@ func TestDepartResumesAShellState(t *testing.T) {
 	}
 }
 
-// A lock that takes no mark of the Go part's own: no write, no push check and no merge; the train stays open (codex's
-// diff audits 2 and 5 of #345). The lock is made unwritable from the start, when CI fails (a failed train then counts
-// nothing against its car, bumps nothing, and abandons nothing), and right before the merge.
-func TestDepartNoStepWithoutAMark(t *testing.T) {
-	cases := []struct{ name, route, step string }{
-		{"start", "", "state edit"},
-		{"CI failure", "  *'query HopperPullState('*) answer=pullstate;", "CI failure"},
-		{"merge", "  *'query HopperBranchHead('*)", "state edit"},
-	}
-	for _, c := range cases {
-		b := newDepart(t)
-		lockDir := b.dir + "/" + app + "/train.lock"
-		t.Cleanup(func() { _ = os.Chmod(lockDir, 0o777) })
-		if c.route == "" {
-			if err := os.Chmod(lockDir, 0o555); err != nil {
-				t.Fatal(err)
-			}
-		} else {
-			gh := b.read("bin/gh")
-			b.write("bin/gh", strings.Replace(gh, c.route, c.route+" chmod 555 \""+lockDir+"\";", 1))
-			if b.read("bin/gh") == gh {
-				t.Fatalf("%s: no route", c.name)
-			}
-		}
-		if c.name == "CI failure" {
-			b.write(app+"/failures", "o/app#301 1\n")
-			b.write("pullstate", b.json(fields{"state": "OPEN", "headRefOid": b.release, "commits": ciOf(b.release, ran("test", "FAILURE"))}))
-		}
-		before := b.events()
-		b.says(run.Error, "hopper: couldn't put a mark in the train lock for the "+c.step+" of train "+b.id+"; check that "+lockDir+
-			" can be written. The train stays open.\n")
-		if b.status() != "open" {
-			t.Errorf("%s: status %s", c.name, b.status())
-		}
-		switch c.name {
-		case "start":
-			if got := field(b.state(b.id), "phase"); got != `"assembled"` || b.events() != before {
-				t.Errorf("start: phase %s, events %s", got, strings.TrimPrefix(b.events(), before))
-			}
-		case "CI failure":
-			if got := b.read(app + "/failures"); got != "o/app#301 1\n" || strings.Contains(b.events(), `"kind":"bumped"`) {
-				t.Errorf("CI failure: failures %q, events %s", got, b.events())
-			}
-		}
-	}
-}
-
-// While the push check runs git in the release folder, the Go part's own mark holds the train; it is gone after.
-func TestDepartHoldsTheLockInThePushCheck(t *testing.T) {
-	b := newDepart(t)
-	b.write("hooks/pre-push", "#!/bin/sh\nls \""+b.dir+"/"+app+"/train.lock\" >\""+b.dir+"/marks\"\n")
-	b.git("git/app-train", "config", "core.hooksPath", b.dir+"/hooks")
-	b.depart(run.OK)
-	if marks := strings.Fields(b.read("marks")); len(marks) != 2 || !slices.Contains(marks, "pid."+strconv.Itoa(os.Getpid())) {
-		t.Errorf("marks in the push check: %q", marks)
-	}
-	if _, err := os.Stat(app + "/train.lock/pid." + strconv.Itoa(os.Getpid())); err == nil {
-		t.Error("the Go part's mark is left")
-	}
-}
-
-// A state edit asks whether depart still holds the train with the state file's lock taken, right before it writes,
-// and makes no write when it doesn't: another command may have taken the train over while the edit waited for that
-// lock (codex's diff audit 4 of #345).
-func TestEditStateAsksWithTheLockTaken(t *testing.T) {
-	dir := t.TempDir()
-	file := dir + "/state.json"
-	if err := os.WriteFile(file, []byte(`{"phase": "assembled"}`+"\n"), 0o666); err != nil {
-		t.Fatal(err)
-	}
-	gone := errors.New("depart is gone")
-	asked := false
-	o := &trainOps{ctx: t.Context(), env: run.Env{Clock: clock.Real()}, holds: func() error {
-		asked = true
-		if _, err := os.Stat(file + ".lock/pid." + strconv.Itoa(os.Getpid())); err != nil {
-			t.Error("asked without the state file's lock")
-		}
-		return gone
-	}}
-	if err := o.editState(file, func(st *jsontext.Object) { st.Set("phase", "gate") }); !errors.Is(err, gone) || !asked {
-		t.Errorf("err %v, asked %v", err, asked)
-	}
-	if text, _ := os.ReadFile(file); string(text) != `{"phase": "assembled"}`+"\n" {
-		t.Errorf("state %s", text)
-	}
-	if _, err := os.Stat(file + ".lock"); err == nil {
-		t.Error("the state file's lock is left")
-	}
-	o.holds = func() error { return nil }
-	if err := o.editState(file, func(st *jsontext.Object) { st.Set("phase", "gate") }); err != nil {
-		t.Fatal(err)
-	}
-	if text, _ := os.ReadFile(file); !strings.Contains(string(text), `"gate"`) {
-		t.Errorf("state %s", text)
-	}
-}
-
-// hold works as the lock does: a live mark of another process stops the write, unless it is one that depart runs for
-// this train (train-exec's); a mark of one that only waits and goes again lets it go on; holds nest (codex's diff
-// audit 5 of #345).
-func TestDepartHold(t *testing.T) {
-	b := newDepart(t)
-	d := b.departure()
-	lockDir := b.dir + "/" + app + "/train.lock"
-	own := lockDir + "/pid." + strconv.Itoa(os.Getpid())
-	other := exec.Command("sleep", "60")
-	if err := other.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = other.Process.Kill(); _ = other.Wait() })
-	theirs := lockDir + "/pid." + strconv.Itoa(other.Process.Pid)
-
-	// train-exec's mark for this train is depart's own.
-	b.write(app+"/train.lock/pid."+strconv.Itoa(other.Process.Pid), b.json(fields{"doing": "depart", "train": b.id, "command": true}))
-	let, err := d.hold("state edit")
-	if err != nil {
-		t.Fatal(err)
-	}
-	let2, err := d.hold("event")
-	if err != nil {
-		t.Fatal(err)
-	}
-	let2()
-	if _, err := os.Stat(own); err != nil {
-		t.Error("the mark went with the inner hold")
-	}
-	let()
-	if _, err := os.Stat(own); err == nil {
-		t.Error("the mark is left")
-	}
-
-	// One that waits for the lock, and goes again: the write goes on once it is gone.
-	b.write(app+"/train.lock/pid."+strconv.Itoa(other.Process.Pid), "")
-	go func() { time.Sleep(300 * time.Millisecond); _ = os.Remove(theirs) }()
-	if let, err = d.hold("state edit"); err != nil {
-		t.Fatal(err)
-	}
-	let()
-
-	// One that took the lock over: no write, and no mark left.
-	b.write(app+"/train.lock/pid."+strconv.Itoa(other.Process.Pid), "")
-	b.remove(app + "/train.lock/pid." + strconv.Itoa(os.Getppid()))
-	if _, err := d.hold("state edit"); !errors.Is(err, errParentGone) {
-		t.Errorf("taken over: %v", err)
-	}
-	if _, err := os.Stat(own); err == nil {
-		t.Error("the mark is left")
-	}
-}
-
-// Within an outer hold no step starts once depart is gone: the abandon of a failed train closes no PR; and the push
-// check empties its log only under the Go part's own mark (codex's diff audit 6 of #345).
-func TestDepartNoStepOnceGone(t *testing.T) {
-	b := newDepart(t)
-	b.write("bin/gh", strings.Replace(b.read("bin/gh"), "case \"$*\" in\n", "case \"$*\" in\n  'pr close'*) : >closed; exit 0 ;;\n", 1))
-	d := b.departure()
-	let, err := d.hold("CI failure")
-	if err != nil {
-		t.Fatal(err)
-	}
-	b.remove(app + "/train.lock/pid." + strconv.Itoa(os.Getppid()))
-	if err := d.abandonNow("CI test failure", "ci"); !errors.Is(err, errParentGone) {
-		t.Errorf("abandon: %v", err)
-	}
-	let()
-	if _, err := os.Stat("closed"); err == nil {
-		t.Error("the release PR was closed")
-	}
-	if b.status() != "open" {
-		t.Errorf("status %s", b.status())
-	}
-
-	b = newDepart(t)
-	d = b.departure()
-	log := app + "/runs/" + b.id + "/push-check.log"
-	b.write(log, "the next holder's\n")
-	b.remove(app + "/train.lock/pid." + strconv.Itoa(os.Getppid()))
-	if err := d.pushCheck(); !errors.Is(err, errParentGone) {
-		t.Errorf("push check: %v", err)
-	}
-	if got := b.read(log); got != "the next holder's\n" {
-		t.Errorf("log %q", got)
-	}
-}
-
 // `jq -r X` printed the string "true" as it printed true, and the shell compared that text: a train whose
 // checks_reused.ci or merge_announced is "true" doesn't say again that it reused the checks, or that it is merging.
 func TestDepartJQTrue(t *testing.T) {
@@ -925,39 +668,6 @@ func TestDepartJQTrue(t *testing.T) {
 	if strings.Contains(b.stdout.String(), "reused the car's checks") || strings.Contains(added, `"kind":"reused"`) ||
 		strings.Contains(added, `"kind":"merging"`) || !strings.HasPrefix(b.stdout.String(), "merged train") {
 		t.Errorf("stdout %s; events %s", &b.stdout, added)
-	}
-}
-
-// train.log is written under the Go part's own mark too: the push check's copy and the notes of a CI wait.
-func TestDepartLogUnderTheMark(t *testing.T) {
-	b := newDepart(t)
-	d := b.departure()
-	b.remove(app + "/train.lock/pid." + strconv.Itoa(os.Getppid()))
-	before := ""
-	if text, err := os.ReadFile(d.log); err == nil {
-		before = string(text)
-	}
-	if err := d.appendLog(func(out io.Writer) error { _, err := out.Write([]byte("late\n")); return err }); !errors.Is(err, errParentGone) {
-		t.Errorf("appendLog: %v", err)
-	}
-	(&waiter{d: d}).slept("a check", 1000, 300)
-	if text, _ := os.ReadFile(d.log); string(text) != before {
-		t.Errorf("train.log %q", text)
-	}
-	if strings.Contains(b.stderr.String(), "couldn't write") {
-		t.Errorf("stderr %s", &b.stderr)
-	}
-}
-
-// The board goes back to depart only while depart holds the train (codex's round 1 of review hopper-hopper-345-2).
-func TestDepartPassBoardOnceGone(t *testing.T) {
-	b := newDepart(t)
-	d := b.departure()
-	d.gate = &gate{board: &board.Board{}}
-	b.remove(app + "/train.lock/pid." + strconv.Itoa(os.Getppid()))
-	d.passBoard()
-	if _, err := os.Stat(b.board); err == nil {
-		t.Error("the board was written")
 	}
 }
 
@@ -1041,48 +751,9 @@ func TestDepartPushCheckHeadTooSlow(t *testing.T) {
 	}
 }
 
-// What the gate writes is under depart's mark: a gate that outlives its depart leaves the next holder's block list
-// and last check as they are (codex's diff audits 1 and 2 of review hopper-hopper-345-2).
-func TestDepartGateUnderTheMark(t *testing.T) {
-	b := newDepart(t)
-	d := b.departure()
-	b.write(app+"/block", "the next holder's\n")
-	b.write(app+"/last-check.json", "{\"ready\": 9}\n")
-	before := b.events()
-	// The parent's mark goes while the gate reads the cars, after the state's phase was written.
-	mark := b.dir + "/" + app + "/train.lock/pid." + strconv.Itoa(os.Getppid())
-	gh := b.read("bin/gh")
-	b.write("bin/gh", strings.Replace(gh, "  *'query HopperCars('*) answer=cars ;;", "  *'query HopperCars('*) rm -f '"+mark+"'; answer=cars ;;", 1))
-	if b.read("bin/gh") == gh {
-		t.Fatal("no route for the cars")
-	}
-	if err := d.gateStep(); !errors.Is(err, errParentGone) {
-		t.Errorf("gate: %v", err)
-	}
-	if got := b.read(app + "/block"); got != "the next holder's\n" {
-		t.Errorf("block %q", got)
-	}
-	if got := b.read(app + "/last-check.json"); got != "{\"ready\": 9}\n" || strings.Contains(strings.TrimPrefix(b.events(), before), `"kind":"ready"`) {
-		t.Errorf("last check %q, events %s", got, strings.TrimPrefix(b.events(), before))
-	}
-	if d.held != 0 {
-		t.Errorf("held %d", d.held)
-	}
-
-	// With the mark, the gate writes as before.
-	b = newDepart(t)
-	d = b.departure()
-	b.write(app+"/last-check.json", "{\"ready\": 9}\n")
-	if err := d.gateStep(); err != nil {
-		t.Fatalf("gate: %v", err)
-	}
-	if got := b.read(app + "/last-check.json"); strings.Contains(got, `"ready": 9`) || d.held != 0 {
-		t.Errorf("last check %q, held %d", got, d.held)
-	}
-}
-
 // A board without its project's ID isn't one: depart refuses, as train_gate did with what the gate printed (codex's
-// diff audit 2 of review hopper-hopper-345-2).
+// diff audit 2 of review hopper-hopper-345-2), and so does a --redeploy, which went through train_gate too (agy's
+// diff audit 1 of review hopper-hopper-346).
 func TestDepartBoardWithoutProject(t *testing.T) {
 	for _, id := range []string{`"id": ""`, `"id": null`} {
 		b := newDepart(t)
@@ -1095,5 +766,18 @@ func TestDepartBoardWithoutProject(t *testing.T) {
 		if b.status() != "open" || field(b.state(b.id), "merge") != "null" && field(b.state(b.id), "merge") != `""` {
 			t.Errorf("%s: status %s, merge %s", id, b.status(), field(b.state(b.id), "merge"))
 		}
+	}
+	b := newFlow(t)
+	b.revertFails()
+	b.write("site/health", "200\n")
+	b.remove(app + "/stop")
+	board := b.read("board")
+	b.write("board", strings.Replace(board, `"id": "PROJ"`, `"id": ""`, 1))
+	b.departs(run.Error, "--redeploy", "--train", b.id)
+	if !strings.HasSuffix(b.stderr.String(), "hopper: couldn't read what the gate found for o/app; run hopper train check o/app.\n") {
+		t.Errorf("stderr %s", &b.stderr)
+	}
+	if st := b.state(b.id); text(st, "status") != "revert-failed" || strings.Count(b.read("site/deploys"), text(st, "merge")) != 1 {
+		t.Errorf("state %s, deploys %q", jsontext.Compact(st), b.read("site/deploys"))
 	}
 }

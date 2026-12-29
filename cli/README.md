@@ -41,7 +41,7 @@ everyone runs. `lib/hopper/go.sh` names the moved commands, builds this program 
 | `internal/slotrun` | `hopper slot run` and `status`, and `slot-exec`, with which `slot run` starts its command |
 | `internal/machine` | reads the machine for `health`: load, pressure, free space and processes, from `/proc`; it runs nothing and changes nothing |
 | `internal/health` | `hopper health`, `check` and `install`: the limits, the history of checks, and the events when a problem starts and ends |
-| `internal/train` | `hopper train validate`, `window`, `settings`, `enable`, `disable`, `stop`, `start`, `check`, `next`, `status`, `report`, `budget`, `note`, `statusline`, `assemble`, `worktree`, `abandon`, `bump` and `followups`, the train's report (`train-write-report`, which depart uses), the gate that `check`, `next`, assemble and depart share (`train-gate`), and a repo's status for the map (`train-status`) |
+| `internal/train` | `hopper train validate`, `window`, `settings`, `enable`, `disable`, `stop`, `start`, `check`, `next`, `status`, `report`, `budget`, `note`, `statusline`, `assemble`, `worktree`, `abandon`, `bump` and `followups`, `depart`, the train's report, the gate that `check`, `next`, assemble and depart share, and a repo's status for the map (`train-status`) |
 | `internal/restart` | the record of each conductor and lane that hopper up reads: written by `wake register` and a lane's `lane next --claim` |
 | `internal/up` | `hopper up`: after a restart, open again what Rex didn't resume, and tell what it did |
 | `internal/wake` | `hopper wake` (usage limits, and a conductor's fresh context) |
@@ -52,11 +52,7 @@ everyone runs. `lib/hopper/go.sh` names the moved commands, builds this program 
 There are three layers, and a package imports only from the ones below its own: `command`, then one
 package per command group (such as `events`), then the shared ones. Command groups don't import each other, except
 `events`: for `events.Append`, `desk` runs `hopper events --end` with `events.Run`, only to check and save its cursor, and `livemap` hands the map's server the log's path (`events.DisplayPath`). That way steps that move different groups touch different folders.
-What the next steps are expected to add, each in its own package:
-
-| Step | Packages |
-|---|---|
-| #100 | the rest of `internal/train`: depart (#345, #346) |
+With depart (#345, #346), all of `internal/train` is in Go (#100).
 
 ## Reading GitHub
 
@@ -84,17 +80,18 @@ What the next steps are expected to add, each in its own package:
 A moved subcommand is named with its command, as `train validate` is.
 
 Shell code that still needs a moved part gets a command of its own in the table that `go_command`
-doesn't name, like `events-append`, `train-settings-errors`, and what trains use to change the board
-(`status-car`, `shipped-car`, `queue-add-quiet` and `add-quiet`), and `train-status`, which no shell names any more. The shell part of depart uses `train-gate` (what the gate found, with the
-board it read) when it reverts, and `train-depart-merge` for everything up to the merge (#345): the check for a merge
-before a crash, the gate, the push check, the review and its findings, CI and the merge. It runs in its own process
-inside depart's train lock, and stops when depart is gone. The shell's `train_holder` stays until #346. The merge rules are only in Go
+doesn't name, like `events-append` and `train-settings-errors`, and the trains' commands that change the board
+(`status-car`, `shipped-car`, `queue-add-quiet` and `add-quiet`), which depart and bump call in process and
+`test/integration/edit.bats` calls on its own. `train-status` is there too, which no shell names any more. Depart is
+all Go since #346: one process holds the train lock from the start to the end, up to the merge in
+`internal/train/depart.go` (#345) and after it in `departcmd.go`, `deploy.go`, `verify.go`, `workflow.go`,
+`mergeonly.go`, `revert.go`, `recover.go` and `finish.go`. Its waits count time with `date` and `sleep` from PATH
+(`pathclock.go`), as the shell did, because the bats tests fake both. The merge rules are only in Go
 (`internal/train/mergerules.go` and `mergecar.go`): the gate asks whether they would solve a conflict, and assemble
 merges with them, through the same code. `test/unit/merge_rules.bats` runs its conflicts through `train-rules-solve` and
-`train-rules-finish`, and `test/unit/plugin.bats` reads the train's plan rule through `train-hold-rule`: commands that
-only the tests use. Assemble, abandon and bump have their own Go copy of what depart still has in shell (the train lock and its notes,
-the busy records, the train's environment, a bump, an abandon): the shell copies go with depart (#345, #346). The
-train's report is only in Go: depart writes it with `train-write-report`, and `train followups` writes it again. A command of the settings runs through `train-exec`, which marks
+`train-rules-finish`, `test/unit/plugin.bats` reads the train's plan rule through `train-hold-rule`, and
+`train-proc-id` says which process has a pid, for the lock tests: commands that only the tests use. The
+train's report is only in Go: depart writes it, and `train followups` writes it again. A command of the settings runs through `train-exec`, which marks
 the train lock as its own and then becomes the command, as the shell's subshell did.
 `train statusline` never waits for a build (`cli_as_is` in `lib/hopper/go.sh`), and neither does `train status` with
 `HOPPER_NO_BUILD=1`, which the plugin's session-start hook sets: they run the program that is there. `map-open` is for `hopper map` alone: started before

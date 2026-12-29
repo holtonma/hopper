@@ -2,8 +2,6 @@ package train
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -16,209 +14,36 @@ import (
 	"github.com/holtonma/hopper/cli/internal/gh"
 	"github.com/holtonma/hopper/cli/internal/jsontext"
 	"github.com/holtonma/hopper/cli/internal/lanes"
-	"github.com/holtonma/hopper/cli/internal/lock"
-	"github.com/holtonma/hopper/cli/internal/refs"
 	"github.com/holtonma/hopper/cli/internal/run"
 	"github.com/holtonma/hopper/cli/internal/settings"
 	"github.com/holtonma/hopper/cli/internal/trainstate"
 )
 
 // hopper train depart, up to the merge (#345): the check whether GitHub merged before a crash, the gate, the check
-// that a revert could be pushed, the review, the release PR's CI, the gate again, and the merge. The rest of depart
-// (lib/hopper/cmd_depart.sh) parses the command line, holds the train lock, and deploys, verifies, reverts and
-// finishes after the merge, until #346. It runs this as train-depart-merge, in its own process: the messages, exit
-// codes, events and state are those its shell had.
-
-const departMergeUsage = "train-depart-merge takes owner/repo, a train ID and --board FILE; hopper train depart runs it."
-
-// errParentGone ends a departure whose depart process is gone: as one process, it would have died with it.
-var errParentGone = errors.New("the depart that holds the train lock is gone")
-
-// watchEvery is how often a departure looks whether its depart process is still there.
-const watchEvery = 200 * time.Millisecond
-
-// departure is train-depart-merge at work on one train.
-type departure struct {
-	*trainOps
-	id    string
-	file  string           // the train's state
-	log   string           // its train.log
-	board string           // where the board the gate read goes, for the rest of depart
-	wait  clock.Clock      // the shell's time: pathClock, or a test's
-	gate  *gate            // what the last gate found
-	set   *jsontext.Object // the gate's committed settings (GATE_SETTINGS)
-
-	parent     int    // the depart process, which holds the train lock
-	parentMark string // its mark in the lock
-	held       int    // holds of this process's own mark (hold)
-}
-
-// RunDepartMerge is train-depart-merge OWNER/REPO ID --board FILE.
-func RunDepartMerge(ctx context.Context, args []string, env run.Env) int {
-	if len(args) != 4 || args[2] != "--board" || !refs.ValidRepo(args[0]) || !trainID.MatchString(args[1]) {
-		return env.Fail(run.Usage, departMergeUsage)
-	}
-	state, err := env.StateDir()
-	if err != nil {
-		return env.Fail(run.Error, err.Error()+".")
-	}
-	repo := jsontext.Lower(args[0])
-	ctx, stop := lanes.Guard(ctx)
-	defer stop()
-	watched, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	shellEnv := env
-	shellEnv.Clock = pathClock()
-	dir := state + "/trains/" + repo
-	d := &departure{
-		trainOps: &trainOps{ctx: watched, env: env, client: gh.New(shellEnv), repo: repo, dir: dir},
-		id:       args[1], file: dir + "/runs/" + args[1] + "/state.json", log: dir + "/runs/" + args[1] + "/train.log",
-		board: args[3], wait: shellEnv.Clock, parent: os.Getppid(),
-	}
-	if err := d.join(); err != nil {
-		return lanes.Exit(ctx, env, err)
-	}
-	d.holds = d.alive
-	go d.watch(cancel)
-	err = d.run()
-	if errors.Is(err, errParentGone) || errors.Is(context.Cause(watched), errParentGone) {
-		return 143 // as a process that was killed: there is nobody to tell
-	}
-	return lanes.Exit(watched, env, err)
-}
-
-// ---- the train lock, which the depart process holds
-
-// join checks that the depart process that started this one holds the train lock for this train. The lock stays
-// its own, as it was before #345: whoever comes after a depart that was killed takes it over at once. So this one
-// looks before every write whether the depart is still there, and stops when it isn't: for a state edit with the
-// state file's lock taken, since every other command's edit waits for that lock too. Steps that work outside the
-// state (the push check, a bump, an abandon, the merge) hold the train with a mark of this process's own.
-func (d *departure) join() error {
-	d.parentMark = d.dir + "/train.lock/pid." + strconv.Itoa(d.parent)
-	note := trainstate.ReadObject(d.parentMark)
-	if !d.parentHolds() || note == nil || note.Get("doing") != "depart" || note.Get("train") != d.id {
-		return lanes.Fail(run.Error, departMergeUsage)
-	}
-	return nil
-}
-
-// parentHolds says whether the depart process is still there, with its mark in the lock.
-func (d *departure) parentHolds() bool {
-	return os.Getppid() == d.parent && lock.Alive(strconv.Itoa(d.parent)) && trainstate.IsFile(d.parentMark)
-}
-
-// watch ends the departure when the depart process is gone, so that a wait or a command it runs stops too.
-func (d *departure) watch(cancel context.CancelCauseFunc) {
-	for d.env.Clock.Sleep(d.ctx, watchEvery) == nil {
-		if !d.parentHolds() {
-			cancel(errParentGone)
-			return
-		}
-	}
-}
-
-// alive is nil while the departure may go on writing: it wasn't stopped, and the depart process still holds the
-// lock.
-func (d *departure) alive() error {
-	if err := d.ctx.Err(); err != nil {
-		return context.Cause(d.ctx)
-	}
-	if !d.parentHolds() {
-		return errParentGone
-	}
-	return nil
-}
-
-// hold puts this process's own mark in the train lock for a write or a step that works outside the state (the push
-// check in the release folder, a bump, an abandon, the merge on GitHub), and gives back what takes it away. Holds nest:
-// the mark goes with the last. A depart that is killed meanwhile must not free the train while the write or the step
-// may go on, as a deploy that goes on after its hopper was killed holds it (#106).
-//
-// It works as the lock does: the mark first, then the look at the others'. Of this process and one that takes over the
-// lock from a depart that was killed, the later to write its mark sees the other's: either that one sees this mark and
-// waits, or this one sees that depart no longer holds the lock, or another's live mark, and makes no write. A mark of
-// one that only waits for the lock goes again at once, so this one tries again for a while. Between writes there is
-// no mark: whoever comes after a depart killed while it waits takes the train over at once, as before #345.
-func (d *departure) hold(step string) (func(), error) {
-	// Also within an outer hold: no step starts once depart is gone (codex's diff audit 6 of #345).
-	if err := d.alive(); err != nil {
-		return nil, err
-	}
-	if d.held > 0 {
-		d.held++
-		return d.let, nil
-	}
-	dir := d.dir + "/train.lock"
-	mark := dir + "/pid." + strconv.Itoa(os.Getpid())
-	for tries := 0; ; tries++ {
-		// Without it, nothing would hold the train if depart died meanwhile: no write then.
-		if err := os.WriteFile(mark, nil, 0o666); err != nil {
-			return nil, d.fail("couldn't put a mark in the train lock for the " + step + " of train " + d.id + "; check that " + dir +
-				" can be written. The train stays open.")
-		}
-		writeNote(d.ctx, dir, mark, "depart", d.id, os.Getpid(), true)
-		d.held = 1
-		err := d.alive()
-		if err == nil && !d.othersHold(dir) {
-			return d.let, nil
-		}
-		d.let()
-		if err == nil && tries < holdTries {
-			err = d.env.Clock.Sleep(d.ctx, holdPause)
-		}
-		if err != nil {
-			return nil, err
-		}
-		if tries >= holdTries {
-			return nil, d.fail("another hopper command has a mark in the train lock of train " + d.id + " while depart holds it; " +
-				"run hopper train depart " + d.repo + " again. It stays open.")
-		}
-	}
-}
-
-// holdTries and holdPause are how long hold waits for one that only waits for the lock: 10 seconds.
-const (
-	holdTries = 100
-	holdPause = 100 * time.Millisecond
-)
-
-// let takes one hold away, and the mark with the last.
-func (d *departure) let() {
-	if d.held--; d.held > 0 {
-		return
-	}
-	d.held = 0
-	dir := d.dir + "/train.lock"
-	_ = os.Remove(dir + "/pid." + strconv.Itoa(os.Getpid()))
-	if !d.parentHolds() {
-		_ = os.Remove(dir) // only when it is empty
-	}
-}
-
-// othersHold says whether a live process besides depart and this one has a mark in the lock, other than one that
-// depart runs for this train (train-exec's, whose note says so).
-func (d *departure) othersHold(dir string) bool {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return true
-	}
-	for _, e := range entries {
-		pid, ok := strings.CutPrefix(e.Name(), "pid.")
-		if !ok || pid == strconv.Itoa(d.parent) || pid == strconv.Itoa(os.Getpid()) || !lock.Alive(pid) {
-			continue
-		}
-		note := trainstate.ReadObject(dir + "/" + e.Name())
-		if note == nil || note.Get("doing") != "depart" || note.Get("train") != d.id || note.Get("command") != true {
-			return true
-		}
-	}
-	return false
-}
+// that a revert could be pushed, the review, the release PR's CI, the gate again, and the merge. departcmd.go has the
+// command line, the train lock and what comes after the merge (#346). The messages, exit codes, events and state are
+// those that lib/hopper/cmd_depart.sh had.
 
 // ---- what depart up to the merge does
 
 func (d *departure) fail(message string) error { return lanes.Fail(run.Error, message) }
+
+// alive is nil while the departure may go on: it wasn't stopped.
+func (d *departure) alive() error {
+	if err := d.ctx.Err(); err != nil {
+		return context.Cause(d.ctx)
+	}
+	return nil
+}
+
+// endIfStopped is for a wait whose polls run commands: a stop (Ctrl-C or TERM) during one cuts it short, and its
+// answer then isn't a no. The run ends once that command returns, as the shell's did: run it as defer
+// d.endIfStopped(&err).
+func (d *departure) endIfStopped(err *error) {
+	if *err == nil {
+		*err = d.alive()
+	}
+}
 
 func (d *departure) say(text string) { _, _ = fmt.Fprintln(d.env.Stdout, text) }
 
@@ -230,24 +55,11 @@ func (d *departure) state() (*jsontext.Object, error) {
 	return nil, d.fail("no train " + d.id + " for " + d.repo + ".")
 }
 
-// edit is state_edit, once the departure may still write, under its own mark.
-func (d *departure) edit(change func(*jsontext.Object)) error {
-	let, err := d.hold("state edit")
-	if err != nil {
-		return err
-	}
-	defer let()
-	return d.editState(d.file, change)
-}
+// edit is state_edit for this train.
+func (d *departure) edit(change func(*jsontext.Object)) error { return d.editState(d.file, change) }
 
-// event appends one, once the departure may still write, under its own mark. An event that can't be written is
-// missing only from the events log, as for the shell.
-func (d *departure) event(ev events.Event) {
-	if let, err := d.hold("event"); err == nil {
-		events.Append(d.ctx, d.env, ev)
-		let()
-	}
-}
+// event appends one. An event that can't be written is missing only from the events log, as for the shell.
+func (d *departure) event(ev events.Event) { events.Append(d.ctx, d.env, ev) }
 
 // releasePR is the number of the train's PR.
 func releasePR(st *jsontext.Object) (int, string) {
@@ -262,7 +74,8 @@ func releasePR(st *jsontext.Object) (int, string) {
 // stamp is the time as text, as `date -u +%Y-%m-%dT%H:%M:%SZ` gave it.
 func (d *departure) stamp() string { return stamp(d.env) }
 
-func (d *departure) run() error {
+// toMerge is depart up to the merge, for an open train that hasn't merged.
+func (d *departure) toMerge() error {
 	st, err := d.state()
 	if err != nil {
 		return err
@@ -294,7 +107,6 @@ func (d *departure) run() error {
 			}
 		}
 	}
-	d.passBoard()
 	return nil
 }
 
@@ -307,26 +119,6 @@ func raw(v any) string {
 		return "null"
 	}
 	return jsontext.Text(v)
-}
-
-// passBoard writes the board the last gate read, for the rest of depart: it falls back on it when GitHub can't
-// give a newer one after the deploy.
-func (d *departure) passBoard() {
-	if d.gate == nil || d.gate.board == nil {
-		return
-	}
-	let, err := d.hold("board")
-	if err != nil {
-		return // depart is gone, or its lock can't be marked: it reads the board again when it needs it
-	}
-	defer let()
-	text, err := json.Marshal(d.gate.board)
-	if err == nil {
-		err = os.WriteFile(d.board, []byte(jsontext.Compact(jsontext.ParseObject(text))+"\n"), 0o600)
-	}
-	if err != nil {
-		d.env.Note("couldn't pass on the board that the gate read; depart reads it again when it needs it.")
-	}
 }
 
 // statePhase is state_phase: the train moves to a stop. The first time there, stops keeps when, and a quiet event
@@ -397,10 +189,7 @@ func (d *departure) gateStep() error {
 	if !gh.Installed() {
 		return d.fail(noGH)
 	}
-	// What the gate writes (the guard's block list, last-check.json, settings.json and the ready event) is under the
-	// mark, so a gate that outlives its depart can't put older settings over what the next holder wrote (codex's diff
-	// audits 1 and 2 of review hopper-hopper-345-2). Its reads from GitHub aren't.
-	g, err := runGateWriting(d.ctx, d.env, d.repo, func() (func(), error) { return d.hold("gate") })
+	g, err := runGate(d.ctx, d.env, d.repo)
 	if err != nil {
 		if err := d.alive(); err != nil {
 			return err
@@ -479,15 +268,8 @@ func staleCars(st *jsontext.Object, now []*car) (string, bool) {
 	return strings.Join(stale, "; "), true
 }
 
-// abandonNow is abandon_train, once the departure may still write.
-func (d *departure) abandonNow(why, cause string) error {
-	let, err := d.hold("abandoning")
-	if err != nil {
-		return err
-	}
-	defer let()
-	return d.abandon(d.id, why, cause)
-}
+// abandonNow is abandon_train.
+func (d *departure) abandonNow(why, cause string) error { return d.abandon(d.id, why, cause) }
 
 // merge is depart_merge: the release PR into the default branch, only at the head that was tested and reviewed,
 // and only when the default branch hasn't moved since assembly.
@@ -530,15 +312,9 @@ func (d *departure) merge() error {
 			return err
 		}
 	}
-	// Only while the depart process holds the lock, and with a mark of this process's own there while GitHub merges.
-	let, err := d.hold("merge")
-	if err != nil {
-		return err
-	}
 	err = d.appendLog(func(out io.Writer) error {
 		return d.client.MergePull(d.ctx, d.repo, n, text(jsontext.Child(st, "release"), "head"), out)
 	})
-	let()
 	if err != nil {
 		if err := d.alive(); err != nil {
 			return err
@@ -578,12 +354,6 @@ func (d *departure) merge() error {
 
 // appendLog runs write with the train's log open for appending, as >>"$DLOG" 2>&1 did.
 func (d *departure) appendLog(write func(io.Writer) error) error {
-	// train.log is the train's, as its state is.
-	let, err := d.hold("log")
-	if err != nil {
-		return err
-	}
-	defer let()
 	f, err := os.OpenFile(d.log, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o666)
 	if err != nil {
 		return err // as >> that fails: gh doesn't run

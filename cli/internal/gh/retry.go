@@ -62,7 +62,9 @@ func (c *Client) retry(ctx context.Context, send sender, limit time.Duration, st
 		out, err := send(ctx, limit, &said, args...)
 		late := errors.Is(err, proc.ErrTimeout)
 		away := err != nil && (late || unreachable(said.String()))
-		if away && !late && try < tries && c.env.Clock.Sleep(ctx, time.Duration(try)*c.pause()) == nil {
+		pause := time.Duration(try) * c.pause()
+		timeFor := c.deadline.IsZero() || c.left() > pause // no time for another (gh_within)
+		if away && !late && try < tries && timeFor && c.env.Clock.Sleep(ctx, pause) == nil {
 			continue
 		}
 		if stderr != nil {

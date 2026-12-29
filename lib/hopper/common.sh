@@ -145,15 +145,6 @@ lock_take() { # DIR TRIES
 
 config_file() { printf '%s/hopper/config' "${XDG_CONFIG_HOME:-$HOME/.config}"; }
 
-expand_tilde() {
-  # shellcheck disable=SC2088 # matching a literal ~, not expanding it
-  case "$1" in
-    '~') printf '%s' "$HOME" ;;
-    '~/'*) printf '%s/%s' "$HOME" "${1#\~/}" ;;
-    *) printf '%s' "$1" ;;
-  esac
-}
-
 # Print the value of KEY from the config (the last one wins), or nothing.
 config_get() { # KEY
   local f line val="" found=1

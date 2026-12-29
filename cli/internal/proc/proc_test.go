@@ -299,3 +299,42 @@ func TestExitCode(t *testing.T) {
 		t.Errorf("no error: got %d, %v", code, ok)
 	}
 }
+
+// gone says whether pid has ended within a few seconds.
+func gone(pid int) bool {
+	for range 100 {
+		if syscall.Kill(pid, 0) != nil {
+			return true
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return false
+}
+
+func TestAGroupEndsWithItsProgram(t *testing.T) {
+	for script, timeout := range map[string]time.Duration{
+		"sleep 60 & echo $!":           long,                   // it ended, and left a child
+		"sleep 60 & echo $!; wait":     500 * time.Millisecond, // it was stopped, with a child that holds stdout open
+		"sleep 60 & echo $! >&2; wait": 500 * time.Millisecond,
+	} {
+		var said strings.Builder
+		out, err := Run(t.Context(), Cmd{Name: "sh", Args: []string{"-c", script}, Stderr: &said, Timeout: timeout, Group: true})
+		if timeout != long && !errors.Is(err, ErrTimeout) {
+			t.Errorf("%s: got %v", script, err)
+		}
+		pid, notANumber := strconv.Atoi(strings.TrimSpace(string(out) + said.String()))
+		if notANumber != nil {
+			t.Errorf("%s: got %q and %q", script, out, &said)
+			continue
+		}
+		if !gone(pid) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+			t.Errorf("%s: the child must have been stopped with its group", script)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := Run(ctx, Cmd{Name: "sleep", Args: []string{"60"}, Timeout: long, Group: true}); !errors.Is(err, context.Canceled) {
+		t.Errorf("a cancelled group: %v", err)
+	}
+}

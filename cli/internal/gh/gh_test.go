@@ -77,6 +77,14 @@ func (f *fake) want(calls ...[]string) {
 	}
 }
 
+// A Client made without a clock uses the real one, so Within doesn't panic (review hopper-hopper-346-2, round 2).
+func TestNewWithoutAClockCanCountADeadline(t *testing.T) {
+	c := New(run.Env{Getenv: func(string) string { return "" }}).Within(time.Now().Add(time.Hour))
+	if left := c.left(); left <= 59*time.Minute || left > time.Hour {
+		t.Errorf("left %v of an hour", left)
+	}
+}
+
 func TestTheProgram(t *testing.T) {
 	if c := New(run.Env{Getenv: func(string) string { return "" }}); c.program != "gh" {
 		t.Errorf("runs %q", c.program)

@@ -302,7 +302,7 @@ const isNews = (event, made) => !(Date.parse(event.time) < Date.parse(made));
 // The repos after an event of a train: the map moves before the next snapshot comes. An event that
 // doesn't fit the train on the line changes nothing, and gives the same array back. No event says
 // that a process works on a train now: it may have ended since, and only a snapshot knows.
-// lib/hopper/cmd_depart.sh writes these events.
+// hopper train assemble and depart write these events.
 function applyEvent(repos, event) {
   const id = event.train;
   const at = repos.findIndex((r) => sameRepo(r.repo, event.repo));

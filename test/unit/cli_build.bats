@@ -286,9 +286,9 @@ without_go() { # COMMAND...
   [ ! -e "$XDG_STATE_HOME/hopper/events.jsonl" ]
 }
 
-@test "train validate, window, settings, enable, disable, start, status, report, budget, check, next, note, abandon, bump and followups are handed over, and depart isn't (#93, #243, #307, #99, #344)" {
+@test "train validate, window, settings, enable, disable, start, status, report, budget, check, next, note, abandon, bump, followups and depart are handed over (#93, #243, #307, #99, #344, #346)" {
   local sub
-  for sub in validate window settings enable disable start status report budget check next note abandon bump followups; do
+  for sub in validate window settings enable disable start status report budget check next note abandon bump followups depart; do
     run --separate-stderr "$COPY/bin/hopper" train "$sub" 'a b' --json
     assert_success
     assert_output "built: train $sub a b --json"
@@ -297,10 +297,6 @@ without_go() { # COMMAND...
   rm -r "$BUILD"
   run "$COPY/bin/hopper" train validate --help
   assert_output --partial 'hopper train validate [FILE] [--json]'
-  use_mock_gh
-  run "$COPY/bin/hopper" train depart --revert --redeploy
-  assert_failure 2
-  assert_output 'hopper: use either --revert or --redeploy.'
   run "$COPY/bin/hopper" train nope validate
   assert_failure 2
   assert_output 'hopper: unknown train command: nope (see hopper train --help)'
@@ -345,8 +341,8 @@ with_train_settings() {
       printf '#!/bin/bash\nexit 2\n' >"$BUILD/hopper-cli"
       chmod +x "$BUILD/hopper-cli"
     fi
-    # The program does all of it: check and next (#99), enable (#243), and assemble (#343).
-    for args in 'check o/app --json' 'next o/app' 'enable o/web' 'assemble o/app'; do
+    # The program does all of it: check and next (#99), enable (#243), assemble (#343) and depart (#346).
+    for args in 'check o/app --json' 'next o/app' 'enable o/web' 'assemble o/app' 'depart o/app'; do
       # shellcheck disable=SC2086 # one word per argument
       run --separate-stderr "$COPY/bin/hopper" train $args
       assert_output ''
@@ -357,45 +353,9 @@ with_train_settings() {
         assert_failure 2
       fi
     done
-    # Depart is still shell, and asks it for the gate: what depart_gate asks first.
-    # shellcheck disable=SC2016 # for the inner shell to expand
-    run --separate-stderr bash -c 'HOPPER_HOME="$1"; for f in common go cmd_read cmd_train; do . "$1/lib/hopper/$f.sh"; done
-      train_gate o/app; echo went on' _ "$COPY"
-    assert_failure 1
-    assert_output ''
     [ ! -e "$XDG_STATE_HOME/hopper/trains/o/web" ]
   done
   assert_equal "$(cat "$TRAINS/block")" bin/deploy
-}
-
-# An answer that isn't the gate's whole one stops assemble, depart and a redeploy (#99).
-@test "what the gate found is taken whole, or the command stops (#99)" {
-  mkdir -p "$BUILD"
-  local says good='{"gate": {"ok": true}, "cars": [], "hard": [], "default_branch": "main", "checkout": "/x", "settings": "{}",
-    "send_back": [1], "excluded": [2], "board": {"project_id": "P"}}'
-  gate() { # SAYS [EXIT-CODE]
-    printf '%s' "$1" >"$BUILD/says"
-    printf '#!/bin/bash\n[ "$*" = "train-gate o/app" ] || exit 9\ncat "%s"\nexit %s\n' "$BUILD/says" "${2:-0}" >"$BUILD/hopper-cli"
-    chmod +x "$BUILD/hopper-cli"
-    # shellcheck disable=SC2016 # for the inner shell to expand
-    run --separate-stderr bash -uc 'HOPPER_HOME="$1"; PROJECT=""
-      for f in common go cmd_read cmd_train; do . "$1/lib/hopper/$f.sh"; done
-      train_gate o/app
-      echo "$GATE_JSON $GATE_CARS $GATE_HARD $GATE_DEF $GATE_CO $GATE_SETTINGS $GATE_SEND_BACK $GATE_EXCLUDED $PROJECT" | tr -d " \n"' _ "$COPY"
-  }
-  gate "$good"
-  assert_success
-  assert_output '{"ok":true}[][]main/x{}[1][2]{"project_id":"P"}'
-  for says in '' '{' 5 "$good$good" "$(jq -c '.board.project_id = ""' <<<"$good")" "$(jq -c 'del(.board)' <<<"$good")" \
-    "$(jq -c 'del(.cars)' <<<"$good")" "$(jq -c '.gate = null' <<<"$good")"; do
-    gate "$says"
-    assert_failure 1
-    assert_output ''
-    assert_equal "$says: $stderr" "$says: hopper: couldn't read what the gate found for o/app; run hopper train check o/app."
-  done
-  gate "$good" 1 # it said why on stderr
-  assert_failure 1
-  assert_output ''
 }
 
 @test "the reading commands are handed over (#95)" {

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/holtonma/hopper/cli/internal/gh"
+	"github.com/holtonma/hopper/cli/internal/refs"
 	"maps"
 	"os"
 	"os/exec"
@@ -289,7 +291,7 @@ func TestCheckUsage(t *testing.T) {
 	b.does(b.env(), run.Usage, "", "hopper: not in a GitHub checkout; use hopper train check owner/repo\n", "check")
 	b.does(b.env(), run.Usage, "", "hopper: not in a GitHub checkout; use hopper train next owner/repo\n", "next")
 	for name, command := range map[string]func() int{
-		"train-gate":        func() int { return RunGate(t.Context(), []string{"app"}, b.env()) },
+		"train-gate":        func() int { return runGateCommand(t.Context(), []string{"app"}, b.env()) },
 		"train-doctor":      func() int { return RunDoctor(t.Context(), nil, b.env()) },
 		"train-rules-solve": func() int { return RunRulesSolve(t.Context(), []string{"x"}, b.env()) },
 	} {
@@ -306,7 +308,7 @@ func TestCheckUsage(t *testing.T) {
 	for _, command := range []string{"check", "next"} {
 		b.does(b.env(), run.Error, "", "hopper: "+noGH+"\n", command, "o/app")
 	}
-	if code := RunGate(t.Context(), []string{"o/app"}, b.env()); code != run.Error {
+	if code := runGateCommand(t.Context(), []string{"o/app"}, b.env()); code != run.Error {
 		t.Errorf("train-gate without gh = %d", code)
 	}
 }
@@ -329,7 +331,7 @@ func TestWhatTheGateCantRead(t *testing.T) {
 	// Not all of the board: which pull requests are cars isn't known.
 	fails("board", `{"errors": [{"message": "Something"}], "data": {}}`, "project 1 of o")
 	b.write(".config/hopper/config", "")
-	if code := RunGate(t.Context(), []string{"o/app"}, b.env()); code != run.Error || b.stdout.Len() > 0 || !strings.Contains(b.stderr.String(), "hopper init") {
+	if code := runGateCommand(t.Context(), []string{"o/app"}, b.env()); code != run.Error || b.stdout.Len() > 0 || !strings.Contains(b.stderr.String(), "hopper init") {
 		t.Errorf("train-gate = %d, %s%s", code, &b.stdout, &b.stderr)
 	}
 	b.remove(app + "/block")
@@ -472,7 +474,7 @@ func TestRunGate(t *testing.T) {
 	b.item(321, "In review")
 	b.review("hopper-app-321", b.head)
 	b.answers()
-	if code := RunGate(t.Context(), []string{"o/app"}, b.env()); code != run.OK {
+	if code := runGateCommand(t.Context(), []string{"o/app"}, b.env()); code != run.OK {
 		t.Fatalf("train-gate = %d, %s", code, &b.stderr)
 	}
 	o := jsontext.ParseObject([]byte(b.stdout.String()))
@@ -602,7 +604,7 @@ func TestRenamesAndMigrations(t *testing.T) {
 	b.write("renames.err", "no\n")
 	b.notReady("couldn't read the renamed files")
 	// A look that fails keeps the car back, and it is nobody's decision to make (#199).
-	if code := RunGate(t.Context(), []string{"o/app"}, b.env()); code != run.OK || !strings.Contains(b.stdout.String(), `"excluded":[]`) {
+	if code := runGateCommand(t.Context(), []string{"o/app"}, b.env()); code != run.OK || !strings.Contains(b.stdout.String(), `"excluded":[]`) {
 		t.Errorf("train-gate = %d, %s", code, &b.stdout)
 	}
 	b.readyCar(fields{"files": filesOf("db/migrate/a\nb:ADDED")})
@@ -771,4 +773,38 @@ func TestNearMissReview(t *testing.T) {
 	}
 	b.review("hopper-app-301-1", b.head)
 	b.notReady("review: no rex-pair review found for hopper-app-301; there is a hopper-app-301-1, but the first review's ID has no suffix")
+}
+
+// runGateCommand is what train-gate printed for the shell's assemble and depart: all that the gate found, as one JSON
+// object. Its tests stay, as a check of the gate.
+func runGateCommand(ctx context.Context, args []string, env run.Env) int {
+	if len(args) != 1 || !refs.ValidRepo(args[0]) {
+		return env.Fail(run.Usage, "train-gate takes one owner/repo.")
+	}
+	if !gh.Installed() {
+		return env.Fail(run.Error, noGH)
+	}
+	g, err := runGate(ctx, env, args[0])
+	if err != nil {
+		return env.Fail(run.Error, err.Error())
+	}
+	text, err := json.Marshal(g.board)
+	if err != nil {
+		return env.Fail(run.Error, fmt.Sprintf("can't pass the project on: %v.", err))
+	}
+	cars := []any{}
+	for _, c := range g.cars {
+		cars = append(cars, c.whole())
+	}
+	var o jsontext.Object
+	o.Set("gate", g.answer())
+	o.Set("cars", cars)
+	o.Set("hard", list(g.hard))
+	o.Set("default_branch", g.branch)
+	o.Set("checkout", g.checkout)
+	o.Set("settings", g.text)
+	o.Set("send_back", sendBack(g.cars))
+	o.Set("excluded", excluded(g.cars))
+	o.Set("board", jsontext.ParseObject(text))
+	return say(env, jsontext.Compact(&o))
 }

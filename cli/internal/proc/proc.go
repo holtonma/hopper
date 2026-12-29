@@ -44,6 +44,10 @@ type Cmd struct {
 	Stop time.Duration
 	// Self runs this program again, the one that is running now; Name then only names it in messages.
 	Self bool
+	// Group gives the program a process group of its own. When it is stopped, and again when it has ended, the whole
+	// group gets a KILL, so that nothing it started can keep its output open or go on (gh_until did that with perl).
+	// Stop doesn't count then.
+	Group bool
 }
 
 // executable is this program's path. Tests replace it.
@@ -104,11 +108,18 @@ func Run(ctx context.Context, c Cmd) ([]byte, error) {
 	if len(c.Env) > 0 || len(c.Unset) > 0 {
 		cmd.Env = append(Without(os.Environ(), c.Unset...), c.Env...)
 	}
-	if c.Stop > 0 {
+	switch {
+	case c.Group:
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error { return killGroup(cmd.Process.Pid) }
+	case c.Stop > 0:
 		cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 		cmd.WaitDelay = c.Stop
 	}
 	err := cmd.Run()
+	if c.Group && cmd.Process != nil {
+		_ = killGroup(cmd.Process.Pid) // what it left running
+	}
 	if errors.Is(err, exec.ErrWaitDelay) { // only when the program itself succeeded
 		return stdout.Bytes(), nil
 	}
@@ -123,6 +134,9 @@ func Run(ctx context.Context, c Cmd) ([]byte, error) {
 	}
 	return stdout.Bytes(), nil
 }
+
+// killGroup sends KILL to the process group of pid, which Group made pid's own.
+func killGroup(pid int) error { return syscall.Kill(-pid, syscall.SIGKILL) }
 
 // program returns the file that a Cmd for Start or Become runs.
 func (c Cmd) program() (string, error) {

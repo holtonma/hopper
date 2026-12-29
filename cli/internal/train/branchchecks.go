@@ -21,7 +21,7 @@ const ownCommits = 5
 
 // branchRuns returns the checks that say how a commit of the default branch did: not those of a pull request or a
 // schedule, and of each check and workflow only the newest workflow run, as a new dispatch replaces an old cancelled
-// one. JQ_BRANCH_CHECKS in lib/hopper/cmd_train.sh is the same, for depart until #100.
+// one. Depart's own view of those checks is branchChecks (workflow.go).
 func branchRuns(checks []gh.CommitCheck) []gh.CommitCheck {
 	type key struct {
 		name     string

@@ -13,35 +13,13 @@ import (
 	"github.com/holtonma/hopper/cli/internal/files"
 	"github.com/holtonma/hopper/cli/internal/gh"
 	"github.com/holtonma/hopper/cli/internal/jsontext"
-	"github.com/holtonma/hopper/cli/internal/refs"
 	"github.com/holtonma/hopper/cli/internal/run"
 	"github.com/holtonma/hopper/cli/internal/trainstate"
 )
 
 // A train's report, runs/<id>/report.md: what shipped (or failed), the PRs, each car PR's verification steps, and the
-// follow-ups. It was write_report, refresh_report, report_head and followups_section in lib/hopper: depart still
-// writes it there through train-write-report, and train followups writes it again here.
-
-// RunWriteReport is train-write-report OWNER/REPO ID [--refresh], for depart in shell: write_report, or with
-// --refresh refresh_report. It never fails a departure: what can't be written is a note on stderr.
-func RunWriteReport(ctx context.Context, args []string, env run.Env) int {
-	refresh := len(args) == 3 && args[2] == "--refresh"
-	if !(len(args) == 2 || refresh) || !refs.ValidRepo(args[0]) || !trainID.MatchString(args[1]) {
-		return env.Fail(run.Usage, "usage: train-write-report OWNER/REPO ID [--refresh]")
-	}
-	state, err := env.StateDir()
-	if err != nil {
-		return env.Fail(run.Error, err.Error()+".")
-	}
-	repo := jsontext.Lower(args[0])
-	r := &reports{ctx: ctx, env: env, client: gh.New(env), repo: repo, dir: state + "/trains/" + repo}
-	if refresh {
-		r.refresh(args[1])
-	} else {
-		r.write(args[1])
-	}
-	return run.OK
-}
+// follow-ups. It was write_report, refresh_report, report_head and followups_section in lib/hopper: depart writes it,
+// and train followups writes it again.
 
 // reports writes the reports of a repo's trains.
 type reports struct {

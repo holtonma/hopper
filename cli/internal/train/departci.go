@@ -2,12 +2,10 @@ package train
 
 import (
 	"fmt"
-	"io"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/holtonma/hopper/cli/internal/events"
 	"github.com/holtonma/hopper/cli/internal/files"
@@ -63,13 +61,7 @@ func (d *departure) ci() error {
 			}
 		})
 	}
-	// Count a failed train against each car, bump those at the limit and abandon the train: one write, under this
-	// process's own mark from the first count on, so a mark that can't be had counts nothing.
-	let, err := d.hold("CI failure")
-	if err != nil {
-		return err
-	}
-	defer let()
+	// Count a failed train against each car, bump those at the limit and abandon the train.
 	limit := 2
 	if v := jsontext.Child(d.set, "trains").Get("bump_after_failed"); jsontext.Given(v) {
 		limit, _ = strconv.Atoi(jsontext.Text(v))
@@ -157,68 +149,6 @@ func (d *departure) countFailure(file, pr string) (int, error) {
 
 // forget takes a car out of the count, once it was bumped.
 func (d *departure) forget(file, pr string) error { return d.writeFailures(file, pr, "") }
-
-// ---- waiting, as the shell counted it
-
-// pollMax is POLL_MAX: more seconds than this for one poll means that the machine slept.
-const pollMax = 300
-
-// waiter is wait_start and wait_tick: every wait counts awake time. The time a poll took counts too, since reads
-// that are tried again can take minutes, but at most pollMax of it. A pause that took much longer than it should
-// means the same (or the clock was set), and then only the pause counts. A poll that got no answer doubles the
-// pause, up to 4 times POLL_SECONDS, until one is answered again.
-type waiter struct {
-	d      *departure
-	waited int64
-	at     int64
-	delay  int64
-}
-
-func (d *departure) startWait() *waiter {
-	return &waiter{d: d, at: d.wait.Now().Unix(), delay: int64(d.pollSeconds())}
-}
-
-// tick pauses between two polls. It fails only when the departure is cut off.
-func (w *waiter) tick(unread bool) error {
-	poll := int64(w.d.pollSeconds())
-	if !unread {
-		w.delay = poll
-	}
-	t := w.d.wait.Now().Unix()
-	took := t - w.at
-	if err := w.d.wait.Sleep(w.d.ctx, time.Duration(w.delay)*time.Second); err != nil {
-		return err
-	}
-	if err := w.d.alive(); err != nil {
-		return err
-	}
-	w.at = w.d.wait.Now().Unix()
-	pause := w.at - t
-	if took > pollMax {
-		w.slept("a check", took, pollMax)
-		took = pollMax
-	}
-	if pause > w.delay+60 {
-		w.slept("the pause between two checks", pause, w.delay)
-		pause = w.delay
-	}
-	took = max(took, 0)
-	pause = max(pause, w.delay)
-	w.waited += took + pause
-	if unread && w.delay < poll*4 {
-		w.delay *= 2
-	}
-	return nil
-}
-
-func (w *waiter) slept(what string, seconds, counted int64) {
-	if err := w.d.appendLog(func(out io.Writer) error {
-		_, err := fmt.Fprintf(out, "hopper: %s took %d seconds; this machine probably slept, so only %d of them count\n", what, seconds, counted)
-		return err
-	}); err != nil && w.d.alive() == nil {
-		w.d.env.Note("couldn't write " + w.d.log + ".")
-	}
-}
 
 // waitCI is wait_ci: it waits until the PR's required checks are green, and says why not when they aren't: they
 // failed, didn't finish in time, or the PR's head moved.

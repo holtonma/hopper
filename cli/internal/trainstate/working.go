@@ -19,8 +19,7 @@ import (
 )
 
 // Working returns who has the train lock of a repo now, {doing, pid}, or nil. A live mark that doesn't
-// say who it is counts too. depart takes the lock in shell (train_lock in lib/hopper/cmd_depart.sh), whose
-// train_holder is the same as this.
+// say who it is counts too. It was train_holder in lib/hopper/cmd_depart.sh, until #346.
 //
 // The lock is held for hours, so after a crash another program can have the holder's pid. Such a mark is
 // cleared here, as lock_take only sees that its pid lives: but only when two whole answers of one kind
@@ -93,7 +92,7 @@ func cleared(mark, folder string) bool {
 }
 
 // procID says which process has this pid now: another one that gets the pid later gives another answer.
-// It must give what proc_id in lib/hopper/cmd_depart.sh does, or nothing when it can't tell.
+// It gives what proc_id in lib/hopper/cmd_depart.sh did (until #346), or nothing when it can't tell.
 func procID(ctx context.Context, system, pid string) string {
 	if system != "linux" {
 		started := ProcessStarted(ctx, pid)
@@ -114,7 +113,7 @@ func procID(ctx context.Context, system, pid string) string {
 	return linuxID(string(boot), string(stat))
 }
 
-// ProcessStarted says when a process started, as process_started in lib/hopper/cmd_depart.sh does, or nothing when
+// ProcessStarted says when a process started, as process_started in lib/hopper/cmd_depart.sh did, or nothing when
 // there is none.
 func ProcessStarted(ctx context.Context, pid string) string {
 	out, err := proc.Run(ctx, proc.Cmd{
@@ -157,14 +156,14 @@ func linuxID(boot, stat string) string {
 	return "linux " + boot + " " + ticks
 }
 
-// ProcID says which process has this pid now, as proc_id in lib/hopper/cmd_depart.sh does, or "" when it can't tell.
+// ProcID says which process has this pid now, as proc_id in lib/hopper/cmd_depart.sh did, or "" when it can't tell.
 func ProcID(ctx context.Context, pid string) string { return ProcIDOn(ctx, runtime.GOOS, pid) }
 
 // ProcIDOn is ProcID as on system, a GOOS: "darwin" asks ps.
 func ProcIDOn(ctx context.Context, system, pid string) string { return procID(ctx, system, pid) }
 
 // Holder returns the note of the live process that has the train lock in folder, other than self (a pid), or nil:
-// nobody has it, or it can't be told who. It is train_holder in lib/hopper/cmd_depart.sh: a mark whose note's process
+// nobody has it, or it can't be told who. It was train_holder in lib/hopper/cmd_depart.sh: a mark whose note's process
 // is another one now, of the same kind, is cleared; whatever can't be read or compared is held. Hopper itself is
 // named rather than the command it runs, which is only when it is alone.
 func Holder(ctx context.Context, folder, self string) *jsontext.Object {
