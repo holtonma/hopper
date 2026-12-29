@@ -48,6 +48,10 @@ everyone runs. `lib/hopper/go.sh` names the moved commands, builds this program 
 | `internal/desk` | `hopper desk brief`, `note` and `cursor`, and `desk machine`, which a brief runs on the other machines over ssh |
 | `internal/setup` | `hopper init`, `doctor` (which asks `internal/train` about each repo with trains, through the command table) and `install-skill` |
 | `internal/livemap` | `hopper map`: its server, `--lan`, `--link` and `--new-token`, `map install` and `uninstall`, and `map --json`, the snapshot it draws |
+| `internal/overview` | `hopper board` (#373): its loop, the only commands it runs (`fetch.go`, all of them hopper's own and read-only), and `board-pulls`, its one read of GitHub |
+| `internal/screens` | the board's screens as lines of text, and its keys: no terminal, no Rex, no I/O |
+| `internal/term` | an ordinary terminal for the board: raw keys, drawing only what changed, and putting the terminal back |
+| `internal/rex` | everything the board knows of Rex, and what a native Rex block will need |
 
 There are three layers, and a package imports only from the ones below its own: `command`, then one
 package per command group (such as `events`), then the shared ones. Command groups don't import each other, except

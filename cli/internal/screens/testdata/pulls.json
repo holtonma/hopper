@@ -1,0 +1,6 @@
+[
+ {"number": 41, "title": "Fix the coupon rounding", "url": "u", "draft": false, "checks": "passing", "review": "approved"},
+ {"number": 44, "title": "Show stock in the cart", "url": "u", "draft": false, "checks": "passing", "review": "approved"},
+ {"number": 45, "title": "Bump the web server", "url": "u", "draft": false, "checks": "failing", "review": "review_required"},
+ {"number": 46, "title": "Try a dark theme", "url": "u", "draft": true, "checks": "pending", "review": ""}
+]

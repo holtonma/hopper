@@ -1,0 +1,10 @@
+example/shop
+Trains: go, the deploy window is open
+Open train 20261229-3: ci, 1 car, relea…
+At the last check: 1 ready, 1 parked
+Last train 20261229-1: shipped
+
+Items (7)
+> P0 #13     Pick a payment… Needs you
+… 12 more below
+↑↓ move  Esc back  r refresh  ? help  q…

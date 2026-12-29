@@ -1,0 +1,24 @@
+hopper board                                         board read 14:02, 3 min ago
+Needs you (5)
+  example/blog  train 20261229-2: the revert failed, production may be broken
+  example/shop#13  Pick a payment provider
+  example/shop PR #45  parked: touches nginx/*  Bump the web server
+  example/blog  1 held for you (owner-task 1)
+  example/shop  1 held for you (needs-owner 1)
+
+Repos (2)
+                                      train        lanes ready doing review  you
+> example/blog                        stop             0     2     0      1    0
+  example/shop                        go, ci           2     3     2      1    1
+
+
+
+
+
+
+
+
+
+
+
+↑↓ move  Enter open  r refresh  ? help  q quit

@@ -10,6 +10,7 @@ import (
 	"github.com/holtonma/hopper/cli/internal/guard"
 	"github.com/holtonma/hopper/cli/internal/health"
 	"github.com/holtonma/hopper/cli/internal/livemap"
+	"github.com/holtonma/hopper/cli/internal/overview"
 	"github.com/holtonma/hopper/cli/internal/queue"
 	"github.com/holtonma/hopper/cli/internal/run"
 	"github.com/holtonma/hopper/cli/internal/setup"
@@ -52,12 +53,14 @@ var commands = map[string]func(context.Context, []string, Env) int{
 	"hold":           queue.RunHold,
 	"lane":           lane,
 	"map":            livemap.Run,
+	"board":          overview.Run,
 	"checkout-state": worktree.RunState,
 	"worktree":       worktree.Run,
 	"up":             up.Run,
 	// The same for the trains, which are still shell: see each.
 	"add-quiet":             queue.RunAddQuiet,
-	"map-open":              livemap.RunOpen, // hopper map starts it, to open the browser
+	"board-pulls":           overview.RunPulls, // hopper board runs it
+	"map-open":              livemap.RunOpen,   // hopper map starts it, to open the browser
 	"queue-add-quiet":       queue.RunQueueAddQuiet,
 	"status-car":            queue.RunStatusCar,
 	"shipped-car":           queue.RunShippedCar,

@@ -1,0 +1,10 @@
+hopper board
+… 2 more above
+  example/shop#13  Pick a payment provi…
+  example/shop PR #45  parked: touches …
+  … and 2 more
+
+Repos (2)
+> example/blog                      stop
+  example/shop         go, ci, 1 for you
+↑↓ move  Enter open  r refresh  ? help …
