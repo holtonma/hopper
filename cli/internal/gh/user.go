@@ -46,12 +46,15 @@ func (c *Client) LoginStore(ctx context.Context) (string, error) {
 	return "", ErrNoStore
 }
 
-// activeStore reads gh auth status: one block for each account, from its "Logged in to github.com" line.
+// activeStore reads gh auth status: one block for each account, from its "Logged in to github.com" line, or
+// its "Failed to log in to github.com" line, which names no store that works. When gh says which account is
+// active, only that one counts; else, as older gh lists one account, the first.
 func activeStore(text string) (string, bool) {
 	var first, store string
-	found := false
+	found, saidActive := false, false
 	for _, line := range strings.Split(text, "\n") {
-		if strings.Contains(line, "Logged in to github.com") {
+		switch {
+		case strings.Contains(line, "Logged in to github.com"):
 			store = ""
 			if open := strings.LastIndex(line, "("); open >= 0 && strings.HasSuffix(strings.TrimSpace(line), ")") {
 				store = strings.TrimSuffix(strings.TrimSpace(line[open+1:]), ")")
@@ -59,11 +62,16 @@ func activeStore(text string) (string, bool) {
 			if !found {
 				first, found = store, true
 			}
-			continue
-		}
-		if found && strings.Contains(line, "Active account: true") && store != "" {
-			return store, true
+		case strings.Contains(line, "Failed to log in to github.com"):
+			store, found = "", true
+		case strings.Contains(line, "Active account: true"):
+			return store, store != ""
+		case strings.Contains(line, "Active account:"):
+			saidActive = true
 		}
 	}
-	return first, found && first != ""
+	if saidActive {
+		return "", false
+	}
+	return first, first != ""
 }

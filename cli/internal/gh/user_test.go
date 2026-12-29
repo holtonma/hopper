@@ -54,6 +54,15 @@ func TestLoginStore(t *testing.T) {
 	if _, err := newFake(t, "echo 'You are not logged into any GitHub hosts.' >&2; exit 1").LoginStore(t.Context()); err == nil || errors.Is(err, ErrNoStore) {
 		t.Errorf("gh fails: %v", err)
 	}
+	for name, script := range map[string]string{
+		"the active one failed": `printf '  ✓ Logged in to github.com account a (/f/hosts.yml)\n  - Active account: false\n` +
+			`  X Failed to log in to github.com account b (keyring)\n  - Active account: true\n'; exit 1`,
+		"none said active": `printf '  ✓ Logged in to github.com account a (/f/hosts.yml)\n  - Active account: false\n'`,
+	} {
+		if got, err := newFake(t, script).LoginStore(t.Context()); err == nil {
+			t.Errorf("%s: got %q", name, got)
+		}
+	}
 	if _, err := newFake(t, "echo 'Logged in to github.com as a'").LoginStore(t.Context()); !errors.Is(err, ErrNoStore) {
 		t.Errorf("no store named: %v", err)
 	}
