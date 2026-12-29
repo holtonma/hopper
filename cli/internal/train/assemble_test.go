@@ -314,18 +314,64 @@ func TestAssembleSendsBack(t *testing.T) {
 	b.pulls[0]["commits"] = ciOf(head, ran("test", "FAILURE"))
 	b.pulls[0]["mergeable"] = "CONFLICTING"
 	b.answers()
+	b.write("pullstate", b.json(fields{"state": "OPEN", "headRefOid": head}))
 	b.onMain("a.txt", "main\n")
 	o := b.assemble(run.OK)
 	if field(o, "ci_failed") != `["o/app#301"]` || field(o, "conflicts") != `["o/app#301"]` {
 		t.Errorf("%s", jsontext.Compact(o))
 	}
-	if len(b.board) != 2 || !strings.HasPrefix(b.board[0], "status o/app#302 todo --comment Train bump: ci-20270106\no/app#301 can't go in a train: its required checks failed (test failure), and it conflicts") {
+	if len(b.board) != 2 || !strings.HasPrefix(b.board[0], "status o/app#302 todo --comment Train bump: ci-20270106\no/app#301 can't go in a train: its required checks failed on commit "+
+		head[:7]+" (test failure), and it conflicts") {
 		t.Errorf("board %q", b.board)
 	}
 	for _, want := range []string{"sent back to their lanes (CI failed): o/app#301\n", "sent back to their lanes (conflict with the default branch): o/app#301\n"} {
 		if !strings.Contains(b.stderr.String(), want) {
 			t.Errorf("stderr has no %q: %s", want, &b.stderr)
 		}
+	}
+}
+
+// The lane pushed a new head after the gate read the failed checks of the old one (#368): the car waits for the next
+// round, with or without a conflict, and so it does when GitHub doesn't say what its head is now.
+func TestAssembleLeavesACarWhoseHeadMoved(t *testing.T) {
+	for name, tt := range map[string]struct {
+		conflict bool
+		state    string // what GitHub says of the PR after the gate, or "" for a failed read
+		why      string
+	}{
+		"moved":                 {state: `{"state": "OPEN", "headRefOid": "` + strings.Repeat("e", 40) + `"}`, why: "its head moved since its checks were read."},
+		"moved, conflicting":    {conflict: true, state: `{"state": "OPEN", "headRefOid": "` + strings.Repeat("e", 40) + `"}`, why: "its head moved since its checks were read."},
+		"no head in the answer": {state: `{"state": "OPEN"}`, why: "couldn't read its head on GitHub."},
+		"read failed":           {why: "couldn't read its head on GitHub."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newAssemble(t)
+			head := b.car(301, "a.txt", "car\n")
+			b.car(303, "b.txt", "b\n")
+			b.pulls[0]["commits"] = ciOf(head, ran("test", "FAILURE"))
+			if tt.conflict {
+				b.pulls[0]["mergeable"] = "CONFLICTING"
+				b.onMain("a.txt", "main\n")
+			}
+			b.answers()
+			b.write("pullstate", tt.state)
+			if tt.state == "" {
+				b.write("pullstate.err", "HTTP 502\n")
+			}
+			o := b.assemble(run.OK)
+			if field(o, "ci_failed") != `[]` || field(o, "conflicts") != `[]` || field(o, "cars") != `["o/app#303"]` {
+				t.Errorf("%s", jsontext.Compact(o))
+			}
+			if slices.ContainsFunc(b.board, func(call string) bool { return strings.Contains(call, "o/app#302") }) {
+				t.Errorf("board %q", b.board)
+			}
+			if want := "left o/app#301 for the next round: " + tt.why; !strings.Contains(b.stderr.String(), want) || strings.Contains(b.stderr.String(), "sent back") {
+				t.Errorf("stderr has no %q: %s", want, &b.stderr)
+			}
+			if events, _ := os.ReadFile(b.dir + "/state/hopper/events.jsonl"); strings.Contains(string(events), `"bumped"`) {
+				t.Errorf("events %s", events)
+			}
+		})
 	}
 }
 

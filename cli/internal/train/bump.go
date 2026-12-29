@@ -282,6 +282,22 @@ func (a *assembly) sendBack() (*jsontext.Object, error) {
 		c := v.(*jsontext.Object)
 		failures, _ := c.Get("ci_failures").([]any)
 		conflict := c.Get("conflict") == true
+		head := text(c, "head")
+		if len(failures) > 0 {
+			// The lane may have pushed since the gate read the checks (#368): those were the old head's.
+			now, ok, err := a.headNow(c)
+			if err != nil {
+				return nil, err
+			}
+			if !ok || now != head {
+				why := "its head moved since its checks were read."
+				if !ok {
+					why = "couldn't read its head on GitHub."
+				}
+				a.env.Note("left " + text(c, "pr") + " for the next round: " + why)
+				continue
+			}
+		}
 		code, label := "ci", "ci"
 		var record *jsontext.Object
 		if conflict {
@@ -292,24 +308,27 @@ func (a *assembly) sendBack() (*jsontext.Object, error) {
 			try.Set("real", nil)
 			try.Set("paths", []any{})
 			if base != "" {
-				try = a.conflictTry(a.co, base, text(c, "head"))
+				try = a.conflictTry(a.co, base, head)
 			}
-			record = a.conflictJSON(a.co, base, text(c, "head"), try)
+			record = a.conflictJSON(a.co, base, head, try)
 		}
 		var names []string
 		for _, f := range failures {
 			names = append(names, strings.TrimPrefix(jsontext.Text(f), "CI: "))
 		}
 		failed := strings.Join(names, ", ")
+		if failed != "" {
+			failed = "on commit " + short(head) + " (" + failed + ")"
+		}
 		reason := text(c, "pr") + " can't go in a train: "
 		switch {
 		case failed == "":
 			label = "conflict"
 			reason += "it conflicts with the default branch. Merge the default branch into its branch (never rebase or force-push), resolve the conflict"
 		case conflict:
-			reason += "its required checks failed (" + failed + "), and it conflicts with the default branch. Merge the default branch into its branch (never rebase or force-push), resolve the conflict, fix the checks"
+			reason += "its required checks failed " + failed + ", and it conflicts with the default branch. Merge the default branch into its branch (never rebase or force-push), resolve the conflict, fix the checks"
 		default:
-			reason += "its required checks failed (" + failed + "). Fix them on its branch (merge the default branch in if needed; never rebase or force-push)"
+			reason += "its required checks failed " + failed + ". Fix them on its branch (merge the default branch in if needed; never rebase or force-push)"
 		}
 		reason += ", audit again at the new head, and mark it In review."
 		if err := a.bumpFrom(label+"-"+day, c, reason, reason, code, record); err != nil {
@@ -326,6 +345,21 @@ func (a *assembly) sendBack() (*jsontext.Object, error) {
 	o.Set("ci_failed", ciFailed)
 	o.Set("conflicts", conflicts)
 	return &o, nil
+}
+
+// headNow is the head of car c's PR on GitHub now: ok is false when GitHub doesn't say. Only Ctrl-C fails it.
+func (a *assembly) headNow(c *jsontext.Object) (head string, ok bool, err error) {
+	answer, err := a.client.PullState(a.ctx, a.repo, int(whole(c.Get("number"))))
+	if stopped := a.stopped(nil); stopped != nil {
+		return "", false, stopped
+	}
+	if err != nil {
+		return "", false, nil
+	}
+	if o := jsontext.ParseObject([]byte(answer)); o != nil {
+		head, _ = o.Get("headRefOid").(string)
+	}
+	return head, head != "", nil
 }
 
 // parkExcluded parks each item whose PRs only the owner can merge, once, for the owner: Needs you, a comment, and the
