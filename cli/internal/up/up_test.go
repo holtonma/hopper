@@ -17,7 +17,7 @@ import (
 )
 
 // The fakes read what Rex has from files in $HOME/rex, named by a block or session with : as _, and log what
-// they are asked in $HOME/rex.log and $HOME/rex-pair.log. Nothing reaches the real rex, rex-pair, gh or Claude.
+// they are trustScreen in $HOME/rex.log and $HOME/rex-pair.log. Nothing reaches the real rex, rex-pair, gh or Claude.
 var fakes = map[string]string{
 	"rex": `f() { printf '%s' "$1" | tr ':' '_'; }
 d="$HOME/rex"
@@ -52,15 +52,15 @@ echo octocat`,
 }
 
 const (
-	sid   = "session:old"
-	cb    = "block:c" // Claude's block
-	rb    = "block:r" // the review pane
-	nsid  = "session:new"
-	ncb   = "block:nc"
-	nrb   = "block:nr"
-	idle  = "⏺ Done.\n\n────────\n❯ \x1b[2mTry \"edit\"\x1b[0m\n────────\n  footer\n"
-	busy  = "✻ Working… (esc to interrupt)\n\n────────\n❯ \n────────\n  esc to interrupt\n"
-	asked = "Do you trust the files in this folder?\n\n❯ 1. Yes, proceed\n  2. No, exit\n"
+	sid         = "session:old"
+	cb          = "block:c" // Claude's block
+	rb          = "block:r" // the review pane
+	nsid        = "session:new"
+	ncb         = "block:nc"
+	nrb         = "block:nr"
+	idle        = "⏺ Done.\n\n────────\n❯ \x1b[2mTry \"edit\"\x1b[0m\n────────\n  footer\n"
+	busy        = "✻ Working… (esc to interrupt)\n\n────────\n❯ \n────────\n  esc to interrupt\n"
+	trustScreen = "Do you trust the files in this folder?\n\n❯ 1. Yes, proceed\n  2. No, exit\n"
 )
 
 type box struct {
@@ -288,7 +288,7 @@ func TestAnEmptyPaneIsOpenedAgain(t *testing.T) {
 	out := b.up(run.OK)
 	b.has(out, "back: conductor-app (conductor o/app): Claude didn't come back; opened it again in its conversation, and told it")
 	if got := b.read("rex.log"); got != "kill "+sid+"\n" {
-		t.Errorf("rex was asked to change\n%s", got)
+		t.Errorf("rex was trustScreen to change\n%s", got)
 	}
 	want := b.app + "\n[open]\n[" + b.app + "]\n[--name]\n[conductor-app]\n[--reviewer]\n[agy]\n[--]\n[--effort]\n[high]\n[--resume]\n[conv-1]\n" +
 		"[hopper up: this machine restarted and this session was resumed; nothing that ran before it is running now. " +
@@ -344,7 +344,7 @@ func TestALaneWithAnItem(t *testing.T) {
 	b.shell(cb, 10)
 	b.opens("lane-app-2")
 	// Claude starts the lane prompt's turn, which stops, and is idle after it.
-	for i, screen := range []string{"starting\n", "starting\n", busy, idle} {
+	for i, screen := range []string{"starting\n", "starting\n", busy, busy, idle} {
 		b.write("rex/screens-"+under(ncb)+"/"+strconv.Itoa(i), screen)
 	}
 	out := b.up(run.OK)
@@ -461,9 +461,9 @@ func TestRexResumedItWithoutItsSettings(t *testing.T) {
 	b.has(out, "but vim runs in its review pane")
 	// A dry run says what it would do.
 	out = b.up(run.OK, "--dry-run")
-	b.has(out, "would: conductor-app (conductor o/app): reopen it once Claude is idle, as Rex resumed it without Claude's REX_PAIR")
+	b.has(out, "would: conductor-app (conductor o/app): Rex resumed it without Claude's REX_PAIR, so once Claude is idle: rex-pair open "+b.app+" --name conductor-app --reviewer agy -- --effort high --resume conv-1")
 	if b.read("rex.log") != "" {
-		t.Errorf("rex was asked to change: %s", b.read("rex.log"))
+		t.Errorf("rex was trustScreen to change: %s", b.read("rex.log"))
 	}
 }
 
@@ -471,7 +471,7 @@ func TestAQuestionIsNeverAnswered(t *testing.T) {
 	b := newBox(t)
 	b.record(b.conductor())
 	resumed(b)
-	b.screen(cb, asked)
+	b.screen(cb, trustScreen)
 	out := b.up(run.OK)
 	b.has(out, "waiting: conductor-app (conductor o/app): Rex resumed Claude, and a trust or permission question is on its screen")
 	if b.read("rex.log") != "" {
@@ -482,14 +482,14 @@ func TestAQuestionIsNeverAnswered(t *testing.T) {
 	b.record(b.conductor())
 	b.shell(cb, 10)
 	b.opens("conductor-app")
-	b.write("after-open/screen-"+under(ncb), asked)
+	b.write("after-open/screen-"+under(ncb), trustScreen)
 	out = b.up(run.OK)
 	b.has(out, "waiting: conductor-app (conductor o/app): Claude didn't come back; opened it again, and a trust or permission question is on its screen")
 }
 
 func TestIsQuestion(t *testing.T) {
 	for screen, want := range map[string]bool{
-		asked:                                true,
+		trustScreen:                          true,
 		idle:                                 false,
 		"Do you want to proceed?\n\n" + idle: false, // in the conversation, above an empty box
 		"Do you want to proceed?\n  Yes\n":   false, // no menu
@@ -768,3 +768,84 @@ func TestALaneNoteThatCantBeTyped(t *testing.T) {
 	b.write("rex/send-fails", "")
 	b.has(b.up(run.OK), "opened it again, but rex couldn't type the note")
 }
+
+// Audit 1: a question that shows only after Claude started, or in the middle of a wait, is reported.
+func TestALateQuestion(t *testing.T) {
+	b := newBox(t)
+	b.record(b.conductor())
+	b.shell(cb, 10)
+	b.opens("conductor-app")
+	b.write("rex/screens-"+under(ncb)+"/0", "starting\n")
+	b.write("rex/screens-"+under(ncb)+"/1", trustScreen)
+	b.has(b.up(run.OK), "waiting: conductor-app (conductor o/app): Claude didn't come back; opened it again, and a trust or permission question")
+	// Claude never shows its prompt.
+	b = newBox(t)
+	b.record(b.conductor())
+	b.shell(cb, 10)
+	b.opens("conductor-app")
+	b.write("after-open/screen-"+under(ncb), "starting\n")
+	b.has(b.up(run.OK), "opened it again, but Claude didn't show its prompt within 3 minutes: look at it")
+	// Resumed, busy, then asking.
+	b = newBox(t)
+	b.record(b.conductor())
+	resumed(b)
+	b.write("rex/screens-"+under(cb)+"/0", busy)
+	b.write("rex/screens-"+under(cb)+"/1", busy)
+	b.write("rex/screens-"+under(cb)+"/2", trustScreen)
+	b.has(b.up(run.OK), "waiting: conductor-app (conductor o/app): Rex resumed Claude, and a trust or permission question is on its screen")
+	if strings.Contains(b.read("rex.log"), "send") {
+		t.Error("nothing is typed at a question")
+	}
+	// A lane asks during its first turn.
+	b = newBox(t)
+	b.sessions(sid, "lane-app-2")
+	b.record(b.lane())
+	b.write("state/hopper/lanes/o/app/12.json", `{"lane":"lane-2","ref":"o/app#12","claimed_at":"2026-12-29T09:00:00Z"}`)
+	b.shell(cb, 10)
+	b.opens("lane-app-2")
+	b.write("rex/screens-"+under(ncb)+"/0", busy)
+	b.write("rex/screens-"+under(ncb)+"/1", busy)
+	b.write("rex/screens-"+under(ncb)+"/2", trustScreen)
+	b.has(b.up(run.OK), "waiting: lane-app-2 (lane o/app#12): Claude didn't come back; opened it again, and a trust or permission question")
+	// The lane's turn ended before hopper looked: it is told.
+	b = newBox(t)
+	b.sessions(sid, "lane-app-2")
+	b.record(b.lane())
+	b.write("state/hopper/lanes/o/app/12.json", `{"lane":"lane-2","ref":"o/app#12","claimed_at":"2026-12-29T09:00:00Z"}`)
+	b.shell(cb, 10)
+	b.opens("lane-app-2")
+	b.write("rex/screens-"+under(ncb)+"/0", busy)
+	b.write("rex/screens-"+under(ncb)+"/1", idle)
+	b.has(b.up(run.OK), "opened it again in its conversation, and told it that the machine restarted")
+}
+
+// Audit 1: an idle wait is one read every 30 seconds, and a dry run shows the command, or the folder that is gone.
+func TestWaitsAndDryRuns(t *testing.T) {
+	b := newBox(t)
+	b.record(b.conductor())
+	resumed(b)
+	b.screen(cb, busy)
+	b.up(run.OK)
+	if b.slept != idleReads-1 {
+		t.Errorf("slept %d times for %d reads", b.slept, idleReads)
+	}
+	b = newBox(t)
+	r := b.conductor()
+	r.Dir = "/gone"
+	b.record(r)
+	resumed(b)
+	b.resume(cb, 20)
+	b.has(b.up(run.OK, "--dry-run"), "left alone: conductor-app (conductor o/app): Rex resumed it without Claude's REX_PAIR, but its folder /gone is gone")
+	// Open trains are named in order.
+	b = newBox(t)
+	for _, repo := range []string{"o/web", "o/app", "a/zed"} {
+		b.write(trainsDir+repo+"/enabled", "")
+		b.write(trainsDir+repo+"/runs/1/state.json", `{"status":"open"}`)
+	}
+	out := b.up(run.OK)
+	if a, o, w := strings.Index(out, "a/zed has"), strings.Index(out, "o/app has"), strings.Index(out, "o/web has"); !(a >= 0 && a < o && o < w) {
+		t.Errorf("not in order:\n%s", out)
+	}
+}
+
+const trainsDir = "state/hopper/" + "trains/"

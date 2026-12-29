@@ -136,6 +136,9 @@ func TestWhatRunsInABlock(t *testing.T) {
 			t.Errorf("%+v is a shell", p)
 		}
 	}
+	if IsClaude(&Proc{Name: "vim"}, &Resume{Program: "claude"}) {
+		t.Error("a pid of 0 matches no record")
+	}
 	if IsShell(nil) || IsShell(&Proc{Name: "claude"}) {
 		t.Error("not shells")
 	}

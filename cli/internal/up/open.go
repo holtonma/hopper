@@ -180,8 +180,13 @@ func (u *upper) opened(old *restart.Record, why, item, note string) {
 		u.add(waiting, &r, "%s; rex-pair opened it again, but Claude didn't start in it within 3 minutes: look at it", why)
 		return
 	}
-	if u.question(claudeBlock) {
+	state, working := u.startedWithin(claudeBlock, startReads)
+	switch state {
+	case asked:
 		u.add(waiting, &r, "%s; opened it again, and a trust or permission question is on its screen: answer it in that pane", why)
+		return
+	case notYet:
+		u.add(waiting, &r, "%s; opened it again, but Claude didn't show its prompt within 3 minutes: look at it", why)
 		return
 	}
 	if r.Lane == nil {
@@ -193,7 +198,11 @@ func (u *upper) opened(old *restart.Record, why, item, note string) {
 		return
 	}
 	// The lane's prompt comes first; the lane holds an item, so it stops (lane next refuses a second).
-	if !u.turnEnded(claudeBlock) {
+	switch u.turnEnded(claudeBlock, working) {
+	case asked:
+		u.add(waiting, &r, "%s; opened it again, and a trust or permission question is on its screen: answer it in that pane", why)
+		return
+	case notYet:
 		u.add(back, &r, "%s; opened it again, but it wasn't told about the restart; tell it yourself: %s", why, note)
 		return
 	}
@@ -204,16 +213,23 @@ func (u *upper) opened(old *restart.Record, why, item, note string) {
 	u.add(back, &r, "%s; opened it again in its conversation, and told it that the machine restarted", why)
 }
 
-// turnEnded waits for the lane prompt's turn to start, then to end.
-func (u *upper) turnEnded(block string) bool {
+// turnEnded waits for the lane prompt's turn to start (Claude works, or its screen changes), then to end. begun
+// says that Claude was seen working already.
+func (u *upper) turnEnded(block string, begun bool) int {
 	first, _ := u.capture(block)
-	started := false
+	started := begun
 	for i := 0; i < startReads && !started; i++ {
 		if i > 0 && u.env.Clock.Sleep(u.ctx, between) != nil {
-			return false
+			return notYet
 		}
 		screen, ok := u.capture(block)
+		if ok && isQuestion(screen) {
+			return asked
+		}
 		started = ok && (screen != first || panes.ProgramStatus(u.ctx, block, rexLimit) == "working")
 	}
-	return started && u.idleWithin(block, turnReads)
+	if !started {
+		return notYet
+	}
+	return u.idleWithin(block, turnReads)
 }

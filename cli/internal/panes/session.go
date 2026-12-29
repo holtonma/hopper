@@ -188,7 +188,7 @@ func IsClaude(p *Proc, record *Resume) bool {
 	if p == nil || IsShell(p) {
 		return false
 	}
-	if record != nil && record.Program == "claude" && record.Owner.PID == p.PID {
+	if record != nil && record.Program == "claude" && p.PID > 0 && record.Owner.PID == p.PID {
 		return true
 	}
 	for _, name := range []string{p.Name, filepath.Base(p.Argv0), filepath.Base(p.Path)} {

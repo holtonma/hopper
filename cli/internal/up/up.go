@@ -11,8 +11,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -151,8 +153,8 @@ func (u *upper) run() int {
 			conductors[strings.ToLower(r.Repo)] = true
 		}
 	}
-	for repo, train := range u.trains {
-		if !conductors[repo] {
+	for _, repo := range slices.Sorted(maps.Keys(u.trains)) {
+		if train := u.trains[repo]; !conductors[repo] {
 			u.notes = append(u.notes, fmt.Sprintf("%s has train %s open and no conductor hopper recorded; start one: "+
 				"rex-pair open \"$(hopper train worktree %s)\" --name conductor-%s -- \"/hopper:conductor %s\"",
 				repo, train, repo, filepath.Base(repo), repo))

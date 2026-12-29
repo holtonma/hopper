@@ -91,7 +91,11 @@ func (u *upper) one(r *restart.Record) bool {
 	}
 	if missing := u.missing(r, claudePane, claude); missing != "" {
 		if u.dry {
-			u.add(would, r, "reopen it once Claude is idle, as Rex resumed it without %s", missing)
+			if info, err := os.Stat(r.Dir); err != nil || !info.IsDir() {
+				u.add(leftAlone, r, "Rex resumed it without %s, but its folder %s is gone", missing, r.Dir)
+				return true
+			}
+			u.add(would, r, "Rex resumed it without %s, so once Claude is idle: %s", missing, shown(openArgs(r, u.note(r), u.laneItem(r) != "")))
 			return true
 		}
 		if !u.idle(r.Block) {
@@ -109,7 +113,11 @@ func (u *upper) one(r *restart.Record) bool {
 		u.add(would, r, "tell it, once Claude is idle: %s", note)
 		return true
 	}
-	if !u.idleWithin(r.Block, idleReads) {
+	switch u.idleWithin(r.Block, idleReads) {
+	case asked:
+		u.add(waiting, r, "Rex resumed Claude, and a trust or permission question is on its screen; answer it in that pane")
+		return true
+	case notYet:
 		u.add(cameBack, r, "Rex resumed it, but Claude stayed busy, so it wasn't told; tell it yourself: %s", note)
 		return true
 	}
