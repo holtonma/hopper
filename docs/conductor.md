@@ -1006,6 +1006,47 @@ a reviewer at its limit, see [The order of reviewers](#the-order-of-reviewers).
 `hopper wake list` shows the registered panes, and `hopper wake log [-n N]` the last lines of the
 log (20 by default), so a session never has to read it by its path.
 
+### After a restart: `hopper up`
+
+When this machine restarts, Rex brings its sessions back by name. It resumes Claude Code in its pane, in the same
+conversation, only when its hook is installed (`rex skill setup`; `rex skill status` tells), and then with the
+environment of a new terminal. rex-pair's settings are in the commands it starts its two panes with, so they don't come
+back. `hopper up` brings each conductor and lane back on its task. Run `hopper up --dry-run` first to see what it would do.
+
+- **The record.** `hopper wake register --role conductor` (the conductor skill runs it) and each `hopper lane next
+  --claim` in a rex-pair lane write a small record of their session in hopper's state folder (`restart/`): repo,
+  folder, the Rex session and its name, Claude's and the review pane's blocks, how rex-pair opened it (greenlight, lane,
+  reviewer, fallback, the reviewers' models and efforts), Claude's model, effort and pid, the item, and the Claude
+  conversation. Nothing is recorded outside a rex-pair pane. `wake unregister` drops it, and so does `up` once Rex no
+  longer has the session.
+- **Checks first.** Rex's hook: when it isn't installed, `up` says to run `rex skill setup --agent claude`, and never
+  installs it. GitHub: a real call (`gh api user`, as `gh auth status` can pass while a locked keyring refuses every
+  call). While GitHub can't be reached or refuses the login, `up` says so once and asks again every minute.
+- **Each record**, conductors first, then lanes:
+  - Rex no longer has the session: **closed**, and the record goes.
+  - The session's name or Claude's block isn't the recorded one, or something other than Claude or a shell at its
+    prompt runs in a pane: **left alone**.
+  - Claude's pane is only a shell: Claude **didn't come back**. `up` ends that session and opens it again with
+    `rex-pair open` as it was opened, in its folder, with `--resume` and the saved conversation, and the note below as
+    its prompt.
+  - Claude runs with the recorded pid: **running**, as before.
+  - Rex started Claude again: `up` checks its rex-pair settings in Rex's resume record, and the review pane's (on Linux,
+    from `/proc`; elsewhere they count as lost). With them, it waits until Claude is idle and types the note. Without
+    them, it opens the session again the right way, but only while Claude is idle and the review pane at its prompt.
+- **A lane** is opened with `rex-pair open DIR --greenlight --lane N`, which always sends "take the next item". With an
+  item in progress it resumes its conversation, and `lane next --claim` refuses it a second item, so it stops; then `up`
+  types the note. A lane between items starts fresh.
+- **The note** says that the machine restarted, that nothing that ran before is running now, what to check (a
+  conductor: `hopper train status` and the open train; a lane: `git status`, `hopper brief` of its item, `rex-pair
+  status`), and to go on.
+- **Never**: it answers no trust or permission question (it reports which session waits on one), types into no busy
+  pane, runs no train command, and doesn't merge, deploy or change a stop or a hold. A train that was open when the
+  machine stopped goes back to its conductor, which carries on from the state on disk; with no conductor recorded, `up`
+  prints the command that starts one.
+- **Twice** starts nothing twice: one `up` at a time, and each record is updated after it is opened again or told.
+- It ends with one summary: what came back, what is waiting and on what, what was left alone and why. Exit 0; 1 when
+  opening a session failed (the record stays, and the next `up` tries again); 3 when nothing is recorded.
+
 ### `hopper train next`
 
 One action, decided in this order:

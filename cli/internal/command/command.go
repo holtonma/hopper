@@ -15,6 +15,7 @@ import (
 	"github.com/holtonma/hopper/cli/internal/setup"
 	"github.com/holtonma/hopper/cli/internal/slotrun"
 	"github.com/holtonma/hopper/cli/internal/train"
+	"github.com/holtonma/hopper/cli/internal/up"
 	"github.com/holtonma/hopper/cli/internal/wake"
 	"github.com/holtonma/hopper/cli/internal/worktree"
 )
@@ -53,6 +54,7 @@ var commands = map[string]func(context.Context, []string, Env) int{
 	"map":            livemap.Run,
 	"checkout-state": worktree.RunState,
 	"worktree":       worktree.Run,
+	"up":             up.Run,
 	// The same for the trains, which are still shell: see each.
 	"add-quiet":             queue.RunAddQuiet,
 	"map-open":              livemap.RunOpen, // hopper map starts it, to open the browser

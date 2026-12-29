@@ -173,3 +173,22 @@ func TestLaneNextUsage(t *testing.T) {
 		d.does(RunLane, strings.Fields(args), "", "hopper: "+want, "exit 2")
 	}
 }
+
+// A rex-pair lane holds one item at a time: one opened again after a restart is told to take the next item.
+func TestALaneHoldsOneItem(t *testing.T) {
+	d := newDesk(t)
+	d.vars["REX_PAIR_LANE"] = "2"
+	d.write(state+"lanes/o/app/2.json", `{"lane":"lane-2","ref":"o/app#2","claimed_at":"2026-12-15T00:00:00Z"}`)
+	d.does(RunLane, []string{"next", "o/app", "--claim"}, "",
+		"hopper: lane-2 already has o/app#2 in progress, so it takes no other item; stop here: the owner or hopper up tells it how to go on.", "exit 1")
+	// Named by --lane, it claims as before.
+	d.does(RunLane, []string{"next", "o/app", "--claim", "--lane", "lane-2"}, "", claimedOne, claimSent,
+		"event claimed o/app o/app#1: o/app#1 claimed by lane-2 (notify false)")
+	// A record of another lane, or of an item no longer In progress, doesn't count.
+	d = newDesk(t)
+	d.vars["REX_PAIR_LANE"] = "2"
+	d.write(state+"lanes/o/app/2.json", `{"lane":"lane-1","ref":"o/app#2","claimed_at":"2026-12-15T00:00:00Z"}`)
+	d.write(state+"lanes/o/app/3.json", `{"lane":"lane-2","ref":"o/app#3","claimed_at":"2026-12-15T00:00:00Z"}`)
+	d.does(RunLane, []string{"next", "o/app", "--claim"}, "", claimedOne, claimSent,
+		"event claimed o/app o/app#1: o/app#1 claimed by lane-2 (notify false)")
+}
