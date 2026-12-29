@@ -122,17 +122,27 @@ func (a Agent) stop(ctx context.Context, env run.Env) error {
 	return sentence(fmt.Sprintf("the agent %s is still stopping after 30 seconds; run this command again in a minute.", a.Label))
 }
 
-// Install writes the agent's file, loads it and returns the file. What launchctl prints goes to out. An error
-// is the sentence for the user.
-func (a Agent) Install(ctx context.Context, env run.Env, out io.Writer) (string, error) {
+// Write writes the agent's file, and the folder of its log, without loading it: launchd loads it at the next
+// login. It returns the file; an error is the sentence for the user.
+func (a Agent) Write(env run.Env) (string, error) {
 	file := a.file(env)
 	for _, dir := range []string{filepath.Dir(file), filepath.Dir(a.Log)} {
 		if err := os.MkdirAll(dir, 0o777); err != nil {
-			return "", errors.New("can't create " + filepath.Dir(file))
+			return "", errors.New("can't create " + dir)
 		}
 	}
 	if err := files.Publish(file, a.Plist()); err != nil {
 		return "", errors.New("can't write " + file)
+	}
+	return file, nil
+}
+
+// Install writes the agent's file, loads it and returns the file. What launchctl prints goes to out. An error
+// is the sentence for the user.
+func (a Agent) Install(ctx context.Context, env run.Env, out io.Writer) (string, error) {
+	file, err := a.Write(env)
+	if err != nil {
+		return "", err
 	}
 	if err := a.stop(ctx, env); err != nil {
 		return "", err

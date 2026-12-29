@@ -1047,6 +1047,47 @@ back. `hopper up` brings each conductor and lane back on its task. Run `hopper u
 - It ends with one summary: what came back, what is waiting and on what, what was left alone and why. Exit 0; 1 when
   opening a session failed (the record stays, and the next `up` tries again); 3 when nothing is recorded.
 
+#### Starting it at boot: `hopper up install`
+
+```sh
+hopper up install --dry-run   # what it would install, and the checks below
+hopper up install             # install it (on Linux: print it to install by hand)
+hopper up uninstall           # take it away
+```
+
+It runs `hopper up --wait` once after each boot or login, as `hopper health install` installs the health check:
+
+- **macOS**: a launchd agent, `~/Library/LaunchAgents/com.github.holtonma.hopper.up.plist`, with `RunAtLoad` and no
+  interval, so it runs once at each login. `install` writes it but doesn't load it, so it doesn't run now; its log is
+  `up.log` in hopper's state folder. `--dry-run` prints it. `uninstall` removes it.
+- **Linux**: `install` prints a systemd user service, `hopper-up.service`, for you to save in
+  `~/.config/systemd/user/` and enable with `systemctl --user enable hopper-up.service` (not `--now`); hopper doesn't
+  install it. It is `Type=simple`, so a long wait doesn't hold up the user's other services, and exit 3 (nothing
+  recorded) counts as success. Its log: `journalctl --user -u hopper-up`. To take it away, disable it and delete the
+  file; `uninstall` says how.
+- The job gets the PATH of the shell that installs it, in its order, with hopper's folder first and `/usr/bin:/bin`
+  last, and `XDG_STATE_HOME`, `XDG_CONFIG_HOME`, `TZ` and `GH_CONFIG_DIR` when they are set. Never a token.
+- **`--wait`**: at boot Rex's server may not have started yet, and once it has, it resumes Claude in its panes only
+  after a while; a pane that is still a bare shell would look as if Claude hadn't come back. So `up --wait` asks `rex
+  server status` (never starting a server) every 10 seconds for at most 15 minutes, then waits until the server has
+  run 2 minutes, and only then does what `up` does.
+
+**What must be true first.** `install` checks each of these and says on one line whether it holds, and the fix when
+it doesn't. It never fixes one itself, and installs either way, since `up` copes with each (it waits for GitHub, and
+opens again what Rex couldn't resume):
+
+- **Lingering (Linux)**: without it, systemd starts the user's services only once they log in. `loginctl show-user`
+  tells; `loginctl enable-linger` turns it on. On a Mac the agent runs at login: a Mac that should come back by
+  itself needs automatic login.
+- **A GitHub login that works with nobody there.** A real call first (`gh api user`), then where gh keeps its login
+  (`gh auth status`, the active account): gh's own file works at boot; the system keyring on Linux stays locked until
+  someone signs in (`up` then waits until they do; `gh auth login --insecure-storage` keeps it in gh's own file
+  instead); a `GH_TOKEN` or `GITHUB_TOKEN` of your shell isn't in the service. On a Mac the keychain opens at login,
+  before the agent runs.
+- **Rex's hook for Claude Code** (`rex skill status`), so that Rex resumes Claude itself; else `rex skill setup
+  --agent claude`.
+- Not checked: Rex's server must start by itself too (`rex server install` on Linux).
+
 ### `hopper train next`
 
 One action, decided in this order:

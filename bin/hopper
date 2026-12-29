@@ -189,10 +189,15 @@ Usage:
   hopper wake log [-n N]                        the last N (20) lines of the agent's log
   hopper wake install [--dry-run] | uninstall   run wake run every 5 minutes: a launchd agent,
                                                 or a systemd user timer on Linux
-  hopper up [--dry-run]                         after a restart: open again each recorded
+  hopper up [--dry-run] [--wait]                after a restart: open again each recorded
                                                 conductor and lane that Rex didn't resume, and
                                                 tell the resumed ones; --dry-run only says what
-                                                it would do (needs Rex, rex-pair and GitHub)
+                                                it would do (needs Rex, rex-pair and GitHub);
+                                                --wait waits for Rex's server first
+  hopper up install [--dry-run] | uninstall     run up --wait once after each login: a launchd
+                                                agent; on Linux it prints a systemd service to
+                                                install by hand, run at boot. Checks lingering,
+                                                gh's login and Rex's hook
   hopper events [--since N] [--wait SECS] [--repo O/R] [--kind K,K] [--as desk] [--json]
                                                 the events log, for the conductor and the desk;
                                                 --end prints the cursor, --desk-alive checks

@@ -35,3 +35,35 @@ func TestAvailable(t *testing.T) {
 		t.Error("HOPPER_GH is a gh")
 	}
 }
+
+func TestLoginStore(t *testing.T) {
+	for _, c := range []struct{ name, script, want string }{
+		{"old gh", `echo 'github.com'; echo '  ✓ Logged in to github.com as octocat (/h/.config/gh/hosts.yml)' >&2`, "/h/.config/gh/hosts.yml"},
+		{"one account", `printf 'github.com\n  ✓ Logged in to github.com account octocat (keyring)\n  - Active account: true\n'`, "keyring"},
+		{"the active one second", `printf '  ✓ Logged in to github.com account a (keyring)\n  - Active account: false\n` +
+			`  ✓ Logged in to github.com account b (GITHUB_TOKEN)\n  - Active account: true\n'`, "GITHUB_TOKEN"},
+		{"gh fails for another account", `printf '  ✓ Logged in to github.com account a (/f/hosts.yml)\n  - Active account: true\n` +
+			`  X Failed to log in to github.com account b (keyring)\n'; exit 1`, "/f/hosts.yml"},
+	} {
+		f := newFake(t, c.script)
+		if got, err := f.LoginStore(t.Context()); err != nil || got != c.want {
+			t.Errorf("%s: got %q, %v", c.name, got, err)
+		}
+		f.want([]string{"auth", "status", "--hostname", "github.com"})
+	}
+	if _, err := newFake(t, "echo 'You are not logged into any GitHub hosts.' >&2; exit 1").LoginStore(t.Context()); err == nil || errors.Is(err, ErrNoStore) {
+		t.Errorf("gh fails: %v", err)
+	}
+	for name, script := range map[string]string{
+		"the active one failed": `printf '  ✓ Logged in to github.com account a (/f/hosts.yml)\n  - Active account: false\n` +
+			`  X Failed to log in to github.com account b (keyring)\n  - Active account: true\n'; exit 1`,
+		"none said active": `printf '  ✓ Logged in to github.com account a (/f/hosts.yml)\n  - Active account: false\n'`,
+	} {
+		if got, err := newFake(t, script).LoginStore(t.Context()); err == nil {
+			t.Errorf("%s: got %q", name, got)
+		}
+	}
+	if _, err := newFake(t, "echo 'Logged in to github.com as a'").LoginStore(t.Context()); !errors.Is(err, ErrNoStore) {
+		t.Errorf("no store named: %v", err)
+	}
+}

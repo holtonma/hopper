@@ -265,3 +265,29 @@ func Send(ctx context.Context, limit time.Duration, block, text string) error {
 	_, err := Rex(ctx, limit, nil, block, []string{"send-key"}, "enter")
 	return err
 }
+
+// Server is Rex's server as it says itself.
+type Server struct {
+	PID     int
+	Started time.Time // the zero time when Rex didn't say, or said it in another form
+}
+
+// RexServer asks Rex's server how it is, and never starts one: --autostart=false. It fails while no server
+// answers.
+func RexServer(ctx context.Context, limit time.Duration) (Server, error) {
+	var answer struct {
+		PID     int    `json:"pid"`
+		Started string `json:"started_at"`
+	}
+	if err := rexJSON(ctx, limit, &answer, "server", "status", "--json", "--autostart=false"); err != nil {
+		return Server{}, err
+	}
+	if answer.PID <= 0 {
+		return Server{}, errors.New("rex server status gave no pid")
+	}
+	s := Server{PID: answer.PID}
+	if started, err := time.Parse(time.RFC3339Nano, answer.Started); err == nil {
+		s.Started = started
+	}
+	return s, nil
+}
