@@ -74,6 +74,17 @@ func (c *Config) Get(key string) (value string, found bool) {
 	return value, found
 }
 
+// All returns every value of a key that can be there more than once, in their order, but for empty ones.
+func (c *Config) All(key string) []string {
+	var values []string
+	for _, line := range c.lines {
+		if v, ok := strings.CutPrefix(line, key+"="); ok && v != "" {
+			values = append(values, v)
+		}
+	}
+	return values
+}
+
 // project returns the project as it is set. Parts of it can be empty.
 func (c *Config) project() Project {
 	p := Project{Owner: c.getenv("HOPPER_OWNER"), Number: c.getenv("HOPPER_PROJECT")}
