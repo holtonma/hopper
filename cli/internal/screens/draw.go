@@ -76,7 +76,11 @@ func (a *App) Draw(w, h int) Frame {
 	default:
 		rows = a.homeBody(w, body)
 	}
-	for _, r := range a.window(rows, cursor, body) {
+	shown := a.window
+	if a.help { // always from its top, and the screen under it keeps its place
+		shown = (&App{}).window
+	}
+	for _, r := range shown(rows, cursor, body) {
 		text := r.text
 		if r.pick >= 0 {
 			mark := "  "

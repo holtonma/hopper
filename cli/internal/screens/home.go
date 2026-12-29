@@ -6,9 +6,10 @@ import (
 	"strings"
 )
 
-// The Home screen: what needs the owner, first, as the map counts it (an item with the status Needs you, a
-// Todo item labelled needs-owner or owner-task, a parked car, a revert that failed). Then one line per repo
-// of the snapshot, in its order, with its train and its counts.
+// The Home screen: what needs the owner, first: a revert that failed, stopped departures (only the owner
+// starts them again), items with the status Needs you, parked cars, and Todo items held for the owner by
+// needs-owner, owner-task or store-release. Then one line per repo of the snapshot, in its order, with its
+// train and its counts.
 
 // fullWidth is the narrowest pane that gets every column of a repo's line.
 const fullWidth = 64
@@ -87,6 +88,9 @@ func (a *App) needsYou() []string {
 		if r.LastTrain != nil && r.LastTrain.Status == "revert-failed" {
 			out = append(out, r.Name+"  train "+r.LastTrain.ID+": the revert failed, production may be broken")
 		}
+		if r.Signal == "stop" {
+			out = append(out, r.Name+"  departures are stopped: hopper train start "+r.Name)
+		}
 	}
 	for _, item := range a.items {
 		if needsYou(item) {
@@ -113,7 +117,10 @@ func (a *App) needsYou() []string {
 		if r.Counts.OwnerTask > 0 {
 			held = append(held, fmt.Sprintf("owner-task %d", r.Counts.OwnerTask))
 		}
-		if n := r.Counts.NeedsOwner + r.Counts.OwnerTask; n > 0 {
+		if r.Counts.StoreRelease > 0 {
+			held = append(held, fmt.Sprintf("store-release %d", r.Counts.StoreRelease))
+		}
+		if n := r.Counts.NeedsOwner + r.Counts.OwnerTask + r.Counts.StoreRelease; n > 0 {
 			out = append(out, fmt.Sprintf("%s  %d held for you (%s)", r.Name, n, strings.Join(held, ", ")))
 		}
 	}

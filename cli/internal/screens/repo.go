@@ -163,6 +163,9 @@ func trainLines(r *Repo) []string {
 	if s := r.Assembly; s != nil {
 		out = append(out, fmt.Sprintf("Putting together train %s, testing %d", s.ID, s.Testing))
 	}
+	if r.MergeOnly {
+		out[0] += "; merge only, nothing to deploy"
+	}
 	if r.Enabled {
 		out = append(out, fmt.Sprintf("At the last check: %d ready, %d parked", len(r.Ready), len(r.Parked)))
 	}

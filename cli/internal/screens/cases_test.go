@@ -216,6 +216,7 @@ func TestTrainLines(t *testing.T) {
 		want string
 	}{
 		{Repo{Signal: "off"}, "Trains: off"},
+		{Repo{Signal: "wait", MergeOnly: true}, "Trains: wait; merge only, nothing to deploy"},
 		{Repo{Signal: "wait", Enabled: true}, "Trains: wait\nAt the last check: 0 ready, 0 parked"},
 		{Repo{Signal: "go", Train: &Train{ID: "1", Phase: "review", Cars: []Car{{}, {}}}}, "Trains: go, the deploy window is open\nOpen train 1: review, 2 cars"},
 		{Repo{Signal: "wait", Assembly: &Assembly{ID: "2", Testing: 3}}, "Trains: wait\nPutting together train 2, testing 3"},
@@ -285,6 +286,36 @@ func TestParseErrors(t *testing.T) {
 		}
 		if _, err := ParsePulls([]byte(text)); err == nil {
 			t.Errorf("ParsePulls(%s) is no error", text)
+		}
+	}
+}
+
+// The help starts at its top, also after the screen under it was scrolled, which keeps its place.
+func TestHelpFromItsTop(t *testing.T) {
+	a := board(t)
+	a.Key(Key{Name: KeyDown})
+	a.Key(Key{Name: KeyEnter})
+	a.Key(Key{Name: KeyEnd})
+	a.Draw(80, 8)
+	before := a.offset
+	a.Key(Key{Rune: '?'})
+	if got := text(a.Draw(80, 8)); !strings.Contains(got, "↑ ↓ or k j   move") || strings.Contains(got, "more above") {
+		t.Errorf("help:\n%s", got)
+	}
+	a.Key(Key{Rune: 'x'})
+	if a.offset != before || before == 0 {
+		t.Errorf("offset %d after the help, %d before", a.offset, before)
+	}
+}
+
+func TestStoppedAndStoreRelease(t *testing.T) {
+	a := board(t)
+	a.snap.Repos[1].Counts.StoreRelease = 2
+	got := strings.Join(a.needsYou(), "\n")
+	for _, want := range []string{"example/blog  departures are stopped: hopper train start example/blog",
+		"example/shop  3 held for you (needs-owner 1, store-release 2)"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %q in\n%s", want, got)
 		}
 	}
 }

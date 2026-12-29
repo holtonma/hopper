@@ -1,8 +1,8 @@
 hopper board
 … 2 more above
+  example/blog  departures are stopped:…
   example/shop#13  Pick a payment provi…
-  example/shop PR #45  parked: touches …
-  … and 2 more
+  … and 3 more
 
 Repos (2)
 > example/blog                      stop
