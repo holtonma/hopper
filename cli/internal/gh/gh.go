@@ -72,6 +72,9 @@ func New(env run.Env) *Client {
 	if env.Clock.Sleep == nil {
 		env.Clock.Sleep = clock.Real().Sleep
 	}
+	if env.Clock.Now == nil { // Within counts its deadline with it
+		env.Clock.Now = clock.Real().Now
+	}
 	return &Client{env: env, program: program, one: oneCall, short: 8 * time.Second}
 }
 

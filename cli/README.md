@@ -48,11 +48,7 @@ everyone runs. `lib/hopper/go.sh` names the moved commands, builds this program 
 There are three layers, and a package imports only from the ones below its own: `command`, then one
 package per command group (such as `events`), then the shared ones. Command groups don't import each other, except
 `events`: for `events.Append`, `desk` runs `hopper events --end` with `events.Run`, only to check and save its cursor, and `livemap` hands the map's server the log's path (`events.DisplayPath`). That way steps that move different groups touch different folders.
-What the next steps are expected to add, each in its own package:
-
-| Step | Packages |
-|---|---|
-| #100 | the rest of `internal/train`: depart (#345, #346) |
+With depart (#345, #346), all of `internal/train` is in Go (#100).
 
 ## Reading GitHub
 
