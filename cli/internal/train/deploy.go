@@ -163,7 +163,8 @@ func conclusionText(c string) string {
 // so they only say how long to wait. For a redeploy, production may already have shown sha from the first time
 // (settleStale), which proves nothing either; settleNeed then says what would. settleIdle is true after a false that
 // found no sign of a deploy.
-func (d *departure) settleDeploy(s *jsontext.Object, sha, commit string, since int64, branch, mode string, command any, dir string) (bool, error) {
+func (d *departure) settleDeploy(s *jsontext.Object, sha, commit string, since int64, branch, mode string, command any, dir string) (_ bool, err error) {
+	defer d.endIfStopped(&err)
 	why := d.whyFailed
 	v := deployVerify(s)
 	url := raw(v.Get("version_url"))
@@ -369,7 +370,8 @@ func (d *departure) newerHead(branch, sha, dir string) (string, error) {
 // beforeRedeploy is before_redeploy: before a redeploy's command runs, wait until no run of the train's is unfinished
 // (an interrupted redeploy may have left one), note the newest run, and whether production may show sha already.
 // Nothing is deployed when that can't be known.
-func (d *departure) beforeRedeploy(s *jsontext.Object, sha, dir, branch string) error {
+func (d *departure) beforeRedeploy(s *jsontext.Object, sha, dir, branch string) (err error) {
+	defer d.endIfStopped(&err)
 	st, err := d.state()
 	if err != nil {
 		return err
@@ -421,7 +423,8 @@ func (d *departure) beforeRedeploy(s *jsontext.Object, sha, dir, branch string) 
 // failure for a while, so only a second attempt counts. A refused re-run and one whose answer got lost look alike at
 // first: either has 5 minutes to start. 0 when it succeeded, 1 when it failed, 2 when no second attempt showed up, 3
 // when no answer said whether one did.
-func (d *departure) waitRerun(run, wf string, minutes int64) (int, error) {
+func (d *departure) waitRerun(run, wf string, minutes int64) (_ int, err error) {
+	defer d.endIfStopped(&err)
 	noneSince, last := int64(-1), ""
 	w := d.startWait()
 	for {
@@ -513,7 +516,8 @@ func (d *departure) retryEnded(result string) error {
 }
 
 // finishRerun is finish_rerun: wait for the re-run that the train's state has, and note how it ended.
-func (d *departure) finishRerun(s *jsontext.Object) (bool, error) {
+func (d *departure) finishRerun(s *jsontext.Object) (_ bool, err error) {
+	defer d.endIfStopped(&err)
 	st, err := d.state()
 	if err != nil {
 		return false, err
@@ -541,7 +545,8 @@ func (d *departure) finishRerun(s *jsontext.Object) (bool, error) {
 
 // waitRunsOver is wait_runs_over: wait until no workflow run that could be deploying is unfinished, by the same runs
 // as settleDeploy. False when that isn't so within the timeout. It keeps settleLast up to date.
-func (d *departure) waitRunsOver(branch string, since int64, commit string, minutes int64) (bool, error) {
+func (d *departure) waitRunsOver(branch string, since int64, commit string, minutes int64) (_ bool, err error) {
+	defer d.endIfStopped(&err)
 	w := d.startWait()
 	for {
 		unread := true

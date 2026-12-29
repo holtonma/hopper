@@ -295,3 +295,34 @@ func TestRevertCarStops(t *testing.T) {
 		}
 	}
 }
+
+// A stop that cuts a wait's last poll short ends the run once the poll returns, as the shell's did, and isn't read as
+// a no: verify would go on to a deploy or a revert (diff audit 1 of review hopper-hopper-346-2).
+func TestAStopDuringTheLastPollEndsTheWait(t *testing.T) {
+	f := newFileClock(t, "exit 1")
+	f.write("bin/curl", "#!/bin/bash\nexit 7\n")
+	ctx, stop := context.WithCancelCause(t.Context())
+	cause := errors.New("stopped")
+	stop(cause)
+	f.d.ctx = ctx
+	dir := t.TempDir()
+	waits := map[string]func() error{
+		"httpCodeWait": func() error { _, err := f.d.httpCodeWait("https://example.test/up", 0); return err },
+		"waitVersion":  func() error { _, err := f.d.waitVersion("https://example.test/version", "abc1234", 0); return err },
+		"waitLive": func() error {
+			_, err := f.d.waitLive("https://example.test/version", "abc1234", 0, "main", dir)
+			return err
+		},
+		"offCommit": func() error {
+			_, err := f.d.offCommit("https://example.test/version", "abc1234", "main", dir, 1)
+			return err
+		},
+		"waitRerun":    func() error { _, err := f.d.waitRerun("5", "deploy.yml", 0); return err },
+		"waitRunsOver": func() error { _, err := f.d.waitRunsOver("main", 1000, "abc1234", 0); return err },
+	}
+	for name, wait := range waits {
+		if err := wait(); !errors.Is(err, cause) {
+			t.Errorf("%s = %v, want the stop", name, err)
+		}
+	}
+}

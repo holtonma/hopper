@@ -32,7 +32,8 @@ func (d *departure) httpCode(url string) string {
 }
 
 // httpCodeWait is http_code_wait: httpCode, tried again for minutes while there is no answer at all.
-func (d *departure) httpCodeWait(url string, minutes int64) (string, error) {
+func (d *departure) httpCodeWait(url string, minutes int64) (_ string, err error) {
+	defer d.endIfStopped(&err)
 	w := d.startWait()
 	for {
 		code := d.httpCode(url)
@@ -60,7 +61,8 @@ func (d *departure) probeVersion(url, sha string) bool {
 func (d *departure) versionTick(w *waiter) error { return w.tick(d.versionBody == "") }
 
 // waitVersion is wait_version: the version URL polled until it shows sha. It is false when that didn't happen.
-func (d *departure) waitVersion(url, sha string, minutes int64) (bool, error) {
+func (d *departure) waitVersion(url, sha string, minutes int64) (_ bool, err error) {
+	defer d.endIfStopped(&err)
 	w := d.startWait()
 	for {
 		if d.probeVersion(url, sha) {
@@ -113,7 +115,8 @@ func (d *departure) probeLive(url, sha, branch, dir string) bool {
 // offCommit is off_commit: is production off sha? 0 when it answers and shows neither sha nor a newer commit that
 // contains it; 1 when it shows one; 2 when that can't be known after tries: no answer, or no fetch to look the answer
 // up in.
-func (d *departure) offCommit(url, sha, branch, dir string, tries int64) (int, error) {
+func (d *departure) offCommit(url, sha, branch, dir string, tries int64) (_ int, err error) {
+	defer d.endIfStopped(&err)
 	for i := int64(1); i <= tries; i++ {
 		d.liveSeen = ""
 		if d.probeLive(url, sha, branch, dir) {
@@ -132,7 +135,8 @@ func (d *departure) offCommit(url, sha, branch, dir string, tries int64) (int, e
 }
 
 // waitLive is wait_live: probeLive until it says yes, for minutes.
-func (d *departure) waitLive(url, sha string, minutes int64, branch, dir string) (bool, error) {
+func (d *departure) waitLive(url, sha string, minutes int64, branch, dir string) (_ bool, err error) {
+	defer d.endIfStopped(&err)
 	d.liveSeen = ""
 	w := d.startWait()
 	for {

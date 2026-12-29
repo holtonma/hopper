@@ -36,6 +36,15 @@ func (d *departure) alive() error {
 	return nil
 }
 
+// endIfStopped is for a wait whose polls run commands: a stop (Ctrl-C or TERM) during one cuts it short, and its
+// answer then isn't a no. The run ends once that command returns, as the shell's did: run it as defer
+// d.endIfStopped(&err).
+func (d *departure) endIfStopped(err *error) {
+	if *err == nil {
+		*err = d.alive()
+	}
+}
+
 func (d *departure) say(text string) { _, _ = fmt.Fprintln(d.env.Stdout, text) }
 
 // state reads the train's state.
