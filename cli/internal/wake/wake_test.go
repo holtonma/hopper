@@ -73,7 +73,7 @@ func newBox(t *testing.T) *box {
 	b.write("linger", "yes\n")
 	for name, value := range map[string]string{
 		"HOME": home, "PATH": home + "/bin:" + os.Getenv("PATH"), "TZ": "America/New_York", "HOPPER_HOME": "/opt/hopper",
-		"XDG_STATE_HOME": home + "/state", "XDG_CONFIG_HOME": "", "HOPPER_NOW": "", "REX_BLOCK": "block:a",
+		"XDG_STATE_HOME": home + "/state", "XDG_CONFIG_HOME": "", "HOPPER_NOW": "", "REX_BLOCK": "block:a", "REX_PAIR": "",
 		"GIT_CEILING_DIRECTORIES": filepath.Dir(home), "GIT_CONFIG_GLOBAL": "/dev/null",
 	} {
 		t.Setenv(name, value)
@@ -314,5 +314,34 @@ func TestNowhere(t *testing.T) {
 	env.Getenv, env.Stdout = os.Getenv, brokenWriter{}
 	if code := Run(t.Context(), []string{"list", "--json"}, env); code != run.Error || !strings.Contains(b.stderr.String(), "can't print the answer") {
 		t.Errorf("a stdout that fails: %d, %s", code, &b.stderr)
+	}
+}
+
+// A conductor's register also keeps the record hopper up reads; unregister drops it. A desk has none.
+func TestRegisterRecordsForUp(t *testing.T) {
+	b := newBox(t)
+	b.show("all good")
+	b.write("rex-ls", `cat "$HOME/sessions"; exit 0`)
+	b.write("sessions", `{"sessions":[{"session_id":"session:s","label":"conductor-app"}]}`)
+	for name, value := range map[string]string{
+		"REX_PAIR": "1", "REX_PAIR_SESSION": "session:s", "REX_PAIR_PANE": "block:r", "REX_PAIR_REPO": b.home,
+		"CLAUDE_CODE_SESSION_ID": "conv", "CLAUDE_PID": "7", "REX_PAIR_LANE_REPO": "O/Lane",
+	} {
+		t.Setenv(name, value)
+	}
+	const record = "state/hopper/restart/session_s.json"
+	b.want(run.OK, "registered block:a as a desk; hopper wake run resumes it after a usage limit\n", "", "register", "--role", "desk")
+	if b.read(record) != "" {
+		t.Error("a desk has no record")
+	}
+	b.want(run.OK, "registered block:a as a conductor; hopper wake run resumes it after a usage limit\n",
+		"hopper: hopper up can't bring this session back after a restart: the repo on GitHub isn't known here.\n", "register", "--role", "conductor")
+	b.want(run.OK, "registered block:a as a lane; hopper wake run resumes it after a usage limit\n", "", "register", "--role", "lane")
+	if got := b.read(record); !strings.Contains(got, `"role": "lane"`) || !strings.Contains(got, `"repo": "o/lane"`) || !strings.Contains(got, `"pid": 7`) {
+		t.Errorf("the record is %s", got)
+	}
+	b.want(run.OK, "unregistered block:a\n", "", "unregister")
+	if b.read(record) != "" {
+		t.Error("unregister drops the record")
 	}
 }

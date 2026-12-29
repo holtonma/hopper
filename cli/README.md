@@ -42,6 +42,8 @@ everyone runs. `lib/hopper/go.sh` names the moved commands, builds this program 
 | `internal/machine` | reads the machine for `health`: load, pressure, free space and processes, from `/proc`; it runs nothing and changes nothing |
 | `internal/health` | `hopper health`, `check` and `install`: the limits, the history of checks, and the events when a problem starts and ends |
 | `internal/train` | `hopper train validate`, `window`, `settings`, `enable`, `disable`, `stop`, `start`, `check`, `next`, `status`, `report`, `budget`, `note`, `statusline`, `assemble`, `worktree`, `abandon`, `bump` and `followups`, the train's report (`train-write-report`, which depart uses), the gate that `check`, `next`, assemble and depart share (`train-gate`), and a repo's status for the map (`train-status`) |
+| `internal/restart` | the record of each conductor and lane that hopper up reads: written by `wake register` and a lane's `lane next --claim` |
+| `internal/up` | `hopper up`: after a restart, open again what Rex didn't resume, and tell what it did |
 | `internal/wake` | `hopper wake` (usage limits, and a conductor's fresh context) |
 | `internal/desk` | `hopper desk brief`, `note` and `cursor`, and `desk machine`, which a brief runs on the other machines over ssh |
 | `internal/setup` | `hopper init`, `doctor` (which asks `internal/train` about each repo with trains, through the command table) and `install-skill` |
