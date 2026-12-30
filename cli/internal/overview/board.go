@@ -103,6 +103,7 @@ type board struct {
 	app     *screens.App
 	restore func()
 	runs    runner
+	browser browser
 	results chan result
 	running map[job]bool
 	started map[kind]time.Time
@@ -116,7 +117,7 @@ type board struct {
 func newBoard(env run.Env, place rex.Place, restore func()) *board {
 	return &board{
 		env: env, app: screens.NewApp(env.Clock.Now(), place.Words()), restore: restore,
-		runs: runCmd, results: make(chan result), running: map[job]bool{}, started: map[kind]time.Time{},
+		runs: runCmd, browser: system(env), results: make(chan result), running: map[job]bool{}, started: map[kind]time.Time{},
 	}
 }
 

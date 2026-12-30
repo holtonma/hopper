@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/holtonma/hopper/cli/internal/jsontext"
 	"github.com/holtonma/hopper/cli/internal/run"
@@ -50,7 +49,7 @@ func (b *box) read(name string) string {
 func (b *box) states(blocks, want string) {
 	b.t.Helper()
 	got := "null"
-	if states := States(b.t.Context(), strings.Split(blocks, "\n"), time.Second); states != nil {
+	if states := States(b.t.Context(), strings.Split(blocks, "\n"), fakeLimit); states != nil {
 		got = jsontext.Compact(states)
 	}
 	if got != want {

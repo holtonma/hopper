@@ -127,12 +127,20 @@ type rig struct {
 	got    chan job
 }
 
+// newRig starts a board with no browser: o shows the address. newRigWith gives it one.
 func newRig(t *testing.T, s *screen) *rig {
+	t.Helper()
+	w, _ := fakeBrowser("linux", nil, nil, nil)
+	return newRigWith(t, s, w)
+}
+
+func newRigWith(t *testing.T, s *screen, w browser) *rig {
 	t.Helper()
 	g := &rig{t: t, s: s, rec: record(t), clk: &fakeClock{now: start}, keys: make(chan screens.Key),
 		resize: make(chan os.Signal), tick: make(chan time.Time), done: make(chan [2]any, 1), got: make(chan job, 100)}
 	env := run.Env{Getenv: func(string) string { return "" }, Stderr: &bytes.Buffer{}, Clock: g.clk.clock()}
 	g.b = newBoard(env, rex.Place{}, s.Restore)
+	g.b.browser = w
 	g.b.onResult = func(j job) { g.got <- j }
 	go func() {
 		code, message := g.b.loop(t.Context(), s, g.keys, g.resize, g.tick)
@@ -180,9 +188,39 @@ func (g *rig) end() (int, string) {
 
 // The board runs only the commands in allowed, and each only when the plan says: the kept map at the start,
 // then a fresh one, the items after each map, a repo's pull requests when it opens (but not again within a
-// minute), an item when it opens, everything on the screen on r, and the map every minute.
+// minute), an item when it opens, everything on the screen on r, and the map every minute. o starts the
+// browser, or shows the address, and is none of those commands, on every OS.
 func TestAllowedCommands(t *testing.T) {
-	g := newRig(t, &screen{})
+	t.Run("with a browser", func(t *testing.T) {
+		w, started := fakeBrowser("darwin", nil, []string{"open"}, nil)
+		allowedCommands(t, w, func(g *rig) {
+			deadline := time.Now().Add(time.Minute)
+			for len(started.list()) == 0 && time.Now().Before(deadline) {
+				time.Sleep(time.Millisecond)
+			}
+			got := started.list()
+			if want := []string{"https://github.com/example/shop/issues/14"}; len(got) != 1 || got[0].Name != "open" || !slices.Equal(got[0].Args, want) {
+				t.Errorf("o started %+v", got)
+			}
+			if strings.Contains(g.s.text(), "copy this address") {
+				t.Errorf("a browser was there:\n%s", g.s.text())
+			}
+		})
+	})
+	t.Run("without one", func(t *testing.T) {
+		w, started := fakeBrowser("linux", nil, []string{"xdg-open"}, nil)
+		allowedCommands(t, w, func(g *rig) {
+			g.until("https://github.com/example/shop/issues/14")
+			if got := started.list(); len(got) != 0 {
+				t.Errorf("o started %+v", got)
+			}
+			g.press(screens.Key{Rune: 'x'})
+		})
+	})
+}
+
+func allowedCommands(t *testing.T, w browser, afterO func(*rig)) {
+	g := newRigWith(t, &screen{}, w)
 	g.results(4) // the kept map, its items, the fresh map, its items
 	g.until("Pick a payment provider")
 	g.press(screens.Key{Name: screens.KeyEnd}) // the last repo: example/shop
@@ -196,10 +234,9 @@ func TestAllowedCommands(t *testing.T) {
 	g.results(1)
 	g.until("Shoppers ask for it.")
 	g.press(screens.Key{Rune: 'r'})
-	g.results(3)                    // the map, its items, the item
-	g.press(screens.Key{Rune: 'o'}) // no display here: the address, and nothing runs
-	g.until("https://github.com/example/shop/issues/14")
-	g.press(screens.Key{Rune: 'x'})
+	g.results(3) // the map, its items, the item
+	g.press(screens.Key{Rune: 'o'})
+	afterO(g)
 	g.tick <- g.clk.add(30 * time.Second) // nothing is due
 	g.tick <- g.clk.add(31 * time.Second) // the map, and its items
 	g.results(2)

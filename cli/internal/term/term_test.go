@@ -252,11 +252,29 @@ func TestDecode(t *testing.T) {
 	}
 }
 
-// waitClock is a clock whose waits end only when the test lets them.
-func waitClock(fire <-chan struct{}) clock.Clock {
+// waits is a clock whose waits end only when the test ends one. Each wait is handed to the test, with its
+// context, so the test ends the one Keys is waiting on now. A shared channel that any wait could take was a
+// race (#377): a wait from a round that had ended, scheduled late, could take the test's one signal, and the
+// wait that mattered never ended.
+type waits chan wait
+
+type wait struct {
+	ctx context.Context
+	end chan struct{}
+}
+
+func newWaits() waits { return make(waits, 64) }
+
+func (w waits) clock() clock.Clock {
 	return clock.Clock{Now: time.Now, Sleep: func(ctx context.Context, _ time.Duration) error {
+		one := wait{ctx, make(chan struct{})}
 		select {
-		case <-fire:
+		case w <- one:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		select {
+		case <-one.end:
 			return nil
 		case <-ctx.Done():
 			return ctx.Err()
@@ -264,16 +282,31 @@ func waitClock(fire <-chan struct{}) clock.Clock {
 	}}
 }
 
+// next is the next wait that is still running, after the ones whose rounds have ended.
+func (w waits) next(t *testing.T) wait {
+	t.Helper()
+	for {
+		select {
+		case one := <-w:
+			if one.ctx.Err() == nil {
+				return one
+			}
+		case <-time.After(time.Minute):
+			t.Fatal("Keys never waited")
+		}
+	}
+}
+
 func TestKeys(t *testing.T) {
 	r, w := io.Pipe()
-	fire := make(chan struct{})
-	keys := Keys(t.Context(), r, waitClock(fire))
+	clk := newWaits()
+	keys := Keys(t.Context(), r, clk.clock())
 	next := func() screens.Key {
 		t.Helper()
 		select {
 		case k := <-keys:
 			return k
-		case <-time.After(10 * time.Second):
+		case <-time.After(time.Minute): // only reached when a key is lost: nothing here waits on time
 			t.Fatal("no key")
 		}
 		return screens.Key{}
@@ -287,12 +320,17 @@ func TestKeys(t *testing.T) {
 	if k := next(); k.Rune != 'j' {
 		t.Errorf("got %v", k)
 	}
-	write("B") // an arrow split over two reads
+	stale := clk.next(t) // the wait for the rest of ESC [
+	write("B")           // an arrow split over two reads
 	if k := next(); k.Name != screens.KeyDown {
 		t.Errorf("got %v, want Down", k)
 	}
-	write("\x1b") // Esc alone: only the wait ends it
-	fire <- struct{}{}
+	if stale.ctx.Err() == nil {
+		t.Error("the wait for ESC [ still runs after its round ended")
+	}
+	close(stale.end) // a wait of an ended round that ends late changes nothing
+	write("\x1b")    // Esc alone: only the wait ends it
+	close(clk.next(t).end)
 	if k := next(); k.Name != screens.KeyEsc {
 		t.Errorf("got %v, want Esc", k)
 	}
@@ -310,10 +348,53 @@ func TestKeys(t *testing.T) {
 	}
 }
 
+// A wait from an ended round that ends late, even right as the next round's bytes come, never makes a key of
+// its own nor loses one: Keys listens only to the wait of the round it is in.
+func TestKeysIgnoreAnEndedWait(t *testing.T) {
+	r, w := io.Pipe()
+	clk := newWaits()
+	keys := Keys(t.Context(), r, clk.clock())
+	var got []screens.Key
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for k := range keys {
+			got = append(got, k)
+		}
+	}()
+	for range 50 {
+		if _, err := w.Write([]byte("\x1b[")); err != nil {
+			t.Fatal(err)
+		}
+		one := clk.next(t)
+		go close(one.end) // races the next write on purpose
+		if _, err := w.Write([]byte("A")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = w.Close()
+	<-done
+	// Each round is Up, or, when the wait ended first, Esc then '[' and 'A' as typed: no byte is lost.
+	text := ""
+	for _, k := range got {
+		switch {
+		case k.Name == screens.KeyUp:
+			text += "^"
+		case k.Name == screens.KeyEsc:
+			text += "E"
+		case k.Name == screens.KeyRune:
+			text += string(k.Rune)
+		}
+	}
+	if strings.Count(text, "^")+strings.Count(text, "E[A") != 50 || strings.Trim(strings.ReplaceAll(text, "E[A", ""), "^") != "" {
+		t.Errorf("got %q", text)
+	}
+}
+
 func TestKeysStopWithTheContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	r, w := io.Pipe()
-	keys := Keys(ctx, r, waitClock(nil))
+	keys := Keys(ctx, r, newWaits().clock())
 	go func() { _, _ = w.Write([]byte("abc")) }()
 	<-keys
 	cancel()

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/holtonma/hopper/cli/internal/proc"
@@ -40,22 +41,36 @@ func TestGithubURL(t *testing.T) {
 	}
 }
 
-// fakeOpener stands in for the system: its OS, which programs are installed, and starting one.
-func fakeOpener(t *testing.T, os string, installed []string, startErr error) *[]proc.Cmd {
-	t.Helper()
-	oldOS, oldFind, oldStart := goos, findProgram, startProgram
-	t.Cleanup(func() { goos, findProgram, startProgram = oldOS, oldFind, oldStart })
-	var started []proc.Cmd
-	goos = os
-	findProgram = func(name string) bool { return slices.Contains(installed, name) }
-	startProgram = func(c proc.Cmd) error {
-		started = append(started, c)
-		return startErr
-	}
-	return &started
+// fakeBrowser stands in for the system: its OS, its environment, which programs are installed, and starting
+// one, which it only writes down.
+func fakeBrowser(os string, env map[string]string, installed []string, startErr error) (browser, *opened) {
+	started := &opened{}
+	return browser{
+		goos:   os,
+		getenv: func(k string) string { return env[k] },
+		find:   func(name string) bool { return slices.Contains(installed, name) },
+		start: func(c proc.Cmd) error {
+			started.mu.Lock()
+			defer started.mu.Unlock()
+			started.cmds = append(started.cmds, c)
+			return startErr
+		},
+	}, started
 }
 
-func TestOpenerFor(t *testing.T) {
+// opened is what a fakeBrowser started. The board starts it on its own goroutine.
+type opened struct {
+	mu   sync.Mutex
+	cmds []proc.Cmd
+}
+
+func (o *opened) list() []proc.Cmd {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return slices.Clone(o.cmds)
+}
+
+func TestOpener(t *testing.T) {
 	both := []string{"open", "xdg-open"}
 	for _, c := range []struct {
 		os        string
@@ -75,60 +90,71 @@ func TestOpenerFor(t *testing.T) {
 		{"freebsd", map[string]string{"DISPLAY": ":0"}, both, "xdg-open"},
 		{"windows", nil, both, ""},
 	} {
-		fakeOpener(t, c.os, c.installed, nil)
-		if got := openerFor(func(k string) string { return c.env[k] }); got != c.want {
+		w, _ := fakeBrowser(c.os, c.env, c.installed, nil)
+		if got := w.opener(); got != c.want {
 			t.Errorf("%s %v %v: %q, want %q", c.os, c.env, c.installed, got, c.want)
 		}
 	}
 }
 
+// Both ways o can go, a browser and the address to copy, on each OS the board knows, whatever OS the tests
+// run on.
 func TestBrowse(t *testing.T) {
 	display := map[string]string{"DISPLAY": ":0"}
-	newB := func(env map[string]string) *board {
-		return newBoard(run.Env{Getenv: func(k string) string { return env[k] }, Clock: (&fakeClock{now: start}).clock()}, rex.Place{}, func() {})
+	ssh := map[string]string{"DISPLAY": ":0", "SSH_CONNECTION": "x"}
+	both := []string{"open", "xdg-open"}
+	pull := screens.Request{Ask: screens.AskBrowse, Repo: "example/shop", Number: 45, Pull: true}
+	issue := screens.Request{Ask: screens.AskBrowse, Repo: "example/shop", Number: 13}
+	const pullURL, issueURL = "https://github.com/example/shop/pull/45", "https://github.com/example/shop/issues/13"
+	for _, c := range []struct {
+		name     string
+		os       string
+		env      map[string]string
+		startErr error
+		req      screens.Request
+		opener   string // what starts, or "" for the address
+		url      string
+	}{
+		{"macOS opens it", "darwin", nil, nil, pull, "open", pullURL},
+		{"Linux with a display opens it", "linux", display, nil, issue, "xdg-open", issueURL},
+		{"BSD with a display opens it", "openbsd", display, nil, pull, "xdg-open", pullURL},
+		{"macOS over ssh shows it", "darwin", ssh, nil, issue, "", issueURL},
+		{"Linux over ssh shows it", "linux", ssh, nil, issue, "", issueURL},
+		{"Linux without a display shows it", "linux", nil, nil, pull, "", pullURL},
+		{"Windows shows it", "windows", display, nil, issue, "", issueURL},
+		{"an opener that fails shows it", "darwin", nil, errors.New("no"), issue, "open", issueURL},
+	} {
+		w, started := fakeBrowser(c.os, c.env, both, c.startErr)
+		b := newBoard(run.Env{Getenv: func(string) string { return "" }, Clock: (&fakeClock{now: start}).clock()}, rex.Place{}, func() {})
+		b.browser = w
+		b.browse(c.req)
+		shown := strings.Join(b.app.Draw(80, 24).Lines, "\n")
+		if c.opener == "" && len(started.list()) != 0 {
+			t.Errorf("%s: started %+v", c.name, started.list())
+		}
+		if c.opener != "" {
+			want := []proc.Cmd{{Name: c.opener, Args: []string{c.url}}}
+			if !slices.EqualFunc(started.list(), want, func(a, b proc.Cmd) bool {
+				return a.Name == b.Name && slices.Equal(a.Args, b.Args) && !a.Self && a.Path == "" && a.Stdin == nil &&
+					a.Stderr == nil && a.Dir == "" && a.Env == nil
+			}) {
+				t.Errorf("%s: started %+v", c.name, started.list())
+			}
+		}
+		if address := c.opener == "" || c.startErr != nil; address != strings.Contains(shown, c.url+"\n\nNo browser here: copy this address.") {
+			t.Errorf("%s: the address shown is %v:\n%s", c.name, !address, shown)
+		}
 	}
-	shown := func(b *board) string { return strings.Join(b.app.Draw(80, 24).Lines, "\n") }
-
-	started := fakeOpener(t, "linux", []string{"xdg-open"}, nil)
-	b := newB(display)
-	b.browse(screens.Request{Ask: screens.AskBrowse, Repo: "example/shop", Number: 45, Pull: true})
-	want := []proc.Cmd{{Name: "xdg-open", Args: []string{"https://github.com/example/shop/pull/45"}}}
-	if !slices.EqualFunc(*started, want, func(a, b proc.Cmd) bool {
-		return a.Name == b.Name && slices.Equal(a.Args, b.Args) && a.Stdin == nil && a.Stderr == nil
-	}) {
-		t.Errorf("started %+v", *started)
-	}
-	if strings.Contains(shown(b), "copy this address") {
-		t.Errorf("a browser was there:\n%s", shown(b))
-	}
-	if err := startOpener("sh", "x"); err == nil || len(*started) != 1 {
-		t.Errorf("another opener: %v", err)
-	}
-	started2 := fakeOpener(t, "darwin", []string{"open"}, nil)
-	newB(nil).browse(screens.Request{Ask: screens.AskBrowse, Repo: "o/app", Number: 2})
-	if len(*started2) != 1 || (*started2)[0].Name != "open" || (*started2)[0].Args[0] != "https://github.com/o/app/issues/2" {
-		t.Errorf("on macOS: %+v", *started2)
-	}
-	started = fakeOpener(t, "linux", []string{"xdg-open"}, nil)
-	b = newB(display)
-	b.browse(screens.Request{Ask: screens.AskBrowse, Repo: "example/shop", Number: 45, Pull: true})
-	// An address the board wouldn't build: nothing starts, nothing is shown.
+	// An address the board wouldn't build: nothing starts, nothing is shown. Nor does another opener.
+	w, started := fakeBrowser("darwin", nil, both, nil)
+	b := newBoard(run.Env{Getenv: func(string) string { return "" }, Clock: (&fakeClock{now: start}).clock()}, rex.Place{}, func() {})
+	b.browser = w
 	b.browse(screens.Request{Ask: screens.AskBrowse, Repo: "../x", Number: 1})
-	if len(*started) != 1 || strings.Contains(shown(b), "copy") {
-		t.Errorf("a bad address: started %d", len(*started))
+	if len(started.list()) != 0 || strings.Contains(strings.Join(b.app.Draw(80, 24).Lines, "\n"), "copy") {
+		t.Errorf("a bad address: started %d", len(started.list()))
 	}
-	// The opener fails to start, and over ssh there is none: the address to copy, whole.
-	started = fakeOpener(t, "linux", []string{"xdg-open"}, errors.New("no"))
-	b = newB(display)
-	b.browse(screens.Request{Ask: screens.AskBrowse, Repo: "example/shop", Number: 13})
-	if len(*started) != 1 || !strings.Contains(shown(b), "https://github.com/example/shop/issues/13\n\nNo browser here: copy this address.") {
-		t.Errorf("a failed start:\n%s", shown(b))
-	}
-	started = fakeOpener(t, "linux", []string{"xdg-open"}, nil)
-	b = newB(map[string]string{"DISPLAY": ":0", "SSH_CONNECTION": "x"})
-	b.browse(screens.Request{Ask: screens.AskBrowse, Repo: "example/shop", Number: 13})
-	if len(*started) != 0 || !strings.Contains(shown(b), "https://github.com/example/shop/issues/13") {
-		t.Errorf("over ssh: started %d\n%s", len(*started), shown(b))
+	if err := w.startOpener("sh", "x"); err == nil || len(started.list()) != 0 {
+		t.Errorf("another opener: %v", err)
 	}
 }
 

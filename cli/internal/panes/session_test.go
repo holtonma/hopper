@@ -18,41 +18,41 @@ func TestSessionsAndBlocks(t *testing.T) {
 	b.write("bin/rex", rexAnswers)
 	ctx := t.Context()
 	b.write("answer", `{"sessions":[{"session_id":"session:a","label":"lane-app-1"}]}`)
-	if got, err := Sessions(ctx, time.Second); err != nil || len(got) != 1 || got[0] != (Session{"session:a", "lane-app-1"}) {
+	if got, err := Sessions(ctx, fakeLimit); err != nil || len(got) != 1 || got[0] != (Session{"session:a", "lane-app-1"}) {
 		t.Errorf("sessions: %v, %v", got, err)
 	}
 	b.write("answer", `{}`)
-	if _, err := Sessions(ctx, time.Second); err == nil {
+	if _, err := Sessions(ctx, fakeLimit); err == nil {
 		t.Error("no list is an error")
 	}
 	b.write("answer", `{"blocks":[{"block_id":"block:a"},{"block_id":"block:b"}]}`)
-	if got, err := Blocks(ctx, time.Second, "session:a"); err != nil || strings.Join(got, " ") != "block:a block:b" {
+	if got, err := Blocks(ctx, fakeLimit, "session:a"); err != nil || strings.Join(got, " ") != "block:a block:b" {
 		t.Errorf("blocks: %v, %v", got, err)
 	}
 	b.write("answer", `{}`)
-	if _, err := Blocks(ctx, time.Second, "session:a"); err == nil {
+	if _, err := Blocks(ctx, fakeLimit, "session:a"); err == nil {
 		t.Error("no list is an error")
 	}
 	b.write("answer", `not json`)
-	if _, err := Blocks(ctx, time.Second, "session:a"); err == nil || !strings.Contains(err.Error(), "isn't its JSON") {
+	if _, err := Blocks(ctx, fakeLimit, "session:a"); err == nil || !strings.Contains(err.Error(), "isn't its JSON") {
 		t.Errorf("not JSON: %v", err)
 	}
 	b.write("fail", "Error:   session\n  not found\n")
-	if _, err := Sessions(ctx, time.Second); err == nil || !strings.HasSuffix(err.Error(), ": Error: session not found") {
+	if _, err := Sessions(ctx, fakeLimit); err == nil || !strings.HasSuffix(err.Error(), ": Error: session not found") {
 		t.Errorf("rex's words: %v", err)
 	}
 	b.write("fail", "")
-	if _, err := Sessions(ctx, time.Second); err == nil || strings.Contains(err.Error(), "not found") {
+	if _, err := Sessions(ctx, fakeLimit); err == nil || strings.Contains(err.Error(), "not found") {
 		t.Errorf("without words: %v", err)
 	}
-	if err := Kill(ctx, time.Second, "session:a"); err == nil {
+	if err := Kill(ctx, fakeLimit, "session:a"); err == nil {
 		t.Error("a kill that fails is an error")
 	}
 	b.remove("fail")
-	if err := Kill(ctx, time.Second, "session:a"); err != nil {
+	if err := Kill(ctx, fakeLimit, "session:a"); err != nil {
 		t.Error(err)
 	}
-	if err := Send(ctx, time.Second, "block:a", "hi"); err != nil {
+	if err := Send(ctx, fakeLimit, "block:a", "hi"); err != nil {
 		t.Error(err)
 	}
 	want := "ls --json\nls --json\nblock ls -s session:a --short=false --json\nblock ls -s session:a --short=false --json\n" +
@@ -62,7 +62,7 @@ func TestSessionsAndBlocks(t *testing.T) {
 		t.Errorf("rex got\n%s, want\n%s", got, want)
 	}
 	b.write("fail", "no")
-	if err := Send(ctx, time.Second, "block:a", "hi"); err == nil {
+	if err := Send(ctx, fakeLimit, "block:a", "hi"); err == nil {
 		t.Error("a send that fails is an error")
 	}
 	if oneLine(strings.Repeat("x", 300)) != strings.Repeat("x", 199)+"…" {
@@ -75,7 +75,7 @@ func TestWhatRunsInABlock(t *testing.T) {
 	b.write("bin/rex", rexAnswers)
 	ctx := t.Context()
 	b.write("answer", `{"child":{"pid":1,"name":"zsh","argv0":"-zsh"},"foreground":{"pid":2,"name":"2.1.332"}}`)
-	p, err := Process(ctx, time.Second, "block:a")
+	p, err := Process(ctx, fakeLimit, "block:a")
 	if err != nil || p.Child.PID != 1 || p.Foreground.Name != "2.1.332" {
 		t.Fatalf("process: %+v, %v", p, err)
 	}
@@ -84,7 +84,7 @@ func TestWhatRunsInABlock(t *testing.T) {
 	}
 	b.write("answer", `{"records":[{"program":"vim","owner":{"pid":3}},{"program":"claude","owner":{"pid":2},"chosen":true,"trusted":true,`+
 		`"command":["claude","--model=opus","--resume","x"],"env":["REX_PAIR=1","A=b=c"]}]}`)
-	r, err := ResumeRecord(ctx, time.Second, "block:a")
+	r, err := ResumeRecord(ctx, fakeLimit, "block:a")
 	if err != nil || r == nil || r.Owner.PID != 2 || r.Flag("--model") != "opus" || r.Flag("--resume") != "x" || r.Flag("--effort") != "" {
 		t.Fatalf("resume record: %+v, %v", r, err)
 	}
@@ -99,11 +99,11 @@ func TestWhatRunsInABlock(t *testing.T) {
 		t.Error("no record has no flag")
 	}
 	b.write("answer", `{"records":[{"program":"claude"}]}`)
-	if r, err := ResumeRecord(ctx, time.Second, "block:a"); err != nil || r != nil {
+	if r, err := ResumeRecord(ctx, fakeLimit, "block:a"); err != nil || r != nil {
 		t.Errorf("none chosen: %v, %v", r, err)
 	}
 	b.write("fail", "x")
-	if _, err := ResumeRecord(ctx, time.Second, "block:a"); err == nil {
+	if _, err := ResumeRecord(ctx, fakeLimit, "block:a"); err == nil {
 		t.Error("a failure is an error")
 	}
 	shell := &Proc{PID: 1, Name: "zsh"}
@@ -154,12 +154,12 @@ func TestHookState(t *testing.T) {
 		`{"harnesses":[{"id":"claude","items":[{"kind":"skill","state":"current"}]}]}`: "missing",
 	} {
 		b.write("answer", answer)
-		if got, err := HookState(ctx, time.Second); err != nil || got != want {
+		if got, err := HookState(ctx, fakeLimit); err != nil || got != want {
 			t.Errorf("%s: %q, %v", answer, got, err)
 		}
 	}
 	b.write("fail", "unknown command")
-	if _, err := HookState(ctx, time.Second); err == nil {
+	if _, err := HookState(ctx, fakeLimit); err == nil {
 		t.Error("a failure is an error")
 	}
 }
@@ -176,23 +176,28 @@ func TestRexServer(t *testing.T) {
 	b.write("bin/rex", rexAnswers)
 	ctx := t.Context()
 	b.write("answer", `{"pid":12,"started_at":"2026-12-29T16:05:41.882379177Z","session_count":3}`)
-	s, err := RexServer(ctx, time.Second)
+	s, err := RexServer(ctx, fakeLimit)
 	if err != nil || s.PID != 12 || !s.Started.Equal(time.Date(2026, 12, 29, 16, 5, 41, 882379177, time.UTC)) {
 		t.Errorf("got %+v, %v", s, err)
 	}
 	b.write("answer", `{"pid":12,"started_at":"soon"}`)
-	if s, err := RexServer(ctx, time.Second); err != nil || s.PID != 12 || !s.Started.IsZero() {
+	if s, err := RexServer(ctx, fakeLimit); err != nil || s.PID != 12 || !s.Started.IsZero() {
 		t.Errorf("an odd start: %+v, %v", s, err)
 	}
 	b.write("answer", `{"pid":0}`)
-	if _, err := RexServer(ctx, time.Second); err == nil {
+	if _, err := RexServer(ctx, fakeLimit); err == nil {
 		t.Error("no pid is an error")
 	}
 	b.write("fail", "Error: no server\n")
-	if _, err := RexServer(ctx, time.Second); err == nil || !strings.Contains(err.Error(), "no server") {
+	if _, err := RexServer(ctx, fakeLimit); err == nil || !strings.Contains(err.Error(), "no server") {
 		t.Errorf("no server: %v", err)
 	}
 	if log := b.read("rex.log"); !strings.HasPrefix(log, "server status --json --autostart=false\n") {
 		t.Errorf("rex ran as %q", log)
 	}
 }
+
+// fakeLimit is how long a test lets the fake rex (a shell script) take. It is the test's, not the product's:
+// each caller passes its own limit. A busy machine, as GitHub's Mac runners are, can take over a second just
+// to start a shell, so a second was too little (#377).
+const fakeLimit = time.Minute
