@@ -26,24 +26,29 @@ var start = time.Date(2026, 12, 29, 14, 5, 0, 0, time.UTC)
 type recorder struct {
 	mu   sync.Mutex
 	ran  []proc.Cmd
-	fail map[string]string // the first argument, to what the command says when it fails
+	fail map[string]string        // the first argument, to what the command says when it fails
+	hold map[string]chan struct{} // the whole argument list, to what it waits for before it answers
 }
 
 func record(t *testing.T) *recorder {
 	t.Helper()
-	r := &recorder{fail: map[string]string{}}
+	r := &recorder{fail: map[string]string{}, hold: map[string]chan struct{}{}}
 	old := runCmd
 	t.Cleanup(func() { runCmd = old })
 	runCmd = func(_ context.Context, c proc.Cmd) ([]byte, error) {
 		r.mu.Lock()
 		r.ran = append(r.ran, c)
 		said, fails := r.fail[c.Args[0]]
+		wait := r.hold[strings.Join(c.Args, " ")]
 		r.mu.Unlock()
+		if wait != nil {
+			<-wait
+		}
 		if fails {
 			_, _ = c.Stderr.Write([]byte("hopper: building\nhopper: " + said + "\n"))
 			return nil, errors.New("exit status 1")
 		}
-		name := map[string]string{"map": "map.json", "list": "list.json", "board-pulls": "pulls.json"}[c.Args[0]]
+		name := map[string]string{"map": "map.json", "board-items": "list.json", "board-pulls": "pulls.json", "board-item": "item.json"}[c.Args[0]]
 		return os.ReadFile(filepath.Join("..", "screens", "testdata", name))
 	}
 	return r
@@ -122,12 +127,20 @@ type rig struct {
 	got    chan job
 }
 
+// newRig starts a board with no browser: o shows the address. newRigWith gives it one.
 func newRig(t *testing.T, s *screen) *rig {
+	t.Helper()
+	w, _ := fakeBrowser("linux", nil, nil, nil)
+	return newRigWith(t, s, w)
+}
+
+func newRigWith(t *testing.T, s *screen, w browser) *rig {
 	t.Helper()
 	g := &rig{t: t, s: s, rec: record(t), clk: &fakeClock{now: start}, keys: make(chan screens.Key),
 		resize: make(chan os.Signal), tick: make(chan time.Time), done: make(chan [2]any, 1), got: make(chan job, 100)}
 	env := run.Env{Getenv: func(string) string { return "" }, Stderr: &bytes.Buffer{}, Clock: g.clk.clock()}
 	g.b = newBoard(env, rex.Place{}, s.Restore)
+	g.b.browser = w
 	g.b.onResult = func(j job) { g.got <- j }
 	go func() {
 		code, message := g.b.loop(t.Context(), s, g.keys, g.resize, g.tick)
@@ -173,36 +186,76 @@ func (g *rig) end() (int, string) {
 	return 0, ""
 }
 
-// The board runs only the commands in allowed, and each only when the plan says: the map and the list at the
-// start, a repo's pull requests when it opens (but not again within a minute), everything on r, the map
-// every minute and the list every five.
+// The board runs only the commands in allowed, and each only when the plan says: the kept map at the start,
+// then a fresh one, the items after each map, a repo's pull requests when it opens (but not again within a
+// minute), an item when it opens, everything on the screen on r, and the map every minute. o starts the
+// browser, or shows the address, and is none of those commands, on every OS.
 func TestAllowedCommands(t *testing.T) {
-	g := newRig(t, &screen{})
-	g.results(2)
+	t.Run("with a browser", func(t *testing.T) {
+		w, started := fakeBrowser("darwin", nil, []string{"open"}, nil)
+		allowedCommands(t, w, func(g *rig) {
+			deadline := time.Now().Add(time.Minute)
+			for len(started.list()) == 0 && time.Now().Before(deadline) {
+				time.Sleep(time.Millisecond)
+			}
+			got := started.list()
+			if want := []string{"https://github.com/example/shop/issues/14"}; len(got) != 1 || got[0].Name != "open" || !slices.Equal(got[0].Args, want) {
+				t.Errorf("o started %+v", got)
+			}
+			if strings.Contains(g.s.text(), "copy this address") {
+				t.Errorf("a browser was there:\n%s", g.s.text())
+			}
+		})
+	})
+	t.Run("without one", func(t *testing.T) {
+		w, started := fakeBrowser("linux", nil, []string{"xdg-open"}, nil)
+		allowedCommands(t, w, func(g *rig) {
+			g.until("https://github.com/example/shop/issues/14")
+			if got := started.list(); len(got) != 0 {
+				t.Errorf("o started %+v", got)
+			}
+			g.press(screens.Key{Rune: 'x'})
+		})
+	})
+}
+
+func allowedCommands(t *testing.T, w browser, afterO func(*rig)) {
+	g := newRigWith(t, &screen{}, w)
+	g.results(4) // the kept map, its items, the fresh map, its items
 	g.until("Pick a payment provider")
-	g.press(screens.Key{Name: screens.KeyDown})
+	g.press(screens.Key{Name: screens.KeyEnd}) // the last repo: example/shop
 	g.press(screens.Key{Name: screens.KeyEnter})
 	g.results(1)
 	g.until("Pull requests (4), read 14:05")
 	g.press(screens.Key{Name: screens.KeyEsc})
 	g.press(screens.Key{Name: screens.KeyEnter}) // within the minute: kept
-	g.press(screens.Key{Rune: 'r'})
-	g.results(3)
-	g.tick <- g.clk.add(30 * time.Second) // nothing is due
-	g.tick <- g.clk.add(31 * time.Second) // the map
+	g.press(screens.Key{Name: screens.KeyDown})
+	g.press(screens.Key{Name: screens.KeyEnter}) // example/shop#14
 	g.results(1)
-	g.tick <- g.clk.add(5 * time.Minute) // the map and the list
+	g.until("Shoppers ask for it.")
+	g.press(screens.Key{Rune: 'r'})
+	g.results(3) // the map, its items, the item
+	g.press(screens.Key{Rune: 'o'})
+	afterO(g)
+	g.tick <- g.clk.add(30 * time.Second) // nothing is due
+	g.tick <- g.clk.add(31 * time.Second) // the map, and its items
+	g.results(2)
+	g.tick <- g.clk.add(5 * time.Minute)
 	g.results(2)
 	g.resize <- os.Interrupt
 	g.press(screens.Key{Rune: 'q'})
 	if code, message := g.end(); code != run.OK || message != "" {
 		t.Errorf("q ended it with %d, %q", code, message)
 	}
-	snap, items, pulls := "map --json --board-max-age 55", "list --all --json", "board-pulls example/shop"
+	kept, snap, items := "map --json --board-max-age 999999", "map --json --board-max-age 55", "board-items"
+	pulls, item := "board-pulls example/shop", "board-item example/shop 14"
 	got := g.rec.args()
-	want := []string{snap, items, pulls, snap, items, pulls, snap, snap, items}
+	want := []string{kept, items, snap, items, pulls, item, snap, items, item, snap, items, snap, items}
 	if slices.Sort(got); !slices.Equal(got, sorted(want)) {
 		t.Errorf("ran %q, want %q", got, want)
+	}
+	if g.rec.args()[0] != kept {
+		t.Errorf("the first command is %q, want the kept map", g.rec.args()[0])
 	}
 	for _, c := range g.rec.ran {
 		if c.Name != "hopper" || !c.Self || c.Path != "" || c.Stdin != nil || c.Dir != "" || c.Env != nil || c.Timeout <= 0 {
@@ -217,36 +270,103 @@ func TestAllowedCommands(t *testing.T) {
 	}
 }
 
+// A slow first read of the map is never joined by a second, however long it takes; the board says it is
+// loading, and the items come after it.
+func TestOneSnapshotAtATime(t *testing.T) {
+	rec := record(t)
+	release := make(chan struct{})
+	rec.hold["map --json --board-max-age 999999"] = release
+	s := &screen{}
+	g := &rig{t: t, s: s, rec: rec, clk: &fakeClock{now: start}, keys: make(chan screens.Key),
+		resize: make(chan os.Signal), tick: make(chan time.Time), done: make(chan [2]any, 1), got: make(chan job, 100)}
+	env := run.Env{Getenv: func(string) string { return "" }, Stderr: &bytes.Buffer{}, Clock: g.clk.clock()}
+	g.b = newBoard(env, rex.Place{}, s.Restore)
+	g.b.onResult = func(j job) { g.got <- j }
+	go func() {
+		code, message := g.b.loop(t.Context(), s, g.keys, g.resize, g.tick)
+		g.done <- [2]any{code, message}
+	}()
+	g.until("Loading…")
+	g.tick <- g.clk.add(61 * time.Second)
+	g.tick <- g.clk.add(30 * time.Second)
+	g.press(screens.Key{Rune: 'r'})
+	if got := rec.args(); !slices.Equal(got, []string{"map --json --board-max-age 999999"}) {
+		t.Errorf("while the first map is read: %q", got)
+	}
+	close(release)
+	g.results(4)
+	g.until("Pick a payment provider")
+	g.press(screens.Key{Rune: 'q'})
+	g.end()
+	if got := rec.args(); len(got) != 4 || got[0] != "map --json --board-max-age 999999" {
+		t.Errorf("ran %q", got)
+	}
+}
+
+// Items asked for while they are read are read once more after, so they follow the latest map.
+func TestItemsAgain(t *testing.T) {
+	rec := record(t)
+	b := newBoard(run.Env{Clock: (&fakeClock{now: start}).clock()}, rex.Place{}, func() {})
+	ctx := t.Context()
+	b.running[job{kind: itemsKind}] = true
+	b.start(ctx, job{kind: itemsKind})
+	if !b.itemsAgain || len(rec.args()) != 0 {
+		t.Fatalf("again %v, ran %q", b.itemsAgain, rec.args())
+	}
+	b.got(ctx, result{job: job{kind: itemsKind}, out: []byte("[]"), at: start})
+	r := <-b.results
+	if r.kind != itemsKind || b.itemsAgain {
+		t.Errorf("got %v, again %v", r.job, b.itemsAgain)
+	}
+	b.got(ctx, r)
+	b.fetches.Wait()
+}
+
 func sorted(list []string) []string {
 	out := slices.Clone(list)
 	slices.Sort(out)
 	return out
 }
 
-// lists are every argument list allowed gives, for the repos of the test data.
+// lists are every argument list allowed gives, for the repos and items of the test data.
 func lists() [][]string {
 	var out [][]string
-	for _, j := range []job{{kind: snapshotKind}, {kind: itemsKind}, {kind: pullsKind, repo: "example/shop"}, {kind: pullsKind, repo: "example/blog"}} {
-		args, _ := allowed(j.kind, j.repo)
+	for _, j := range []job{{kind: snapshotKind, age: KeptAge}, fresh, {kind: itemsKind}, {kind: pullsKind, repo: "example/shop"},
+		{kind: pullsKind, repo: "example/blog"}, {kind: itemKind, repo: "example/shop", number: 14}} {
+		args, _ := allowed(j)
 		out = append(out, args)
 	}
 	return out
 }
 
 func TestAllowed(t *testing.T) {
-	want := [][]string{{"map", "--json", "--board-max-age", "55"}, {"list", "--all", "--json"}, {"board-pulls", "example/shop"}, {"board-pulls", "example/blog"}}
+	want := [][]string{{"map", "--json", "--board-max-age", "999999"}, {"map", "--json", "--board-max-age", "55"}, {"board-items"},
+		{"board-pulls", "example/shop"}, {"board-pulls", "example/blog"}, {"board-item", "example/shop", "14"}}
 	if got := lists(); !slices.EqualFunc(got, want, slices.Equal) {
 		t.Errorf("allowed = %q", got)
 	}
 	for _, repo := range []string{"", "-x/y", "o", "o/a b", "o/a;rm"} {
-		if args, err := allowed(pullsKind, repo); err == nil {
+		if args, err := allowed(job{kind: pullsKind, repo: repo}); err == nil {
 			t.Errorf("allowed(%q) = %q", repo, args)
 		}
+		if args, err := allowed(job{kind: itemKind, repo: repo, number: 1}); err == nil {
+			t.Errorf("allowed(item of %q) = %q", repo, args)
+		}
 	}
-	if _, err := allowed(kind(9), ""); err == nil {
+	for _, n := range []int{0, -1, maxNumber + 1} {
+		if args, err := allowed(job{kind: itemKind, repo: "o/a", number: n}); err == nil {
+			t.Errorf("allowed(item %d) = %q", n, args)
+		}
+	}
+	for _, age := range []string{"", "0", "60", "--x"} {
+		if args, err := allowed(job{kind: snapshotKind, age: age}); err == nil {
+			t.Errorf("allowed(map of age %q) = %q", age, args)
+		}
+	}
+	if _, err := allowed(job{kind: kind(9)}); err == nil {
 		t.Error("an unknown kind is allowed")
 	}
-	if _, err := fetch(t.Context(), runCmd, pullsKind, "-o/x"); err == nil {
+	if _, err := fetch(t.Context(), runCmd, job{kind: pullsKind, repo: "-o/x"}); err == nil {
 		t.Error("fetch takes an option for a repo")
 	}
 }
@@ -254,31 +374,36 @@ func TestAllowed(t *testing.T) {
 // What couldn't be read is said, and the last data stays; a fetch that fails says what the command said last.
 func TestFailures(t *testing.T) {
 	g := newRig(t, &screen{})
+	g.results(4)
 	g.until("Pick a payment provider")
 	g.rec.mu.Lock()
 	g.rec.fail["map"] = "can't read the board. Check: hopper doctor."
-	g.rec.fail["list"] = "x"
+	g.rec.fail["board-items"] = "x"
 	g.rec.mu.Unlock()
 	g.press(screens.Key{Rune: 'r'})
-	g.results(4)
+	g.results(2) // the map, and the items after it
 	g.until("Couldn't read the map at 14:05: can't read the board. Check: hopper doctor. Sho…")
 	g.until("Pick a payment provider")
 	g.rec.mu.Lock()
 	delete(g.rec.fail, "map")
 	g.rec.fail["board-pulls"] = "y"
+	g.rec.fail["board-item"] = "z"
 	g.rec.mu.Unlock()
-	g.press(screens.Key{Name: screens.KeyDown})
+	g.press(screens.Key{Name: screens.KeyEnd})
 	g.press(screens.Key{Name: screens.KeyEnter})
 	g.results(1)
 	g.press(screens.Key{Rune: 'r'})
 	g.results(3)
 	g.until("Couldn't read the items at 14:05: x. Showing what was read at 14:05.")
 	g.rec.mu.Lock()
-	delete(g.rec.fail, "list")
+	delete(g.rec.fail, "board-items")
 	g.rec.mu.Unlock()
 	g.press(screens.Key{Rune: 'r'})
 	g.results(3)
 	g.until("Couldn't read the pull requests at 14:05: y. Showing nothing yet.")
+	g.press(screens.Key{Name: screens.KeyEnter})
+	g.results(1)
+	g.until("Couldn't read the item at 14:05: z. Showing nothing yet.")
 	g.press(screens.Key{Name: screens.KeyCtrlC})
 	g.end()
 
@@ -287,15 +412,18 @@ func TestFailures(t *testing.T) {
 	runCmd = func(context.Context, proc.Cmd) ([]byte, error) {
 		return nil, errors.New("hopper didn't finish in 1m30s.")
 	}
-	if _, err := fetch(t.Context(), runCmd, snapshotKind, ""); err == nil || err.Error() != "hopper didn't finish in 1m30s" {
+	if _, err := fetch(t.Context(), runCmd, fresh); err == nil || err.Error() != "hopper didn't finish in 1m30s" {
 		t.Errorf("without a word on stderr: %v", err)
 	}
 	runCmd = func(context.Context, proc.Cmd) ([]byte, error) { return []byte("nope"), nil }
 	b := newBoard(run.Env{Clock: (&fakeClock{now: start}).clock()}, rex.Place{}, func() {})
-	for _, k := range []kind{snapshotKind, itemsKind, pullsKind} {
-		out, err := fetch(t.Context(), runCmd, k, "o/a")
-		b.got(result{job: job{kind: k, repo: "o/a"}, out: out, err: err, at: start})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel() // what got starts after these ends at once
+	for _, j := range []job{fresh, {kind: itemsKind}, {kind: pullsKind, repo: "o/a"}, {kind: itemKind, repo: "o/a", number: 1}} {
+		out, err := fetch(t.Context(), runCmd, j)
+		b.got(ctx, result{job: j, out: out, err: err, at: start})
 	}
+	b.fetches.Wait()
 	if text := strings.Join(b.app.Draw(80, 24).Lines, "\n"); !strings.Contains(text, "hopper map --json printed something that isn't") {
 		t.Errorf("output that isn't JSON:\n%s", text)
 	}
@@ -408,7 +536,7 @@ func TestPanicRestores(t *testing.T) {
 		close(restored)
 		runtimeGoexit()
 	}
-	b.start(t.Context(), job{kind: snapshotKind})
+	b.start(t.Context(), fresh)
 	select {
 	case <-restored:
 	case <-time.After(10 * time.Second):

@@ -2,6 +2,7 @@ package screens
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -55,32 +56,53 @@ func (a *App) Draw(w, h int) Frame {
 		}
 		return a.pad(f, w, h)
 	}
-	title, rows, cursor, keys := "hopper board", []row(nil), a.homeCursor, homeKeys
-	if a.screen == repoScreen {
-		title, cursor, keys = a.repo, a.repoCursor, repoKeys
+	if a.address != "" {
+		for _, text := range a.addressLines(w) {
+			if len(f.Lines) < h {
+				add(text, Plain)
+			}
+		}
+		return a.pad(f, w, h)
+	}
+	title, keys := "hopper board", homeKeys
+	switch a.screen {
+	case needsScreen:
+		title, keys = "Needs you", needsKeys
+	case repoScreen:
+		title, keys = a.repo, repoKeys
+	case itemScreen:
+		title, keys = a.item.Repo+"#"+strconv.Itoa(a.item.Number), itemKeys
 	}
 	if a.help {
-		title, cursor = "hopper board: keys", -1
+		title = "hopper board: keys"
 	}
 	add(header(title, a.age(), w), Heading)
 	if alert := a.alert(); alert != "" {
 		add(alert, Alert)
 	}
 	body := h - len(f.Lines) - 1
-	a.page = body
+	a.page = max(1, body)
+	a.settle() // the size decides what Home shows: the cursor stays on its line
+	p := &a.places[a.screen]
+	cursor := p.cursor
+	var rows []row
 	switch {
 	case a.help:
-		rows = a.helpRows()
+		rows, cursor = a.helpRows(), -1
+	case a.screen == needsScreen:
+		rows = a.needsRows()
 	case a.screen == repoScreen:
 		rows = a.repoRows(w)
+	case a.screen == itemScreen:
+		rows, cursor = a.itemRows(w), -1
 	default:
 		rows = a.homeBody(w, body)
 	}
-	shown := a.window
+	offset := &p.offset
 	if a.help { // always from its top, and the screen under it keeps its place
-		shown = (&App{}).window
+		offset = new(int)
 	}
-	for _, r := range shown(rows, cursor, body) {
+	for _, r := range window(rows, cursor, body, offset) {
 		text := r.text
 		if r.pick >= 0 {
 			mark := "  "
@@ -102,6 +124,13 @@ func (a *App) Draw(w, h int) Frame {
 	return f
 }
 
+// addressLines are an address to copy when there is no browser: all of it, in pieces of the pane's width,
+// then what to do, in the whole pane.
+func (a *App) addressLines(w int) []string {
+	lines := append(Pieces(a.address, w), "")
+	return append(lines, Wrap("No browser here: copy this address. Any key goes back.", w)...)
+}
+
 // pad fills the frame with empty lines to h.
 func (a *App) pad(f Frame, w, h int) Frame {
 	for len(f.Lines) < h {
@@ -112,8 +141,10 @@ func (a *App) pad(f Frame, w, h int) Frame {
 }
 
 const (
-	homeKeys = "↑↓ move  Enter open  r refresh  ? help  q quit"
-	repoKeys = "↑↓ move  Esc back  r refresh  ? help  q quit"
+	homeKeys  = "↑↓ move  Enter open  o browser  r refresh  ? help  q quit"
+	needsKeys = "↑↓ move  Enter open  o browser  Esc back  ? help  q quit"
+	repoKeys  = "↑↓ move  Enter open  o browser  Esc back  r refresh  ? help  q quit"
+	itemKeys  = "↑↓ scroll  o browser  Esc back  r refresh  ? help  q quit"
 )
 
 // header is the title on the left and the data's age on the right, when both fit.
@@ -125,8 +156,11 @@ func header(title, age string, w int) string {
 }
 
 // window returns the rows that fit in body lines, with the cursor's row among them, and a line that says how
-// many are left out above and below.
-func (a *App) window(rows []row, cursor, body int) []row {
+// many are left out above and below. offset is how far the screen is scrolled; it is kept in range.
+func window(rows []row, cursor, body int, offset *int) []row {
+	if body <= 0 {
+		return nil
+	}
 	at := -1
 	for i, r := range rows {
 		if r.pick >= 0 && r.pick == cursor {
@@ -134,17 +168,17 @@ func (a *App) window(rows []row, cursor, body int) []row {
 		}
 	}
 	if len(rows) <= body {
-		a.offset = 0
+		*offset = 0
 		return rows
 	}
-	off := max(0, min(a.offset, len(rows)-body+1))
+	off := max(0, min(*offset, len(rows)-body+1))
 	if body < 3 { // no room to say what is left out
 		if at >= 0 {
 			off = min(off, at)
 			off = max(off, at-body+1)
 		}
 		off = min(off, len(rows)-body)
-		a.offset = off
+		*offset = off
 		return rows[off : off+body]
 	}
 	var room int
@@ -166,7 +200,7 @@ func (a *App) window(rows []row, cursor, body int) []row {
 		}
 		break
 	}
-	a.offset = off
+	*offset = off
 	var out []row
 	if above {
 		out = append(out, line(fmt.Sprintf("… %d more above", off), Dim))
@@ -198,7 +232,11 @@ func (a *App) age() string {
 	if a.snap == nil || a.snap.BoardReadAt.IsZero() {
 		return ""
 	}
-	return "board read " + a.clock(a.snap.BoardReadAt) + ", " + ago(a.snap.BoardReadAt, a.Now)
+	age := "board read " + a.clock(a.snap.BoardReadAt) + ", " + ago(a.snap.BoardReadAt, a.Now)
+	if a.reading && a.Now.Sub(a.snap.BoardReadAt) >= time.Minute {
+		age += ", reading…"
+	}
+	return age
 }
 
 // clock is a time of day in the board's time zone.
@@ -240,6 +278,11 @@ func (a *App) alert() string {
 	}
 	if a.screen == repoScreen {
 		if text := failed("the pull requests", a.pullsOf(a.repo).source); text != "" {
+			return text
+		}
+	}
+	if a.screen == itemScreen {
+		if text := failed("the item", a.detailOf(a.item).source); text != "" {
 			return text
 		}
 	}

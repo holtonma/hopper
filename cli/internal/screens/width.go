@@ -79,3 +79,60 @@ func Right(s string, n int) string {
 	s = Cut(s, n)
 	return strings.Repeat(" ", max(0, n-Width(s))) + s
 }
+
+// Wrap breaks a line into lines of at most n cells, between words where it can. Its indent is kept on
+// every line, when that leaves room; a word longer than a line is broken.
+func Wrap(s string, n int) []string {
+	if n <= 0 {
+		return nil
+	}
+	trimmed := strings.TrimLeft(s, " ")
+	indent := strings.Repeat(" ", min(len(s)-len(trimmed), n/2))
+	if trimmed == "" {
+		return []string{""}
+	}
+	var out []string
+	cur := indent
+	for _, word := range strings.Fields(trimmed) {
+		switch {
+		case cur == indent:
+		case Width(cur)+1+Width(word) <= n:
+			cur += " "
+		default:
+			out = append(out, cur)
+			cur = indent
+		}
+		for Width(cur)+Width(word) > n {
+			head, rest := Split(word, n-Width(cur))
+			out = append(out, cur+head)
+			cur, word = indent, rest
+		}
+		cur += word
+	}
+	return append(out, cur)
+}
+
+// Split returns the longest start of s that takes at most n cells (at least one character, when s has
+// any), and the rest. Nothing is left out, and nothing is added.
+func Split(s string, n int) (string, string) {
+	used := 0
+	for i, r := range s {
+		w := cells(r)
+		if used+w > n && i > 0 {
+			return s[:i], s[i:]
+		}
+		used += w
+	}
+	return s, ""
+}
+
+// Pieces breaks s into pieces of at most n cells, with nothing left out: for an address to copy.
+func Pieces(s string, n int) []string {
+	var out []string
+	for s != "" {
+		var head string
+		head, s = Split(s, max(1, n))
+		out = append(out, head)
+	}
+	return out
+}

@@ -1,0 +1,24 @@
+example/shop#14                                      board read 14:02, 3 min ago
+Search the catalogue by colour
+Issue, open · In progress · P1 · lane lane-1
+Opened by sam on 2026-12-20
+Labels: search, P1
+
+Pull requests (1)
+  #48 Filter the list by colour
+    checks failing · review: to review
+    failing: lint
+    pending: mac
+
+Text
+  Shoppers ask for it.
+
+  What it needs:
+      - a colour filter on the list page
+    - the same in search, and in the app's API
+
+  See the notes in the design file.
+
+Newest comments (2 of 4)
+… 5 more below
+↑↓ scroll  o browser  Esc back  r refresh  ? help  q quit

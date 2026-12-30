@@ -70,15 +70,53 @@ func golden(t *testing.T, name string, f Frame, w, h int) {
 	}
 }
 
+// to puts the cursor of the open screen on the line with that key.
+func to(t *testing.T, a *App, key string) {
+	t.Helper()
+	for i, k := range a.picks(a.screen) {
+		if k.key == key {
+			a.places[a.screen].cursor, a.places[a.screen].key = i, key
+			return
+		}
+	}
+	t.Fatalf("no line %q on screen %d", key, a.screen)
+}
+
 func TestScreens(t *testing.T) {
 	for _, size := range []struct{ w, h int }{{80, 24}, {40, 10}, {20, 4}} {
 		a := board(t)
 		suffix := "-" + strconv.Itoa(size.w) + "x" + strconv.Itoa(size.h)
 		golden(t, "home"+suffix, a.Draw(size.w, size.h), size.w, size.h)
-		a.Key(Key{Name: KeyDown})
+		to(t, a, "repo:example/shop")
 		if r := a.Key(Key{Name: KeyEnter}); r != (Request{Ask: AskOpenRepo, Repo: "example/shop"}) {
 			t.Fatalf("Enter on the second repo = %v", r)
 		}
 		golden(t, "repo"+suffix, a.Draw(size.w, size.h), size.w, size.h)
+		a.Key(Key{Name: KeyDown})
+		if r := a.Key(Key{Name: KeyEnter}); r != (Request{Ask: AskOpenItem, Repo: "example/shop", Number: 14}) {
+			t.Fatalf("Enter on the second item = %v", r)
+		}
+		a.SetDetail(Ref{Repo: "example/shop", Number: 14}, detailOf(t, "item.json"), now.Add(-10*time.Second))
+		golden(t, "item"+suffix, a.Draw(size.w, size.h), size.w, size.h)
+		a.Key(Key{Name: KeyEsc})
+		a.Key(Key{Name: KeyEsc})
+		a.Draw(40, 10) // so that Home leaves some out
+		to(t, a, "more")
+		a.Key(Key{Name: KeyEnter})
+		golden(t, "needs"+suffix, a.Draw(size.w, size.h), size.w, size.h)
 	}
+}
+
+// detailOf reads a made-up hopper board-item answer of testdata/.
+func detailOf(t *testing.T, name string) *Detail {
+	t.Helper()
+	text, err := os.ReadFile("testdata/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := ParseDetail(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
 }

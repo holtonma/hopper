@@ -59,8 +59,10 @@ var commands = map[string]func(context.Context, []string, Env) int{
 	"up":             up.Run,
 	// Hidden ones: what the trains and tests call, and train itself.
 	"add-quiet":             queue.RunAddQuiet,
-	"board-pulls":           overview.RunPulls, // hopper board runs it
-	"map-open":              livemap.RunOpen,   // hopper map starts it, to open the browser
+	"board-item":            overview.RunItem,    // hopper board runs it
+	"board-items":           queue.RunBoardItems, // hopper board runs it
+	"board-pulls":           overview.RunPulls,   // hopper board runs it
+	"map-open":              livemap.RunOpen,     // hopper map starts it, to open the browser
 	"queue-add-quiet":       queue.RunQueueAddQuiet,
 	"status-car":            queue.RunStatusCar,
 	"shipped-car":           queue.RunShippedCar,

@@ -1,6 +1,7 @@
 package overview
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -17,9 +18,11 @@ import (
 )
 
 // The board only looks, as map/readonly_test.go proves for the map. Its packages are the four below. In them:
-// only fetch.go builds a proc.Cmd, for hopper itself; only pulls.go uses gh, and of gh's Client only
-// BoardPulls; nothing imports a package that changes the board, the queue, the trains or a session; nothing
-// writes a file; and only internal/rex knows of Rex.
+// only fetch.go and open.go build a proc.Cmd: fetch.go for hopper itself, with allowed's args, and open.go
+// for open or xdg-open, with the address as its one argument, started with proc.Start; only pulls.go and item.go
+// use gh, and of gh's Client only BoardPulls and BoardItem; nothing imports a package that changes the
+// board, the queue, the trains or a session, or writes the kept board; nothing writes a file; and only
+// internal/rex knows of Rex.
 var boardPackages = []string{"../overview", "../screens", "../term", "../rex"}
 
 const module = "github.com/holtonma/hopper/cli/"
@@ -31,7 +34,14 @@ var forbidden = []string{
 	module + "internal/events", module + "internal/panes", module + "internal/wake", module + "internal/restart",
 	module + "internal/up", module + "internal/desk", module + "internal/livemap", module + "internal/slots",
 	module + "internal/worktree", module + "internal/lock", module + "internal/notes", module + "internal/setup",
+	module + "internal/keptboard", module + "internal/mapserver",
 }
+
+// What each file may use of gh and of proc, by name.
+var (
+	ghFiles   = map[string][]string{"../overview/pulls.go": {"BoardPulls"}, "../overview/item.go": {"BoardItem"}}
+	procFiles = map[string][]string{"../overview/fetch.go": {"Cmd", "Run"}, "../overview/open.go": {"Cmd", "Find", "Start"}}
+)
 
 // unsafe is for the terminal's ioctl alone.
 var allowedUnsafe = "../term/ioctl_unix.go"
@@ -99,7 +109,7 @@ func clientMethods(t *testing.T) []string {
 			}
 		}
 	}
-	if !slices.Contains(methods, "BoardPulls") || !slices.Contains(methods, "GraphQL") {
+	if !slices.Contains(methods, "BoardPulls") || !slices.Contains(methods, "BoardItem") || !slices.Contains(methods, "GraphQL") {
 		t.Fatalf("gh's Client has no BoardPulls or GraphQL: %v; update this test", methods)
 	}
 	return methods
@@ -109,6 +119,24 @@ func TestTheBoardOnlyLooks(t *testing.T) {
 	methods := clientMethods(t)
 	cmds := 0
 	for _, src := range boardSources(t) {
+		cmds += checkSource(t, src, methods)
+	}
+	if cmds != 3 {
+		t.Errorf("the board builds %d proc.Cmd, want three: one in fetch.go, and open and xdg-open in open.go", cmds)
+	}
+}
+
+// reporter is what checkSource tells of what it finds: the test, or a list of what was found.
+type reporter interface {
+	Helper()
+	Errorf(format string, args ...any)
+}
+
+// checkSource checks one file of the board, and returns how many proc.Cmd it builds.
+func checkSource(t reporter, src source, methods []string) int {
+	t.Helper()
+	cmds := 0
+	{
 		imports := map[string]string{}
 		for _, spec := range src.file.Imports {
 			path, _ := strconv.Unquote(spec.Path.Value)
@@ -120,11 +148,11 @@ func TestTheBoardOnlyLooks(t *testing.T) {
 			if slices.Contains(forbidden, path) && !(path == "unsafe" && src.name == allowedUnsafe) {
 				t.Errorf("%s imports %s; the board only looks", src.name, path)
 			}
-			if path == module+"internal/gh" && src.name != "../overview/pulls.go" {
-				t.Errorf("%s imports gh; only overview/pulls.go may", src.name)
+			if _, ok := ghFiles[src.name]; path == module+"internal/gh" && !ok {
+				t.Errorf("%s imports gh; only overview/pulls.go and overview/item.go may", src.name)
 			}
-			if path == module+"internal/proc" && src.name != "../overview/fetch.go" {
-				t.Errorf("%s imports proc; only overview/fetch.go may", src.name)
+			if _, ok := procFiles[src.name]; path == module+"internal/proc" && !ok {
+				t.Errorf("%s imports proc; only overview/fetch.go and overview/open.go may", src.name)
 			}
 			if path == module+"internal/rex" && src.name != "../overview/board.go" {
 				t.Errorf("%s imports rex; only overview/board.go wires it in", src.name)
@@ -141,11 +169,14 @@ func TestTheBoardOnlyLooks(t *testing.T) {
 						t.Errorf("%s uses %s; the board writes no file", src.name, used)
 					}
 					if imports[x.Name] == module+"internal/gh" && n.Sel.Name != "New" && n.Sel.Name != "Installed" {
-						t.Errorf("%s uses %s; the board uses gh.New, gh.Installed and Client.BoardPulls only", src.name, used)
+						t.Errorf("%s uses %s; the board uses gh.New, gh.Installed and Client.BoardPulls and BoardItem only", src.name, used)
+					}
+					if imports[x.Name] == module+"internal/proc" && !slices.Contains(procFiles[src.name], n.Sel.Name) {
+						t.Errorf("%s uses %s; it may use only %v of proc", src.name, used, procFiles[src.name])
 					}
 				}
-				if slices.Contains(methods, n.Sel.Name) && n.Sel.Name != "BoardPulls" && src.name == "../overview/pulls.go" {
-					t.Errorf("%s calls %s of gh's Client; the board calls only BoardPulls", src.name, n.Sel.Name)
+				if allowedCalls, ok := ghFiles[src.name]; ok && slices.Contains(methods, n.Sel.Name) && !slices.Contains(allowedCalls, n.Sel.Name) {
+					t.Errorf("%s calls %s of gh's Client; it calls only %v", src.name, n.Sel.Name, allowedCalls)
 				}
 			case *ast.CompositeLit:
 				if sel, ok := n.Type.(*ast.SelectorExpr); ok && sel.Sel.Name == "Cmd" {
@@ -160,20 +191,39 @@ func TestTheBoardOnlyLooks(t *testing.T) {
 			return true
 		})
 	}
-	if cmds != 1 {
-		t.Errorf("the board builds %d proc.Cmd, want one, in fetch.go", cmds)
-	}
+	return cmds
 }
 
 var rexWord = regexp.MustCompile(`(?i)\brex\b|REX_`)
 
-// checkCmd checks the one proc.Cmd: hopper itself, the arguments that allowed gives, and nothing else that
-// could change what runs.
-func checkCmd(t *testing.T, name string, lit *ast.CompositeLit) {
+// checkCmd checks the two proc.Cmd: in fetch.go hopper itself, the arguments that allowed gives, and nothing
+// else that could change what runs; in open.go the opener, with the address as its one argument, and
+// nothing else.
+func checkCmd(t reporter, name string, lit *ast.CompositeLit) {
 	t.Helper()
-	if name != "../overview/fetch.go" {
-		t.Errorf("%s builds a proc.Cmd; only overview/fetch.go may", name)
+	keys := cmdFields(t, name, lit)
+	switch name {
+	case "../overview/fetch.go":
+		if keys["Name"] != `"hopper"` || keys["Self"] != "true" || keys["Args"] != "args" {
+			t.Errorf("%s: proc.Cmd %v; want hopper itself, with the args that allowed gives", name, keys)
+		}
+		for key := range keys {
+			if !slices.Contains([]string{"Name", "Self", "Args", "Stderr", "Timeout"}, key) {
+				t.Errorf("%s: proc.Cmd sets %s; only Name, Self, Args, Stderr and Timeout", name, key)
+			}
+		}
+	case "../overview/open.go":
+		if len(keys) != 2 || keys["Name"] != `"open"` && keys["Name"] != `"xdg-open"` || keys["Args"] != "[]string{address}" {
+			t.Errorf("%s: proc.Cmd %v; want the opener, with the address alone", name, keys)
+		}
+	default:
+		t.Errorf("%s builds a proc.Cmd; only overview/fetch.go and overview/open.go may", name)
 	}
+}
+
+// cmdFields are a proc.Cmd's fields, each as a short text of its value.
+func cmdFields(t reporter, name string, lit *ast.CompositeLit) map[string]string {
+	t.Helper()
 	keys := map[string]string{}
 	for _, element := range lit.Elts {
 		pair, ok := element.(*ast.KeyValueExpr)
@@ -182,57 +232,78 @@ func checkCmd(t *testing.T, name string, lit *ast.CompositeLit) {
 			continue
 		}
 		key := pair.Key.(*ast.Ident).Name
+		keys[key] = "?"
 		switch v := pair.Value.(type) {
 		case *ast.BasicLit:
 			keys[key] = v.Value
 		case *ast.Ident:
 			keys[key] = v.Name
-		default:
-			keys[key] = "?"
+		case *ast.CompositeLit:
+			array, isArray := v.Type.(*ast.ArrayType)
+			if !isArray || array.Len != nil {
+				continue
+			}
+			if elem, isIdent := array.Elt.(*ast.Ident); !isIdent || elem.Name != "string" {
+				continue
+			}
+			var parts []string
+			for _, e := range v.Elts {
+				if id, ok := e.(*ast.Ident); ok {
+					parts = append(parts, id.Name)
+				} else {
+					parts = append(parts, "?")
+				}
+			}
+			keys[key] = "[]string{" + strings.Join(parts, ", ") + "}"
 		}
 	}
-	if keys["Name"] != `"hopper"` || keys["Self"] != "true" || keys["Args"] != "args" {
-		t.Errorf("%s: proc.Cmd %v; want hopper itself, with the args that allowed gives", name, keys)
-	}
-	for key := range keys {
-		if !slices.Contains([]string{"Name", "Self", "Args", "Stderr", "Timeout"}, key) {
-			t.Errorf("%s: proc.Cmd sets %s; only Name, Self, Args, Stderr and Timeout", name, key)
-		}
-	}
+	return keys
 }
 
-// The test sees what it must: a forbidden import, a write and a second Cmd would each fail it.
+// found keeps what checkSource tells.
+type found []string
+
+func (f *found) Helper() {}
+func (f *found) Errorf(format string, args ...any) {
+	*f = append(*f, fmt.Sprintf(format, args...))
+}
+
+// The test sees what it must: each of the planted files below breaks one rule, and checkSource says so.
 func TestTheBoardOnlyLooksSeesProblems(t *testing.T) {
-	src := `package overview
-import ("os"; "github.com/holtonma/hopper/cli/internal/lanes"; "github.com/holtonma/hopper/cli/internal/proc")
-func f() { os.WriteFile("x", nil, 0); _ = proc.Cmd{Name: "sh"}; _ = lanes.X; _ = "REX_BLOCK" }`
-	file, err := parser.ParseFile(token.NewFileSet(), "x.go", src, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var found []string
-	ast.Inspect(file, func(n ast.Node) bool {
-		switch n := n.(type) {
-		case *ast.ImportSpec:
-			path, _ := strconv.Unquote(n.Path.Value)
-			if slices.Contains(forbidden, path) {
-				found = append(found, "import")
-			}
-		case *ast.SelectorExpr:
-			if x, ok := n.X.(*ast.Ident); ok && x.Name == "os" && slices.Contains(writes, n.Sel.Name) {
-				found = append(found, "write")
-			}
-		case *ast.CompositeLit:
-			found = append(found, "cmd")
-		case *ast.BasicLit:
-			if rexWord.MatchString(n.Value) {
-				found = append(found, "rex")
-			}
+	head := `package overview
+import ("os"; "github.com/holtonma/hopper/cli/internal/gh"; "github.com/holtonma/hopper/cli/internal/proc"; "github.com/holtonma/hopper/cli/internal/keptboard")
+var _, _, _, _ = os.Args, gh.New, proc.Cmd{}, keptboard.File
+`
+	methods := []string{"BoardPulls", "BoardItem", "GraphQL"}
+	for _, c := range []struct{ name, body, want string }{
+		{"../overview/fetch.go", ``, "imports github.com/holtonma/hopper/cli/internal/keptboard"},
+		{"../screens/x.go", ``, "imports gh; only"},
+		{"../screens/y.go", ``, "imports proc; only"},
+		{"../overview/fetch.go", `func f() { os.WriteFile("x", nil, 0) }`, "writes no file"},
+		{"../overview/item.go", `func f(c *gh.Client) { c.BoardPulls(nil, "") }`, "calls BoardPulls of gh's Client"},
+		{"../overview/pulls.go", `func f(c *gh.Client) { c.GraphQL(nil, "") }`, "calls GraphQL of gh's Client"},
+		{"../overview/item.go", `var x = gh.Other`, "uses github.com/holtonma/hopper/cli/internal/gh.Other"},
+		{"../overview/open.go", `func f() { proc.Run(nil, proc.Cmd{Name: "open", Args: []string{address}}) }`, "may use only [Cmd Find Start] of proc"},
+		{"../overview/open.go", `var _ = proc.Cmd{Name: "sh", Args: []string{"-c", address}}`, "want the opener, with the address alone"},
+		{"../overview/open.go", `var _ = proc.Cmd{Name: opener, Args: []string{address}}`, "want the opener, with the address alone"},
+		{"../overview/open.go", `var _ = proc.Cmd{Name: "open", Args: []string{address, extra}}`, "want the opener, with the address alone"},
+		{"../overview/open.go", `var _ = proc.Cmd{Name: "xdg-open", Args: [1]string{address}}`, "want the opener, with the address alone"},
+		{"../overview/open.go", `var _ = proc.Cmd{Name: "open", Args: []string{address}, Env: env}`, "want the opener, with the address alone"},
+		{"../overview/fetch.go", `var _ = proc.Cmd{Name: "hopper", Self: true, Args: args, Dir: "/"}`, "only Name, Self, Args, Stderr and Timeout"},
+		{"../overview/fetch.go", `var _ = proc.Cmd{Name: "sh", Self: true, Args: args}`, "want hopper itself"},
+		{"../overview/board.go", `var _ = proc.Cmd{"hopper"}`, "without its field names"},
+		{"../screens/z.go", `var _ = proc.Cmd{Name: "x"}`, "only overview/fetch.go and overview/open.go may"},
+		{"../screens/z.go", `var _ = "REX_BLOCK"`, "only internal/rex knows of Rex"},
+	} {
+		file, err := parser.ParseFile(token.NewFileSet(), c.name, head+c.body, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
 		}
-		return true
-	})
-	if got := strings.Join(found, " "); got != "import write cmd rex" {
-		t.Errorf("found %q", got)
+		var f found
+		checkSource(&f, source{c.name, file}, methods)
+		if !slices.ContainsFunc(f, func(s string) bool { return strings.Contains(s, c.want) }) {
+			t.Errorf("%s %s: found %q, want %q", c.name, c.body, f, c.want)
+		}
 	}
 	if !rexWord.MatchString(`"a Rex pane"`) || rexWord.MatchString(`"rexpair"`) {
 		t.Error("rexWord is off")

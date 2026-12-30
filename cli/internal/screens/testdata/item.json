@@ -1,0 +1,51 @@
+{
+ "kind": "issue",
+ "number": 14,
+ "title": "Search the catalogue by colour",
+ "state": "open",
+ "author": "sam",
+ "created_at": "2026-12-20T09:30:00Z",
+ "body": "Shoppers ask for it.\n\n\n\nWhat it needs:\n\t- a colour filter on the list page\n  - the same in search, \u001b[31mand\u001b[0m in the app's API\n\nSee the notes in the design file.",
+ "labels": [
+  "search",
+  "P1"
+ ],
+ "comments_total": 4,
+ "comments": [
+  {
+   "author": "ana",
+   "created_at": "2026-12-27T16:12:00Z",
+   "body": "The API part can wait for the next car."
+  },
+  {
+   "author": "sam",
+   "created_at": "2026-12-29T11:02:00Z",
+   "body": "Agreed. The list page first.\u202e"
+  }
+ ],
+ "pulls": [
+  {
+   "number": 48,
+   "title": "Filter the list by colour",
+   "state": "open",
+   "draft": false,
+   "checks": "failing",
+   "review": "review_required",
+   "check_runs": [
+    {
+     "name": "lint",
+     "state": "failing"
+    },
+    {
+     "name": "test",
+     "state": "passing"
+    },
+    {
+     "name": "mac",
+     "state": "pending"
+    }
+   ],
+   "check_runs_total": 3
+  }
+ ]
+}

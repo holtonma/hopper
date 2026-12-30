@@ -175,11 +175,7 @@ func say(env run.Env, text string) int {
 // show prints items as JSON or one on each line, with their place in the queue when queued.
 func show(env run.Env, items []board.Item, asJSON, queued bool) int {
 	if asJSON {
-		list := []any{}
-		for _, item := range items {
-			list = append(list, public(item))
-		}
-		return say(env, jsontext.Indent(list)+"\n")
+		return say(env, jsonList(items))
 	}
 	var text strings.Builder
 	for _, item := range items {
@@ -189,6 +185,15 @@ func show(env run.Env, items []board.Item, asJSON, queued bool) int {
 		text.WriteString(line(item) + "\n")
 	}
 	return say(env, text.String())
+}
+
+// jsonList is items as the JSON that --json prints, with its line end.
+func jsonList(items []board.Item) string {
+	list := []any{}
+	for _, item := range items {
+		list = append(list, public(item))
+	}
+	return jsontext.Indent(list) + "\n"
 }
 
 // line is an item as text: P1  owner/repo#12  Title  [a, b]  (Todo)
