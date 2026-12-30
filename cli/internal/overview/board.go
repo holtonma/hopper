@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -23,6 +24,13 @@ import (
 const (
 	snapshotEvery = 60 * time.Second
 	pullsKept     = 60 * time.Second
+)
+
+// A repo's open issues are kept for the board's life. Opening them reads them again when they are older than
+// issuesKept, and while they are on the screen they are read again every issuesEvery.
+const (
+	issuesKept  = 2 * time.Minute
+	issuesEvery = 5 * time.Minute
 )
 
 // Run is hopper board.
@@ -89,6 +97,7 @@ type job struct {
 	repo   string
 	number int    // of an item
 	age    string // of a snapshot: BoardMaxAge or KeptAge
+	cursor string // of a page of issues: "" for the first
 }
 
 type result struct {
@@ -109,7 +118,11 @@ type board struct {
 	started map[kind]time.Time
 	// itemsAgain says that a snapshot came while the items were being read: they are read once more after.
 	itemsAgain bool
-	fetches    sync.WaitGroup
+	// issuesLoading says that a load of a repo's issues runs, by its lower-cased name, and issuesStarted
+	// when its last one started: a failure never brings a new load before issuesEvery.
+	issuesLoading map[string]bool
+	issuesStarted map[string]time.Time
+	fetches       sync.WaitGroup
 	// onResult, when set, hears of each result after it is kept: for the tests.
 	onResult func(job)
 }
@@ -118,6 +131,7 @@ func newBoard(env run.Env, place rex.Place, restore func()) *board {
 	return &board{
 		env: env, app: screens.NewApp(env.Clock.Now(), place.Words()), restore: restore,
 		runs: runCmd, browser: system(env), results: make(chan result), running: map[job]bool{}, started: map[kind]time.Time{},
+		issuesLoading: map[string]bool{}, issuesStarted: map[string]time.Time{},
 	}
 }
 
@@ -152,6 +166,9 @@ func (b *board) loop(ctx context.Context, t terminal, keys <-chan screens.Key, r
 			if now.Sub(b.started[snapshotKind]) >= snapshotEvery {
 				b.start(ctx, fresh)
 			}
+			if repo := b.app.IssuesRepo(); repo != "" && now.Sub(b.issuesStarted[strings.ToLower(repo)]) >= issuesEvery {
+				b.start(ctx, job{kind: issuesKind, repo: repo})
+			}
 		}
 	}
 }
@@ -166,6 +183,8 @@ func (b *board) key(ctx context.Context, k screens.Key) bool {
 	case screens.AskRefresh:
 		b.start(ctx, fresh)
 		switch {
+		case req.Issues:
+			b.start(ctx, job{kind: issuesKind, repo: req.Repo})
 		case req.Number > 0:
 			b.start(ctx, job{kind: itemKind, repo: req.Repo, number: req.Number})
 		case req.Repo != "":
@@ -179,6 +198,10 @@ func (b *board) key(ctx context.Context, k screens.Key) bool {
 		ref := screens.Ref{Repo: req.Repo, Number: req.Number}
 		if read := b.app.DetailReadAt(ref); read.IsZero() || b.app.Now.Sub(read) >= pullsKept {
 			b.start(ctx, job{kind: itemKind, repo: req.Repo, number: req.Number})
+		}
+	case screens.AskOpenIssues:
+		if b.app.IssuesStale(req.Repo, b.app.Now, issuesKept) {
+			b.start(ctx, job{kind: issuesKind, repo: req.Repo})
 		}
 	case screens.AskBrowse:
 		b.browse(req)
@@ -195,6 +218,14 @@ var fresh = job{kind: snapshotKind, age: BoardMaxAge}
 func (b *board) start(ctx context.Context, j job) {
 	if j.kind == snapshotKind && (b.running[fresh] || b.running[job{kind: snapshotKind, age: KeptAge}]) {
 		return
+	}
+	if j.kind == issuesKind && j.cursor == "" { // a new load of a repo's issues: one at a time
+		key := strings.ToLower(j.repo)
+		if b.issuesLoading[key] {
+			return
+		}
+		b.issuesLoading[key], b.issuesStarted[key] = true, b.env.Clock.Now()
+		b.app.SetIssuesLoading(j.repo, true)
 	}
 	if b.running[j] {
 		if j.kind == itemsKind {
@@ -271,6 +302,18 @@ func (b *board) got(ctx context.Context, r result) {
 			return
 		}
 		b.app.SetDetail(ref, d, r.at)
+	case issuesKind:
+		page, err := parse(r, screens.ParseIssues)
+		if err != nil {
+			b.issuesLoading[strings.ToLower(r.repo)] = false
+			b.app.IssuesFailed(r.repo, err.Error(), r.at)
+			return
+		}
+		if next := b.app.SetIssuesPage(r.repo, r.cursor, page, r.at); next != "" {
+			b.start(ctx, job{kind: issuesKind, repo: r.repo, cursor: next})
+			return
+		}
+		b.issuesLoading[strings.ToLower(r.repo)] = false
 	}
 }
 

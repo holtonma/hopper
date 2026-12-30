@@ -1,0 +1,24 @@
+example/shop: open issues                           issues read 14:04, 1 min ago
+All 15 open issues · * on hopper's board (7)
+>   #30    Show the opening hours on the map
+    #29    The colour swatches are too small on a phone
+    #28    Export the orders as CSV
+    #27    Translate the checkout into Spanish
+    #26    A gift message on the order
+    #25    Keep the basket for a week
+    #24    Reorder from the last order
+  * #21    Cache the price list                                 P1  Todo
+  * #20    Ask before a large refund                            P2  Todo
+  * #19    Use the new tax table                                P3  Waiting
+  * #16    Show stock in the cart                               P2  In review
+  * #15    Send the receipt by email                            P2  In progress
+  * #14    Search the catalogue by colour                       P1  In progress
+  * #13    Pick a payment provider                              P0  Needs you
+    #12    Old prices stay in the cache
+
+
+
+
+
+
+↑↓ move  Enter open  / search  l label  o browser  Esc back  r refresh  ? help

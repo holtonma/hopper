@@ -1,0 +1,10 @@
+example/shop: open issues                           issues read 14:04, 1 min ago
+Couldn't read the issues at 14:05: couldn't read the open issues of example/sho…
+8 of 15 open issues loaded · * on hopper's board (1)
+Loaded 8 of 15; the rest couldn't be read: r tries again.
+>   #30    Show the opening hours on the map
+    #29    The colour swatches are too small on a phone
+    #28    Export the orders as CSV
+    #27    Translate the checkout into Spanish
+… 4 more below
+↑↓ move  Enter open  / search  l label  o browser  Esc back  r refresh  ? help

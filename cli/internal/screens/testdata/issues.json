@@ -1,0 +1,9 @@
+{"total":15,"next":"Y3Vyc29yOnYyOpHOAAAAHg==","issues":[
+{"number":30,"title":"Show the opening hours on the map","labels":["web","map"],"labels_total":2},
+{"number":29,"title":"The colour swatches are too small on a phone","labels":["bug","web"],"labels_total":2},
+{"number":28,"title":"Export the orders as CSV","labels":["admin"],"labels_total":1},
+{"number":27,"title":"Translate the checkout into Spanish","labels":["web","i18n"],"labels_total":2},
+{"number":26,"title":"A gift message on the order","labels":[],"labels_total":0},
+{"number":25,"title":"Keep the basket for a week","labels":["web"],"labels_total":1},
+{"number":24,"title":"Reorder from the last order","labels":["web"],"labels_total":1},
+{"number":21,"title":"Cache the price list","labels":["speed"],"labels_total":1}]}

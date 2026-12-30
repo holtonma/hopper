@@ -21,7 +21,16 @@ hopper board
 - **A repo**: its trains, its items in `hopper list`'s order (priority, then board order) with priority,
   place in the queue (`Q1`), status and the lane that holds each, and its open pull requests with their
   checks, GitHub's review decision and, for a car, what the last train check said (ready, or parked and why).
-  Enter on an item or a pull request opens it.
+  Enter on an item or a pull request opens it, and `a` opens all of the repo's open issues.
+- **A repo's open issues**: all of them, also those that aren't on hopper's board, the newest first. Those on
+  the board start with `*`, and show their priority and status. The line under the title always says what is
+  filtered: `All 212 open issues · * on hopper's board (3)`, or `Label bug · search "colour" · 2 of 212 match`.
+  `/` searches the number and the title as you type (`12` finds #12, #120 and titles with 12); while you type,
+  every letter goes into the search, Backspace takes one back, Enter opens the line under the cursor, and Esc
+  clears the search. `l` picks a label to filter by, from the labels of these issues, the most used first; `No
+  label filter` clears it. The search and the label work together. Enter opens an issue's screen, `o` opens it
+  in the browser, and Esc comes back to the same line with the same search and label. Esc clears the search
+  first, and goes back to the repo after that.
 - **An item**: an issue or a pull request: its title; whether it is open, and its status, priority, place in
   the queue and lane on hopper's board (or that it isn't on it); who opened it and when; its labels; its
   pull requests with their checks (the failing and pending ones by name) and review, or for a pull request
@@ -30,7 +39,6 @@ hopper board
 Esc goes back to the screen before, with the cursor on the line it was on. A refresh keeps the cursor on
 the same item or repo, also when lines come or go above it.
 
-All of a repo's issues, with filter and search, come later ([#373](https://github.com/holtonma/hopper/issues/373)).
 
 ## Keys
 
@@ -39,8 +47,11 @@ All of a repo's issues, with filter and search, come later ([#373](https://githu
 | ↑ ↓, `k` `j` | move; on an item's screen, scroll |
 | PgUp PgDn, Home End | a page; the first, the last |
 | Enter | open the repo, the item or the pull request; on `… and N more`, all of Needs you |
+| `a` | on a repo, all of its open issues |
+| `/` | on the open issues, search as you type; Esc clears it |
+| `l` | on the open issues, filter by a label |
 | `o` | open the item or the pull request in the browser |
-| Esc, Backspace | back to the screen before, where you were |
+| Esc, Backspace | back to the screen before, where you were; on the open issues, the search first |
 | `r` | read everything on the screen again now |
 | `?` | the keys; any key closes it |
 | `q`, Ctrl-C | quit |
@@ -57,6 +68,7 @@ Go program, and shows what they print.
 | `board-items` | the items, in `hopper list --all --json`'s order, from the board the map just used | after each of those |
 | `board-pulls OWNER/REPO` | a repo's open pull requests | when its screen opens (kept for a minute), and on `r` |
 | `board-item OWNER/REPO NUMBER` | an item's text, comments, pull requests, checks and review | when its screen opens (kept for a minute), and on `r` |
+| `board-issues OWNER/REPO [CURSOR]` | a page of 100 of a repo's open issues, the newest first, with their labels | when its open issues are opened (kept for 2 minutes), on `r`, and every 5 minutes while they are on the screen |
 
 `hopper map --json` keeps the board it read from GitHub in hopper's state folder (`map/board.json`: the
 folder only you can open, the file only you can read; never in the trains folder), and asks GitHub again
@@ -66,6 +78,14 @@ it. The very first time there is nothing kept, so the board says Loading… unti
 `board-items` prints what `hopper list --all --json` prints, from that kept board and never from GitHub, so
 the list and the map agree and GitHub is asked for the board once a minute at most. One map read runs at a
 time.
+
+A repo's open issues are read only when you open them, one page of 100 after the other (one named GraphQL
+query each, `query HopperBoardIssues`), and kept in memory while the board runs. The first time, the pages
+show as they come (`Loaded 200 of 812, reading more…`). After that, a new read gathers its pages apart and
+replaces the list only when it has them all, so the list never shrinks while it is read. The header says how
+old they are (`issues read 14:05, 3 min ago`). One read runs per repo at a time. The board reads at most
+10 pages, the newest 1000 issues; when GitHub has more, the screen says so (`Showing the newest 1000 of
+1234; search and the label filter cover only these.`). Each issue's first 20 labels are counted.
 
 When something can't be read, the board says so on the second line and keeps showing what it read before.
 

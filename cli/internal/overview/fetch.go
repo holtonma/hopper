@@ -26,6 +26,7 @@ const (
 	itemsKind                // hopper board-items: hopper list --all --json of the kept board
 	pullsKind                // hopper board-pulls OWNER/REPO
 	itemKind                 // hopper board-item OWNER/REPO NUMBER
+	issuesKind               // hopper board-issues OWNER/REPO [CURSOR]: one page of a repo's open issues
 )
 
 // BoardMaxAge is how old, in seconds, the board in a snapshot may be: the map's own limit. KeptAge is the
@@ -61,6 +62,17 @@ func allowed(j job) ([]string, error) {
 			return nil, errors.New("not an item: " + j.repo + "#" + strconv.Itoa(j.number))
 		}
 		return []string{"board-item", j.repo, strconv.Itoa(j.number)}, nil
+	case issuesKind:
+		if !validRepo(j.repo) {
+			return nil, errors.New("not a repo: " + j.repo)
+		}
+		if j.cursor == "" {
+			return []string{"board-issues", j.repo}, nil
+		}
+		if !validCursor(j.cursor) {
+			return nil, errors.New("not a page of issues: " + j.cursor)
+		}
+		return []string{"board-issues", j.repo, j.cursor}, nil
 	}
 	return nil, errors.New("the board has no such command")
 }
@@ -73,7 +85,7 @@ func limit(k kind) time.Duration {
 	switch k {
 	case itemsKind:
 		return 30 * time.Second
-	case pullsKind, itemKind:
+	case pullsKind, itemKind, issuesKind:
 		return 60 * time.Second
 	}
 	return 90 * time.Second

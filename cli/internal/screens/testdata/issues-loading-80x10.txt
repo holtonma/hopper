@@ -1,0 +1,10 @@
+example/shop: open issues                 issues read 14:04, 1 min ago, reading…
+8 of 15 open issues loaded · * on hopper's board (1)
+Loaded 8 of 15, reading more…
+>   #30    Show the opening hours on the map
+    #29    The colour swatches are too small on a phone
+    #28    Export the orders as CSV
+    #27    Translate the checkout into Spanish
+    #26    A gift message on the order
+… 3 more below
+↑↓ move  Enter open  / search  l label  o browser  Esc back  r refresh  ? help

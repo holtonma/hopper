@@ -72,13 +72,32 @@ func (a *App) Draw(w, h int) Frame {
 		title, keys = a.repo, repoKeys
 	case itemScreen:
 		title, keys = a.item.Repo+"#"+strconv.Itoa(a.item.Number), itemKeys
+	case issuesScreen:
+		title, keys = a.repo+": open issues", issuesKeys
+		if a.typing {
+			keys = typingKeys
+		}
+	case labelScreen:
+		title, keys = a.repo+": label filter", labelKeys
+	}
+	age := a.age()
+	if a.screen == issuesScreen || a.screen == labelScreen {
+		age = a.issuesAge()
+	}
+	fixed := ""
+	if a.screen == issuesScreen && !a.help {
+		fixed = a.issuesLine()
 	}
 	if a.help {
-		title = "hopper board: keys"
+		title, age = "hopper board: keys", a.age()
 	}
-	add(header(title, a.age(), w), Heading)
-	if alert := a.alert(); alert != "" {
+	add(header(title, age, w), Heading)
+	// The alert, unless it would leave no line for the body.
+	if alert := a.alert(); alert != "" && h-1-1-b2i(fixed != "")-1 >= 1 {
 		add(alert, Alert)
+	}
+	if fixed != "" {
+		add(fixed, Heading)
 	}
 	body := h - len(f.Lines) - 1
 	a.page = max(1, body)
@@ -95,6 +114,10 @@ func (a *App) Draw(w, h int) Frame {
 		rows = a.repoRows(w)
 	case a.screen == itemScreen:
 		rows, cursor = a.itemRows(w), -1
+	case a.screen == issuesScreen:
+		rows = a.issuesRows(w)
+	case a.screen == labelScreen:
+		rows = a.labelRows(w)
 	default:
 		rows = a.homeBody(w, body)
 	}
@@ -141,11 +164,17 @@ func (a *App) pad(f Frame, w, h int) Frame {
 }
 
 const (
-	homeKeys  = "↑↓ move  Enter open  o browser  r refresh  ? help  q quit"
-	needsKeys = "↑↓ move  Enter open  o browser  Esc back  ? help  q quit"
-	repoKeys  = "↑↓ move  Enter open  o browser  Esc back  r refresh  ? help  q quit"
-	itemKeys  = "↑↓ scroll  o browser  Esc back  r refresh  ? help  q quit"
+	homeKeys   = "↑↓ move  Enter open  o browser  r refresh  ? help  q quit"
+	needsKeys  = "↑↓ move  Enter open  o browser  Esc back  ? help  q quit"
+	repoKeys   = "↑↓ move  Enter open  a issues  o browser  Esc back  r refresh  ? help  q quit"
+	itemKeys   = "↑↓ scroll  o browser  Esc back  r refresh  ? help  q quit"
+	issuesKeys = "↑↓ move  Enter open  / search  l label  o browser  Esc back  r refresh  ? help"
+	typingKeys = "type to search  Enter open  Esc clear  ↑↓ move"
+	labelKeys  = "↑↓ move  Enter pick  Esc back  ? help"
 )
+
+// footers are every screen's keys, for the test that they fit 80 columns.
+var footers = []string{homeKeys, needsKeys, repoKeys, itemKeys, issuesKeys, typingKeys, labelKeys}
 
 // header is the title on the left and the data's age on the right, when both fit.
 func header(title, age string, w int) string {
@@ -283,6 +312,11 @@ func (a *App) alert() string {
 	}
 	if a.screen == itemScreen {
 		if text := failed("the item", a.detailOf(a.item).source); text != "" {
+			return text
+		}
+	}
+	if a.screen == issuesScreen || a.screen == labelScreen {
+		if text := failed("the issues", a.issuesOf(a.repo).source); text != "" {
 			return text
 		}
 	}
