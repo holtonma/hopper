@@ -61,6 +61,7 @@ var commands = map[string]func(context.Context, []string, Env) int{
 	"add-quiet":             queue.RunAddQuiet,
 	"board-item":            overview.RunItem,    // hopper board runs it
 	"board-items":           queue.RunBoardItems, // hopper board runs it
+	"board-issues":          overview.RunIssues,  // hopper board runs it
 	"board-pulls":           overview.RunPulls,   // hopper board runs it
 	"map-open":              livemap.RunOpen,     // hopper map starts it, to open the browser
 	"queue-add-quiet":       queue.RunQueueAddQuiet,

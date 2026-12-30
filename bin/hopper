@@ -250,8 +250,8 @@ Usage:
                                                 a snapshot of every repo's hopper and trains as
                                                 one JSON document (see docs/map.md), with a board
                                                 read from GitHub at most once every SECS
-  hopper board                                  every repo in work, its list and an item, in this
-                                                terminal or Rex pane; it only looks (docs/board.md)
+  hopper board                                  every repo in work, its list, open issues and an item,
+                                                in a terminal or Rex pane; it only looks (docs/board.md)
 
   hopper --version | --help | COMMAND --help
 

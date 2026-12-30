@@ -1,0 +1,9 @@
+{"total":15,"next":"","issues":[
+{"number":21,"title":"Cache the price list","labels":["speed"],"labels_total":1},
+{"number":20,"title":"Ask before a large refund","labels":["admin","payments"],"labels_total":2},
+{"number":19,"title":"Use the new tax table","labels":["payments"],"labels_total":1},
+{"number":16,"title":"Show stock in the cart","labels":["web"],"labels_total":1},
+{"number":15,"title":"Send the receipt by email","labels":["\u001b[31m","bug"],"labels_total":2},
+{"number":14,"title":"Search the catalogue by colour","labels":["search","web"],"labels_total":2},
+{"number":13,"title":"Pick a payment provider","labels":["payments"],"labels_total":1},
+{"number":12,"title":"Old \u001b[2Jprices\u202e stay in the cache","labels":["bug","speed"],"labels_total":2}]}

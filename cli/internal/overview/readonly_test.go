@@ -19,8 +19,8 @@ import (
 
 // The board only looks, as map/readonly_test.go proves for the map. Its packages are the four below. In them:
 // only fetch.go and open.go build a proc.Cmd: fetch.go for hopper itself, with allowed's args, and open.go
-// for open or xdg-open, with the address as its one argument, started with proc.Start; only pulls.go and item.go
-// use gh, and of gh's Client only BoardPulls and BoardItem; nothing imports a package that changes the
+// for open or xdg-open, with the address as its one argument, started with proc.Start; only pulls.go, item.go
+// and issues.go use gh, and of gh's Client only BoardPulls, BoardItem and BoardIssues; nothing imports a package that changes the
 // board, the queue, the trains or a session, or writes the kept board; nothing writes a file; and only
 // internal/rex knows of Rex.
 var boardPackages = []string{"../overview", "../screens", "../term", "../rex"}
@@ -39,7 +39,9 @@ var forbidden = []string{
 
 // What each file may use of gh and of proc, by name.
 var (
-	ghFiles   = map[string][]string{"../overview/pulls.go": {"BoardPulls"}, "../overview/item.go": {"BoardItem"}}
+	ghFiles = map[string][]string{
+		"../overview/pulls.go": {"BoardPulls"}, "../overview/item.go": {"BoardItem"}, "../overview/issues.go": {"BoardIssues"},
+	}
 	procFiles = map[string][]string{"../overview/fetch.go": {"Cmd", "Run"}, "../overview/open.go": {"Cmd", "Find", "Start"}}
 )
 
@@ -109,8 +111,9 @@ func clientMethods(t *testing.T) []string {
 			}
 		}
 	}
-	if !slices.Contains(methods, "BoardPulls") || !slices.Contains(methods, "BoardItem") || !slices.Contains(methods, "GraphQL") {
-		t.Fatalf("gh's Client has no BoardPulls or GraphQL: %v; update this test", methods)
+	if !slices.Contains(methods, "BoardPulls") || !slices.Contains(methods, "BoardItem") || !slices.Contains(methods, "BoardIssues") ||
+		!slices.Contains(methods, "GraphQL") {
+		t.Fatalf("gh's Client has no BoardPulls, BoardItem, BoardIssues or GraphQL: %v; update this test", methods)
 	}
 	return methods
 }
@@ -149,7 +152,7 @@ func checkSource(t reporter, src source, methods []string) int {
 				t.Errorf("%s imports %s; the board only looks", src.name, path)
 			}
 			if _, ok := ghFiles[src.name]; path == module+"internal/gh" && !ok {
-				t.Errorf("%s imports gh; only overview/pulls.go and overview/item.go may", src.name)
+				t.Errorf("%s imports gh; only overview/pulls.go, overview/item.go and overview/issues.go may", src.name)
 			}
 			if _, ok := procFiles[src.name]; path == module+"internal/proc" && !ok {
 				t.Errorf("%s imports proc; only overview/fetch.go and overview/open.go may", src.name)
@@ -169,7 +172,7 @@ func checkSource(t reporter, src source, methods []string) int {
 						t.Errorf("%s uses %s; the board writes no file", src.name, used)
 					}
 					if imports[x.Name] == module+"internal/gh" && n.Sel.Name != "New" && n.Sel.Name != "Installed" {
-						t.Errorf("%s uses %s; the board uses gh.New, gh.Installed and Client.BoardPulls and BoardItem only", src.name, used)
+						t.Errorf("%s uses %s; the board uses gh.New, gh.Installed and Client.BoardPulls, BoardItem and BoardIssues only", src.name, used)
 					}
 					if imports[x.Name] == module+"internal/proc" && !slices.Contains(procFiles[src.name], n.Sel.Name) {
 						t.Errorf("%s uses %s; it may use only %v of proc", src.name, used, procFiles[src.name])
@@ -274,7 +277,7 @@ func TestTheBoardOnlyLooksSeesProblems(t *testing.T) {
 import ("os"; "github.com/holtonma/hopper/cli/internal/gh"; "github.com/holtonma/hopper/cli/internal/proc"; "github.com/holtonma/hopper/cli/internal/keptboard")
 var _, _, _, _ = os.Args, gh.New, proc.Cmd{}, keptboard.File
 `
-	methods := []string{"BoardPulls", "BoardItem", "GraphQL"}
+	methods := []string{"BoardPulls", "BoardItem", "BoardIssues", "GraphQL"}
 	for _, c := range []struct{ name, body, want string }{
 		{"../overview/fetch.go", ``, "imports github.com/holtonma/hopper/cli/internal/keptboard"},
 		{"../screens/x.go", ``, "imports gh; only"},
@@ -282,6 +285,7 @@ var _, _, _, _ = os.Args, gh.New, proc.Cmd{}, keptboard.File
 		{"../overview/fetch.go", `func f() { os.WriteFile("x", nil, 0) }`, "writes no file"},
 		{"../overview/item.go", `func f(c *gh.Client) { c.BoardPulls(nil, "") }`, "calls BoardPulls of gh's Client"},
 		{"../overview/pulls.go", `func f(c *gh.Client) { c.GraphQL(nil, "") }`, "calls GraphQL of gh's Client"},
+		{"../overview/issues.go", `func f(c *gh.Client) { c.BoardItem(nil, "", 1) }`, "calls BoardItem of gh's Client"},
 		{"../overview/item.go", `var x = gh.Other`, "uses github.com/holtonma/hopper/cli/internal/gh.Other"},
 		{"../overview/open.go", `func f() { proc.Run(nil, proc.Cmd{Name: "open", Args: []string{address}}) }`, "may use only [Cmd Find Start] of proc"},
 		{"../overview/open.go", `var _ = proc.Cmd{Name: "sh", Args: []string{"-c", address}}`, "want the opener, with the address alone"},

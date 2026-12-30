@@ -90,3 +90,26 @@ setup() {
   run --separate-stderr "$REPO_ROOT/.build/hopper-cli" board-items x
   [ "$status" -eq 2 ]
 }
+
+@test "board-issues reads a page of a repo's open issues with one query, and prints it" {
+  answer HopperBoardIssues '{"data":{"repository":{"issues":{"totalCount":2,"pageInfo":{"hasNextPage":false,"endCursor":"Y3Vy"},"nodes":[
+    {"number":9,"title":"Fix it","labels":{"totalCount":1,"nodes":[{"name":"bug"}]}},
+    {"number":8,"title":"Try","labels":{"totalCount":0,"nodes":[]}}]}}}}'
+  run --separate-stderr "$REPO_ROOT/.build/hopper-cli" board-issues o/app Y3Vy
+  [ "$status" -eq 0 ]
+  [ "$(jq -c . <<<"$output")" = '{"total":2,"next":"","issues":[{"number":9,"title":"Fix it","labels":["bug"],"labels_total":1},{"number":8,"title":"Try","labels":[],"labels_total":0}]}' ]
+  [ "$(grep -c '^arg=query=' "$MOCK_GH_LOG")" -eq 1 ]
+  grep -qx 'arg=query=HopperBoardIssues' "$MOCK_GH_LOG"
+  grep -qx 'arg=after=Y3Vy' "$MOCK_GH_LOG"
+  run ! grep -q 'mutation' "$MOCK_GH_LOG"
+}
+
+@test "board-issues takes a repo and a cursor, and asks GitHub nothing otherwise" {
+  for args in "" "o/app Y3Vy x" "-o/app" "o/app -x" "o/app a;b"; do
+    # shellcheck disable=SC2086 # the words are the arguments
+    run --separate-stderr "$REPO_ROOT/.build/hopper-cli" board-issues $args
+    [ "$status" -eq 2 ]
+    [ "$stderr" = "hopper: board-issues takes one owner/repo and, after the first page, its cursor." ]
+  done
+  [ ! -s "$MOCK_GH_LOG" ]
+}

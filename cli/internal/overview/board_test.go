@@ -48,7 +48,11 @@ func record(t *testing.T) *recorder {
 			_, _ = c.Stderr.Write([]byte("hopper: building\nhopper: " + said + "\n"))
 			return nil, errors.New("exit status 1")
 		}
-		name := map[string]string{"map": "map.json", "board-items": "list.json", "board-pulls": "pulls.json", "board-item": "item.json"}[c.Args[0]]
+		name := map[string]string{"map": "map.json", "board-items": "list.json", "board-pulls": "pulls.json", "board-item": "item.json",
+			"board-issues": "issues.json"}[c.Args[0]]
+		if c.Args[0] == "board-issues" && len(c.Args) == 3 {
+			name = "issues-2.json"
+		}
 		return os.ReadFile(filepath.Join("..", "screens", "testdata", name))
 	}
 	return r
@@ -242,6 +246,34 @@ func allowedCommands(t *testing.T, w browser, afterO func(*rig)) {
 	g.results(2)
 	g.tick <- g.clk.add(5 * time.Minute)
 	g.results(2)
+	// All of the repo's open issues: both pages when they open, the item, a reload with r and on the tick, none
+	// within the 2 minutes they are kept, and none on the tick of another screen.
+	g.press(screens.Key{Name: screens.KeyEsc})
+	g.press(screens.Key{Rune: 'a'})
+	g.results(2)
+	g.until("All 15 open issues")
+	g.press(screens.Key{Rune: '/'})
+	for _, r := range "cache" {
+		g.press(screens.Key{Rune: r})
+	}
+	g.until("2 of 15 match")
+	g.press(screens.Key{Name: screens.KeyEnter}) // #21
+	g.results(1)
+	g.press(screens.Key{Name: screens.KeyEsc})
+	g.until("search \"cache\" · 2 of 15 match")
+	g.press(screens.Key{Rune: 'r'})
+	g.results(4) // the map, its items, both pages
+	g.tick <- g.clk.add(time.Minute)
+	g.results(2)
+	g.tick <- g.clk.add(5 * time.Minute)
+	g.results(4)
+	g.press(screens.Key{Name: screens.KeyEsc})
+	g.press(screens.Key{Name: screens.KeyEsc})
+	g.press(screens.Key{Rune: 'a'}) // kept
+	g.until("All 15 open issues")
+	g.press(screens.Key{Name: screens.KeyEsc})
+	g.tick <- g.clk.add(5 * time.Minute)
+	g.results(2)
 	g.resize <- os.Interrupt
 	g.press(screens.Key{Rune: 'q'})
 	if code, message := g.end(); code != run.OK || message != "" {
@@ -249,8 +281,11 @@ func allowedCommands(t *testing.T, w browser, afterO func(*rig)) {
 	}
 	kept, snap, items := "map --json --board-max-age 999999", "map --json --board-max-age 55", "board-items"
 	pulls, item := "board-pulls example/shop", "board-item example/shop 14"
+	issues, issues2 := "board-issues example/shop", "board-issues example/shop "+page2
 	got := g.rec.args()
-	want := []string{kept, items, snap, items, pulls, item, snap, items, item, snap, items, snap, items}
+	want := []string{kept, items, snap, items, pulls, item, snap, items, item, snap, items, snap, items,
+		issues, issues2, "board-item example/shop 21", snap, items, issues, issues2, snap, items, snap, items, issues, issues2,
+		snap, items}
 	if slices.Sort(got); !slices.Equal(got, sorted(want)) {
 		t.Errorf("ran %q, want %q", got, want)
 	}
@@ -332,16 +367,22 @@ func sorted(list []string) []string {
 func lists() [][]string {
 	var out [][]string
 	for _, j := range []job{{kind: snapshotKind, age: KeptAge}, fresh, {kind: itemsKind}, {kind: pullsKind, repo: "example/shop"},
-		{kind: pullsKind, repo: "example/blog"}, {kind: itemKind, repo: "example/shop", number: 14}} {
+		{kind: pullsKind, repo: "example/blog"}, {kind: itemKind, repo: "example/shop", number: 14},
+		{kind: issuesKind, repo: "example/shop"}, {kind: issuesKind, repo: "example/shop", cursor: page2},
+		{kind: itemKind, repo: "example/shop", number: 21}} {
 		args, _ := allowed(j)
 		out = append(out, args)
 	}
 	return out
 }
 
+// page2 is the cursor of the second page of testdata/issues.json.
+const page2 = "Y3Vyc29yOnYyOpHOAAAAHg=="
+
 func TestAllowed(t *testing.T) {
 	want := [][]string{{"map", "--json", "--board-max-age", "999999"}, {"map", "--json", "--board-max-age", "55"}, {"board-items"},
-		{"board-pulls", "example/shop"}, {"board-pulls", "example/blog"}, {"board-item", "example/shop", "14"}}
+		{"board-pulls", "example/shop"}, {"board-pulls", "example/blog"}, {"board-item", "example/shop", "14"},
+		{"board-issues", "example/shop"}, {"board-issues", "example/shop", page2}, {"board-item", "example/shop", "21"}}
 	if got := lists(); !slices.EqualFunc(got, want, slices.Equal) {
 		t.Errorf("allowed = %q", got)
 	}
@@ -351,6 +392,9 @@ func TestAllowed(t *testing.T) {
 		}
 		if args, err := allowed(job{kind: itemKind, repo: repo, number: 1}); err == nil {
 			t.Errorf("allowed(item of %q) = %q", repo, args)
+		}
+		if args, err := allowed(job{kind: issuesKind, repo: repo}); err == nil {
+			t.Errorf("allowed(issues of %q) = %q", repo, args)
 		}
 	}
 	for _, n := range []int{0, -1, maxNumber + 1} {
@@ -362,6 +406,14 @@ func TestAllowed(t *testing.T) {
 		if args, err := allowed(job{kind: snapshotKind, age: age}); err == nil {
 			t.Errorf("allowed(map of age %q) = %q", age, args)
 		}
+	}
+	for _, cursor := range []string{"-x", "a b", strings.Repeat("a", 257), "a;b", "a\nb", "é"} {
+		if args, err := allowed(job{kind: issuesKind, repo: "o/a", cursor: cursor}); err == nil {
+			t.Errorf("allowed(issues after %q) = %q", cursor, args)
+		}
+	}
+	if _, err := allowed(job{kind: issuesKind, repo: "o/a", cursor: strings.Repeat("a", 256)}); err != nil {
+		t.Error("a cursor of 256 letters is refused")
 	}
 	if _, err := allowed(job{kind: kind(9)}); err == nil {
 		t.Error("an unknown kind is allowed")
@@ -546,3 +598,79 @@ func TestPanicRestores(t *testing.T) {
 
 // runtimeGoexit ends the fetch's goroutine instead of the panic going on, which would end the tests.
 var runtimeGoexit = runtime.Goexit
+
+// One load of a repo's issues at a time: r, a second open and the tick start none while one runs.
+func TestIssuesOneLoadAtATime(t *testing.T) {
+	g := newRig(t, &screen{})
+	g.results(4)
+	g.until("Pick a payment provider")
+	release := make(chan struct{})
+	g.rec.mu.Lock()
+	g.rec.hold["board-issues example/shop"] = release
+	g.rec.mu.Unlock()
+	g.press(screens.Key{Name: screens.KeyEnd})
+	g.press(screens.Key{Name: screens.KeyEnter})
+	g.results(1) // its pull requests
+	g.press(screens.Key{Rune: 'a'})
+	g.until("Reading the open issues…")
+	g.press(screens.Key{Rune: 'r'})
+	g.results(2) // the map and its items, but no second load
+	g.press(screens.Key{Name: screens.KeyEsc})
+	g.press(screens.Key{Rune: 'a'})
+	g.tick <- g.clk.add(10 * time.Minute)
+	g.results(2)
+	close(release)
+	g.results(2)
+	g.until("All 15 open issues")
+	g.press(screens.Key{Rune: 'q'})
+	g.end()
+	n := 0
+	for _, a := range g.rec.args() {
+		if a == "board-issues example/shop" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("read the first page %d times: %q", n, g.rec.args())
+	}
+}
+
+// A load that fails keeps what was shown and says so, and is tried again on the tick only after 5 minutes,
+// or when the screen is opened again.
+func TestIssuesFailureWaits(t *testing.T) {
+	g := newRig(t, &screen{})
+	g.results(4)
+	g.until("Pick a payment provider")
+	g.press(screens.Key{Name: screens.KeyEnd})
+	g.press(screens.Key{Name: screens.KeyEnter})
+	g.results(1)
+	g.press(screens.Key{Rune: 'a'})
+	g.results(2)
+	g.until("All 15 open issues")
+	g.rec.mu.Lock()
+	g.rec.fail["board-issues"] = "couldn't read the open issues of example/shop (no network); check gh auth status and try again."
+	g.rec.mu.Unlock()
+	g.press(screens.Key{Rune: 'r'})
+	g.results(3)
+	g.until("Couldn't read the issues at 14:05: couldn't read the open issues of example/sho…")
+	g.until("All 15 open issues · * on hopper's board (7)") // the whole list stays, and says it is whole
+	for range 3 {
+		g.tick <- g.clk.add(time.Second) // no retry every second
+	}
+	g.tick <- g.clk.add(5 * time.Minute)
+	g.results(3) // the map, its items, and the issues again
+	g.press(screens.Key{Name: screens.KeyEsc})
+	g.press(screens.Key{Rune: 'a'}) // the last load failed: opening tries again
+	g.results(1)
+	g.press(screens.Key{Rune: 'q'})
+	g.end()
+	n := 0
+	for _, a := range g.rec.args() {
+		if a == "board-issues example/shop" {
+			n++
+		}
+	}
+	if n != 4 {
+		t.Errorf("read the first page %d times, want 4: %q", n, g.rec.args())
+	}
+}

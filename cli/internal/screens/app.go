@@ -35,7 +35,7 @@ type Key struct {
 var Bound = []Key{
 	{Name: KeyUp}, {Name: KeyDown}, {Name: KeyPageUp}, {Name: KeyPageDown}, {Name: KeyHome}, {Name: KeyEnd},
 	{Name: KeyEnter}, {Name: KeyEsc}, {Name: KeyBackspace}, {Name: KeyCtrlC},
-	{Rune: 'k'}, {Rune: 'j'}, {Rune: 'r'}, {Rune: 'o'}, {Rune: '?'}, {Rune: 'q'},
+	{Rune: 'k'}, {Rune: 'j'}, {Rune: 'r'}, {Rune: 'o'}, {Rune: '?'}, {Rune: 'q'}, {Rune: 'a'}, {Rune: '/'}, {Rune: 'l'},
 }
 
 // Ask is what the board should do after a key.
@@ -43,12 +43,13 @@ type Ask int
 
 // What a key can ask for.
 const (
-	AskNothing  Ask = iota
-	AskQuit         //
-	AskRefresh      // everything the screen shows
-	AskOpenRepo     // a repo's screen was opened: its pull requests are needed
-	AskOpenItem     // an item's screen was opened: its text is needed
-	AskBrowse       // the item or pull request of Number in Repo, in a browser
+	AskNothing    Ask = iota
+	AskQuit           //
+	AskRefresh        // everything the screen shows
+	AskOpenRepo       // a repo's screen was opened: its pull requests are needed
+	AskOpenItem       // an item's screen was opened: its text is needed
+	AskBrowse         // the item or pull request of Number in Repo, in a browser
+	AskOpenIssues     // a repo's open issues were opened: they are needed, unless kept
 )
 
 // Request is what a key asks for, and of what: a repo, or an issue or pull request of it.
@@ -57,6 +58,7 @@ type Request struct {
 	Repo   string
 	Number int  // 0 when it is about a repo
 	Pull   bool // Number is a pull request
+	Issues bool // with AskRefresh: the open issues of Repo, not its pull requests
 }
 
 type screen int
@@ -66,6 +68,8 @@ const (
 	needsScreen
 	repoScreen
 	itemScreen
+	issuesScreen
+	labelScreen
 	screenCount
 )
 
@@ -117,6 +121,7 @@ type App struct {
 	itemsSrc  source
 	pulls     map[string]*pulls
 	details   map[string]*detail
+	issues    map[string]*issues
 	reading   bool // a fresh snapshot is being read
 
 	screen  screen
@@ -127,11 +132,17 @@ type App struct {
 	help    bool
 	address string // the address to show, when there is no browser
 	page    int    // the lines of the body at the last Draw
+
+	// The issues screen: whose it was last, and its search and label filter.
+	issuesRepo string
+	query      string
+	typing     bool // the search is being typed
+	label      string
 }
 
 // NewApp returns a board without data yet.
 func NewApp(now time.Time, where string) *App {
-	return &App{Now: now, Where: where, pulls: map[string]*pulls{}, details: map[string]*detail{}, page: 10}
+	return &App{Now: now, Where: where, pulls: map[string]*pulls{}, details: map[string]*detail{}, issues: map[string]*issues{}, page: 10}
 }
 
 // SetSnapshot keeps a snapshot read at a time.
@@ -226,6 +237,8 @@ type pick struct {
 	repo string // the repo's screen, when ref is nil and more is false
 	ref  *Ref   // an issue or a pull request
 	more bool   // the line that opens all of Needs you
+	// label is a label to filter the issues by ("" for none), on the label filter.
+	label *string
 }
 
 // picks are the lines of a screen that the cursor can be on, in order.
@@ -242,6 +255,10 @@ func (a *App) picks(s screen) []pick {
 		return out
 	case repoScreen:
 		return a.repoPicks()
+	case issuesScreen:
+		return a.issuePicks()
+	case labelScreen:
+		return a.labelPicks()
 	}
 	return nil
 }
@@ -249,7 +266,7 @@ func (a *App) picks(s screen) []pick {
 // settle puts the cursor of each list back on the line it was on, by its key, after the data or the size
 // changed; when that line is gone, it stays at the same place in the list.
 func (a *App) settle() {
-	for _, s := range []screen{homeScreen, needsScreen, repoScreen} {
+	for _, s := range []screen{homeScreen, needsScreen, repoScreen, issuesScreen, labelScreen} {
 		p, picks := &a.places[s], a.picks(s)
 		if i := slices.IndexFunc(picks, func(k pick) bool { return k.key == p.key }); p.key != "" && i >= 0 {
 			p.cursor = i
@@ -274,6 +291,9 @@ func (a *App) open(s screen) {
 // openPick opens what a line is about.
 func (a *App) openPick(k pick) Request {
 	switch {
+	case k.label != nil:
+		a.label = *k.label
+		a.back1()
 	case k.more:
 		a.open(needsScreen)
 		a.places[needsScreen] = place{}
@@ -306,6 +326,9 @@ func (a *App) Key(k Key) Request {
 		a.help, a.address = false, ""
 		return Request{}
 	}
+	if a.screen == issuesScreen && a.typing && a.typeKey(k) {
+		return Request{}
+	}
 	if k.Name == KeyRune {
 		switch k.Rune {
 		case 'q':
@@ -313,7 +336,25 @@ func (a *App) Key(k Key) Request {
 		case '?':
 			a.help = true
 			return Request{}
+		case 'a':
+			if a.screen == repoScreen && a.repo != "" {
+				return a.openIssues()
+			}
+			return Request{}
+		case '/':
+			if a.screen == issuesScreen {
+				a.typing = true
+			}
+			return Request{}
+		case 'l':
+			if a.screen == issuesScreen {
+				a.openLabels()
+			}
+			return Request{}
 		case 'r':
+			if a.screen == issuesScreen || a.screen == labelScreen {
+				return Request{Ask: AskRefresh, Repo: a.repo, Issues: true}
+			}
 			if a.screen == itemScreen {
 				return Request{Ask: AskRefresh, Repo: a.item.Repo, Number: a.item.Number, Pull: a.item.Pull}
 			}
@@ -329,10 +370,12 @@ func (a *App) Key(k Key) Request {
 		}
 	}
 	if k.Name == KeyEsc || k.Name == KeyBackspace {
-		if n := len(a.back); n > 0 {
-			a.screen, a.back = a.back[n-1], a.back[:n-1]
+		if a.screen == issuesScreen && a.query != "" { // the search first, then back
+			a.query = ""
 			a.settle()
+			return Request{}
 		}
+		a.back1()
 		return Request{}
 	}
 	p := &a.places[a.screen]
@@ -379,6 +422,14 @@ func (a *App) Key(k Key) Request {
 		p.key = picks[p.cursor].key
 	}
 	return Request{}
+}
+
+// back1 goes back to the screen before.
+func (a *App) back1() {
+	if n := len(a.back); n > 0 {
+		a.screen, a.back = a.back[n-1], a.back[:n-1]
+		a.settle()
+	}
 }
 
 // browse asks for the item or pull request on the screen, or under the cursor, in a browser.

@@ -1,0 +1,10 @@
+example/shop: open issues                            issues read 14:05, just now
+1000 of 1234 open issues loaded · * on hopper's board (0)
+Showing the newest 1000 of 1234; search and the label filter cover only these.
+>   #2000  Issue 2000
+    #1999  Issue 1999
+    #1998  Issue 1998
+    #1997  Issue 1997
+    #1996  Issue 1996
+… 995 more below
+↑↓ move  Enter open  / search  l label  o browser  Esc back  r refresh  ? help
